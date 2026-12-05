@@ -55,9 +55,6 @@ LOCK="$ROOT/run/agentbox-startup.lock"
 # A log that cannot be written is gone without: it must not be what stops
 # the install.
 mkdir -p "$(dirname "$LOG")" 2>/dev/null || true
-if ! (: >>"$LOG") 2>/dev/null; then
-	LOG=/dev/null
-fi
 note() { printf '%s agentbox: %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*" | tee -a "$LOG" >&2 || true; }
 stop() {
 	note "$*"

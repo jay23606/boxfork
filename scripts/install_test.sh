@@ -414,6 +414,15 @@ install --from "$M/agentbox"
 refused; ran 3 "get-docker ran"; ran 2 "sleep 20"; says "Docker's install script failed 3 times"; absent /usr/local/bin/agentbox
 done_t
 
+t "Docker's script that leaves no service of that name is not taken for a working Docker"
+with_systemd; with_runsc; make_agentbox "$M/agentbox"
+flaky_docker_script 0
+printf '%s\n' ": >'$M/no-docker-unit'" >>"$M/get-docker.sh"
+serve https://get.docker.com "$M/get-docker.sh"
+install --from "$M/agentbox"
+refused; says "not run by a systemd service named docker.service"; not_called "runsc install"; absent /usr/local/bin/agentbox
+done_t
+
 t "Docker's command without its engine, from an install that was cut short: the install is finished"
 usual
 rm -f "$M/bin/dockerd"; : >"$M/no-docker-unit"; : >"$M/docker-down"
@@ -558,7 +567,7 @@ done_t
 
 t "gVisor set up, and the daemon says sandboxes do not run under it: called out"
 usual
-printf '%s\n' 'isolation                                       container (trusted code only)' >"$M/agentbox-info-says"
+printf '%s\n' 'isolation                                       container (trusted code only)' 'why not gvisor                                  the runsc runtime did not start a container' >"$M/agentbox-info-says"
 install --from "$M/agentbox"
 status 0; says "the daemon says sandboxes do not run under it"; says "Warnings from this run"
 # Asked for, it is no surprise.
@@ -1287,11 +1296,12 @@ usual
 install --from "$M/agentbox" --listen 10.0.0.5:8443 --extra-args "--max-sandboxes 8"
 # As systemd reads the file: blanks before a name and around its "=" do not
 # count, and the last line for a name wins.
-printf '%s\n' '  AGENTBOX_LISTEN = 10.0.0.9:9000' 'AGENTBOX_EXTRA_ARGS=--max-sandboxes 3' 'AGENTBOX_EXTRA_ARGS = --max-sandboxes 5' 'HTTPS_PROXY=http://proxy.internal:3128' >>"$M/root/etc/agentbox/agentbox.env"
+printf '%s\n' '  AGENTBOX_LISTEN = 10.0.0.9:9000' 'AGENTBOX_EXTRA_ARGS=--max-sandboxes 3' 'AGENTBOX_EXTRA_ARGS = --max-sandboxes 5' '	AGENTBOX_ISOLATION	= container' 'HTTPS_PROXY=http://proxy.internal:3128' >>"$M/root/etc/agentbox/agentbox.env"
 : >"$M/calls"
 install --from "$M/agentbox"
 status 0
 file_line /etc/agentbox/agentbox.env "AGENTBOX_LISTEN=10.0.0.9:9000"; file_line /etc/agentbox/agentbox.env "AGENTBOX_EXTRA_ARGS=--max-sandboxes 5"
+file_line /etc/agentbox/agentbox.env "AGENTBOX_ISOLATION=container"
 file_line /etc/agentbox/agentbox.env "HTTPS_PROXY=http://proxy.internal:3128"
 lines 1 /etc/agentbox/agentbox.env 'AGENTBOX_LISTEN'; lines 1 /etc/agentbox/agentbox.env 'AGENTBOX_EXTRA_ARGS[[:space:]]*='; lines 1 /etc/agentbox/agentbox.env 'AGENTBOX_ISOLATION'
 # And the daemon is asked where it now listens.
@@ -1447,7 +1457,9 @@ usual; a_release; with_cert
 make_agentbox "$M/agentbox9" 0.9.0
 install --from "$M/agentbox9" --listen 0.0.0.0:443 --isolation gvisor --tls-cert "$M/box.pem" --tls-key "$M/box.key" --extra-args "--max-sandboxes 8"
 status 0; : >"$M/calls"
-startup RELEASE=https://releases.example.com/v1 AGENTBOX_LISTEN=127.0.0.1:7070 AGENTBOX_ISOLATION=auto "AGENTBOX_EXTRA_ARGS=--max-sandboxes 2" AGENTBOX_TLS_CERT= AGENTBOX_TLS_KEY=
+# The script's own settings and its release's checksums are for a first
+# install: none of them is held against what is here.
+startup RELEASE=https://releases.example.com/v1 AGENTBOX_LISTEN=127.0.0.1:7070 AGENTBOX_ISOLATION=auto "AGENTBOX_EXTRA_ARGS=--max-sandboxes 2" AGENTBOX_TLS_CERT= AGENTBOX_TLS_KEY= ARCHIVE_SHA256_AMD64="$(sum256 "$M/a.tar.gz")"
 status 0; says "agentbox is on this machine already"; says_not "installing from"
 file_line /etc/agentbox/agentbox.env "AGENTBOX_LISTEN=0.0.0.0:443"; file_line /etc/agentbox/agentbox.env "AGENTBOX_ISOLATION=gvisor"
 file_line /etc/agentbox/agentbox.env "AGENTBOX_EXTRA_ARGS=--max-sandboxes 8"
@@ -1582,6 +1594,8 @@ usual; a_release
 startup RELEASE=https://releases.example.com/v1 INSTALL_SHA256=see-the-release-page
 refused; says "INSTALL_SHA256 in the startup script is not a SHA-256"; not_called "curl"; absent /usr/local/bin/agentbox
 startup RELEASE=https://releases.example.com/v1 INSTALL_SHA256="$(sum256 "$SCRIPT" | cut -c1-40)"
+refused; says "INSTALL_SHA256 in the startup script is not a SHA-256"; not_called "curl"
+startup RELEASE=https://releases.example.com/v1 INSTALL_SHA256="$(sum256 "$SCRIPT" | cut -c1-63)z"
 refused; says "INSTALL_SHA256 in the startup script is not a SHA-256"; not_called "curl"
 startup RELEASE=https://releases.example.com/v1 ARCHIVE_SHA256_AMD64=abc123
 refused; says "ARCHIVE_SHA256_AMD64 in the startup script is not a SHA-256"; absent /usr/local/bin/agentbox

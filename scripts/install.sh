@@ -543,14 +543,14 @@ install_gvisor() {
 			is_hex 128 "$want" || die "the checksum published for the gVisor download is not a SHA-512; nothing was installed from it"
 			[ "$(sha_of 512 "$WORK/gvisor.tar.bz2")" = "$(lower "$want")" ] || die "the gVisor download did not match its checksum; nothing was installed from it"
 			have bzip2 || die "the gVisor download is a .tar.bz2 and this machine has no bzip2 to unpack it; install bzip2 (for example \"dnf install bzip2\") and run this again"
-			# Unpacked aside first and then copied in, as root's files with
-			# no more than root may change: whoever the archive names as an
-			# owner, and whatever modes it carries, do not reach the folder
+			# Unpacked aside first and then copied in. The copies are new
+			# files made by root under this script's umask: whoever the
+			# archive names as an owner, and whatever modes it carries (a
+			# set-user-ID bit, write access for all), do not reach the folder
 			# Docker runs programs from, and the folder itself is not touched.
 			mkdir -p "$WORK/gvisor" "$BIN_DIR"
 			tar -xjf "$WORK/gvisor.tar.bz2" -C "$WORK/gvisor" --no-same-owner --no-same-permissions
 			{ [ -f "$WORK/gvisor/runsc" ] && [ ! -L "$WORK/gvisor/runsc" ]; } || die "the gVisor download holds no \"runsc\" program; nothing was installed from it"
-			chmod -R u-s,g-s,go-w "$WORK/gvisor"
 			cp -R "$WORK/gvisor/." "$BIN_DIR/"
 		fi
 		have runsc || die "gVisor was installed but \"runsc\" is not on the PATH"
