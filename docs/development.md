@@ -24,7 +24,9 @@ The Go code uses only the standard library. The Python SDK uses only the standar
 You install no Go module and no Python package.
 
 The tests of the TypeScript SDK use packages from npm.
-Run `cd sdk/typescript && bun install` one time before `make test`.
+`sdk/typescript/bun.lock` locks their versions.
+When `sdk/typescript/node_modules` does not exist, `make test` runs `bun install --frozen-lockfile` first.
+This first run needs the network.
 
 The code of the helper and the Go tests use system calls of Unix.
 Do the work on Linux or on macOS.
@@ -486,7 +488,7 @@ The first command prints the version of the helper. `Version` in [internal/guest
 |---|---|---|
 | A create fails with `run make guest and rebuild` in the message | You compiled the daemon without the helper. | Run `make build`. |
 | `make test-python` cannot start the test server | `bin/agentbox-testserver` is missing or old. | Run `make testserver`. The target `test-python` does this for you. |
-| `make test-typescript` fails before the first test | The packages are missing. | Run `cd sdk/typescript && bun install`. |
+| `make test-typescript` fails before the first test | The packages are missing or old. `make test` installs them only when `node_modules` does not exist. | Run `cd sdk/typescript && bun install --frozen-lockfile`. |
 | The daemon stops with `cannot reach the container engine` | The engine does not run, or the socket has a different path. | See "How the daemon finds the engine" above. |
 | The CLI says `no API key` | The daemon uses a different data directory, or the daemon is not local. | Set `AGENTBOX_API_KEY`, or set `AGENTBOX_DATA_DIR` to the directory of the daemon. |
 | Your sandboxes went when you started a second daemon | Two daemons used one engine. | Use one daemon for one engine. |

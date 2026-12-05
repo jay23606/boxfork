@@ -8,7 +8,7 @@ All pages follow the writing rules in [STYLE.md](STYLE.md).
 
 | Your aim | Read these pages, in this order |
 |---|---|
-| Install agentbox and use it | [../README.md](../README.md), [install.md](install.md), [reference/cli.md](reference/cli.md) |
+| Install agentbox and use it | [../README.md](../README.md), [install.md](install.md), [guide.md](guide.md), [reference/cli.md](reference/cli.md) |
 | Install it on a cloud machine | [aws.md](aws.md) or [gcp.md](gcp.md), then [install.md](install.md) |
 | Use it from Python | [reference/python-sdk.md](reference/python-sdk.md) |
 | Give a sandbox to a model or to an agent | [reference/mcp-and-tools.md](reference/mcp-and-tools.md) |
@@ -24,7 +24,8 @@ All pages follow the writing rules in [STYLE.md](STYLE.md).
 
 | Page | Content |
 |---|---|
-| [../README.md](../README.md) | What agentbox is, a first session, and the main features |
+| [../README.md](../README.md) | Why agentbox is important, what it gives, its status and a quick start |
+| [guide.md](guide.md) | How to use pools, the kept connection, volumes, GPUs, agents and the network of a sandbox |
 | [install.md](install.md) | The installer: install, upgrade, HTTPS, the container image, removal |
 | [aws.md](aws.md) | A guide for a machine on AWS |
 | [gcp.md](gcp.md) | A guide for a machine on Google Cloud |

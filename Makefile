@@ -75,8 +75,9 @@ testserver:
 test-python: testserver
 	cd sdk/python && python3 -W error -m unittest discover -s tests -v
 
+# A fresh clone has no node_modules: install the locked packages one time.
 test-typescript: testserver
-	cd sdk/typescript && bun run typecheck && bun test
+	cd sdk/typescript && { [ -d node_modules ] || bun install --frozen-lockfile; } && bun run typecheck && bun test
 
 # The installer against stand-ins for Docker, gVisor, the NVIDIA tools and
 # systemd; nothing is installed. Run under dash as well where there is one,
