@@ -304,6 +304,10 @@ func (m *Manager) DeleteSnapshot(ctx context.Context, id string) error {
 		m.mu.Unlock()
 		return ErrSnapshotNotFound
 	}
+	if pool := m.poolOn(id); pool != "" {
+		m.mu.Unlock()
+		return &InUseError{fmt.Sprintf("snapshot %s has a pool of sandboxes kept ready from it (%s); delete the pool first", id, pool)}
+	}
 	if snap.refs > 0 {
 		n := snap.refs
 		m.mu.Unlock()

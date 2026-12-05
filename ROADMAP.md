@@ -36,7 +36,9 @@ about 100 ms and a command about 11 ms, with or without gVisor, so gVisor
 itself has nothing to tune.
 
 1. **Speed**
-   - Warm pool: sandboxes kept ready per image or snapshot, handed out at once.
+   - Warm pool: sandboxes kept ready per image or snapshot, handed out at
+     once. **Built.** A create from a pool took a median of 1.5 ms on the
+     test machine, against 139 ms without one.
    - One open connection per sandbox for commands.
 2. **RL kit** (Python)
    - Reset a sandbox to a snapshot.

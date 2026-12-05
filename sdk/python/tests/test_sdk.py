@@ -15,13 +15,14 @@ import threading
 import time
 import types
 import unittest
+from unittest import mock
 import warnings
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 import agentbox  # noqa: E402
 from agentbox import (AgentboxError, APIError, CommandError, DaemonUnreachable, GPUUnavailable, NotFound,  # noqa: E402
-                      Mount, Sandbox, Snapshot, Toolkit, Unauthorized, Volume)
+                      Mount, Pool, Sandbox, Snapshot, Toolkit, Unauthorized, Volume)
 
 SERVER = None
 DIR = ""
@@ -52,6 +53,8 @@ class Base(unittest.TestCase):
         self.addCleanup(self.remove_everything)
 
     def remove_everything(self):
+        for pool in Pool.list():
+            pool.delete()
         for info in Sandbox.list():
             Sandbox.connect(info.id).kill()
         for snap in Snapshot.list():
@@ -308,6 +311,96 @@ class TestLifecycle(Base):
         self.assertIn("cannot be suspended", str(raised.exception))
         plain = self.sandbox()
         self.assertEqual((plain.info.unsaved_paths, plain.snapshot().excluded_paths), ((), ()))
+
+    def test_pools(self):
+        self.assertEqual(Pool.list(), [])
+        pool = Pool.create(size=3)
+        self.assertTrue(pool.id.startswith("pool_"))
+        self.assertEqual((pool.image, pool.snapshot, pool.size, pool.cpus, pool.memory_mb, pool.network, pool.last_error),
+                         ("ubuntu:24.04", "", 3, 2, 1024, True, ""))
+        self.assertLess(abs(pool.created_at.timestamp() - time.time()), 60)
+        pool = pool.wait(10)
+        self.assertEqual((pool.ready, pool.size), (3, 3))
+        # What waits is nobody's sandbox yet.
+        self.assertEqual(Sandbox.list(), [])
+
+        # A create with no arguments is a create of the pool's kind: it is
+        # one of the three, and the pool is filled again behind it.
+        sbx = self.sandbox(metadata={"job": "7"}, timeout=600)
+        self.assertEqual([s.id for s in Sandbox.list()], [sbx.id])
+        self.assertEqual((sbx.info.image, sbx.info.metadata), ("ubuntu:24.04", {"job": "7"}))
+        self.assertAlmostEqual(sbx.info.expires_at.timestamp(), time.time() + 600, delta=10)
+        self.assertEqual(sbx.run("echo hi").stdout, "hi\n")
+        self.assertEqual(pool.wait(10).ready, 3)
+        # One of another kind is not, and leaves the pool as it is.
+        self.sandbox("python:3.12")
+        self.sandbox(env={"A": "1"})
+        self.assertEqual(pool.refresh().ready, 3)
+
+        # Asked for again, it is the same pool with another size.
+        same = Pool.create("ubuntu:24.04", size=1, cpus=2, memory_mb=1024)
+        self.assertEqual((same.id, same.size), (pool.id, 1))
+        self.assertEqual([p.id for p in Pool.list()], [pool.id])
+        grown = same.resize(2).wait(10)
+        self.assertEqual((grown.id, grown.size, grown.ready), (pool.id, 2, 2))
+
+        # A pool of a snapshot serves creates from that snapshot.
+        sbx.files.write(path("pooled.txt"), "kept")
+        snap = sbx.snapshot()
+        of_snap = Pool.create(snapshot=snap, size=1, network=False).wait(10)
+        self.assertEqual((of_snap.snapshot, of_snap.image, of_snap.network), (snap.id, "", False))
+        self.assertNotEqual(of_snap.id, pool.id)
+        copy = self.sandbox(snapshot=snap, network=False)
+        self.assertEqual((copy.info.snapshot, copy.info.network), (snap.id, False))
+        with self.assertRaises(APIError) as raised:
+            snap.delete()
+        self.assertEqual((raised.exception.status, raised.exception.code), (409, "in_use"))
+        self.assertIn(of_snap.id, str(raised.exception))
+
+        for bad in (dict(size=0), dict(size=1, cpus=-1), dict(image="not an image", size=1)):
+            with self.assertRaises(APIError) as raised:
+                Pool.create(**bad)
+            self.assertEqual(raised.exception.code, "invalid_request", bad)
+        with self.assertRaises(NotFound):
+            Pool.create(snapshot="snap_nope", size=1)
+
+        # A pool that cannot be filled says why, and wait() does not sit it out.
+        broken = Pool.create("registry.invalid/none:1", size=1)
+        with self.assertRaises(AgentboxError) as raised:
+            broken.wait(10)
+        self.assertIn("cannot be started", str(raised.exception))
+        self.assertNotEqual(broken.refresh().last_error, "")
+
+        # The host keeps so many ready in all its pools, and no more.
+        with self.assertRaises(APIError) as raised:
+            Pool.create("python:3.12", size=64)
+        self.assertEqual((raised.exception.status, raised.exception.code), (429, "limit_reached"))
+        with self.assertRaises(APIError) as raised:
+            grown.resize(64)
+        self.assertEqual(raised.exception.code, "limit_reached")
+        self.assertEqual(grown.refresh().size, 2)
+
+        # wait() gives up when told to, and says how far the pool got.
+        behind = Pool._from({"id": grown.id, "size": 9}, grown._conn)
+        started = time.monotonic()
+        with mock.patch.object(Pool, "refresh", lambda self: behind), self.assertRaises(TimeoutError) as raised:
+            behind.wait(0.2)
+        self.assertIn("0 of 9", str(raised.exception))
+        self.assertLess(time.monotonic() - started, 5)
+
+        of_snap.delete()
+        with self.assertRaises(NotFound):
+            of_snap.refresh()
+        # Resizing a pool that is gone does not make it again.
+        with self.assertRaises(NotFound):
+            of_snap.resize(1)
+        self.assertNotIn(of_snap.id, [p.id for p in Pool.list()])
+        self.assertEqual(len(Pool.list()), 2)
+        with self.assertRaises(NotFound):
+            of_snap.delete()
+        # The sandboxes handed out stay.
+        self.assertEqual(Sandbox.connect(copy.id).id, copy.id)
+        self.assertEqual(Sandbox.connect(sbx.id).id, sbx.id)
 
     def test_volumes(self):
         self.assertEqual(Volume.list(), [])

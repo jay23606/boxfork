@@ -451,6 +451,42 @@ func (c *Client) DeleteVolume(ctx context.Context, name string) error {
 	return c.call(ctx, "DELETE", "/v1/volumes/"+url.PathEscape(name), nil, nil, nil)
 }
 
+// PoolOptions describe a pool of sandboxes kept ready. A pool is known by
+// what its sandboxes start from and by their shape.
+type PoolOptions struct {
+	Image    string  `json:"image,omitempty"`
+	Snapshot string  `json:"snapshot,omitempty"`
+	Size     int     `json:"size"`
+	CPUs     float64 `json:"cpus,omitempty"`
+	MemoryMB int     `json:"memory_mb,omitempty"`
+	Network  *bool   `json:"network,omitempty"`
+}
+
+// SetPool makes a pool, or changes the size of the one that exists for the
+// same start and shape. The daemon starts the sandboxes in the background.
+func (c *Client) SetPool(ctx context.Context, o PoolOptions) (sandbox.Pool, error) {
+	var out sandbox.Pool
+	return out, c.call(ctx, "POST", "/v1/pools", nil, o, &out)
+}
+
+func (c *Client) ListPools(ctx context.Context) ([]sandbox.Pool, error) {
+	var out struct {
+		Pools []sandbox.Pool `json:"pools"`
+	}
+	return out.Pools, c.call(ctx, "GET", "/v1/pools", nil, nil, &out)
+}
+
+func (c *Client) GetPool(ctx context.Context, id string) (sandbox.Pool, error) {
+	var out sandbox.Pool
+	return out, c.call(ctx, "GET", "/v1/pools/"+url.PathEscape(id), nil, nil, &out)
+}
+
+// DeletePool deletes a pool and the sandboxes waiting in it. Sandboxes that
+// were handed out from it stay.
+func (c *Client) DeletePool(ctx context.Context, id string) error {
+	return c.call(ctx, "DELETE", "/v1/pools/"+url.PathEscape(id), nil, nil, nil)
+}
+
 // File is a file of a sandbox, being downloaded.
 type File struct {
 	io.ReadCloser

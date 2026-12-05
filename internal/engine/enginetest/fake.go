@@ -342,8 +342,12 @@ func (f *Fake) Start(_ context.Context, id string) error {
 }
 
 // Remove takes an id or a name, as the real engine does.
-func (f *Fake) Remove(_ context.Context, id string) error {
+func (f *Fake) Remove(ctx context.Context, id string) error {
 	if err := f.fail("Remove"); err != nil {
+		return err
+	}
+	// As a real engine: a request that was given up is not carried out.
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	f.mu.Lock()
@@ -391,6 +395,9 @@ func (f *Fake) Pause(_ context.Context, id string) error   { return f.setPaused(
 func (f *Fake) Unpause(_ context.Context, id string) error { return f.setPaused(id, false) }
 
 func (f *Fake) Inspect(_ context.Context, id string) (engine.Container, error) {
+	if err := f.fail("Inspect"); err != nil {
+		return engine.Container{}, err
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	c, err := f.get(id)

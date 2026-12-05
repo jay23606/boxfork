@@ -17,6 +17,7 @@ type stateFile struct {
 	Version   int           `json:"version"`
 	Sandboxes []*record     `json:"sandboxes"`
 	Snapshots []*snapRecord `json:"snapshots,omitempty"`
+	Pools     []*poolRecord `json:"pools,omitempty"`
 	// Discarded are snapshot ids whose files must not stay on the engine:
 	// snapshots that failed, or were being taken when the daemon stopped
 	// (the zero time). They are named here before the engine is asked to
@@ -57,6 +58,10 @@ func (m *Manager) save() error {
 		st.Snapshots = append(st.Snapshots, snap)
 	}
 	sort.Slice(st.Snapshots, func(i, j int) bool { return st.Snapshots[i].ID < st.Snapshots[j].ID })
+	for _, pool := range m.pools {
+		st.Pools = append(st.Pools, pool)
+	}
+	sort.Slice(st.Pools, func(i, j int) bool { return st.Pools[i].ID < st.Pools[j].ID })
 	st.Discarded = m.trash
 	b, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {

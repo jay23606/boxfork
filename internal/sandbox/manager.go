@@ -126,6 +126,20 @@ type record struct {
 	// Such a copy is nobody's yet: it is not listed, and it is removed if
 	// the fork fails or the daemon stops before the fork is done.
 	Fork string `json:"fork,omitempty"`
+	// Pool is set on a sandbox that waits in a pool to be handed out. Like
+	// an unfinished copy it is nobody's yet and is not listed.
+	Pool string `json:"pool,omitempty"`
+	// draining is set on a waiting sandbox its pool no longer keeps, from
+	// the moment that is decided until it is removed: it is not handed out
+	// in between.
+	draining bool
+	// claimed is set on a waiting sandbox while a request that is to be
+	// given it asks the engine whether it still runs. Nothing else hands it
+	// out or removes it meanwhile.
+	claimed bool
+	// Setup is the daemon's mark (setupOf) a sandbox was started under when
+	// it was started for a pool.
+	Setup string `json:"setup,omitempty"`
 	// RemainingNS is the time a paused sandbox had left.
 	RemainingNS int64 `json:"remaining_ns,omitempty"`
 	// Disk is the temporary snapshot that holds a suspended sandbox's files,
@@ -160,7 +174,11 @@ func (r *record) wantsGPUs() int {
 }
 
 // hidden reports whether the sandbox must look as if it did not exist.
-func (r *record) hidden() bool { return r.dying || r.Fork != "" }
+func (r *record) hidden() bool { return r.dying || r.unowned() }
+
+// unowned reports whether the sandbox has not been given to anyone yet: a
+// copy in a fork that has not finished, or one waiting in a pool.
+func (r *record) unowned() bool { return r.Fork != "" || r.Pool != "" }
 
 // ErrNotFound means no sandbox has that id.
 var ErrNotFound = errors.New("sandbox not found")
@@ -218,6 +236,14 @@ type Config struct {
 	// MaxSnapshots caps how many kept snapshots exist at once; zero means no
 	// cap. The temporary snapshots forks make are not counted.
 	MaxSnapshots int
+	// MaxPooled caps how many sandboxes all pools together keep ready; zero
+	// takes DefaultMaxPooled, and a negative number means the host keeps
+	// none. The sandboxes waiting in pools are the host's own and are not
+	// counted against MaxSandboxes, so this is what bounds them.
+	MaxPooled int
+	// Version names the daemon's build. Sandboxes kept ready by another
+	// build are replaced.
+	Version string
 	// NetworkReady, when set, is called each time a sandbox is about to be
 	// put on the sandbox network, after the network is known to exist and
 	// before the sandbox's container does. An error refuses the sandbox.
@@ -258,6 +284,9 @@ func (c *Config) defaults() {
 	}
 	if c.PidsLimit == 0 {
 		c.PidsLimit = 4096
+	}
+	if c.MaxPooled == 0 {
+		c.MaxPooled = DefaultMaxPooled
 	}
 	if c.GPUDriver == "" {
 		c.GPUDriver = "nvidia"
@@ -417,6 +446,13 @@ type Manager struct {
 	// dnsWarned makes the warning about name servers that cannot be set for
 	// any sandbox appear once, not once a sandbox.
 	dnsWarned sync.Once
+
+	// pools are the pools of sandboxes kept ready, and poolKick asks the
+	// loop that fills them for a pass.
+	pools    map[string]*poolRecord
+	poolKick chan struct{}
+	// setup is setupOf, worked out once.
+	setup string
 }
 
 // RuntimeGVisor is the name container engines know gVisor's runtime by.
@@ -433,7 +469,9 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 		cfg: cfg, boxes: map[string]*record{}, orphans: map[string]string{}, snaps: map[string]*snapRecord{},
 		trash: map[string]time.Time{}, committing: map[string]bool{}, forks: map[string]bool{},
 		volPending: map[string]int{}, volDeleting: map[string]bool{},
+		pools: map[string]*poolRecord{}, poolKick: make(chan struct{}, 1),
 	}
+	m.setup = m.setupOf()
 	if err := m.ensureDefaultVolumes(ctx); err != nil {
 		return nil, err
 	}
@@ -462,6 +500,17 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 			continue
 		}
 		m.snaps[snap.ID] = snap
+	}
+	for _, pool := range state.Pools {
+		if pool == nil || pool.ID == "" || pool.Size < 1 {
+			continue
+		}
+		if _, ok := m.snaps[pool.Snapshot]; pool.Snapshot != "" && !ok {
+			cfg.Log.Warn("dropping a pool whose snapshot is gone", "id", pool.ID, "snapshot", pool.Snapshot)
+			continue
+		}
+		pool.Ready, pool.LastError = 0, ""
+		m.pools[pool.ID] = pool
 	}
 	containers, err := cfg.Engine.List(ctx, LabelManaged+"=true")
 	if err != nil {
@@ -624,6 +673,8 @@ type CreateRequest struct {
 	volumesFinal bool
 	// fork is the id of the fork this sandbox is a copy in, while it runs.
 	fork string
+	// pool is the id of the pool this sandbox is started for, to wait in.
+	pool string
 }
 
 // MinSuspendAfter is the shortest idle time a sandbox can be suspended
@@ -651,9 +702,14 @@ func (m *Manager) timeout(d *time.Duration) (time.Duration, error) {
 
 // Create starts a sandbox. If any step fails, nothing is left behind.
 func (m *Manager) Create(ctx context.Context, req CreateRequest) (Sandbox, error) {
-	timeout, err := m.timeout(req.Timeout)
-	if err != nil {
-		return Sandbox{}, err
+	var timeout time.Duration
+	// A sandbox that waits in a pool has no timeout, whatever the host's
+	// limit: its time starts when it is handed out.
+	if req.pool == "" {
+		var err error
+		if timeout, err = m.timeout(req.Timeout); err != nil {
+			return Sandbox{}, err
+		}
 	}
 	if req.CPUs < 0 || req.MemoryMB < 0 {
 		return Sandbox{}, invalid("cpus and memory_mb cannot be negative")
@@ -732,7 +788,10 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (Sandbox, error
 		Volumes:   mounts,
 		// Rounded up: a sandbox is never suspended sooner than it was told.
 		SuspendAfterSeconds: int((idle + time.Second - 1) / time.Second),
-	}, Fork: req.fork, Want: req.GPU, suspendAsked: req.SuspendAfter != nil && idle > 0}
+	}, Fork: req.fork, Pool: req.pool, Want: req.GPU, suspendAsked: req.SuspendAfter != nil && idle > 0}
+	if req.pool != "" {
+		rec.Setup = m.setup
+	}
 	if rec.Image == "" {
 		rec.Image = m.cfg.DefaultImage
 	}
@@ -748,9 +807,28 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (Sandbox, error
 	}
 
 	m.mu.Lock()
-	if max := m.cfg.MaxSandboxes; max > 0 && len(m.boxes)+m.pending >= max {
+	// The sandboxes that wait in pools are the host's own: they are neither
+	// counted against the limit nor held to it.
+	atLimit := func() error {
+		if max := m.cfg.MaxSandboxes; max > 0 && req.pool == "" && m.owned()+m.pending >= max {
+			return &LimitError{fmt.Sprintf("this host is at its limit of %d sandboxes", max)}
+		}
+		return nil
+	}
+	if err := atLimit(); err != nil {
 		m.mu.Unlock()
-		return Sandbox{}, &LimitError{fmt.Sprintf("this host is at its limit of %d sandboxes", max)}
+		return Sandbox{}, err
+	}
+	// One that is waiting for exactly this is handed out, and nothing has to
+	// be started.
+	if out, ok, err := m.fromPool(ctx, &req, rec, timeout); ok || err != nil {
+		m.mu.Unlock()
+		return out, err
+	}
+	// The lock may have been let go of meanwhile.
+	if err := atLimit(); err != nil {
+		m.mu.Unlock()
+		return Sandbox{}, err
 	}
 	// Counted as a user of its volumes from here until it is recorded, so
 	// that none is deleted from under it.
@@ -773,11 +851,15 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (Sandbox, error
 		rec.Image = snap.Image
 		source = snapshotRef(snap.ID)
 	}
-	m.pending++
+	if req.pool == "" {
+		m.pending++
+	}
 	m.mu.Unlock()
 	defer func() {
 		m.mu.Lock()
-		m.pending--
+		if req.pool == "" {
+			m.pending--
+		}
 		m.releaseVolumes(mounts)
 		m.mu.Unlock()
 	}()
@@ -829,8 +911,66 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (Sandbox, error
 		unref()
 		return Sandbox{}, fmt.Errorf("recording the sandbox: %w", err)
 	}
+	if rec.Pool != "" {
+		m.cfg.Log.Debug("sandbox started for a pool", "id", rec.ID, "pool", rec.Pool)
+		return out, nil
+	}
 	m.cfg.Log.Info("sandbox created", "id", rec.ID, "image", rec.Image, "gpus", len(rec.GPUs), "isolation", rec.Isolation)
 	return out, nil
+}
+
+// owned counts the sandboxes that are somebody's, or are being copied for
+// somebody: all but those waiting in pools. The caller holds m.mu.
+func (m *Manager) owned() int {
+	n := 0
+	for _, rec := range m.boxes {
+		if rec.Pool == "" {
+			n++
+		}
+	}
+	return n
+}
+
+// handOut gives a sandbox that waited in a pool to the caller who asked for
+// one like it: from here on it is theirs, as if it had just been started.
+// want is the sandbox as a fresh start would have made it. The caller holds
+// m.mu.
+func (m *Manager) handOut(rec, want *record, metadata map[string]string, timeout time.Duration) (Sandbox, error) {
+	was := *rec.snapshotOfFields()
+	now := m.cfg.Now().UTC()
+	rec.Pool = ""
+	rec.Metadata = metadata
+	rec.CreatedAt, rec.lastUsed = now, now
+	rec.ExpiresAt = nil
+	if timeout > 0 {
+		exp := now.Add(timeout)
+		rec.ExpiresAt = &exp
+	}
+	rec.SuspendAfterSeconds = want.SuspendAfterSeconds
+	if err := m.save(); err != nil {
+		// It goes back to waiting, as it was.
+		rec.restoreFields(&was)
+		return Sandbox{}, fmt.Errorf("recording the sandbox: %w", err)
+	}
+	return rec.Sandbox, nil
+}
+
+// handedFields are the fields handOut changes, kept to undo it.
+type handedFields struct {
+	pool      string
+	metadata  map[string]string
+	created   time.Time
+	lastUsed  time.Time
+	expires   *time.Time
+	suspendIn int
+}
+
+func (r *record) snapshotOfFields() *handedFields {
+	return &handedFields{r.Pool, r.Metadata, r.CreatedAt, r.lastUsed, r.ExpiresAt, r.SuspendAfterSeconds}
+}
+
+func (r *record) restoreFields(f *handedFields) {
+	r.Pool, r.Metadata, r.CreatedAt, r.lastUsed, r.ExpiresAt, r.SuspendAfterSeconds = f.pool, f.metadata, f.created, f.lastUsed, f.expires, f.suspendIn
 }
 
 // launch is a container started for a sandbox, and what it was given.
@@ -1193,7 +1333,7 @@ func (m *Manager) Get(id string) (Sandbox, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	rec, ok := m.boxes[id]
-	if !ok || rec.Fork != "" {
+	if !ok || rec.unowned() {
 		return Sandbox{}, ErrNotFound
 	}
 	return rec.Sandbox, nil
@@ -1205,7 +1345,7 @@ func (m *Manager) List() []Sandbox {
 	defer m.mu.Unlock()
 	out := make([]Sandbox, 0, len(m.boxes))
 	for _, rec := range m.boxes {
-		if rec.Fork == "" {
+		if !rec.unowned() {
 			out = append(out, rec.Sandbox)
 		}
 	}
@@ -1224,7 +1364,7 @@ func (m *Manager) List() []Sandbox {
 func (m *Manager) Kill(ctx context.Context, id string) error {
 	m.mu.Lock()
 	rec, ok := m.boxes[id]
-	unfinished := ok && rec.Fork != ""
+	unfinished := ok && rec.unowned()
 	m.mu.Unlock()
 	if unfinished {
 		return ErrNotFound
@@ -1665,6 +1805,23 @@ func (m *Manager) retryOrphans(ctx context.Context) {
 	}
 }
 
+// WatchPools keeps the pools filled until ctx ends: a pass when a pool is
+// made or changed or a sandbox is handed out, and one every ten seconds for
+// whatever else has changed. Watch runs it.
+func (m *Manager) WatchPools(ctx context.Context) {
+	refill := time.NewTicker(10 * time.Second)
+	defer refill.Stop()
+	for {
+		m.FillPools(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-m.poolKick:
+		case <-refill.C:
+		}
+	}
+}
+
 // Watch sweeps and reconciles until ctx ends.
 func (m *Manager) Watch(ctx context.Context) {
 	// Suspending saves files, which can take a while; timeouts must not
@@ -1681,6 +1838,9 @@ func (m *Manager) Watch(ctx context.Context) {
 			}
 		}
 	}()
+	// Starting sandboxes for the pools takes as long as starting sandboxes
+	// does; the rest must not wait for that either.
+	go m.WatchPools(ctx)
 	sweep := time.NewTicker(time.Second)
 	defer sweep.Stop()
 	reconcile := time.NewTicker(20 * time.Second)

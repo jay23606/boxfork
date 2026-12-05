@@ -103,6 +103,11 @@ func (s *Server) Handler() http.Handler {
 	route("POST /v1/volumes", s.createVolume)
 	route("GET /v1/volumes", s.listVolumes)
 	route("DELETE /v1/volumes/{name}", s.deleteVolume)
+	route("POST /v1/pools", s.setPool)
+	route("GET /v1/pools", s.listPools)
+	route("GET /v1/pools/{id}", s.getPool)
+	route("PATCH /v1/pools/{id}", s.resizePool)
+	route("DELETE /v1/pools/{id}", s.deletePool)
 	route("GET /v1/sandboxes/{id}/files", s.readFile)
 	route("PUT /v1/sandboxes/{id}/files", s.writeFile)
 	route("DELETE /v1/sandboxes/{id}/files", s.removeFile)
@@ -173,6 +178,8 @@ func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusConflict, "already_exists", exists.Msg)
 	case errors.Is(err, sandbox.ErrSnapshotNotFound):
 		writeError(w, http.StatusNotFound, "snapshot_not_found", "no snapshot with that id; it may have been deleted")
+	case errors.Is(err, sandbox.ErrPoolNotFound):
+		writeError(w, http.StatusNotFound, "pool_not_found", "no pool with that id; it may have been deleted")
 	case errors.As(err, &inUse):
 		writeError(w, http.StatusConflict, "in_use", inUse.Msg)
 	case errors.Is(err, sandbox.ErrNotFound):
@@ -473,6 +480,74 @@ func (s *Server) getSnapshot(w http.ResponseWriter, r *http.Request) error {
 
 func (s *Server) deleteSnapshot(w http.ResponseWriter, r *http.Request) error {
 	if err := s.Manager.DeleteSnapshot(r.Context(), r.PathValue("id")); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+// setPool makes a pool of sandboxes kept ready, or changes the size of the
+// one that exists for the same start and shape.
+func (s *Server) setPool(w http.ResponseWriter, r *http.Request) error {
+	var body struct {
+		Image    string  `json:"image"`
+		Snapshot string  `json:"snapshot"`
+		Size     int     `json:"size"`
+		CPUs     float64 `json:"cpus"`
+		MemoryMB int     `json:"memory_mb"`
+		Network  *bool   `json:"network"`
+	}
+	if err := decode(w, r, &body); err != nil {
+		return err
+	}
+	pool, created, err := s.Manager.SetPool(r.Context(), sandbox.PoolRequest{
+		Image: body.Image, Snapshot: body.Snapshot, Size: body.Size, CPUs: body.CPUs, MemoryMB: body.MemoryMB, Network: body.Network,
+	})
+	if err != nil {
+		return err
+	}
+	status := http.StatusOK
+	if created {
+		status = http.StatusCreated
+	}
+	writeJSON(w, status, pool)
+	return nil
+}
+
+func (s *Server) listPools(w http.ResponseWriter, _ *http.Request) error {
+	writeJSON(w, http.StatusOK, map[string]any{"pools": s.Manager.ListPools()})
+	return nil
+}
+
+func (s *Server) getPool(w http.ResponseWriter, r *http.Request) error {
+	pool, err := s.Manager.GetPool(r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, pool)
+	return nil
+}
+
+func (s *Server) resizePool(w http.ResponseWriter, r *http.Request) error {
+	var body struct {
+		Size int `json:"size"`
+	}
+	if err := decode(w, r, &body); err != nil {
+		return err
+	}
+	pool, err := s.Manager.ResizePool(r.Context(), r.PathValue("id"), body.Size)
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, pool)
+	return nil
+}
+
+func (s *Server) deletePool(w http.ResponseWriter, r *http.Request) error {
+	// A client that hangs up must not leave half the pool's sandboxes.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 2*time.Minute)
+	defer cancel()
+	if err := s.Manager.DeletePool(ctx, r.PathValue("id")); err != nil {
 		return err
 	}
 	w.WriteHeader(http.StatusNoContent)

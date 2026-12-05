@@ -77,6 +77,71 @@ console.log((await sbx.run("node --version")).stdout);
 await sbx.kill();
 ```
 
+## Sandboxes kept ready
+
+Starting a sandbox takes about a tenth of a second. A pool takes that away:
+the daemon keeps a number of sandboxes of one kind started and waiting, hands
+one out the moment a sandbox of that kind is asked for, and starts its
+replacement in the background.
+
+```sh
+agentbox pool --image python:3.12 --size 8     # prints a pool id
+agentbox pools                                 # READY shows 8/8 once they run
+agentbox create --image python:3.12            # one of the eight, already running
+agentbox rmpool <pool>
+```
+
+```python
+from agentbox import Pool, Sandbox
+
+Pool.create("python:3.12", size=8).wait()
+sbx = Sandbox.create("python:3.12")            # already running
+```
+
+Nothing changes for whoever creates sandboxes: the same call, sooner, for a
+sandbox the daemon has just checked still runs. On the test machine (Docker with gVisor, 20 rounds each) a
+create took a median of 139 ms without a pool and 1.5 ms from one, and the
+pool was full again 143 ms after a sandbox was taken from it.
+
+- **What is served from a pool.** A create for the pool's image or snapshot
+  with the pool's `cpus`, `memory_mb` and network setting. The image has to
+  be written as the pool has it: `ubuntu` and `ubuntu:24.04` are two kinds.
+  Left out, all of these are the daemon's defaults on both sides, so
+  `agentbox pool --size 4` serves a plain `agentbox create`.
+- **What is not.** A create with a GPU, with environment variables or with
+  volumes of its own is started the ordinary way, and so is any create while
+  the pool is empty. A create that finds nothing in the pool it can use is
+  never refused for that: it is started as if there were no pool.
+- **A pool of a snapshot.** `agentbox pool --snapshot <id> --size 8` keeps
+  copies of a prepared environment ready, which is the fast way to hand many
+  identical environments to parallel runs. The snapshot cannot be deleted
+  while it has a pool.
+- **What waiting costs.** A waiting sandbox is a started container: it holds
+  the memory its idle processes use, not the limit it was given. On the test
+  machine under gVisor eight waiting `ubuntu:24.04` sandboxes took about
+  11 MiB each by Docker's count, and the machine's used memory rose by about
+  27 MB for each. Waiting sandboxes are not listed and do not expire; a
+  sandbox's timeout starts when it is handed out.
+- **How many.** Waiting sandboxes do not count against `--max-sandboxes`.
+  What bounds them is `agentbox serve --max-pooled <n>`: the most the host
+  keeps ready in all its pools together, 64 unless set. A pool that would go
+  beyond it is refused, and `--max-pooled 0` keeps none.
+- **What stays as it was.** A waiting sandbox was started from its image as
+  the image was at that moment. After pulling a newer image under the same
+  name, delete the pool and make it again. What the daemon itself gives a
+  sandbox is another matter: after a restart with another build, isolation,
+  `--dns` or `--volume`, the sandboxes that were waiting are replaced, not
+  handed out.
+- **A waiting sandbox that died.** The daemon asks the engine about a
+  waiting sandbox at the moment it hands it out. One whose container was
+  killed or ran out of memory is removed and replaced, and the request gets
+  another.
+
+Asking for a pool that exists changes its size. Pools and the sandboxes
+waiting in them survive a restart of the daemon. When a sandbox for a pool
+cannot be started, `agentbox pools` shows why in its last column and the
+daemon tries again every half minute.
+
 ## Volumes
 
 A sandbox's files go when it does. A volume is storage that stays: make one,

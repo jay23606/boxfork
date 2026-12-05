@@ -9,6 +9,7 @@ import json
 import os
 import re
 import secrets
+import time
 import urllib.parse
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -456,6 +457,123 @@ class Volume:
         """Delete the volume and everything in it. Refused while a sandbox
         has it mounted, a suspended one included."""
         self._conn.call("DELETE", "/v1/volumes/" + urllib.parse.quote(self.name, safe=""))
+
+
+@dataclass(frozen=True)
+class Pool:
+    """Sandboxes kept started and waiting, so that creating one takes no time.
+
+    The host keeps ``size`` sandboxes of one kind running. A
+    ``Sandbox.create`` that asks for exactly that kind is handed one of them
+    at once, and the host starts a replacement in the background::
+
+        pool = Pool.create("python:3.12", size=8).wait()
+        sbx = Sandbox.create("python:3.12")      # already running
+
+    "That kind" is the image or snapshot together with ``cpus``,
+    ``memory_mb`` and ``network``. A request with a GPU, with ``env`` or with
+    ``volumes`` is never served from a pool: it is started the ordinary way.
+    When the pool is empty a request is started the ordinary way too, so a
+    pool never makes a create fail.
+
+    Waiting sandboxes do not count against the host's limit of sandboxes and
+    do not expire; a sandbox's timeout starts when it is handed out. The host
+    has a limit of its own on how many it keeps ready in all pools together
+    (64 unless it was started with another), and refuses a pool beyond it
+    with an :class:`APIError` whose ``code`` is ``"limit_reached"``.
+    """
+    id: str
+    #: The image its sandboxes start from; "" for a pool of a snapshot.
+    image: str
+    #: The snapshot its sandboxes start from; "" for a pool of an image.
+    snapshot: str
+    #: How many sandboxes the pool keeps ready.
+    size: int
+    cpus: float
+    memory_mb: int
+    network: bool
+    created_at: Optional[datetime]
+    #: How many were ready when this was read; see :meth:`refresh`.
+    ready: int
+    #: Why the last sandbox for the pool could not be started; "" when the
+    #: last one could. The host tries again every half minute.
+    last_error: str
+    _conn: Connection = field(repr=False, compare=False)
+
+    @classmethod
+    def _from(cls, d: Mapping[str, Any], conn: Connection) -> "Pool":
+        return cls(id=d["id"], image=d.get("image", ""), snapshot=d.get("snapshot", ""), size=d.get("size", 0),
+                   cpus=d.get("cpus", 0), memory_mb=d.get("memory_mb", 0), network=d.get("network", False),
+                   created_at=_time(d.get("created_at")), ready=d.get("ready", 0),
+                   last_error=d.get("last_error", ""), _conn=conn)
+
+    @classmethod
+    def create(cls, image: Optional[str] = None, *, size: int, snapshot: Union[None, str, Snapshot] = None,
+               cpus: Optional[float] = None, memory_mb: Optional[int] = None, network: bool = True,
+               url: Optional[str] = None, api_key: Optional[str] = None) -> "Pool":
+        """Keep ``size`` sandboxes ready, of an image or a snapshot.
+
+        It returns at once; the sandboxes are started in the background
+        (:meth:`wait` waits for them). Left out, ``image``, ``cpus`` and
+        ``memory_mb`` are the host's defaults, exactly as for
+        ``Sandbox.create``, so that a pool made with no arguments serves a
+        create made with none.
+
+        Asking again for a pool of the same kind does not make a second one:
+        it changes the size of the first.
+        """
+        conn = Connection(url, api_key)
+        body: Dict[str, Any] = {"size": int(size)}
+        if image:
+            body["image"] = image
+        if snapshot:
+            body["snapshot"] = snapshot.id if isinstance(snapshot, Snapshot) else snapshot
+        if cpus:
+            body["cpus"] = cpus
+        if memory_mb:
+            body["memory_mb"] = memory_mb
+        if not network:
+            body["network"] = False
+        return cls._from(conn.call("POST", "/v1/pools", json_body=body), conn)
+
+    @classmethod
+    def list(cls, *, url: Optional[str] = None, api_key: Optional[str] = None) -> List["Pool"]:
+        """List the pools on the host."""
+        conn = Connection(url, api_key)
+        return [cls._from(p, conn) for p in conn.call("GET", "/v1/pools")["pools"]]
+
+    def refresh(self) -> "Pool":
+        """The pool as it is now. Raises :class:`NotFound` if it was deleted."""
+        return Pool._from(self._conn.call("GET", "/v1/pools/" + urllib.parse.quote(self.id, safe="")), self._conn)
+
+    def wait(self, timeout: float = 120.0) -> "Pool":
+        """Wait until the pool has all its sandboxes ready, and return it as
+        it is then. Raises :class:`AgentboxError` with the host's reason as
+        soon as a sandbox for it cannot be started, and :class:`TimeoutError`
+        after ``timeout`` seconds."""
+        deadline = time.monotonic() + timeout
+        while True:
+            pool = self.refresh()
+            if pool.ready >= pool.size:
+                return pool
+            if pool.last_error:
+                raise AgentboxError("the pool's sandboxes cannot be started: " + pool.last_error)
+            if time.monotonic() >= deadline:
+                raise TimeoutError("pool %s has %d of %d sandboxes ready after %g seconds"
+                                   % (pool.id, pool.ready, pool.size, timeout))
+            time.sleep(0.05)
+
+    def resize(self, size: int) -> "Pool":
+        """Keep ``size`` sandboxes ready from now on, and return the pool as
+        it is then. Sandboxes beyond a smaller size are removed. Raises
+        :class:`NotFound` if the pool was deleted."""
+        return Pool._from(self._conn.call("PATCH", "/v1/pools/" + urllib.parse.quote(self.id, safe=""),
+                                          json_body={"size": int(size)}), self._conn)
+
+    def delete(self) -> None:
+        """Delete the pool and the sandboxes waiting in it. Sandboxes that
+        were handed out from it stay."""
+        self._conn.call("DELETE", "/v1/pools/" + urllib.parse.quote(self.id, safe=""))
 
 
 class Sandbox:

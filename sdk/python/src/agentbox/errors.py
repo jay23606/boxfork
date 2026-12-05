@@ -22,7 +22,7 @@ class APIError(AgentboxError):
 
 
 class NotFound(APIError):
-    """The sandbox, snapshot, volume or file does not exist. A sandbox may have timed out."""
+    """The sandbox, snapshot, volume, pool or file does not exist. A sandbox may have timed out."""
 
 
 class Unauthorized(APIError):

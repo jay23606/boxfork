@@ -9,12 +9,12 @@
 
 from .errors import (AgentboxError, APIError, CommandError, DaemonUnreachable, GPUUnavailable, NotFound,
                      Unauthorized)
-from .sandbox import (GPU, CommandResult, Entry, Mount, Sandbox, SandboxInfo, Snapshot, Volume, gpus,
+from .sandbox import (GPU, CommandResult, Entry, Mount, Pool, Sandbox, SandboxInfo, Snapshot, Volume, gpus,
                       host_info)
 from .toolkit import Toolkit, ToolResult
 
 __all__ = [
-    "Sandbox", "SandboxInfo", "Snapshot", "Volume", "Mount", "CommandResult", "Entry", "GPU", "gpus", "host_info",
+    "Sandbox", "SandboxInfo", "Snapshot", "Volume", "Pool", "Mount", "CommandResult", "Entry", "GPU", "gpus", "host_info",
     "Toolkit", "ToolResult",
     "AgentboxError", "APIError", "NotFound", "Unauthorized", "GPUUnavailable", "DaemonUnreachable", "CommandError",
 ]

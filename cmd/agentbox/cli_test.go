@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http/httptest"
@@ -339,6 +340,77 @@ func TestMCPCommandEndToEnd(t *testing.T) {
 	bare := &cli{t: t, env: []string{"AGENTBOX_RUN_AS_CLI=1", "HOME=" + t.TempDir(), "AGENTBOX_DATA_DIR=" + t.TempDir()}}
 	if o = bare.run("mcp"); o.status != 1 || !strings.Contains(o.stderr, "API key") || o.stdout != "" {
 		t.Fatalf("mcp with no key gave %+v", o)
+	}
+}
+
+func TestCLIPools(t *testing.T) {
+	c := newCLI(t)
+	if out := c.ok("pools"); out != "ID  FROM  CPUS  MEMORY  NETWORK  READY  PROBLEM" {
+		t.Fatalf("an empty list printed %q", out)
+	}
+	if o := c.run("pool"); o.status != 1 || !strings.Contains(o.stderr, "size must be at least 1") {
+		t.Fatalf("pool without a size: %+v", o)
+	}
+	id := c.ok("pool", "--size", "2")
+	if !strings.HasPrefix(id, "pool_") {
+		t.Fatalf("pool printed %q", id)
+	}
+	c.d.Manager.FillPools(context.Background())
+	// Asked for again it is the same pool.
+	if again := c.ok("pool", "--size", "3", "--image", "ubuntu:24.04"); again != id {
+		t.Fatalf("the same pool asked for again printed %q, was %q", again, id)
+	}
+	// One of another shape, from an image the engine cannot get.
+	other := c.ok("pool", "--size", "1", "--image", "ghcr.io/none/such:1", "--cpus", "1", "--memory-mb", "512", "--no-network")
+	if other == id {
+		t.Fatalf("a pool of another shape was taken for the first")
+	}
+	c.d.Manager.FillPools(context.Background())
+	rows := strings.Split(c.ok("pools"), "\n")
+	if len(rows) != 3 {
+		t.Fatalf("pools:\n%s", strings.Join(rows, "\n"))
+	}
+	first, second := strings.Fields(rows[1]), rows[2]
+	if strings.Join(first, " ") != id+" ubuntu:24.04 2 1024 MiB yes 3/3 -" {
+		t.Fatalf("the first pool's row: %q", rows[1])
+	}
+	if !strings.HasPrefix(second, other+" ") || strings.Fields(second)[2] != "1" || !strings.Contains(second, " ghcr.io/none/such:1 ") || !strings.Contains(second, " 512 MiB ") || !strings.Contains(second, " no ") || !strings.Contains(second, " 0/1 ") || strings.HasSuffix(second, " -") {
+		t.Fatalf("the second pool's row: %q", second)
+	}
+	var listed []sandbox.Pool
+	if err := json.Unmarshal([]byte(c.ok("pools", "--json")), &listed); err != nil || len(listed) != 2 || listed[0].Ready != 3 || listed[1].LastError == "" || listed[1].Network {
+		t.Fatalf("pools --json: %+v, %v", listed, err)
+	}
+	// A sandbox like the pool's is one of the pool's, already running.
+	before := len(c.d.Engine.Containers())
+	sb := c.ok("create")
+	if n := len(c.d.Engine.Containers()); n != before {
+		t.Fatalf("create started a container with a pool ready (%d, were %d)", n, before)
+	}
+	// A pool of a snapshot is listed by its snapshot.
+	snap := c.ok("snapshot", sb)
+	ofSnap := c.ok("pool", "--snapshot", snap, "--size", "1")
+	if rows := strings.Split(c.ok("pools"), "\n"); len(rows) != 4 || !strings.HasPrefix(rows[3], ofSnap+" ") || strings.Fields(rows[3])[1] != snap {
+		t.Fatalf("pools with one of a snapshot:\n%s", strings.Join(rows, "\n"))
+	}
+	if o := c.run("pool", "--snapshot", "snap_none", "--size", "1"); o.status != 1 || !strings.Contains(o.stderr, "no snapshot with that id") {
+		t.Fatalf("a pool of no snapshot: %+v", o)
+	}
+	// One that cannot be deleted does not stop the rest.
+	if o := c.run("rmpool", "pool_none", ofSnap); o.status != 1 || strings.TrimSpace(o.stdout) != ofSnap || !strings.Contains(o.stderr, "pool_none") {
+		t.Fatalf("rmpool of one that is not there and one that is: %+v", o)
+	}
+	if out := c.ok("rmpool", id, other); out != id+"\n"+other {
+		t.Fatalf("rmpool printed %q", out)
+	}
+	if o := c.run("rmpool", id); o.status != 1 || !strings.Contains(o.stderr, "no pool with that id") {
+		t.Fatalf("rmpool of a deleted pool: %+v", o)
+	}
+	if o := c.run("rmpool"); o.status != 1 || !strings.Contains(o.stderr, "missing a pool id") {
+		t.Fatalf("rmpool without an id: %+v", o)
+	}
+	if _, err := c.d.Manager.Get(sb); err != nil {
+		t.Fatalf("the sandbox handed out went with its pool: %v", err)
 	}
 }
 

@@ -123,6 +123,7 @@ var opt struct {
 	image, snapshot, cwd string
 	gpu, memoryMB, count int
 	forkGPU              int
+	size                 int
 	cpus                 float64
 	timeout              time.Duration
 	noNetwork, stdin     bool
@@ -147,7 +148,7 @@ func secondsPtr(fl *flag.FlagSet, name string, d time.Duration) *float64 {
 var commands = map[string]*command{}
 
 // order is the order commands are listed in.
-var order = []string{"create", "ls", "exec", "cp", "kill", "pause", "resume", "snapshot", "snapshots", "rmsnapshot", "fork", "mkvolume", "volumes", "rmvolume", "gpus", "info"}
+var order = []string{"create", "ls", "exec", "cp", "kill", "pause", "resume", "snapshot", "snapshots", "rmsnapshot", "fork", "mkvolume", "volumes", "rmvolume", "pool", "pools", "rmpool", "gpus", "info"}
 
 func init() {
 	var parsed *flag.FlagSet
@@ -445,6 +446,78 @@ func init() {
 					continue
 				}
 				fmt.Println(name)
+			}
+			return failed
+		},
+	}
+	commands["pool"] = &command{
+		usage: "pool [flags]", about: "keep sandboxes started and waiting, so that creating one like them takes no time; print the pool's id",
+		flags: func(fl *flag.FlagSet) {
+			fl.StringVar(&opt.image, "image", "", "image the sandboxes start from (default: the daemon's)")
+			fl.StringVar(&opt.snapshot, "snapshot", "", "snapshot they start from instead of an image")
+			fl.IntVar(&opt.size, "size", 0, "how many to keep ready; asking again for the same pool changes it")
+			fl.Float64Var(&opt.cpus, "cpus", 0, "CPU cores of each")
+			fl.IntVar(&opt.memoryMB, "memory-mb", 0, "memory of each in MiB")
+			fl.BoolVar(&opt.noNetwork, "no-network", false, "keep them without network access")
+		},
+		run: func(ctx context.Context, c *client.Client, _ []string, asJSON bool) error {
+			o := client.PoolOptions{Image: opt.image, Snapshot: opt.snapshot, Size: opt.size, CPUs: opt.cpus, MemoryMB: opt.memoryMB}
+			if opt.noNetwork {
+				off := false
+				o.Network = &off
+			}
+			p, err := c.SetPool(ctx, o)
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				return printJSON(p)
+			}
+			fmt.Println(p.ID)
+			return nil
+		},
+	}
+	commands["pools"] = &command{
+		usage: "pools", about: "list the pools of sandboxes kept ready",
+		run: func(ctx context.Context, c *client.Client, _ []string, asJSON bool) error {
+			list, err := c.ListPools(ctx)
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				return printJSON(list)
+			}
+			table("ID\tFROM\tCPUS\tMEMORY\tNETWORK\tREADY\tPROBLEM", func(w io.Writer) {
+				for _, p := range list {
+					from, network, problem := p.Image, "yes", "-"
+					if p.Snapshot != "" {
+						from = p.Snapshot
+					}
+					if !p.Network {
+						network = "no"
+					}
+					if p.LastError != "" {
+						problem = p.LastError
+					}
+					fmt.Fprintf(w, "%s\t%s\t%g\t%d MiB\t%s\t%d/%d\t%s\n", p.ID, from, p.CPUs, p.MemoryMB, network, p.Ready, p.Size, problem)
+				}
+			})
+			return nil
+		},
+	}
+	commands["rmpool"] = &command{
+		usage: "rmpool <pool>...", most: -1, about: "delete pools and the sandboxes waiting in them",
+		run: func(ctx context.Context, c *client.Client, args []string, _ bool) error {
+			if err := need(args, 1, "a pool id"); err != nil {
+				return err
+			}
+			var failed error
+			for _, id := range args {
+				if err := c.DeletePool(ctx, id); err != nil {
+					failed = errors.Join(failed, fmt.Errorf("%s: %w", id, err))
+					continue
+				}
+				fmt.Println(id)
 			}
 			return failed
 		},

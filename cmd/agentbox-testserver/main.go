@@ -8,6 +8,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -38,6 +39,8 @@ func main() {
 		fmt.Fprintln(os.Stderr, "agentbox-testserver:", err)
 		os.Exit(1)
 	}
+	// Pools are filled in the background, as in the daemon itself.
+	go d.Manager.WatchPools(context.Background())
 	go http.Serve(ln, d.Server.Handler())
 	json.NewEncoder(os.Stdout).Encode(map[string]string{"url": "http://" + ln.Addr().String(), "key": apitest.Key, "dir": dir})
 	io.Copy(io.Discard, os.Stdin)
