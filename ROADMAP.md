@@ -16,7 +16,7 @@ If you want to work on an item, write a comment on its issue first. See [CONTRIB
 | Version 1 | A GPU sandbox that works on one machine | Built. The proof on real hardware is not complete. |
 | Proof of version 1 | Run version 1 on real hardware and real cloud accounts, and measure it | Open |
 | Version 2 | Faster and complete | Started. The speed work is built. |
-| Version 3 | Clusters: more than one machine, and Kubernetes | Not started |
+| Version 3 | Clusters: Kubernetes, and more than one cluster or cloud | Designed (decision 17). Next. |
 | Later | A microVM backend, a hosted service, CI/CD | Not started |
 
 ## Version 1: a GPU sandbox that works on one machine
@@ -146,14 +146,17 @@ These items make the project easy to contribute to and safe to publish.
 ## Version 3: clusters and Kubernetes
 
 Versions 1 and 2 run on one machine, and boxfork has no cluster support now.
-Version 3 lets boxfork use many machines, and run on Kubernetes.
+Version 3 runs boxfork on Kubernetes, and joins more than one cluster or cloud.
 The mode with one machine stays as it is: one binary, no database, no Kubernetes.
+[Decision 17](docs/decisions.md#17-clusters-run-on-kubernetes-with-boxfork-resources-of-their-own) gives the design.
 
-| Item | State |
-|---|---|
-| More than one machine with one point of control ([#38](https://github.com/mvplab-ai/boxfork/issues/38)) | Open. Needs a design. |
-| Kubernetes, step 1: a Helm chart that runs boxfork on each node, with CPU nodes and GPU nodes ([#71](https://github.com/mvplab-ai/boxfork/issues/71)) | Open |
-| Kubernetes, step 2: sandboxes as pods, and the cluster selects the node ([#74](https://github.com/mvplab-ai/boxfork/issues/74)) | Open. Needs a design. |
+| Step | Item | State |
+|---|---|---|
+| 1 | The operator and the `Sandbox` resource: each sandbox is a gVisor pod with CPU and GPUs ([#71](https://github.com/mvplab-ai/boxfork/issues/71)) | Open. Next after the work in progress. |
+| 2 | Snapshots, forks and pools on Kubernetes: `SandboxSnapshot`, `SandboxPool` and a node agent ([#74](https://github.com/mvplab-ai/boxfork/issues/74)) | Open |
+| 3 | A guide for a few plain machines with k3s ([#75](https://github.com/mvplab-ai/boxfork/issues/75)) | Open. Needs machines. |
+| 4 | More than one cluster or cloud under one control service, with one SQLite file ([#38](https://github.com/mvplab-ai/boxfork/issues/38)) | Open |
+| 5 | The operator keeps sandboxes safe through node drains, upgrades and changes to GPU node pools ([#76](https://github.com/mvplab-ai/boxfork/issues/76)) | Open |
 
 ## Later
 

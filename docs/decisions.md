@@ -11,7 +11,7 @@ Do not delete an old record. If a decision changes, add a new record and set the
 |---|---|---|
 | 1 | Sandboxes for agents first, open source, on your own machine | Accepted |
 | 2 | gVisor on a container engine first, a microVM backend later | Accepted |
-| 3 | One Go binary, no database, no Kubernetes | Accepted |
+| 3 | One Go binary, no database, no Kubernetes | Accepted for one machine. Decision 17 covers clusters. |
 | 4 | The daemon speaks the Docker Engine API directly | Accepted |
 | 5 | A helper in each sandbox, and no network connection into a sandbox | Accepted |
 | 6 | One whole GPU for one sandbox | Accepted |
@@ -25,6 +25,7 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 14 | Version 1 and version 2, with a proof between them | Accepted |
 | 15 | Documentation in Simplified Technical English, in the repository | Accepted |
 | 16 | The name is boxfork | Accepted on 5 December 2026 |
+| 17 | Clusters run on Kubernetes, with boxfork resources of their own | Accepted on 5 December 2026 |
 
 ## 1. Sandboxes for agents first, open source, on your own machine
 
@@ -256,4 +257,41 @@ That text, not the name, brings the searches for these words.
 **Cost.** The change touched 118 files before the first release.
 `boxfork.com` belongs to somebody else.
 We did not do a trademark search.
+
+## 17. Clusters run on Kubernetes, with boxfork resources of their own
+
+**Context.** Versions 1 and 2 run on one machine. Users need more machines, Kubernetes, and machines in more than one cluster or cloud.
+Kubernetes already places work on nodes, counts GPUs, applies quotas and controls access.
+
+**Decision.**
+
+- One machine: the binary of decision 3 does not change.
+- Kubernetes: an operator, `boxfork-operator`, is a second binary in its own Go module.
+  The core binary thus gets no Kubernetes libraries.
+- The operator has its own custom resources in the API group `boxfork.dev`: `Sandbox`, `SandboxSnapshot` and `SandboxPool`.
+- Each `Sandbox` is a pod with the `RuntimeClass` for gVisor. Its GPUs come from the resource `nvidia.com/gpu`.
+- A network policy blocks traffic between sandboxes and to the metadata service of the cloud.
+- A node agent saves the files of a sandbox as an image in a registry of the cluster.
+  A fork is a snapshot and the sandboxes made from it.
+- An API service in the cluster speaks the HTTP API of boxfork. The SDKs, the CLI, the MCP server and the tool kit thus work with no change.
+- A few machines without Kubernetes: install k3s, then the operator.
+- More than one cluster or cloud: a control service, `boxfork control`, has one instance and one SQLite file.
+  The API service of each cluster connects out to it. The control service puts each sandbox in a cluster by its labels.
+
+**Reason.** A scheduler of our own does again what Kubernetes does.
+It also counts GPUs outside Kubernetes, which conflicts with the GPU plugin of Kubernetes.
+Custom resources let a team use `kubectl`, its access rules and GitOps for sandboxes.
+
+**Other choices.**
+
+- A control service of our own with a daemon on each node, for machines without Kubernetes. Not selected: it does again what Kubernetes does.
+- The `Sandbox` resource of [kubernetes-sigs/agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox), version 1.0.13 on 5 December 2026. The owner selected resources of our own: full control and no dependency on a different project.
+
+**Cost.**
+
+- A cluster needs Kubernetes, and the operator is a second binary to build, test and release.
+- A pod starts slower than a container on Docker. Pools hide this time.
+- Snapshots on Kubernetes need a registry.
+- boxfork competes with kubernetes-sigs/agent-sandbox, which had 4,833 stars on 5 December 2026.
+- The control service has one instance. If it stops, the sandboxes continue to run, but calls through it wait.
 
