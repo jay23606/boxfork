@@ -81,6 +81,7 @@ fi
 # Some clouds run the script at every boot. Once an install has finished
 # there is nothing left to do: the service starts on its own. An install
 # that did not finish has left no mark, and is done again.
+why=""
 if [ -f "$MARK" ]; then
 	# Removed on purpose with "install.sh --uninstall": it stays removed.
 	if grep -q '^removed=yes$' "$MARK"; then
@@ -93,9 +94,9 @@ if [ -f "$MARK" ]; then
 	if [ "${had:-0}" != 0 ] || [ "$(gpus_now)" = 0 ]; then
 		exit 0
 	fi
-	note "this machine has an NVIDIA GPU now and had none when agentbox was installed; running the installer again to set it up"
+	why="this machine has an NVIDIA GPU now and had none when agentbox was installed; running the installer again to set it up"
 elif [ "$existing" = yes ]; then
-	note "agentbox is on this machine already, without the mark of a finished first-boot install; running the installer again, with the settings and the build that are here"
+	why="agentbox is on this machine already, without the mark of a finished first-boot install; running the installer again, with the settings and the build that are here"
 fi
 
 # One run at a time. The lock is in a folder that is emptied at every boot,
@@ -111,6 +112,8 @@ if ! mkdir "$LOCK" 2>/dev/null; then
 	mkdir "$LOCK" 2>/dev/null || stop "could not take the lock $LOCK; nothing was installed"
 fi
 echo "$$" >"$LOCK/pid"
+# Said only by the run that does it.
+[ -z "$why" ] || note "$why"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK" "$LOCK"' EXIT
 

@@ -1488,6 +1488,11 @@ mkdir -p "$M/root/run/agentbox-startup.lock"; echo "$$" >"$M/root/run/agentbox-s
 startup RELEASE=https://releases.example.com/v1
 status 0; says "another run of this script is at work (process $$)"; not_called "curl"; absent /usr/local/bin/agentbox
 exists /run/agentbox-startup.lock/pid
+# On a machine that has agentbox it does not claim to be running the installer.
+install --from "$M/agentbox"; : >"$M/calls"
+startup RELEASE=https://releases.example.com/v1
+status 0; says "another run of this script is at work"; says_not "running the installer"; not_called "curl"; not_called "systemctl"
+absent /etc/agentbox/installed-by-startup
 done_t
 
 t "a lock left by a run that was killed is taken over"
