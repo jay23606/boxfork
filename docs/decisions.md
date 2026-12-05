@@ -221,7 +221,9 @@ The work on version 2 started before the proof was complete. [ROADMAP.md](../ROA
 
 ## 15. Documentation in Simplified Technical English, in the repository
 
-**Decision.** All documentation follows the rules in [STYLE.md](STYLE.md). It lives in the repository, not in a wiki.
+**Decision.** All documentation follows the rules in [STYLE.md](STYLE.md). It lives in the repository.
+The [wiki](https://github.com/mvplab-ai/boxfork/wiki) is only a guide: it has a home page, a FAQ and links into `docs/`.
+The wiki has no documentation of its own, so that no page in it can become different from the code.
 
 **Reason.** Many contributors and users do not have English as their first language.
 A page in the repository changes in the same pull request as the code, and a reviewer sees both.

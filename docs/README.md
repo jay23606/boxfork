@@ -89,7 +89,8 @@ Read [architecture.md](architecture.md) first.
 | Labels | `area:` gives the part of the code. `kind:` gives the type of work. `needs:` says what stops the work. `good first issue` marks a small item. |
 | Project board "boxfork roadmap" | All open items with their status. Group the board by the field "Stage". |
 
-**Note:** The repository has no wiki. The pages in this directory are the one source of the documentation.
+**Note:** The pages in this directory are the one source of the documentation.
+The [wiki](https://github.com/mvplab-ai/boxfork/wiki) has only a home page, a FAQ and links to these pages.
 
 ## What is not proven
 
