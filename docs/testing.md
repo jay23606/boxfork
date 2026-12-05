@@ -117,7 +117,7 @@ The commands of a sandbox run on your computer, thus each path in a test is belo
 
 `make test-python` uses `-W error`. A warning from Python, for example for a file that stays open, is a failure.
 
-The TypeScript SDK tests use the same test server. That SDK gets no new features.
+The TypeScript SDK tests use the same test server.
 
 ### The installer
 

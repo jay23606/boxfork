@@ -97,6 +97,7 @@ Many environments run at the same time, and each episode starts from the same st
 | Persistent desktop template ([#23](https://github.com/mvplab-ai/agentbox/issues/23)) | Open |
 | More cloud guides: Azure, Hetzner, a GPU cloud ([#24](https://github.com/mvplab-ai/agentbox/issues/24)) | Open |
 | Terraform templates for AWS and Google Cloud ([#25](https://github.com/mvplab-ai/agentbox/issues/25)) | Open |
+| TypeScript SDK: bring it level with the Python SDK ([#55](https://github.com/mvplab-ai/agentbox/issues/55)) | Open. It does not have the pool calls and a reference page. |
 
 ## Health of the project
 
@@ -109,7 +110,7 @@ These items make the project easy to contribute to and safe to publish.
 | Choose the final name of the project ([#28](https://github.com/mvplab-ai/agentbox/issues/28)) | Open. Needs a decision. |
 | Make the repository public ([#29](https://github.com/mvplab-ai/agentbox/issues/29)) | Open. Needs a decision. |
 | Keep the lists of break-it checks in the repository ([#30](https://github.com/mvplab-ai/agentbox/issues/30)) | Open |
-| Decide the future of the TypeScript SDK ([#31](https://github.com/mvplab-ai/agentbox/issues/31)) | Open. Needs a decision. |
+| Decide the future of the TypeScript SDK ([#31](https://github.com/mvplab-ai/agentbox/issues/31)) | Decided on 5 December 2026: it stays, and [#55](https://github.com/mvplab-ai/agentbox/issues/55) brings it level with the Python SDK. |
 | Turn on private vulnerability reporting before the repository is public ([#54](https://github.com/mvplab-ai/agentbox/issues/54)) | Open. Needs a decision. |
 
 ## Known limits that have an item

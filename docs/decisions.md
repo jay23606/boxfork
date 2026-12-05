@@ -19,7 +19,7 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 8 | One state file in JSON | Accepted |
 | 9 | One API key for one daemon | Accepted for version 1 |
 | 10 | No model in the daemon | Accepted |
-| 11 | Python is the only SDK that gets new work | Accepted |
+| 11 | Python gets new features first, and TypeScript follows | Accepted. Changed on 5 December 2026. |
 | 12 | A pool hands out sandboxes that already run | Accepted |
 | 13 | One kept connection for the commands of a sandbox | Accepted |
 | 14 | Version 1 and version 2, with a proof between them | Accepted |
@@ -164,15 +164,19 @@ The project has no account, no licence key and no telemetry, and it works on a n
 
 **Cost.** The project gives no agent of its own. The user brings the model and the loop.
 
-## 11. Python is the only SDK that gets new work
+## 11. Python gets new features first, and TypeScript follows
 
-**Decision.** New features go into the Python SDK only.
-The TypeScript SDK in `sdk/typescript` stays in the repository. It has all calls except the pool calls, and gets no new work.
+**Decision.** New features go into the Python SDK first.
+The TypeScript SDK in `sdk/typescript` gets them after that. Issue [#55](https://github.com/mvplab-ai/agentbox/issues/55) brings it level, in the stage "Version 2: reach".
+On 5 December 2026 it had all calls except the pool calls.
 
-**Reason.** The users of version 2 (reinforcement learning, evaluation) work in Python.
+The first form of this decision was "Python is the only SDK that gets new work". The owner changed it on 5 December 2026 ([#31](https://github.com/mvplab-ai/agentbox/issues/31)).
+
+**Reason.** The users of version 2 (reinforcement learning, evaluation) work in Python, so Python gets the features first.
+TypeScript is the language of many agent applications, so its SDK stays and follows.
 The HTTP API and the MCP server serve all other languages.
 
-**Cost.** A user of TypeScript does not get the pool calls or later features from an SDK.
+**Cost.** A user of TypeScript gets a new feature later than a user of Python. The project keeps two SDKs and two sets of tests.
 
 ## 12. A pool hands out sandboxes that already run
 

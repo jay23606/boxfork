@@ -22,7 +22,8 @@ Section 5 of the licence applies to each change that you send: the change gets t
 - A test for behavior that has no test. A break-it check finds such behavior.
 - A report of a run on hardware or software that the project did not use. See "Not proven" below.
 - An item from version 2 in [ROADMAP.md](ROADMAP.md).
-- A new feature in the Python SDK. Python is the only SDK that gets new work.
+- A new feature in the Python SDK. Python gets new features first.
+- A call of the Python SDK that the TypeScript SDK does not have. Issue [#55](https://github.com/mvplab-ai/agentbox/issues/55) gives the list.
 - A correction or an addition to the documentation.
 
 Open an issue before you write code for these changes:
@@ -163,7 +164,7 @@ fmt.Errorf("the API key file %s can be read by other users of this machine (mode
 | [internal/tools](internal/tools) | The tools that a model can call, and the code that runs a call. |
 | [scripts](scripts) | The installer, the first-boot script, their tests, the proof scripts, the checker for the documentation. |
 | [sdk/python](sdk/python) | The Python SDK. |
-| [sdk/typescript](sdk/typescript) | The TypeScript SDK. It has all calls except the pool calls, and gets no new features. |
+| [sdk/typescript](sdk/typescript) | The TypeScript SDK. It has all calls except the pool calls. It gets new features after the Python SDK. Issue [#55](https://github.com/mvplab-ai/agentbox/issues/55) brings it level. |
 
 All Go packages are below `internal/` or `cmd/`. No Go package is a public library.
 

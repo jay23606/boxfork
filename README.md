@@ -94,7 +94,7 @@ with Sandbox.create("python:3.12", gpu=1) as sbx:
 ```
 
 Use the TypeScript SDK ([sdk/typescript](sdk/typescript)).
-The TypeScript SDK has all calls except the pool calls, and gets no new work.
+The TypeScript SDK has all calls except the pool calls. It gets new features after the Python SDK. Issue [#55](https://github.com/mvplab-ai/agentbox/issues/55) brings it level.
 New features come to the Python SDK first (see [ROADMAP.md](ROADMAP.md)).
 
 ```ts

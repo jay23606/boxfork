@@ -39,7 +39,7 @@ A report about one of these parts is in scope:
 | The installer | [scripts/install.sh](scripts/install.sh) |
 | The first-boot script for a cloud machine | [scripts/cloud-startup.sh](scripts/cloud-startup.sh) |
 | The Python SDK | [sdk/python](sdk/python) |
-| The TypeScript SDK. It gets no new features, but it is in the repository. | [sdk/typescript](sdk/typescript) |
+| The TypeScript SDK | [sdk/typescript](sdk/typescript) |
 | The MCP server | `agentbox mcp`, in [internal/mcp](internal/mcp) |
 
 A report about one of these parts is not in scope. Send it to the project that owns the part.

@@ -13,7 +13,7 @@ Source:
 - [sdk/python/src/agentbox/errors.py](../../sdk/python/src/agentbox/errors.py) has the exceptions.
 - [sdk/python/src/agentbox/_http.py](../../sdk/python/src/agentbox/_http.py) has the connection to the daemon.
 
-The repository also has a TypeScript SDK in `sdk/typescript`. It gets no new work, and this page does not describe it.
+The repository also has a TypeScript SDK in `sdk/typescript`. This page does not describe it. It does not have the pool calls. Issue [#55](https://github.com/mvplab-ai/agentbox/issues/55) brings it level.
 
 ## Installation
 
