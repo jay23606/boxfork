@@ -69,7 +69,9 @@ In the manager, `Config.GPUs` nil means a host with no GPUs.
 `NvidiaSMI.Usage` runs `nvidia-smi --query-gpu=uuid,memory.used,utilization.gpu`.
 The GPU allocator calls it for each allocation and for each status request.
 A GPU that is not in its output is a GPU that does not answer.
-`NvidiaSMI` gives `nvidia-smi` no time limit of its own. Only the context of the caller stops it.
+Each call of `nvidia-smi` has a time limit of 20 seconds (`SMITimeout`), or less if the context of the caller ends first.
+After the limit, the call fails with "nvidia-smi did not answer in 20s; check the NVIDIA driver".
+The daemon waits a maximum of one second more for the output of the processes that `nvidia-smi` started (`WaitDelay`).
 
 ### The request
 
@@ -374,7 +376,6 @@ The machine has a GPU that answers now, and it had none at the first install.
 - It does not watch a GPU that a sandbox holds.
 - It does not save the `suspect` mark.
 - It does not read the list of GPUs again while it runs.
-- It gives the `nvidia-smi` of the host no time limit of its own.
 
 ## Reference
 
@@ -477,9 +478,9 @@ A change must keep these rules.
 
 | Failure | What happens | Where |
 |---|---|---|
-| `nvidia-smi` is not on the `PATH` of the daemon | The host has no GPUs. A GPU request gets 409. At a restart, `New` drops each GPU sandbox that runs, and removes its container. | `NvidiaSMI.Devices`, `New` |
+| `nvidia-smi` is not on the `PATH` of the daemon | The host has no GPUs. A GPU request gets 409. At a restart, `New` keeps each GPU sandbox whose container runs, with its files. It writes the warning "this host lists no GPUs now". The sandbox keeps its GPU list, but no allocator counts those GPUs. | `NvidiaSMI.Devices`, `New` |
 | `nvidia-smi` fails at the start and gives no usable row | `serve` stops with "reading this host's GPUs". | `serve` |
-| `nvidia-smi` of the host does not stop | The start of the daemon waits. A create and `GET /v1/gpus` wait until the client goes. A wake waits a maximum of 5 minutes. | `NvidiaSMI.query` |
+| `nvidia-smi` of the host does not stop | After 20 seconds the call fails. At the start, `serve` stops with the error. A create with a GPU and a wake get the error. | `NvidiaSMI.query` |
 | `nvidia-smi` fails at an allocation | The create fails with "reading GPU usage". HTTP 500 `internal`. | `Allocate` |
 | `nvidia-smi` fails at a status request | `GET /v1/gpus` gives each GPU with no load and no `missing` mark. | `Status` |
 | A free GPU does not answer | `Allocate` does not give it. The status shows `missing`. | `Allocate` |

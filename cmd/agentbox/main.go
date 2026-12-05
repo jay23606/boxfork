@@ -161,7 +161,7 @@ func serve(args []string) error {
 	maxSandboxes := fl.Int("max-sandboxes", 0, "most sandboxes at once (0 = no limit)")
 	maxSnapshots := fl.Int("max-snapshots", 0, "most kept snapshots at once (0 = no limit)")
 	gpuDriver := fl.String("gpu-driver", "nvidia", "how GPUs are attached: nvidia (NVIDIA Container Toolkit) or cdi")
-	gpuBusyMB := fl.Int("gpu-busy-mb", 512, "treat a free GPU as taken by another program above this much used memory (0 = off)")
+	gpuBusyMB := fl.Int("gpu-busy-mb", 512, "treat a free GPU as taken by another program at or above this much used memory, in MiB (0 = off)")
 	gpuIdle := fl.Duration("gpu-idle-suspend", 0, "suspend a GPU sandbox that has sat idle this long, such as 15m: its files are kept, its GPUs freed, and its next use brings it back; a sandbox can set its own time (0 = never)")
 	maxVolumes := fl.Int("max-volumes", 0, "most volumes at once (0 = no limit)")
 	maxPooled := fl.Int("max-pooled", sandbox.DefaultMaxPooled, "most sandboxes kept ready in all pools together; they are not counted by --max-sandboxes (0 = keep none ready)")

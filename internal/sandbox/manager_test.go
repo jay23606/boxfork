@@ -1356,3 +1356,37 @@ func TestConfigAndStateEdges(t *testing.T) {
 		t.Errorf("a state file with empty entries: %v", err)
 	}
 }
+
+// A daemon that starts on a host that lists no GPUs now, for example with
+// nvidia-smi missing from the service's PATH after a driver change, keeps the
+// GPU sandboxes that still run: their containers and their files are there.
+func TestARestartThatFindsNoGPUsKeepsTheGPUSandboxesThatRun(t *testing.T) {
+	e := setup(t, 1, nil)
+	ctx := context.Background()
+	sb := mustCreate(t, e.m, CreateRequest{GPU: &gpu.Request{Count: 1}, Timeout: dur(time.Hour)})
+	containers := len(e.eng.Containers())
+
+	cfg := e.cfg
+	cfg.GPUs = nil
+	m2, err := New(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := m2.Get(sb.ID)
+	if err != nil || len(got.GPUs) != 1 || got.State != StateRunning {
+		t.Fatalf("the GPU sandbox after the restart: %+v, %v", got, err)
+	}
+	if n := len(e.eng.Containers()); n != containers {
+		t.Fatalf("%d containers after the restart, %d before", n, containers)
+	}
+	if res, err := m2.Run(ctx, sb.ID, guest.RunSpec{Cmd: "echo alive"}, nil, 100); err != nil || res.Stdout != "alive\n" {
+		t.Fatalf("run after the restart: %+v, %v", res, err)
+	}
+	// No other sandbox gets a GPU from a host that lists none.
+	if _, err := m2.Create(ctx, CreateRequest{GPU: &gpu.Request{Count: 1}}); err == nil {
+		t.Fatal("a GPU sandbox was made on a host that lists no GPUs")
+	}
+	if err := m2.Kill(ctx, sb.ID); err != nil {
+		t.Fatalf("killing the kept GPU sandbox: %v", err)
+	}
+}

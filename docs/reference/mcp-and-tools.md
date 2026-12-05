@@ -146,7 +146,7 @@ The command writes one line with the list of tools. Then its input ends, and the
 - The agent sends one JSON-RPC 2.0 message on one line. A newline character ends the line.
 - The server writes each answer as one line on its standard output. The examples on this page use more lines to make them easy to read.
 - The server ignores an empty line.
-- The maximum length of one line is 32 MiB. The server reads a longer line to its end and does not use it. Then it sends error `-32600` with the `id` `null` and continues with the next line.
+- The maximum length of one line is 9 MiB. The daemon accepts the arguments of a tool call up to 8 MiB. The other 1 MiB is for the envelope of the message. The server reads a longer line to its end and does not use it. Then it sends error `-32600` with the `id` `null` and continues with the next line.
 - The server accepts a batch: a JSON array of messages on one line. It sends the answers of a batch together, as one array on one line, when the last answer is ready.
 - A batch that contains only notifications gets no answer. An empty batch gets error `-32600`.
 - The server sends no requests and no notifications to the agent. It ignores a message that has no `method`, for example an answer.
@@ -203,7 +203,7 @@ The version is the version of the `agentbox` program. A build without a version 
 The `instructions` field has this text for the agent:
 
 ```text
-agentbox runs code in isolated Linux sandboxes on the user's own machine or server. sandbox_exec, sandbox_read_file and sandbox_write_file work with no sandbox_id: this session gets a sandbox of its own on first use. Files stay between calls; shell state such as cd or exported variables does not. Sandboxes started in this session are removed when it ends or after they go unused for a while, so save what matters outside them.
+agentbox runs code in isolated Linux sandboxes on the user's own machine or server. sandbox_exec, sandbox_read_file, sandbox_write_file, sandbox_snapshot and sandbox_fork work with no sandbox_id: this session gets a sandbox of its own on first use. Files stay between calls; shell state such as cd or exported variables does not. Sandboxes started in this session are removed when it ends or after they go unused for a while, so save what matters outside them.
 ```
 
 An example of a first `tools/call` in the protocol without handshake:
@@ -244,7 +244,7 @@ An example of a first `tools/call` in the protocol without handshake:
 | `-32600` | `a message must be a JSON object` | The line is JSON, but not an object and not an array. Also an item of a batch that is not an object. |
 | `-32600` | `method must be a string` | The value of `method` is not a string. The answer has the id of the message. |
 | `-32600` | `an empty batch asks for nothing` | The line is `[]`. |
-| `-32600` | `a message was longer than the 32 MiB this server accepts and was not read` | The line is longer than 32 MiB. |
+| `-32600` | `a message was longer than the 9 MiB this server accepts and was not read` | The line is longer than 9 MiB. |
 | `-32600` | `a request with this id is still running` | A call with the same id runs. |
 | `-32601` | `Method not found: <method>` | The server does not know the method. |
 | `-32602` | `tools/call needs params with a tool name` | `params` is absent, is not an object, or has no `name`. |
@@ -819,7 +819,7 @@ GPU 1  NVIDIA A100-SXM4-40GB  40960 MiB  free
 | Default size of `sandbox_read_file` | 256 KiB | `readBytes` |
 | Maximum size of `sandbox_read_file` | 4 MiB | `maxReadBytes` |
 | Copies in one `sandbox_fork` | 64 | `sandbox.MaxFork` |
-| One MCP message | 32 MiB | `maxLine` in [server.go](../../internal/mcp/server.go) |
+| One MCP message | 9 MiB | `maxLine` in [server.go](../../internal/mcp/server.go) |
 | Arguments of one call through the daemon | 8 MiB | `maxJSONBody` in [internal/api/server.go](../../internal/api/server.go) |
 | Wait for calls under way after the input ends | 5 seconds | `grace` in [server.go](../../internal/mcp/server.go) |
 | Time to kill the sandboxes at the end | 30 seconds | `runMCP` in [cli.go](../../cmd/agentbox/cli.go) |

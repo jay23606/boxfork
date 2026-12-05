@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -717,5 +718,25 @@ func TestSnapshotsSwitchedOffIsReportedAsSuch(t *testing.T) {
 	s.writeErr(rec, req, &sandbox.UnsupportedError{Msg: "snapshot and fork are switched off on this host: why"})
 	if rec.Code != http.StatusNotImplemented || errCode(t, rec.Body.Bytes()) != "unsupported" || !strings.Contains(rec.Body.String(), "why") {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body)
+	}
+}
+
+// A snapshot whose files are gone is not the same as no snapshot: the answer
+// says which.
+func TestASnapshotWhoseFilesAreGoneIsSaidToBeSo(t *testing.T) {
+	s := &Server{}
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{sandbox.ErrSnapshotNotFound, "no snapshot with that id"},
+		{fmt.Errorf("%w: the files of snap_1 are no longer on this machine", sandbox.ErrSnapshotNotFound), "the files of snap_1 are no longer on this machine"},
+	} {
+		w := httptest.NewRecorder()
+		s.writeErr(w, httptest.NewRequest("POST", "/v1/sandboxes", nil), tc.err)
+		var body errorBody
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != http.StatusNotFound || body.Error.Code != "snapshot_not_found" || !strings.Contains(body.Error.Message, tc.want) {
+			t.Fatalf("%v: %d %s", tc.err, w.Code, w.Body.Bytes())
+		}
 	}
 }

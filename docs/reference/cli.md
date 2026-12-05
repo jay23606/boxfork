@@ -569,6 +569,7 @@ agentbox mcp [flags]
 ```
 
 This command is an MCP server on its standard input and standard output. It calls the daemon through the HTTP API.
+It accepts flags only. A word that is not a flag stops the command with exit status 1. The command does not read a flag after that word.
 [mcp-and-tools.md](mcp-and-tools.md) describes the protocol, the tools and the session rules.
 
 | Flag | Default | Meaning |

@@ -20,6 +20,7 @@ import (
 	"agentbox/internal/client"
 	"agentbox/internal/mcp"
 	"agentbox/internal/sandbox"
+	"agentbox/internal/tools"
 )
 
 type obj = map[string]any
@@ -237,8 +238,15 @@ func TestDiscoverDescribesTheServer(t *testing.T) {
 	if info["name"] != "agentbox" || info["version"] != "test" {
 		t.Fatalf("serverInfo %v", info)
 	}
-	if text, _ := res["instructions"].(string); !strings.Contains(text, "sandbox") {
+	text, _ := res["instructions"].(string)
+	if !strings.Contains(text, "sandbox") {
 		t.Fatalf("instructions %q", text)
+	}
+	// They name each tool that works without a sandbox_id, and no other.
+	for _, tool := range tools.List() {
+		if named := strings.Contains(text, tool.Name+",") || strings.Contains(text, tool.Name+" "); named != tool.SessionSandbox {
+			t.Errorf("the instructions name %s: %v; it works without a sandbox_id: %v", tool.Name, named, tool.SessionSandbox)
+		}
 	}
 }
 

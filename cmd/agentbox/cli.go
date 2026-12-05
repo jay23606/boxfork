@@ -733,6 +733,11 @@ func runMCP(args []string) error {
 		}
 		return exitError(2)
 	}
+	// The flag parser stops at the first word that is not a flag, and what
+	// follows it would be dropped without a word.
+	if fl.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q: agentbox mcp takes flags only, and every flag after this word would have been ignored", fl.Arg(0))
+	}
 	if opt.idle <= 0 {
 		return errors.New("--idle-timeout must be more than zero")
 	}

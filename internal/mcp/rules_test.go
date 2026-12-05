@@ -90,10 +90,15 @@ func TestABatchOfMessages(t *testing.T) {
 func TestAMessageOverTheLimit(t *testing.T) {
 	a := connect(t, nil)
 	a.ok("sandbox_exec", obj{"command": "true"})
-	go io.WriteString(a.in, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"sandbox_write_file","arguments":{"path":"/tmp/x","content":"`+strings.Repeat("a", 33<<20)+`"}}}`+"\n")
+	// The limit is what the daemon takes for the arguments of a tool call,
+	// 8 MiB, with room for the envelope: a file just under that goes through.
+	if text := a.ok("sandbox_write_file", obj{"path": "/tmp/big", "content": strings.Repeat("b", 7<<20)}); !strings.Contains(text, "/tmp/big") {
+		t.Fatalf("a file of 7 MiB: %q", text)
+	}
+	go io.WriteString(a.in, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"sandbox_write_file","arguments":{"path":"/tmp/x","content":"`+strings.Repeat("a", 10<<20)+`"}}}`+"\n")
 	reply := a.wait(nil, 60*time.Second)
-	if code, msg, _ := rpcError(reply); code != -32600 || !strings.Contains(msg, "32 MiB") {
-		t.Fatalf("a message of 33 MiB gave %v", reply)
+	if code, msg, _ := rpcError(reply); code != -32600 || !strings.Contains(msg, "9 MiB") {
+		t.Fatalf("a message of 10 MiB gave %v", reply)
 	}
 	if text := a.ok("sandbox_exec", obj{"command": "echo still here"}); !strings.Contains(text, "still here") {
 		t.Fatalf("after the long message: %q", text)

@@ -607,11 +607,13 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 			cfg.Log.Warn("dropping a sandbox whose container is gone", "id", rec.ID)
 			continue
 		}
-		if len(rec.GPUs) > 0 {
-			if cfg.GPUs == nil {
-				cfg.Log.Warn("dropping a GPU sandbox: this host now has no GPUs", "id", rec.ID)
-				continue
-			}
+		if len(rec.GPUs) > 0 && cfg.GPUs == nil {
+			// Its container runs and its files are in it: dropping the
+			// sandbox would delete both because nvidia-smi is not found or
+			// lists nothing now. With no allocator, no other sandbox can be
+			// given its GPUs either.
+			cfg.Log.Warn("this host lists no GPUs now; a GPU sandbox that still runs is kept, without its GPUs to count on", "id", rec.ID)
+		} else if len(rec.GPUs) > 0 {
 			uuids := make([]string, len(rec.GPUs))
 			for i, d := range rec.GPUs {
 				uuids[i] = d.UUID

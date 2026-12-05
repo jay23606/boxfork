@@ -357,7 +357,7 @@ A sandbox without a timeout of its own goes 5 minutes after its create.
 | `sandbox removed` | A client killed the sandbox. An MCP session kills its sandboxes when it ends. | To keep the sandboxes of an MCP session after it ends, use `agentbox mcp --keep`. |
 | `sandbox ended on its own` | The container stopped without the daemon. `oom_killed=true` means that the sandbox used all its memory. | Give the sandbox more memory with `--memory-mb`. |
 | `dropping a sandbox whose container is gone` | At a start of the daemon, the container of the sandbox did not run. | Create a new sandbox. |
-| `dropping a GPU sandbox` | At a start of the daemon, the host did not have the GPUs of the sandbox. | See [A GPU is not seen](#a-gpu-is-not-seen). |
+| `dropping a GPU sandbox` | At a start of the daemon, a GPU of the sandbox had a different owner in the state. | See [A GPU is not seen](#a-gpu-is-not-seen). |
 | `dropping a suspended sandbox whose files are gone` | At a start of the daemon, the saved files of a suspended sandbox were not on the engine. | Create a new sandbox. |
 | No line | A second daemon on the same engine removed the container, or the log is from a different daemon. | Use one daemon for one engine. |
 

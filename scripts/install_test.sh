@@ -827,7 +827,7 @@ t "nvidia-smi that does not answer"
 usual
 with_gpus 0 none
 install --from "$M/agentbox"
-status 0; says "nvidia-smi is installed but does not answer"; not_called "nvproxy=true"
+status 0; says "nvidia-smi is installed but does not answer, and the daemon does not start until it does"; not_called "nvproxy=true"
 done_t
 
 t "an NVIDIA device without a driver"

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // fakeSMI writes a script that answers like nvidia-smi for the two queries
@@ -425,5 +426,24 @@ func TestConcurrentAllocationsNeverShareADevice(t *testing.T) {
 		if n != 1 {
 			t.Fatalf("%s handed out %d times", uuid, n)
 		}
+	}
+}
+
+// A driver in trouble can leave nvidia-smi hanging. The daemon's start, a
+// create with a GPU and the list of GPUs must not wait for it for good.
+func TestNvidiaSMIThatHangsIsGivenUp(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nvidia-smi")
+	// It also leaves a process behind that holds its output open.
+	os.WriteFile(path, []byte("#!/bin/sh\nsleep 30 &\nexec sleep 30\n"), 0o755)
+	start := time.Now()
+	_, err := NvidiaSMI{Path: path, Timeout: 300 * time.Millisecond}.Devices(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "did not answer") {
+		t.Fatalf("err = %v", err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("given up after %v with a limit of 300 ms", d)
+	}
+	if SMITimeout <= 0 || SMITimeout > time.Minute {
+		t.Fatalf("SMITimeout is %v", SMITimeout)
 	}
 }

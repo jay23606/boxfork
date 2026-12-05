@@ -1070,7 +1070,7 @@ Source: [internal/engine/docker.go](../internal/engine/docker.go), [internal/gue
 | Output of one stream that a tool keeps | `captureBytes` | 2 MiB |
 | Timeout of the tool `sandbox_exec` | `defaultExec`, `maxExec` | 2 minutes by default, 30 minutes maximum |
 | File size that the tool `sandbox_read_file` returns | `readBytes`, `maxReadBytes` | 256 KiB by default, 4 MiB maximum |
-| One MCP message | `maxLine` | 32 MiB |
+| One MCP message | `maxLine` | 9 MiB |
 | Time for calls in progress after the agent closes its input | `grace` | 5 seconds |
 | Wait for the lock of `iptables` | `-w 5` in `hostfw` | 5 seconds |
 

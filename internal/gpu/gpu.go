@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Device is one physical GPU.
@@ -43,14 +44,33 @@ type Prober interface {
 type NvidiaSMI struct {
 	// Path is the nvidia-smi binary; empty means look it up in PATH.
 	Path string
+	// Timeout bounds one call; zero means SMITimeout.
+	Timeout time.Duration
 }
+
+// SMITimeout is how long one call of nvidia-smi may take. A driver in trouble
+// can leave it hanging, and the daemon's start, a create with a GPU and the
+// list of GPUs would wait for it.
+const SMITimeout = 20 * time.Second
 
 func (n NvidiaSMI) query(ctx context.Context, fields string) ([][]string, error) {
 	path := n.Path
 	if path == "" {
 		path = "nvidia-smi"
 	}
-	out, err := exec.CommandContext(ctx, path, "--query-gpu="+fields, "--format=csv,noheader,nounits").Output()
+	limit := n.Timeout
+	if limit <= 0 {
+		limit = SMITimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, "--query-gpu="+fields, "--format=csv,noheader,nounits")
+	// What it started may hold its output open after it is killed.
+	cmd.WaitDelay = time.Second
+	out, err := cmd.Output()
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return nil, fmt.Errorf("nvidia-smi did not answer in %v; check the NVIDIA driver", limit)
+	}
 	rows := parseRows(string(out), strings.Count(fields, ",")+1)
 	if err != nil && len(rows) == 0 {
 		var ee *exec.ExitError

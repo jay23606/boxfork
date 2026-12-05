@@ -177,7 +177,12 @@ func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.As(err, &exists):
 		writeError(w, http.StatusConflict, "already_exists", exists.Msg)
 	case errors.Is(err, sandbox.ErrSnapshotNotFound):
-		writeError(w, http.StatusNotFound, "snapshot_not_found", "no snapshot with that id; it may have been deleted")
+		msg := "no snapshot with that id; it may have been deleted"
+		if err != sandbox.ErrSnapshotNotFound {
+			// It says more: that the snapshot is known but its files are gone.
+			msg = err.Error()
+		}
+		writeError(w, http.StatusNotFound, "snapshot_not_found", msg)
 	case errors.Is(err, sandbox.ErrPoolNotFound):
 		writeError(w, http.StatusNotFound, "pool_not_found", "no pool with that id; it may have been deleted")
 	case errors.As(err, &inUse):

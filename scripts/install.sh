@@ -442,7 +442,7 @@ detect_gpus() {
 			GPU_DRIVER="$(printf '%s\n' "$out" | head -n 1 | tr -d ' ')"
 			return
 		fi
-		warn "nvidia-smi is installed but does not answer, so no GPU will be offered. Check the NVIDIA driver with \"nvidia-smi\"."
+		warn "nvidia-smi is installed but does not answer, and the daemon does not start until it does. Check the NVIDIA driver with \"nvidia-smi\"."
 		return
 	fi
 	if have lspci && lspci 2>/dev/null | grep -qi 'nvidia'; then

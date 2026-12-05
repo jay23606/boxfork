@@ -37,14 +37,17 @@ const (
 	codeInvalidParams  = -32602
 	codeBadVersion     = -32022
 
-	// maxLine bounds one message; a file written through a tool travels in one.
-	maxLine = 32 << 20
+	// maxLine bounds one message; a file written through a tool travels in
+	// one. The daemon takes the arguments of a tool call up to 8 MiB, so a
+	// longer message could only be refused there; the rest is room for the
+	// envelope.
+	maxLine = 9 << 20
 	// grace is how long calls still running get once the agent has hung up.
 	grace = 5 * time.Second
 )
 
 const instructions = "agentbox runs code in isolated Linux sandboxes on the user's own machine or server. " +
-	"sandbox_exec, sandbox_read_file and sandbox_write_file work with no sandbox_id: this session gets a sandbox of its own on first use. " +
+	"sandbox_exec, sandbox_read_file, sandbox_write_file, sandbox_snapshot and sandbox_fork work with no sandbox_id: this session gets a sandbox of its own on first use. " +
 	"Files stay between calls; shell state such as cd or exported variables does not. " +
 	"Sandboxes started in this session are removed when it ends or after they go unused for a while, so save what matters outside them."
 

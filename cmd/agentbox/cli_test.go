@@ -336,6 +336,11 @@ func TestMCPCommandEndToEnd(t *testing.T) {
 	if o.status != 0 || len(c.d.Manager.List()) != 1 {
 		t.Fatalf("mcp --keep: status %d, %d sandboxes", o.status, len(c.d.Manager.List()))
 	}
+	// A word that is not a flag is refused, not dropped with the flags
+	// after it.
+	if o = c.runWith("", "mcp", "x", "--keep"); o.status == 0 || !strings.Contains(o.stderr, `unexpected argument "x"`) || o.stdout != "" {
+		t.Fatalf("mcp x --keep gave %+v", o)
+	}
 	// No key at all is said before any protocol is spoken.
 	bare := &cli{t: t, env: []string{"AGENTBOX_RUN_AS_CLI=1", "HOME=" + t.TempDir(), "AGENTBOX_DATA_DIR=" + t.TempDir()}}
 	if o = bare.run("mcp"); o.status != 1 || !strings.Contains(o.stderr, "API key") || o.stdout != "" {
