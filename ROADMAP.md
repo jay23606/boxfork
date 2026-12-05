@@ -87,6 +87,7 @@ Many environments run at the same time, and each episode starts from the same st
 | Named templates ([#19](https://github.com/mvplab-ai/agentbox/issues/19)) | Open |
 | Preview URLs for a port in a sandbox ([#20](https://github.com/mvplab-ai/agentbox/issues/20)) | Open |
 | Dashboard in the binary ([#21](https://github.com/mvplab-ai/agentbox/issues/21)) | Open |
+| Snapshots that agents make through MCP are never deleted ([#49](https://github.com/mvplab-ai/agentbox/issues/49)) | Open. Needs a design. |
 
 ### 4. Reach
 
@@ -109,6 +110,7 @@ These items make the project easy to contribute to and safe to publish.
 | Make the repository public ([#29](https://github.com/mvplab-ai/agentbox/issues/29)) | Open. Needs a decision. |
 | Keep the lists of break-it checks in the repository ([#30](https://github.com/mvplab-ai/agentbox/issues/30)) | Open |
 | Decide the future of the TypeScript SDK ([#31](https://github.com/mvplab-ai/agentbox/issues/31)) | Open. Needs a decision. |
+| Turn on private vulnerability reporting before the repository is public ([#54](https://github.com/mvplab-ai/agentbox/issues/54)) | Open. Needs a decision. |
 
 ## Known limits that have an item
 
@@ -121,6 +123,13 @@ These items make the project easy to contribute to and safe to publish.
 | Decide if idle suspend is on by default for GPU sandboxes ([#36](https://github.com/mvplab-ai/agentbox/issues/36)) | Open. Needs a decision. |
 | Check the version of the state file when the daemon starts ([#43](https://github.com/mvplab-ai/agentbox/issues/43)) | Open |
 | Decide what happens when the state file cannot be saved ([#45](https://github.com/mvplab-ai/agentbox/issues/45)) | Open. Needs a decision. |
+| A failed GPU check answers 500 internal ([#46](https://github.com/mvplab-ai/agentbox/issues/46)) | Open |
+| A fork of a GPU sandbox asks only for the GPU count, not the model or the memory ([#47](https://github.com/mvplab-ai/agentbox/issues/47)) | Open |
+| The MCP session cannot make its own sandbox on a host with `--max-timeout` under 30 minutes ([#48](https://github.com/mvplab-ai/agentbox/issues/48)) | Open |
+| CLI: add a command to change the timeout of a sandbox ([#50](https://github.com/mvplab-ai/agentbox/issues/50)) | Open. Good first issue. |
+| At a restart, a sandbox whose GPU another sandbox has in the state is removed with its files ([#51](https://github.com/mvplab-ai/agentbox/issues/51)) | Open. Needs a decision. |
+| The trial container for gVisor does not hide the GPUs ([#52](https://github.com/mvplab-ai/agentbox/issues/52)) | Open. The last check needs a GPU machine. |
+| Tool output: the count of the text left out is in bytes, but the text says characters ([#53](https://github.com/mvplab-ai/agentbox/issues/53)) | Open. Good first issue. |
 
 ## Later
 
