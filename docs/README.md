@@ -1,0 +1,108 @@
+# Documentation of agentbox
+
+This page is the index of all documentation. Find your aim in the first table, then read the pages in the order that the table gives.
+
+All pages follow the writing rules in [STYLE.md](STYLE.md).
+
+## Where to start
+
+| Your aim | Read these pages, in this order |
+|---|---|
+| Install agentbox and use it | [../README.md](../README.md), [install.md](install.md), [reference/cli.md](reference/cli.md) |
+| Install it on a cloud machine | [aws.md](aws.md) or [gcp.md](gcp.md), then [install.md](install.md) |
+| Use it from Python | [reference/python-sdk.md](reference/python-sdk.md) |
+| Give a sandbox to a model or to an agent | [reference/mcp-and-tools.md](reference/mcp-and-tools.md) |
+| Call the HTTP API from a different language | [reference/http-api.md](reference/http-api.md) |
+| Understand how it works | [architecture.md](architecture.md), then [decisions.md](decisions.md) |
+| Make your first contribution | [../CONTRIBUTING.md](../CONTRIBUTING.md), [development.md](development.md), [testing.md](testing.md), [architecture.md](architecture.md) |
+| Find work to do | [../ROADMAP.md](../ROADMAP.md), then the issues and the project board on GitHub |
+| Change one part of the daemon | [architecture.md](architecture.md), then the page for that part in the "Internals" table |
+| Judge if it is safe for your use | [security.md](security.md), [internals/network.md](internals/network.md) |
+| Correct a problem | [troubleshooting.md](troubleshooting.md) |
+
+## For users
+
+| Page | Content |
+|---|---|
+| [../README.md](../README.md) | What agentbox is, a first session, and the main features |
+| [install.md](install.md) | The installer: install, upgrade, HTTPS, the container image, removal |
+| [aws.md](aws.md) | A guide for a machine on AWS |
+| [gcp.md](gcp.md) | A guide for a machine on Google Cloud |
+| [troubleshooting.md](troubleshooting.md) | Problems and their solutions |
+| [security.md](security.md) | What agentbox protects and what it does not protect |
+
+## Reference
+
+A reference page lists each item of an interface. It does not explain the design.
+
+| Page | Content |
+|---|---|
+| [reference/http-api.md](reference/http-api.md) | Each route of the HTTP API: the request, the response, the errors |
+| [reference/cli.md](reference/cli.md) | Each command and each flag of `agentbox` |
+| [reference/configuration.md](reference/configuration.md) | The flags of `agentbox serve`, the data directory, the service |
+| [reference/python-sdk.md](reference/python-sdk.md) | Each class and each method of the Python SDK, and the tool kit |
+| [reference/mcp-and-tools.md](reference/mcp-and-tools.md) | The MCP server and the tools that a model gets |
+
+## For contributors
+
+| Page | Content |
+|---|---|
+| [../CONTRIBUTING.md](../CONTRIBUTING.md) | The rules for a contribution, from the clone to the pull request |
+| [development.md](development.md) | The tools, the build, a daemon on your laptop, the layout of the repository |
+| [testing.md](testing.md) | The kinds of test, break-it checks, proof scripts on a real engine |
+| [architecture.md](architecture.md) | The full system: the parts, the life of a request, the states, the locks, the limits |
+| [decisions.md](decisions.md) | The record of each design decision, with the reason and the cost |
+| [performance.md](performance.md) | The measured times, the method, and the procedure to measure again |
+| [STYLE.md](STYLE.md) | The writing rules and the names that all pages use |
+| [../ROADMAP.md](../ROADMAP.md) | What is built, what is not proven, what comes next |
+| [../SECURITY.md](../SECURITY.md) | The procedure to report a vulnerability |
+
+## Internals
+
+Each page describes one part of the code in depth.
+A page gives how the part works, the rules that a change must keep, the failure cases, and the tests.
+Read [architecture.md](architecture.md) first.
+
+| Page | Part of the code | Content |
+|---|---|---|
+| [internals/manager.md](internals/manager.md) | `internal/sandbox/manager.go`, `state.go` | Records, the create path, kill, timeouts, the sweep, the state file, the start of the daemon |
+| [internals/commands-and-files.md](internals/commands-and-files.md) | `internal/sandbox/run.go`, `files.go` | How a command runs and how file operations work |
+| [internals/kept-connection.md](internals/kept-connection.md) | `internal/sandbox/kept.go` | The connection that the daemon keeps open for the commands of a sandbox |
+| [internals/snapshots-and-forks.md](internals/snapshots-and-forks.md) | `internal/sandbox/snapshot.go` | Snapshots, sandboxes from a snapshot, forks |
+| [internals/pools.md](internals/pools.md) | `internal/sandbox/pool.go` | Pools of started sandboxes and the hand-out |
+| [internals/suspend.md](internals/suspend.md) | `internal/sandbox/suspend.go` | Idle suspend and wake |
+| [internals/volumes.md](internals/volumes.md) | `internal/sandbox/volume.go` | Volumes and the model cache |
+| [internals/helper.md](internals/helper.md) | `internal/guest`, `cmd/agentbox-guest` | The helper in each sandbox and its protocol, byte by byte |
+| [internals/engine.md](internals/engine.md) | `internal/engine` | The engine interface, the Docker driver, the test engine, a new backend |
+| [internals/network.md](internals/network.md) | `internal/hostfw`, `cmd/agentbox/metadata.go` | What a sandbox can reach, and how the daemon enforces it |
+| [internals/gpu.md](internals/gpu.md) | `internal/gpu` | GPU discovery, the GPU allocator, the checks |
+
+## On GitHub
+
+| Place | Content |
+|---|---|
+| Issues | One issue for each open item of the roadmap. Each issue has a goal, a reason, the place in the code, a procedure and a condition for "done". |
+| Milestones | One milestone for each stage of the roadmap. |
+| Labels | `area:` gives the part of the code. `kind:` gives the type of work. `needs:` says what stops the work. `good first issue` marks a small item. |
+| Project board "agentbox roadmap" | All open items with their status. Group the board by the field "Stage". |
+
+**Note:** The repository has no wiki. The pages in this directory are the one source of the documentation.
+
+## What is not proven
+
+Each page says what is not proven for its topic. These are the general limits now:
+
+- Nothing ran on a machine with an NVIDIA GPU. The GPU code ran only against stand-ins.
+- Nothing ran on x86_64.
+- Nobody ran the cloud guides on a real account.
+- The runs on a real engine were on Docker with gVisor on arm64 in a nested virtual machine, and on Podman on macOS.
+- The project has no CI.
+
+[../ROADMAP.md](../ROADMAP.md) has one item for each of these limits.
+
+## How to change the documentation
+
+1. Read [STYLE.md](STYLE.md).
+2. Change the page in the same pull request as the code.
+3. Run `make docs-check`.
+4. If you add a page, add it to this index.

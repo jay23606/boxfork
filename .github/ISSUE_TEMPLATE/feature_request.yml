@@ -1,0 +1,37 @@
+name: Feature request
+description: Propose a new feature or a change to a feature.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Read [ROADMAP.md](https://github.com/mvplab-ai/agentbox/blob/main/ROADMAP.md) first. Each item on it has an issue. If your feature is an item, write a comment on that issue.
+
+        A change to the HTTP API, to the protocol of the helper or to the state file needs an issue before the code. [CONTRIBUTING.md](https://github.com/mvplab-ai/agentbox/blob/main/CONTRIBUTING.md) gives the rules.
+  - type: checkboxes
+    id: roadmap
+    attributes:
+      label: Roadmap
+      options:
+        - label: I read ROADMAP.md, and this feature is not an item on it.
+          required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: The problem that you have now. Give an example.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: The change that you propose. Give the part of agentbox that it changes, and the new commands, flags or fields.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives
+      description: The other solutions that you examined, and why you did not select them.
+    validations:
+      required: false

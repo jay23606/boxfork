@@ -12,7 +12,7 @@ RELEASE ?=
 # it. The two kinds of tar spell the owner differently.
 TAR_PLAIN := --no-xattrs $(shell tar --version 2>/dev/null | grep -q bsdtar && echo "--no-mac-metadata --uid 0 --gid 0 --uname root --gname root" || echo "--owner=root --group=root")
 
-.PHONY: all guest build dist test test-go test-python test-typescript test-install testserver clean
+.PHONY: all guest build dist test test-go test-python test-typescript test-install testserver docs-check clean
 
 all: build
 
@@ -84,6 +84,12 @@ test-typescript: testserver
 test-install:
 	sh scripts/install_test.sh
 	if command -v dash >/dev/null 2>&1; then TEST_SH=dash sh scripts/install_test.sh; fi
+
+# The mechanical writing rules of docs/STYLE.md for every page of the
+# documentation, and the links between the pages.
+docs-check:
+	git ls-files -co --exclude-standard '*.md' | grep -v '^sdk/typescript/' | xargs python3 -I scripts/ste_check.py
+	git ls-files -co --exclude-standard '*.md' | grep -v '^sdk/typescript/' | xargs python3 -I scripts/docs_links.py
 
 clean:
 	rm -rf bin dist $(GUEST_OUT)/agentbox-guest-*

@@ -1,80 +1,152 @@
 # Roadmap
 
-agentbox runs sandboxes for AI agents on one Linux machine: CPU and GPU,
-snapshot and fork, one binary. This file says what is built, what comes next
-and what has not been proven yet.
+agentbox runs sandboxes for AI agents on one Linux machine: CPU and GPU, snapshot and fork, one binary.
+This page says what is built, what is not proven, and what comes next.
 
-## Version 1: a working GPU sandbox on one machine
+Each open item on this page is an issue on GitHub. The number after an item is the number of its issue.
+The issue gives the goal, the reason, the place in the code and the condition for "done".
+The project board "agentbox roadmap" shows the same items with their status.
 
-All six steps are written and tested.
+If you want to work on an item, write a comment on its issue first. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
-| Step | What | State |
+## The stages
+
+| Stage | Goal | State |
 |---|---|---|
-| 1 | Daemon, CPU and GPU sandboxes, commands, files, timeouts, pause and resume | built |
-| 2 | Snapshot and fork (files only) | built |
-| 3 | Python SDK, CLI, MCP server (local), tool kit for any LLM | built |
-| 4 | GPU check at creation, GPU health, idle suspend and wake | built |
-| 5 | Volumes and a shared read-only model cache | built |
-| 6 | Installer, first-boot script, container image, AWS and Google Cloud guides | built |
+| Version 1 | A GPU sandbox that works on one machine | Built. The proof on real hardware is not complete. |
+| Proof of version 1 | Run version 1 on real hardware and real cloud accounts, and measure it | Open |
+| Version 2 | Faster and complete | Started. The speed work is built. |
+| Later | A microVM backend, more than one machine, a hosted service, CI/CD | Not started |
 
-Proven on a real machine: Docker with gVisor on Ubuntu 24.04 (arm64).
+## Version 1: a GPU sandbox that works on one machine
 
-Not proven yet, because it needs hardware or accounts this project does not
-have:
+All six steps are written. Each step has tests, and each step ran on a real engine.
 
-- A machine with an NVIDIA GPU. The GPU code has only met stand-ins.
-- x86_64.
-- A real AWS account and a real Google Cloud project, for the two guides.
-- Docker set to use nftables, for the metadata-service block.
-- A system without `apt` (Fedora, RHEL), for the installer.
-- A live model driving the tool kit.
+| Step | Content | State |
+|---|---|---|
+| 1 | Daemon, CPU and GPU sandboxes, commands, files, timeouts, pause and resume | Built |
+| 2 | Snapshot and fork (files only) | Built |
+| 3 | Python SDK, CLI, MCP server (local), tool kit for all models | Built |
+| 4 | GPU check at creation, GPU health, idle suspend and wake | Built |
+| 5 | Volumes and a shared read-only model cache | Built |
+| 6 | Installer, first-boot script, container image, guides for AWS and Google Cloud | Built |
+
+Proven on a real machine: Docker with gVisor on Ubuntu 24.04 (arm64, a nested virtual machine), and Podman on macOS.
+
+## Proof of version 1
+
+These items need hardware or accounts that the project does not have. Nothing in this list needs new features.
+If you have the hardware or the account, you can do the item with the procedure in its issue.
+
+| Item | What it needs |
+|---|---|
+| Prove the GPU path on a machine with an NVIDIA GPU ([#1](https://github.com/mvplab-ai/agentbox/issues/1)) | A Linux machine with an NVIDIA GPU |
+| Prove the daemon and the installer on x86_64 ([#2](https://github.com/mvplab-ai/agentbox/issues/2)) | A Linux machine with an x86_64 processor |
+| Run the AWS guide on a real AWS account ([#3](https://github.com/mvplab-ai/agentbox/issues/3)) | An AWS account |
+| Run the Google Cloud guide on a real project ([#4](https://github.com/mvplab-ai/agentbox/issues/4)) | A Google Cloud project |
+| Prove the block of the metadata service on Docker with nftables ([#5](https://github.com/mvplab-ai/agentbox/issues/5)) | A Linux machine, Docker set to nftables |
+| Prove the installer on a system without `apt` ([#6](https://github.com/mvplab-ai/agentbox/issues/6)) | Fedora or RHEL |
+| Run the tool kit with a live model ([#7](https://github.com/mvplab-ai/agentbox/issues/7)) | An API key for a model |
+| Measure the pool and the kept connection on real hardware ([#8](https://github.com/mvplab-ai/agentbox/issues/8)) | A Linux server that is not a nested virtual machine |
+
+Until the first item is done, all statements about GPUs are not proven. The GPU code ran only against stand-ins.
 
 ## Version 2: faster and complete
 
-In this order. The first two come from measurements: creating a sandbox takes
-about 100 ms and a command about 11 ms, with or without gVisor, so gVisor
-itself has nothing to tune.
+The order comes from measurements. See [docs/performance.md](docs/performance.md).
 
-1. **Speed**
-   - Warm pool: sandboxes kept ready per image or snapshot, handed out at
-     once. **Built.** A create from a pool took a median of 1.5 ms on the
-     test machine, against 139 ms without one.
-   - One open connection per sandbox for commands.
-2. **RL kit** (Python)
-   - Reset a sandbox to a snapshot.
-   - Async Python SDK.
-   - Environment wrapper with `reset()` and `step()`.
-   - A "trusted" isolation level for your own code, allowed by the administrator.
-   - Shared-GPU mode for trusted sandboxes.
-3. **Product layers**
-   - Code interpreter: run Python step by step with state kept.
-   - Named templates.
-   - Preview URLs for a port in a sandbox.
-   - Dashboard built into the binary.
-4. **Reach**
-   - Remote MCP endpoint.
-   - Persistent desktop template.
-   - More cloud guides, Terraform templates.
+### 1. Speed
+
+| Item | State |
+|---|---|
+| Pool: the daemon keeps sandboxes started and hands them out at once | Built. A create took a median of 1.5 ms from a pool and 139 ms without a pool, on the test machine. |
+| Kept connection: one open connection for the commands of a sandbox | Built. A command after the first took a median of 4 ms, and 13 ms without the kept connection, on the test machine. |
+| Send file operations through the kept connection ([#9](https://github.com/mvplab-ai/agentbox/issues/9)) | Open |
+| Open the kept connection of a waiting sandbox before the hand-out ([#10](https://github.com/mvplab-ai/agentbox/issues/10)) | Open |
+| Measure a fork again and decrease its time ([#11](https://github.com/mvplab-ai/agentbox/issues/11)) | Open |
+| Decrease the engine calls of a create ([#12](https://github.com/mvplab-ai/agentbox/issues/12)) | Open |
+| Do not hold the lock of the manager while the state file goes to disk ([#44](https://github.com/mvplab-ai/agentbox/issues/44)) | Open. Measure first. |
+
+### 2. Kit for reinforcement learning (Python)
+
+Many environments run at the same time, and each episode starts from the same state.
+
+| Item | State |
+|---|---|
+| Reset a sandbox to a snapshot ([#13](https://github.com/mvplab-ai/agentbox/issues/13)) | Open |
+| Async Python SDK ([#14](https://github.com/mvplab-ai/agentbox/issues/14)) | Open |
+| Environment wrapper with `reset()` and `step()` ([#15](https://github.com/mvplab-ai/agentbox/issues/15)) | Open |
+| A "trusted" isolation level for your own code, which the administrator must permit ([#16](https://github.com/mvplab-ai/agentbox/issues/16)) | Open |
+| Shared-GPU mode for trusted sandboxes ([#17](https://github.com/mvplab-ai/agentbox/issues/17)) | Open |
+
+### 3. Product layers
+
+| Item | State |
+|---|---|
+| Code interpreter: run Python step by step and keep the state ([#18](https://github.com/mvplab-ai/agentbox/issues/18)) | Open |
+| Named templates ([#19](https://github.com/mvplab-ai/agentbox/issues/19)) | Open |
+| Preview URLs for a port in a sandbox ([#20](https://github.com/mvplab-ai/agentbox/issues/20)) | Open |
+| Dashboard in the binary ([#21](https://github.com/mvplab-ai/agentbox/issues/21)) | Open |
+
+### 4. Reach
+
+| Item | State |
+|---|---|
+| Remote MCP endpoint ([#22](https://github.com/mvplab-ai/agentbox/issues/22)) | Open |
+| Persistent desktop template ([#23](https://github.com/mvplab-ai/agentbox/issues/23)) | Open |
+| More cloud guides: Azure, Hetzner, a GPU cloud ([#24](https://github.com/mvplab-ai/agentbox/issues/24)) | Open |
+| Terraform templates for AWS and Google Cloud ([#25](https://github.com/mvplab-ai/agentbox/issues/25)) | Open |
+
+## Health of the project
+
+These items make the project easy to contribute to and safe to publish.
+
+| Item | State |
+|---|---|
+| CI: run the tests and the documentation check for each pull request ([#26](https://github.com/mvplab-ai/agentbox/issues/26)) | Open |
+| Publish releases: where the archives live, and how a user verifies them ([#27](https://github.com/mvplab-ai/agentbox/issues/27)) | Open. Needs a decision. |
+| Choose the final name of the project ([#28](https://github.com/mvplab-ai/agentbox/issues/28)) | Open. Needs a decision. |
+| Make the repository public ([#29](https://github.com/mvplab-ai/agentbox/issues/29)) | Open. Needs a decision. |
+| Keep the lists of break-it checks in the repository ([#30](https://github.com/mvplab-ai/agentbox/issues/30)) | Open |
+| Decide the future of the TypeScript SDK ([#31](https://github.com/mvplab-ai/agentbox/issues/31)) | Open. Needs a decision. |
+
+## Known limits that have an item
+
+| Item | State |
+|---|---|
+| Refuse a second daemon on the same engine ([#32](https://github.com/mvplab-ai/agentbox/issues/32)) | Open |
+| A sandbox can reach services that listen on the Docker host ([#33](https://github.com/mvplab-ai/agentbox/issues/33)) | Open |
+| Give a volume a size limit ([#34](https://github.com/mvplab-ai/agentbox/issues/34)) | Open |
+| Let a model make and mount a volume through the tools ([#35](https://github.com/mvplab-ai/agentbox/issues/35)) | Open |
+| Decide if idle suspend is on by default for GPU sandboxes ([#36](https://github.com/mvplab-ai/agentbox/issues/36)) | Open. Needs a decision. |
+| Check the version of the state file when the daemon starts ([#43](https://github.com/mvplab-ai/agentbox/issues/43)) | Open |
+| Decide what happens when the state file cannot be saved ([#45](https://github.com/mvplab-ai/agentbox/issues/45)) | Open. Needs a decision. |
 
 ## Later
 
-- **Other SDKs.** Python is the SDK that gets new features. A TypeScript SDK
-  with version 1's calls is in `sdk/typescript`; bringing it level with
-  Python, and SDKs for other languages, wait until someone needs them. The
-  HTTP API and the MCP server cover every other language meanwhile.
-- **MicroVM backend** behind the same API: stronger isolation, snapshots that
-  keep running processes, Docker inside a sandbox. Needs KVM.
-- **Several machines** under one control point.
-- **Hosted service:** several API keys, limits and usage records per key,
-  sign-up and billing.
-- **CI/CD:** a job layer with queue, stored logs, artifacts and secrets.
-- **A proxy that gives any OpenAI-style model endpoint a code interpreter.**
-  Not scheduled.
+Each of these is a stage of its own. None has a date.
 
-## Known limits
+| Item | Why it is later |
+|---|---|
+| MicroVM backend behind the same API ([#37](https://github.com/mvplab-ai/agentbox/issues/37)) | Stronger isolation, snapshots that keep processes, Docker in a sandbox. It needs KVM. |
+| More than one machine with one point of control ([#38](https://github.com/mvplab-ai/agentbox/issues/38)) | Version 1 and version 2 are for one machine. |
+| Hosted service: more than one API key, limits and records of use for each key, sign-up, billing ([#39](https://github.com/mvplab-ai/agentbox/issues/39)) | It comes after the self-hosted version is proven. |
+| CI/CD: a job layer with a queue, stored logs, artifacts and secrets ([#40](https://github.com/mvplab-ai/agentbox/issues/40)) | It was put aside to keep the first versions small. |
+| SDKs for other languages ([#41](https://github.com/mvplab-ai/agentbox/issues/41)) | The HTTP API and the MCP server serve other languages now. |
+| A proxy that gives a code interpreter to an OpenAI-style model endpoint ([#42](https://github.com/mvplab-ai/agentbox/issues/42)) | An idea. It is not in the plan. |
 
-- Run one daemon per Docker. A second one removes the first one's sandboxes
-  when it starts.
-- A sandbox can reach services that listen on the Docker host itself.
-- The machine is assumed to have no untrusted local users.
-- A snapshot keeps files, not running processes.
+## Limits of the current build
+
+- Run one daemon for one engine. A second daemon removes the sandboxes of the first when it starts.
+- A sandbox can reach services that listen on the Docker host.
+- The design assumes that the machine has no local users that you do not trust.
+- A snapshot keeps files. It does not keep processes or memory.
+- One API key: each client that has the key controls all sandboxes.
+- A sandbox cannot run Docker.
+
+## How this page stays correct
+
+1. When you complete an item, change its state on this page in the same pull request.
+2. Close the issue of the item with the pull request.
+3. When you add an item, create its issue first. Then add the item and the number of the issue to this page.
+4. When a measurement changes a plan, record the measurement in [docs/performance.md](docs/performance.md).

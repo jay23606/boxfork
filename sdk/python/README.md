@@ -1,18 +1,19 @@
 # agentbox for Python
 
-The Python SDK for [agentbox](../../README.md): isolated CPU and GPU sandboxes
-on your own machines. It uses only the standard library and needs Python 3.9
-or later.
+This is the Python SDK for [agentbox](../../README.md), which gives isolated CPU and GPU sandboxes on your own machines.
+The SDK uses only the standard library and needs Python 3.9 or later.
 
 ```sh
 pip install ./sdk/python
 ```
 
-It finds the daemon at `AGENTBOX_URL` (default `http://127.0.0.1:7070`) and
-takes the key from `AGENTBOX_API_KEY`. On the daemon's own machine it reads the
-key file itself, so nothing needs to be set. A daemon on this machine is
-reached directly, whatever proxy the environment names, and a redirect is
-never followed: the key goes to the daemon and nowhere else.
+The SDK finds the daemon at `AGENTBOX_URL` (default `http://127.0.0.1:7070`).
+It takes the API key from `AGENTBOX_API_KEY`.
+On the machine of the daemon, the SDK reads the key file itself, so you do not need to set anything.
+
+The SDK connects directly to a daemon on this machine and ignores any proxy that the environment gives.
+The SDK does not follow a redirect.
+Thus the API key goes to the daemon and to no other place.
 
 ## Sandboxes
 
@@ -32,28 +33,45 @@ with Sandbox.create("python:3.12", timeout=600) as sbx:   # removed at the end
     later = Sandbox.create(snapshot=snapshot)
 ```
 
-`Sandbox.create(gpu=1)` attaches a whole GPU and raises `GPUUnavailable` if
-none is free; `sbx.info.gpu_verified` says whether the sandbox was seen to have
-it. With `suspend_after=600` a sandbox that has run nothing for ten minutes is
-suspended, which frees its GPU, and its next use brings it back with its files.
+`Sandbox.create(gpu=1)` attaches a whole GPU.
+It raises `GPUUnavailable` if no GPU is free.
+`sbx.info.gpu_verified` tells you if the check saw that the sandbox has the GPU.
+With `suspend_after=600`, the daemon suspends a sandbox that ran nothing for ten minutes.
+The suspension releases the GPU of the sandbox.
+The next use wakes the sandbox with its files.
 
-A snapshot, a fork and a suspension carry files, not running processes. They
-also leave out any directory the image keeps in a volume of its own, as
-database images do: `sbx.info.unsaved_paths` and `snapshot.excluded_paths`
-list those, and such a sandbox cannot be given `suspend_after`.
+A snapshot, a fork and a suspension contain files, not processes that run.
+They also do not contain a directory that the image keeps in a volume of its own.
+Database images have such directories.
+`sbx.info.unsaved_paths` and `snapshot.excluded_paths` list these directories.
+You cannot give `suspend_after` to such a sandbox.
 
-`Volume.create("data")` makes storage that outlives sandboxes, and
-`Sandbox.create(volumes=[data.at("/data")])` mounts it; `"data:/data:ro"`
-written as a string does the same, read-only. Sandboxes that mount a volume
-share it, a fork's copies included. `Volume.list()` shows which sandboxes have
-each one mounted, and `volume.delete()` is refused while any does. What is on
-a volume is not in a snapshot.
+`Volume.create("data")` creates storage that stays when sandboxes go.
+`Sandbox.create(volumes=[data.at("/data")])` mounts it.
+The string `"data:/data:ro"` does the same, read-only.
+Sandboxes that mount a volume share it, and this includes the copies of a fork.
+`Volume.list()` shows which sandboxes mount each volume.
+The daemon refuses `volume.delete()` while a sandbox mounts the volume.
 
-`run(stdin=...)` takes text or bytes. With `on_stdout` or `on_stderr` the
-callbacks get all the output, and the result keeps the first 4 MiB of each
-stream and sets `truncated` if there was more. `sbx.files` also has
-`read_bytes`, `upload`, `download`, `list`, `stat`, `exists`, `remove`,
-`make_dir` and `rename`; `upload` and `download` keep a file's permissions.
+A snapshot does not contain the data of a volume.
+
+`run(stdin=...)` accepts text or bytes.
+With `on_stdout` or `on_stderr`, the callbacks get all the output.
+The result keeps the first 4 MiB of each stream and sets `truncated` if there was more output.
+
+`sbx.files` also has these methods:
+
+- `read_bytes`
+- `upload`
+- `download`
+- `list`
+- `stat`
+- `exists`
+- `remove`
+- `make_dir`
+- `rename`
+
+`upload` and `download` keep the permissions of a file.
 
 ## Tools for a model
 
@@ -67,12 +85,15 @@ with Toolkit(image="python:3.12") as kit:
     messages.append(result.as_openai_message()) # or .as_anthropic_block()
 ```
 
-The toolkit starts a sandbox for the model on its first call, keeps it alive
-while it is used, and removes what it started on `close()`. A call that fails
-does not raise: the result's text tells the model what went wrong. A toolkit
-can be used from several threads, holds the model to `max_sandboxes` (16
-unless set), and carries out no more calls once closed.
+The toolkit starts a sandbox for the model on the first call of the model.
+It keeps the sandbox alive while the model uses it.
+On `close()`, the toolkit removes all that it started.
+A call that fails does not raise an exception: the text of the result tells the model what went wrong.
 
-For a model without tool calling, `kit.run_code_blocks(reply)` runs the fenced
-`python`, `bash`, `sh` and `javascript` blocks in a reply and returns their
-output, or `None` if there are none.
+You can use a toolkit from more than one thread.
+A toolkit limits the model to `max_sandboxes` (the default is 16).
+A closed toolkit does no more calls.
+
+For a model that cannot call tools, use `kit.run_code_blocks(reply)`.
+It runs the fenced `python`, `bash`, `sh` and `javascript` blocks in a reply and returns their output.
+It returns `None` if the reply has no such blocks.
