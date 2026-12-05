@@ -48,6 +48,7 @@ If you have the hardware or the account, you can do the item with the procedure 
 | Prove the installer on a system without `apt` ([#6](https://github.com/mvplab-ai/agentbox/issues/6)) | Fedora or RHEL |
 | Run the tool kit with a live model ([#7](https://github.com/mvplab-ai/agentbox/issues/7)) | An API key for a model |
 | Measure the pool and the kept connection on real hardware ([#8](https://github.com/mvplab-ai/agentbox/issues/8)) | A Linux server that is not a nested virtual machine |
+| Measure how many sandboxes one machine holds ([#58](https://github.com/mvplab-ai/agentbox/issues/58)) | A Linux server that is not a nested virtual machine |
 
 Until the first item is done, all statements about GPUs are not proven. The GPU code ran only against stand-ins.
 
@@ -66,6 +67,8 @@ The order comes from measurements. See [docs/performance.md](docs/performance.md
 | Measure a fork again and decrease its time ([#11](https://github.com/mvplab-ai/agentbox/issues/11)) | Open |
 | Decrease the engine calls of a create ([#12](https://github.com/mvplab-ai/agentbox/issues/12)) | Open |
 | Do not hold the lock of the manager while the state file goes to disk ([#44](https://github.com/mvplab-ai/agentbox/issues/44)) | Open. Measure first. |
+| Measure and tune the settings of gVisor ([#56](https://github.com/mvplab-ai/agentbox/issues/56)) | Open. Measure first. |
+| Pull the default image before the first create ([#57](https://github.com/mvplab-ai/agentbox/issues/57)) | Open |
 
 ### 2. Kit for reinforcement learning (Python)
 
@@ -78,6 +81,7 @@ Many environments run at the same time, and each episode starts from the same st
 | Environment wrapper with `reset()` and `step()` ([#15](https://github.com/mvplab-ai/agentbox/issues/15)) | Open |
 | A "trusted" isolation level for your own code, which the administrator must permit ([#16](https://github.com/mvplab-ai/agentbox/issues/16)) | Open |
 | Shared-GPU mode for trusted sandboxes ([#17](https://github.com/mvplab-ai/agentbox/issues/17)) | Open |
+| Prove a simulator that uses the GPU, under gVisor and under the trusted level ([#59](https://github.com/mvplab-ai/agentbox/issues/59)) | Open. Needs a GPU machine and a choice of simulator. |
 
 ### 3. Product layers
 
@@ -88,6 +92,8 @@ Many environments run at the same time, and each episode starts from the same st
 | Preview URLs for a port in a sandbox ([#20](https://github.com/mvplab-ai/agentbox/issues/20)) | Open |
 | Dashboard in the binary ([#21](https://github.com/mvplab-ai/agentbox/issues/21)) | Open |
 | Snapshots that agents make through MCP are never deleted ([#49](https://github.com/mvplab-ai/agentbox/issues/49)) | Open. Needs a design. |
+| Limit the GPUs that one MCP session can take ([#60](https://github.com/mvplab-ai/agentbox/issues/60)) | Open |
+| Decide if an MCP session can see and use the sandboxes of other sessions ([#61](https://github.com/mvplab-ai/agentbox/issues/61)) | Open. Needs a decision. |
 
 ### 4. Reach
 
@@ -98,6 +104,9 @@ Many environments run at the same time, and each episode starts from the same st
 | More cloud guides: Azure, Hetzner, a GPU cloud ([#24](https://github.com/mvplab-ai/agentbox/issues/24)) | Open |
 | Terraform templates for AWS and Google Cloud ([#25](https://github.com/mvplab-ai/agentbox/issues/25)) | Open |
 | TypeScript SDK: bring it level with the Python SDK ([#55](https://github.com/mvplab-ai/agentbox/issues/55)) | Open. It does not have the pool calls and a reference page. |
+| HTTPS with a certificate that the daemon gets by itself ([#63](https://github.com/mvplab-ai/agentbox/issues/63)) | Open. Needs a decision about a first dependency. |
+| Decide what the TypeScript SDK does under Bun when a proxy is set ([#64](https://github.com/mvplab-ai/agentbox/issues/64)) | Open. Needs a decision. |
+| Examples: a short agent loop for each kind of model API ([#65](https://github.com/mvplab-ai/agentbox/issues/65)) | Open. Needs API keys for the models. |
 
 ## Health of the project
 
@@ -131,10 +140,11 @@ These items make the project easy to contribute to and safe to publish.
 | At a restart, a sandbox whose GPU another sandbox has in the state is removed with its files ([#51](https://github.com/mvplab-ai/agentbox/issues/51)) | Open. Needs a decision. |
 | The trial container for gVisor does not hide the GPUs ([#52](https://github.com/mvplab-ai/agentbox/issues/52)) | Open. The last check needs a GPU machine. |
 | Tool output: the count of the text left out is in bytes, but the text says characters ([#53](https://github.com/mvplab-ai/agentbox/issues/53)) | Open. Good first issue. |
+| Decide if the saved files of a suspended sandbox show in the list of snapshots ([#62](https://github.com/mvplab-ai/agentbox/issues/62)) | Open. Needs a decision. |
 
 ## Later
 
-Each of these is a stage of its own. None has a date.
+None of these has a date. Some are a stage of their own. Each of the others waits for an item that the table names.
 
 | Item | Why it is later |
 |---|---|
@@ -144,6 +154,14 @@ Each of these is a stage of its own. None has a date.
 | CI/CD: a job layer with a queue, stored logs, artifacts and secrets ([#40](https://github.com/mvplab-ai/agentbox/issues/40)) | It was put aside to keep the first versions small. |
 | SDKs for other languages ([#41](https://github.com/mvplab-ai/agentbox/issues/41)) | The HTTP API and the MCP server serve other languages now. |
 | A proxy that gives a code interpreter to an OpenAI-style model endpoint ([#42](https://github.com/mvplab-ai/agentbox/issues/42)) | An idea. It is not in the plan. |
+| Memory snapshots: a snapshot and a fork that keep the running processes ([#66](https://github.com/mvplab-ai/agentbox/issues/66)) | It needs the microVM backend. |
+| Docker inside a sandbox ([#67](https://github.com/mvplab-ai/agentbox/issues/67)) | It needs the microVM backend. |
+| A backend that starts sandboxes with the runtime directly, without Docker ([#68](https://github.com/mvplab-ai/agentbox/issues/68)) | Measure the cost of the engine API first ([#12](https://github.com/mvplab-ai/agentbox/issues/12)). |
+| Machine images and marketplace listings for the clouds ([#69](https://github.com/mvplab-ai/agentbox/issues/69)) | It needs releases ([#27](https://github.com/mvplab-ai/agentbox/issues/27)). |
+| A command that creates the machine in the user's own cloud account ([#70](https://github.com/mvplab-ai/agentbox/issues/70)) | The guides and Terraform templates come first. |
+| A Kubernetes chart ([#71](https://github.com/mvplab-ai/agentbox/issues/71)) | agentbox is for one machine. Kubernetes comes with more than one machine ([#38](https://github.com/mvplab-ai/agentbox/issues/38)). |
+| A gate on what leaves a persistent desktop ([#72](https://github.com/mvplab-ai/agentbox/issues/72)) | It comes with the persistent desktop ([#23](https://github.com/mvplab-ai/agentbox/issues/23)) and the microVM backend. |
+| Adapters for agent frameworks ([#73](https://github.com/mvplab-ai/agentbox/issues/73)) | The tool kit already works with any framework through plain tool definitions. |
 
 ## Limits of the current build
 
