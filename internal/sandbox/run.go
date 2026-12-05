@@ -172,9 +172,29 @@ func (c *capped) add(p []byte) {
 
 func (c *capped) text() string { return strings.ToValidUTF8(c.b.String(), string(utf8.RuneError)) }
 
+// cutOff is the answer for a command whose connection ended before its exit
+// status came. If that is because the sandbox was killed or timed out
+// meanwhile, the answer is that there is no such sandbox.
+func (m *Manager) cutOff(id string, err error) error {
+	m.mu.Lock()
+	rec, ok := m.boxes[id]
+	gone := !ok || rec.dying
+	m.mu.Unlock()
+	if gone {
+		return ErrNotFound
+	}
+	return err
+}
+
 // Run runs a command to completion and collects up to limit bytes of each of
 // its outputs. stdin, when not nil, is sent and then closed.
+//
+// The command goes down the connection the sandbox keeps for commands (see
+// kept.go) where it can, and gets a connection of its own where it cannot.
 func (m *Manager) Run(ctx context.Context, id string, spec guest.RunSpec, stdin []byte, limit int) (Result, error) {
+	if res, handled, err := m.runKept(ctx, id, spec, stdin, limit); handled {
+		return res, err
+	}
 	spec.Stdin = stdin != nil
 	p, err := m.Exec(ctx, id, spec)
 	if err != nil {
@@ -199,7 +219,7 @@ func (m *Manager) Run(ctx context.Context, id string, spec guest.RunSpec, stdin 
 			if ctx.Err() != nil {
 				return Result{}, ctx.Err()
 			}
-			return Result{}, err
+			return Result{}, m.cutOff(id, err)
 		}
 		switch ev.Type {
 		case "stdout":

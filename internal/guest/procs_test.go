@@ -62,6 +62,32 @@ func TestCountProcs(t *testing.T) {
 
 // Without a process table the answer is an error, never "nothing is
 // running": the daemon suspends a sandbox on that answer.
+func TestCountProcsLeavesOutTheHelperThatServesCommands(t *testing.T) {
+	cmdline := func(dir, pid string, args ...string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, pid, "cmdline"), []byte(strings.Join(args, "\x00")+"\x00"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir := procDir(t, map[string]string{
+		"1": "1 (guest) S 0 1 1", "42": "42 (guest) R 0 42 42",
+		"7": "7 (guest) S 0 7 7", "8": "8 (guest) S 0 8 8", "9": "9 (guest) S 0 9 9", "10": "10 (guest) S 0 10 10",
+		"11": "11 (sleep) S 7 11 11", "12": "12 (python3) S 0 12 12",
+	})
+	cmdline(dir, "7", Path, "serve")
+	// The helper doing anything else, and anything else called serve, is
+	// counted, and so is a command the serving helper runs.
+	cmdline(dir, "8", Path, "run")
+	cmdline(dir, "9", Path, "serve", "more")
+	cmdline(dir, "10", "/usr/local/bin/guest", "serve")
+	cmdline(dir, "11", "sleep", "30")
+	// 12 has no command line that can be read.
+	got, err := countProcs(dir, 42)
+	if err != nil || got != 5 {
+		t.Fatalf("counted %d (%v), want 5: every one but the helper that serves", got, err)
+	}
+}
+
 func TestCountProcsWithoutAProcessTable(t *testing.T) {
 	if n, err := countProcs(filepath.Join(t.TempDir(), "missing"), 42); err == nil {
 		t.Errorf("a missing directory counted %d", n)

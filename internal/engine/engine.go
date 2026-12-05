@@ -165,6 +165,8 @@ type Engine interface {
 	Inspect(ctx context.Context, id string) (Container, error)
 	// List returns every container carrying the label, running or not.
 	List(ctx context.Context, label string) ([]Container, error)
+	// Exec starts a process in a container. ctx bounds the start only: the
+	// stream it returns lives until it is closed, whatever becomes of ctx.
 	Exec(ctx context.Context, id string, spec ExecSpec) (*ExecStream, error)
 	// Commit saves a container's filesystem as a local image named ref. The
 	// container is frozen while its files are read, so the image is consistent.

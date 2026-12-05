@@ -5,11 +5,14 @@
 //
 //	guest init          PID 1: reap zombies, exit on SIGTERM
 //	guest run           run a command; framed stdio both ways
+//	guest serve         run many commands over one connection
 //	guest fs  <spec>    one filesystem operation
 //	guest dial <port>   pipe stdio to a TCP port inside the sandbox
 //
 // That keeps a sandbox controllable with networking disabled, and means an
-// idle sandbox runs nothing but a sleeping PID 1.
+// idle sandbox runs nothing but a sleeping PID 1. The one exception is `guest
+// serve`, which the daemon keeps open while commands follow one another and
+// closes when they stop.
 package guest
 
 import (
@@ -29,7 +32,12 @@ const (
 	FrameStdin    byte = 0x02 // bytes for the process's stdin (or a file body)
 	FrameStdinEOF byte = 0x03 // close stdin (or end of file body)
 	FrameSignal   byte = 0x04 // signal name or number, as text
+	// FrameClose stops a command of `serve` and everything it started.
+	// Nothing more is reported for it.
+	FrameClose byte = 0x05
 
+	// FrameHello is the first frame of `serve`: JSON Hello.
+	FrameHello   byte = 0x10
 	FrameStarted byte = 0x11 // JSON Started
 	FrameStdout  byte = 0x12
 	FrameStderr  byte = 0x13
@@ -73,6 +81,60 @@ func ReadFrame(r io.Reader) (byte, []byte, error) {
 	return hdr[0], p, nil
 }
 
+// A frame of `serve` also says which command it is about: the type, the
+// command's number and the payload's length, then the payload.
+const muxHeader = 9
+
+// WriteMux writes one frame of `serve` with a single Write call.
+func WriteMux(w io.Writer, typ byte, id uint32, p []byte) error {
+	if len(p) > MaxFrame {
+		return fmt.Errorf("frame too large: %d bytes", len(p))
+	}
+	buf := make([]byte, muxHeader+len(p))
+	buf[0] = typ
+	binary.BigEndian.PutUint32(buf[1:5], id)
+	binary.BigEndian.PutUint32(buf[5:9], uint32(len(p)))
+	copy(buf[muxHeader:], p)
+	_, err := w.Write(buf)
+	return err
+}
+
+// ReadMux reads one frame of `serve`. Like ReadFrame it returns io.EOF only
+// on a clean end between frames.
+func ReadMux(r io.Reader) (typ byte, id uint32, p []byte, err error) {
+	var hdr [muxHeader]byte
+	if _, err := io.ReadFull(r, hdr[:]); err != nil {
+		return 0, 0, nil, err
+	}
+	n := binary.BigEndian.Uint32(hdr[5:9])
+	if n > MaxFrame {
+		return 0, 0, nil, fmt.Errorf("frame too large: %d bytes", n)
+	}
+	p = make([]byte, n)
+	if _, err := io.ReadFull(r, p); err != nil {
+		if err == io.EOF {
+			err = io.ErrUnexpectedEOF
+		}
+		return 0, 0, nil, err
+	}
+	return hdr[0], binary.BigEndian.Uint32(hdr[1:5]), p, nil
+}
+
+// MuxWriter serialises frames of `serve` from several goroutines onto one
+// stream.
+type MuxWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func NewMuxWriter(w io.Writer) *MuxWriter { return &MuxWriter{w: w} }
+
+func (m *MuxWriter) Write(typ byte, id uint32, p []byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return WriteMux(m.w, typ, id, p)
+}
+
 // FrameWriter serialises frames from several goroutines onto one stream.
 type FrameWriter struct {
 	mu sync.Mutex
@@ -99,6 +161,11 @@ type RunSpec struct {
 	// the process reads from /dev/null, so a command that reads stdin ends
 	// instead of hanging.
 	Stdin bool `json:"stdin,omitempty"`
+}
+
+// Hello is what `serve` says first.
+type Hello struct {
+	Version string `json:"version"`
 }
 
 // Started is sent once the process exists.

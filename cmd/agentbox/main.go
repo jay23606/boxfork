@@ -165,6 +165,7 @@ func serve(args []string) error {
 	gpuIdle := fl.Duration("gpu-idle-suspend", 0, "suspend a GPU sandbox that has sat idle this long, such as 15m: its files are kept, its GPUs freed, and its next use brings it back; a sandbox can set its own time (0 = never)")
 	maxVolumes := fl.Int("max-volumes", 0, "most volumes at once (0 = no limit)")
 	maxPooled := fl.Int("max-pooled", sandbox.DefaultMaxPooled, "most sandboxes kept ready in all pools together; they are not counted by --max-sandboxes (0 = keep none ready)")
+	connectionIdle := fl.Duration("connection-idle", sandbox.DefaultConnectionIdle, "how long a sandbox's connection for commands is kept after its last command, which is what makes the commands that follow fast (0 = every command gets a connection of its own)")
 	var defaultVolumes mountFlag
 	fl.Var(&defaultVolumes, "volume", "volume to mount into every new sandbox, as name:/path, or name:/path:ro for read-only, such as models:/models:ro for a model cache all sandboxes share; made if it does not exist; may be repeated")
 	tlsCert := fl.String("tls-cert", "", "certificate file (PEM, with its chain) to serve the API over HTTPS; needs --tls-key")
@@ -256,6 +257,10 @@ func serve(args []string) error {
 		log:     log,
 	}
 	// To the manager zero means "the default", so none is said as -1.
+	connIdle := *connectionIdle
+	if connIdle <= 0 {
+		connIdle = -1
+	}
 	pooled := *maxPooled
 	if pooled <= 0 {
 		pooled = -1
@@ -278,6 +283,7 @@ func serve(args []string) error {
 		MaxSnapshots:   *maxSnapshots,
 		MaxVolumes:     *maxVolumes,
 		MaxPooled:      pooled,
+		ConnectionIdle: connIdle,
 		Version:        version,
 		DefaultVolumes: defaultVolumes,
 		DNS:            dns,

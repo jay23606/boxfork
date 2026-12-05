@@ -162,6 +162,34 @@ type record struct {
 	// outlives the daemon: after a restart every sandbox counts as just used.
 	inUse    int
 	lastUsed time.Time
+	// conn is the connection commands are sent down while they follow one
+	// another; see kept.go. connGate is held while it is opened. noConnIn is
+	// the container whose helper cannot keep one, and openFailed when the
+	// last attempt to open one failed.
+	conn       *cmdConn
+	connGate   chan struct{}
+	noConnIn   string
+	openFailed time.Time
+	// frozen counts what has the engine freeze the sandbox's container
+	// while its state stays running: a snapshot, and a pause until it is
+	// marked. thawedAt is when the container last came out of a freeze.
+	// Both are in the daemon's own time, not the clock of Config.
+	frozen   int
+	thawedAt time.Time
+}
+
+// heldLocked reports whether the sandbox's processes are frozen, or came out
+// of a freeze less than d ago. A helper that does not answer then is not one
+// that something in the sandbox stopped. The caller holds m.mu.
+func (r *record) heldLocked(d time.Duration) bool {
+	return r.frozen > 0 || r.State == StatePaused || time.Since(r.thawedAt) < d
+}
+
+// thawLocked notes that a freeze of the sandbox's container is over. The
+// caller holds m.mu.
+func (r *record) thawLocked() {
+	r.frozen--
+	r.thawedAt = time.Now()
 }
 
 // wantsGPUs is how many GPUs the sandbox has, or will ask for when it comes
@@ -244,6 +272,11 @@ type Config struct {
 	// Version names the daemon's build. Sandboxes kept ready by another
 	// build are replaced.
 	Version string
+	// ConnectionIdle is how long a sandbox's connection for commands is
+	// kept after the last command that used it; zero takes
+	// DefaultConnectionIdle, and a negative time means none is kept and
+	// every command gets a connection of its own.
+	ConnectionIdle time.Duration
 	// NetworkReady, when set, is called each time a sandbox is about to be
 	// put on the sandbox network, after the network is known to exist and
 	// before the sandbox's container does. An error refuses the sandbox.
@@ -284,6 +317,9 @@ func (c *Config) defaults() {
 	}
 	if c.PidsLimit == 0 {
 		c.PidsLimit = 4096
+	}
+	if c.ConnectionIdle == 0 {
+		c.ConnectionIdle = DefaultConnectionIdle
 	}
 	if c.MaxPooled == 0 {
 		c.MaxPooled = DefaultMaxPooled
@@ -446,6 +482,11 @@ type Manager struct {
 	// dnsWarned makes the warning about name servers that cannot be set for
 	// any sandbox appear once, not once a sandbox.
 	dnsWarned sync.Once
+	// helloWait is how long a sandbox's helper has to answer when its
+	// connection for commands is opened, stall how long it may leave
+	// untaken what is sent down it, and openRetry how long after a failed
+	// open the sandbox's commands each get a connection of their own.
+	helloWait, stall, openRetry time.Duration
 
 	// pools are the pools of sandboxes kept ready, and poolKick asks the
 	// loop that fills them for a pass.
@@ -470,6 +511,7 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 		trash: map[string]time.Time{}, committing: map[string]bool{}, forks: map[string]bool{},
 		volPending: map[string]int{}, volDeleting: map[string]bool{},
 		pools: map[string]*poolRecord{}, poolKick: make(chan struct{}, 1),
+		helloWait: keptHello, stall: keptStall, openRetry: keptRetry,
 	}
 	m.setup = m.setupOf()
 	if err := m.ensureDefaultVolumes(ctx); err != nil {
@@ -1437,6 +1479,9 @@ func (m *Manager) forget(id string) {
 	m.mu.Lock()
 	rec, ok := m.boxes[id]
 	delete(m.boxes, id)
+	if ok {
+		m.dropConn(rec)
+	}
 	// A container of its that could not be removed may still run on its
 	// GPUs. They are freed when that container is gone, by retryOrphans.
 	leftover := m.hasOrphan(id)
@@ -1481,6 +1526,7 @@ func (m *Manager) markPaused(rec *record) {
 
 func (m *Manager) markResumed(rec *record) {
 	rec.State = StateRunning
+	rec.thawedAt = time.Now()
 	if rec.RemainingNS > 0 {
 		exp := m.cfg.Now().UTC().Add(time.Duration(rec.RemainingNS))
 		rec.ExpiresAt = &exp
@@ -1534,6 +1580,16 @@ func (m *Manager) setPaused(ctx context.Context, id string, pause bool) (Sandbox
 		return out, nil
 	}
 	containerID := rec.ContainerID
+	if pause {
+		// From now until it is marked paused, the container may be frozen
+		// with its state still running.
+		rec.frozen++
+		defer func() {
+			m.mu.Lock()
+			rec.thawLocked()
+			m.mu.Unlock()
+		}()
+	}
 	m.mu.Unlock()
 
 	var err error
@@ -1618,6 +1674,7 @@ func (m *Manager) engineErr(id string, err error) error {
 // Sweep kills sandboxes past their timeout and forgets those whose container
 // has died. It returns the ids it removed.
 func (m *Manager) Sweep(ctx context.Context) []string {
+	m.closeIdleConns()
 	now := m.cfg.Now()
 	m.mu.Lock()
 	var expired, unfinished []string

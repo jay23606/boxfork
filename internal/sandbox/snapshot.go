@@ -174,8 +174,13 @@ func (m *Manager) snapshot(ctx context.Context, id string, metadata map[string]s
 	if commitErr == nil {
 		m.mu.Lock()
 		containerID := rec.ContainerID
+		// The engine freezes the container while it saves it.
+		rec.frozen++
 		m.mu.Unlock()
 		commitErr = m.cfg.Engine.Commit(cctx, containerID, snapshotRef(snap.ID))
+		m.mu.Lock()
+		rec.thawLocked()
+		m.mu.Unlock()
 	}
 	if !held {
 		rec.opMu.Unlock()

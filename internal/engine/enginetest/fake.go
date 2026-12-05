@@ -40,6 +40,9 @@ type Fake struct {
 	images     map[string]engine.Image
 	commits    map[string]string // image ref -> container id
 	volumes    map[string]*FakeVolume
+	// streams end the helpers running for a container, by container id. A
+	// container that goes takes its processes with it.
+	streams map[string][]func()
 
 	// Runtimes is what Info reports.
 	Runtimes []string
@@ -65,6 +68,10 @@ type Fake struct {
 	OnRemove func(id string)
 	// ExecHook, when it returns a stream, stands in for the helper.
 	ExecHook func(spec engine.ExecSpec) *engine.ExecStream
+	// BeforeExec, when set, is called with the request's context at the
+	// start of each exec, as the engine's own work; an error it returns is
+	// the exec's answer.
+	BeforeExec func(ctx context.Context, spec engine.ExecSpec) error
 	// ExecIn is ExecHook for tests that need to know which container.
 	ExecIn func(id string, spec engine.ExecSpec) *engine.ExecStream
 	// GPUsSeen, when set, is the line a container's helper answers with when
@@ -183,7 +190,16 @@ func (f *Fake) Stop(id string) {
 	defer f.mu.Unlock()
 	if c := f.containers[id]; c != nil {
 		c.Running = false
+		f.endStreams(id)
 	}
+}
+
+// endStreams ends the helpers running for a container. The caller holds f.mu.
+func (f *Fake) endStreams(id string) {
+	for _, end := range f.streams[id] {
+		end()
+	}
+	delete(f.streams, id)
 }
 
 // Networks returns the networks that were created.
@@ -364,11 +380,13 @@ func (f *Fake) Remove(ctx context.Context, id string) error {
 	}
 	if _, ok := f.containers[id]; ok {
 		delete(f.containers, id)
+		f.endStreams(id)
 		return answer
 	}
 	for cid, c := range f.containers {
 		if id != "" && c.Spec.Name == id {
 			delete(f.containers, cid)
+			f.endStreams(cid)
 		}
 	}
 	return answer
@@ -545,10 +563,18 @@ func (f *Fake) Execs() int { return int(f.execs.Load()) }
 
 // Exec runs the sandbox helper in this process, wired to pipes the way the
 // real engine wires it to an exec's stdio.
-func (f *Fake) Exec(_ context.Context, id string, spec engine.ExecSpec) (*engine.ExecStream, error) {
+func (f *Fake) Exec(ctx context.Context, id string, spec engine.ExecSpec) (*engine.ExecStream, error) {
 	f.execs.Add(1)
 	if err := f.fail("Exec"); err != nil {
 		return nil, err
+	}
+	f.mu.Lock()
+	before := f.BeforeExec
+	f.mu.Unlock()
+	if before != nil {
+		if err := before(ctx, spec); err != nil {
+			return nil, err
+		}
 	}
 	f.mu.Lock()
 	c, err := f.get(id)
@@ -627,6 +653,14 @@ func (f *Fake) Exec(_ context.Context, id string, spec engine.ExecSpec) (*engine
 		outW.Close()
 		inR.Close()
 	}()
+	// The helper sees its input end, as a process that is killed with its
+	// container would, and what it was writing ends with it.
+	f.mu.Lock()
+	if f.streams == nil {
+		f.streams = map[string][]func(){}
+	}
+	f.streams[id] = append(f.streams[id], func() { inW.Close() })
+	f.mu.Unlock()
 	return &engine.ExecStream{
 		Stdin:  inW,
 		Stdout: outR,

@@ -58,6 +58,8 @@ type run struct {
 	t      *testing.T
 	in     *io.PipeWriter
 	frames chan frame
+	// code receives what runCmd returned, once.
+	code chan int
 }
 
 type frame struct {
@@ -69,9 +71,9 @@ func startRun(t *testing.T, spec RunSpec) *run {
 	t.Helper()
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()
-	r := &run{t: t, in: inW, frames: make(chan frame, 1024)}
+	r := &run{t: t, in: inW, frames: make(chan frame, 1024), code: make(chan int, 1)}
 	go func() {
-		runCmd(inR, outW)
+		r.code <- runCmd(inR, outW)
 		outW.Close()
 	}()
 	go func() {
@@ -254,6 +256,11 @@ func TestRunLosingTheControlStreamKillsTheCommand(t *testing.T) {
 		t.Fatalf("got an exit frame after the daemon went away: %+v", res.exit)
 	}
 	waitGone(t, pid)
+	// The engine records how the helper ended: a command nobody was told the
+	// end of is not a helper that ended well.
+	if code := <-r.code; code != 1 {
+		t.Fatalf("the helper ended with %d after it lost its stream", code)
+	}
 }
 
 func TestRunReportsACommandThatCannotStart(t *testing.T) {

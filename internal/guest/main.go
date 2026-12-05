@@ -14,12 +14,12 @@ import (
 
 // Version is stamped into the helper so the daemon can tell which one a
 // sandbox carries.
-const Version = "1"
+const Version = "2"
 
 // Main runs the helper. args excludes the program name.
 func Main(args []string, in io.Reader, out, errOut io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(errOut, "usage: guest init | run | fs <spec> | dial <port> | procs | gpus | dns [server...] | own [path...] | version")
+		fmt.Fprintln(errOut, "usage: guest init | run | serve | fs <spec> | dial <port> | procs | gpus | dns [server...] | own [path...] | version")
 		return 2
 	}
 	switch args[0] {
@@ -27,6 +27,8 @@ func Main(args []string, in io.Reader, out, errOut io.Writer) int {
 		return runInit()
 	case "run":
 		return runCmd(in, out)
+	case "serve":
+		return runServe(in, out)
 	case "fs":
 		if len(args) != 2 {
 			fmt.Fprintln(errOut, "usage: guest fs <spec>")
