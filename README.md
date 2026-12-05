@@ -2,6 +2,10 @@
 
 **The open-source AI sandbox for agents: CPU and GPU sandboxes that you can snapshot and fork, on your own machine.**
 
+[![Watch how boxfork works, in 84 seconds](site/public/media/boxfork-poster.jpg)](https://boxfork.dev/)
+
+Watch [how boxfork works](https://boxfork.dev/) in 84 seconds, and read the documentation at [boxfork.dev](https://boxfork.dev/).
+
 An AI agent writes code, and then it must run that code.
 boxfork gives the agent an isolated Linux sandbox for that code.
 One binary changes a Linux machine into a sandbox service, with a whole GPU for each sandbox that needs one.

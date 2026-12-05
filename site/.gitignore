@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.astro/
+# Made from ../docs by scripts/sync-docs.mjs; do not edit here.
+src/content/docs/*
+!src/content/docs/index.mdx
+.cloudflare/

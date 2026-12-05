@@ -2,6 +2,7 @@
 
 This tutorial takes you from an empty machine to a model that runs its code in a boxfork sandbox.
 It is for a person who uses boxfork for the first time.
+A video of 84 seconds on [boxfork.dev](https://boxfork.dev/) shows the same steps.
 Each output on this page comes from a real run on 5 December 2026.
 Two examples did not run with a live model yet. The page tells you which.
 

@@ -1,0 +1,58 @@
+---
+title: boxfork
+description: The open-source AI sandbox for agents. CPU and GPU sandboxes that you can snapshot and fork, on your own machine.
+template: splash
+hero:
+  tagline: The open-source AI sandbox for agents. CPU and GPU sandboxes that you can snapshot and fork, on your own machine.
+  actions:
+    - text: Start the tutorial
+      link: /tutorial/
+      icon: right-arrow
+    - text: GitHub
+      link: https://github.com/mvplab-ai/boxfork
+      icon: github
+      variant: minimal
+---
+
+import { Card, CardGrid } from '@astrojs/starlight/components';
+
+<video class="bf-film" controls playsinline preload="metadata" poster="/media/boxfork-poster.jpg" src="/media/boxfork-how-it-works.mp4"></video>
+
+<p class="bf-caption">How boxfork works, in 84 seconds. The GLM 5.4 tool calls in it were recorded on 5 December 2026 and run live on boxfork.</p>
+
+## Why boxfork
+
+An AI agent writes code, and then it must run that code.
+The code that a model writes can be incorrect, and a prompt from an attacker can make it hostile.
+boxfork gives the agent an isolated Linux sandbox for that code.
+One binary changes a Linux machine into a sandbox service.
+Your code and your data stay on your machine.
+
+<CardGrid>
+  <Card title="Strong isolation" icon="seti:lock">
+    Each sandbox runs under gVisor. The system calls of the code go to a kernel that runs as a program, not to the kernel of your machine.
+  </Card>
+  <Card title="Snapshot and fork" icon="random">
+    Prepare an environment one time, then copy it. An agent can try ten solutions in parallel from the same state.
+  </Card>
+  <Card title="CPU and GPU" icon="rocket">
+    `gpu=1` gives a sandbox a whole NVIDIA GPU. The daemon makes sure that the sandbox sees its own GPU and no other GPU.
+  </Card>
+  <Card title="Any model" icon="puzzle">
+    Agent apps connect through MCP. Models that call tools get JSON Schema tools. Models without tool calls send code blocks.
+  </Card>
+</CardGrid>
+
+## Try it
+
+```python
+from boxfork import Sandbox
+
+with Sandbox.create("python:3.12") as sbx:
+    sbx.files.write("/work/hello.py", "print('hello')")
+    print(sbx.run("python3 /work/hello.py").stdout)
+    copies = sbx.fork(3)          # three sandboxes with the same files
+```
+
+The [tutorial](/tutorial/) gives each step, from the first sandbox to a sandbox for an LLM.
+boxfork is new. The [status](https://github.com/mvplab-ai/boxfork#status) tells you what is proven and what is not proven yet.

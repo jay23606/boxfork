@@ -1,0 +1,12 @@
+:root {
+  --sl-color-accent-low: #3a1a0e;
+  --sl-color-accent: #ff5a1f;
+  --sl-color-accent-high: #ffd3c2;
+}
+:root[data-theme='light'] {
+  --sl-color-accent-low: #ffe1d4;
+  --sl-color-accent: #d9430f;
+  --sl-color-accent-high: #5a1d07;
+}
+.bf-film { width: 100%; border: 4px solid #141414; box-shadow: 10px 10px 0 #141414; background: #c9a574; margin-top: 0; }
+.bf-caption { font-size: var(--sl-text-sm); color: var(--sl-color-gray-3); }
