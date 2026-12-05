@@ -347,6 +347,8 @@ The agent gets a sandbox of its own on its first call.
 - While the agent uses a sandbox that it started, the session moves the timeout of that sandbox later.
   A `sandbox_exec` command that still runs counts as use. A command in the background does not count.
 - The session does not change a timeout that the agent chose.
+- The agent can see, use and kill all sandboxes of the daemon, not only its own. One API key gives access to all sandboxes.
+  Give an agent its own daemon when it must not touch the sandboxes of other agents or persons.
 
 **With any model that calls tools.** The tools are plain JSON Schema.
 Thus they are compatible with these APIs:

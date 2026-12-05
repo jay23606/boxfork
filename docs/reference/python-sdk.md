@@ -603,7 +603,7 @@ Toolkit(*, url=None, api_key=None, image=None, gpu=0, idle_timeout=1800,
 |---|---|---|---|
 | `url`, `api_key` | `Optional[str]` | See [Connection to the daemon](#connection-to-the-daemon) | The daemon to use. |
 | `image` | `Optional[str]` | The default image of the daemon | The image of the sandbox that the tool kit creates for itself. |
-| `gpu` | `int` | `0` | The number of GPUs of that sandbox. |
+| `gpu` | `int` | `0` | The number of GPUs of that sandbox. A negative number is an error. |
 | `idle_timeout` | `float` | `1800` | The time in seconds that a sandbox of the tool kit lives without use. The value must be more than zero. |
 | `max_sandboxes` | `int` | `16` | The maximum number of sandboxes of the tool kit at one time. `0` means no limit. |
 | `keep` | `bool` | `False` | `True` does not kill the sandboxes at `close()`. |

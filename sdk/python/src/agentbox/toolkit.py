@@ -93,6 +93,8 @@ class Toolkit:
                  max_sandboxes: int = 16, keep: bool = False):
         if idle_timeout <= 0:
             raise AgentboxError("idle_timeout must be more than zero")
+        if gpu < 0:
+            raise AgentboxError("gpu cannot be negative")
         self._conn = Connection(url, api_key)
         self.image, self.gpu = image, gpu
         self.idle_timeout, self.max_sandboxes, self.keep = idle_timeout, max_sandboxes, keep

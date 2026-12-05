@@ -741,6 +741,9 @@ func runMCP(args []string) error {
 	if opt.idle <= 0 {
 		return errors.New("--idle-timeout must be more than zero")
 	}
+	if opt.gpu < 0 {
+		return errors.New("--gpu cannot be negative")
+	}
 	c, err := client.New(*addr, *key)
 	if err != nil {
 		return err

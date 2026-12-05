@@ -657,6 +657,14 @@ class TestToolkit(Base):
         # A sandbox the model named that is gone is not replaced by guesswork.
         self.assertEqual(len(Sandbox.list()), 1)
 
+    def test_bad_session_settings(self):
+        # Refused at the start, as agentbox mcp refuses them.
+        for options, say in (({"gpu": -1}, "gpu cannot be negative"),
+                             ({"idle_timeout": 0}, "idle_timeout must be more than zero")):
+            with self.assertRaises(AgentboxError) as caught:
+                Toolkit(url="http://127.0.0.1:1", api_key="abx_some_key_0000000000000", **options)
+            self.assertIn(say, str(caught.exception))
+
     def test_no_daemon(self):
         kit = Toolkit(url="http://127.0.0.1:1", api_key="abx_some_key_0000000000000")
         r = kit.run_tool("sandbox_exec", {"command": "true"})

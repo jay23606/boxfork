@@ -150,7 +150,8 @@ func (s *Session) ownSandbox(ctx context.Context) (id string, isNew bool, failur
 	if s.Image != "" {
 		args["image"] = s.Image
 	}
-	if s.GPU > 0 {
+	if s.GPU != 0 {
+		// A negative count is refused by the daemon, as the tool kit's is.
 		args["gpu"] = s.GPU
 	}
 	raw, _ := json.Marshal(args)

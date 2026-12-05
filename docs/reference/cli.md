@@ -577,7 +577,7 @@ It accepts flags only. A word that is not a flag stops the command with exit sta
 | `--url <address>` | `AGENTBOX_URL`, then `http://127.0.0.1:7070` | The address of the daemon. |
 | `--key <key>` | `AGENTBOX_API_KEY`, then the key file of a local daemon | The API key. |
 | `--image <image>` | The default image of the daemon | The image of the sandbox that the session creates for itself. |
-| `--gpu <n>` | 0 | The number of GPUs of that sandbox. |
+| `--gpu <n>` | 0 | The number of GPUs of that sandbox. A negative number is an error. |
 | `--idle-timeout <duration>` | `30m` | Kill a sandbox of the session after this time without use. The value must be more than zero. |
 | `--max-sandboxes <n>` | 16 | The maximum number of sandboxes of the session at one time. `0` means no limit. |
 | `--keep` | off | Do not kill the sandboxes of the session when the session ends. |
