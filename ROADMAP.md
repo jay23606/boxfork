@@ -118,10 +118,10 @@ These items make the project easy to contribute to and safe to publish.
 | CI: run the tests and the documentation check for each pull request ([#26](https://github.com/mvplab-ai/boxfork/issues/26)) | Open |
 | Publish releases: where the archives live, and how a user verifies them ([#27](https://github.com/mvplab-ai/boxfork/issues/27)) | Open. Needs a decision. |
 | Choose the final name of the project ([#28](https://github.com/mvplab-ai/boxfork/issues/28)) | Done. The name is boxfork (decision 16 in [docs/decisions.md](docs/decisions.md)). |
-| Make the repository public ([#29](https://github.com/mvplab-ai/boxfork/issues/29)) | Open. Needs a decision. |
+| Make the repository public ([#29](https://github.com/mvplab-ai/boxfork/issues/29)) | Done on 5 December 2026. The project board is also public. |
 | Keep the lists of break-it checks in the repository ([#30](https://github.com/mvplab-ai/boxfork/issues/30)) | Open |
 | Decide the future of the TypeScript SDK ([#31](https://github.com/mvplab-ai/boxfork/issues/31)) | Decided on 5 December 2026: it stays, and [#55](https://github.com/mvplab-ai/boxfork/issues/55) brings it level with the Python SDK. |
-| Turn on private vulnerability reporting before the repository is public ([#54](https://github.com/mvplab-ai/boxfork/issues/54)) | Open. Needs a decision. |
+| Turn on private vulnerability reporting before the repository is public ([#54](https://github.com/mvplab-ai/boxfork/issues/54)) | Done on 5 December 2026. |
 
 ## Known limits that have an item
 
