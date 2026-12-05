@@ -26,7 +26,7 @@ func (c *cli) gone(what string) {
 	}
 }
 
-// mcp starts "agentbox mcp" with its streams in the test's hands.
+// mcp starts "boxfork mcp" with its streams in the test's hands.
 func (c *cli) mcp(args ...string) (*exec.Cmd, io.WriteCloser, io.ReadCloser) {
 	c.t.Helper()
 	cmd := exec.Command(os.Args[0], append([]string{"mcp"}, args...)...)
@@ -54,7 +54,7 @@ func exited(t *testing.T, cmd *exec.Cmd) *os.ProcessState {
 	select {
 	case <-done:
 	case <-time.After(30 * time.Second):
-		t.Fatal("agentbox mcp did not exit")
+		t.Fatal("boxfork mcp did not exit")
 	}
 	return cmd.ProcessState
 }
@@ -80,7 +80,7 @@ func TestMCPCleansUpHoweverTheAgentLeaves(t *testing.T) {
 		out.Close()
 		in.Close()
 		if st := exited(t, cmd); !st.Success() {
-			t.Fatalf("agentbox mcp ended with %v", st)
+			t.Fatalf("boxfork mcp ended with %v", st)
 		}
 		c.gone("after both streams closed")
 	})
@@ -96,7 +96,7 @@ func TestMCPCleansUpHoweverTheAgentLeaves(t *testing.T) {
 		out.Close()
 		io.WriteString(in, `{"jsonrpc":"2.0","id":2,"method":"ping"}`+"\n")
 		if st := exited(t, cmd); !st.Success() {
-			t.Fatalf("agentbox mcp ended with %v", st)
+			t.Fatalf("boxfork mcp ended with %v", st)
 		}
 		c.gone("after the agent stopped reading")
 	})
@@ -150,7 +150,7 @@ func TestCopyOutKeepsTheMode(t *testing.T) {
 	if st, _ := os.Stat(filepath.Join(c.dir, "out-run.sh")); st.Mode().Perm() != 0o600 {
 		t.Fatalf("copied over a runnable file, a private one is %v", st.Mode().Perm())
 	}
-	if left, _ := filepath.Glob(filepath.Join(c.dir, ".agentbox-cp-*")); len(left) != 0 {
+	if left, _ := filepath.Glob(filepath.Join(c.dir, ".boxfork-cp-*")); len(left) != 0 {
 		t.Fatalf("copies left %v", left)
 	}
 }

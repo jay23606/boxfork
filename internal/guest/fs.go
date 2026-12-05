@@ -256,7 +256,7 @@ func fsWrite(path string, mode uint32, in io.Reader, out io.Writer) int {
 		return fail(err)
 	}
 	// Write beside the target and rename, so a reader never sees half a file.
-	tmp, err := os.CreateTemp(dir, ".agentbox-write-*")
+	tmp, err := os.CreateTemp(dir, ".boxfork-write-*")
 	if err != nil {
 		return fail(err)
 	}

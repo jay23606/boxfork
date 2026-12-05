@@ -22,9 +22,9 @@ The project has three levels of proof:
 | Go tests of the firewall rules | [internal/hostfw](../internal/hostfw) | A stand-in for `iptables` that records each call | `go test ./internal/hostfw/` |
 | API tests | [internal/api](../internal/api) | An HTTP server on the manager and the test engine | `go test ./internal/api/` |
 | Tests of the Go client, the tools and the MCP server | [internal/client](../internal/client), [internal/tools](../internal/tools), [internal/mcp](../internal/mcp) | A daemon from [internal/apitest](../internal/apitest) | `go test ./internal/client/ ./internal/tools/ ./internal/mcp/` |
-| CLI tests | [cmd/agentbox](../cmd/agentbox) | A daemon from [internal/apitest](../internal/apitest) | `go test ./cmd/agentbox/` |
-| Python SDK tests | [sdk/python/tests](../sdk/python/tests) | `bin/agentbox-testserver` | `make test-python` |
-| TypeScript SDK tests | [sdk/typescript/test](../sdk/typescript/test) | `bin/agentbox-testserver` | `make test-typescript` |
+| CLI tests | [cmd/boxfork](../cmd/boxfork) | A daemon from [internal/apitest](../internal/apitest) | `go test ./cmd/boxfork/` |
+| Python SDK tests | [sdk/python/tests](../sdk/python/tests) | `bin/boxfork-testserver` | `make test-python` |
+| TypeScript SDK tests | [sdk/typescript/test](../sdk/typescript/test) | `bin/boxfork-testserver` | `make test-typescript` |
 | Installer tests | [scripts/install_test.sh](../scripts/install_test.sh) | Stand-ins for Docker, gVisor, the NVIDIA tools, systemd and the network | `make test-install` |
 | Proof scripts | [scripts/proof](../scripts/proof) | A real daemon on a real engine | See "Proof scripts" below |
 
@@ -100,14 +100,14 @@ The tests send HTTP requests and read the status, the error code and the body.
 
 ### The CLI
 
-The CLI tests run the test binary as the `agentbox` command.
-`TestMain` in [cmd/agentbox/cli_test.go](../cmd/agentbox/cli_test.go) calls `main` when the variable `AGENTBOX_RUN_AS_CLI` is `1`.
+The CLI tests run the test binary as the `boxfork` command.
+`TestMain` in [cmd/boxfork/cli_test.go](../cmd/boxfork/cli_test.go) calls `main` when the variable `BOXFORK_RUN_AS_CLI` is `1`.
 Thus a test gets the real exit status and the real two output streams.
 The daemon on the other side comes from [internal/apitest](../internal/apitest).
 
 ### The Python SDK
 
-[cmd/agentbox-testserver](../cmd/agentbox-testserver) serves the real HTTP API on the test engine.
+[cmd/boxfork-testserver](../cmd/boxfork-testserver) serves the real HTTP API on the test engine.
 It prints one line of JSON with its address, its API key and its temporary directory.
 It stops when its standard input closes.
 
@@ -214,7 +214,7 @@ On a host where the NVIDIA runtime is the default, a container with the value `a
 
 ```go
 		if k == gpuEnv {
-			return Sandbox{}, invalid("%s is set by agentbox; ask for GPUs with the gpu option", k)
+			return Sandbox{}, invalid("%s is set by boxfork; ask for GPUs with the gpu option", k)
 		}
 ```
 
@@ -263,7 +263,7 @@ With the defect, the create gives no error, and the output has this form:
 --- FAIL: TestSandboxesOnlySeeTheGPUsTheyWereGiven (0.01s)
     manager_test.go:1320: a caller set NVIDIA_VISIBLE_DEVICES: <nil>
 FAIL
-FAIL	agentbox/internal/sandbox	12.3s
+FAIL	boxfork/internal/sandbox	12.3s
 FAIL
 ```
 
@@ -275,7 +275,7 @@ To run only that test, add `-run`:
 go test -overlay /tmp/breakit/overlay.json -run 'TestSandboxesOnlySeeTheGPUsTheyWereGiven$' ./internal/sandbox/
 ```
 
-If the output is `ok  agentbox/internal/sandbox`, no test knows the rule. Write the test before you send the change.
+If the output is `ok  boxfork/internal/sandbox`, no test knows the rule. Write the test before you send the change.
 
 ### What to break
 
@@ -298,27 +298,27 @@ Each script sends requests directly to the HTTP API with `curl`. Thus the start 
 ### What the scripts need
 
 - A Linux machine where [scripts/install.sh](../scripts/install.sh) installed the daemon.
-  The scripts use the service `agentbox` and the settings file `/etc/agentbox/agentbox.env`.
+  The scripts use the service `boxfork` and the settings file `/etc/boxfork/boxfork.env`.
 - Docker as the engine. The scripts use the `docker` command to count and to kill containers.
 - Root. The scripts restart the service and change the settings file.
-- The API key. The installer puts it in `/var/lib/agentbox/api-key`.
+- The API key. The installer puts it in `/var/lib/boxfork/api-key`.
 - `curl`, and a `date` command that supports `%N`.
-- No sandbox and no pool at the start. The first check of each script fails if a container of agentbox runs.
+- No sandbox and no pool at the start. The first check of each script fails if a container of boxfork runs.
 - Access to a registry for the image, `ubuntu:24.04` by default.
 - For `pool.sh`: the default limit `--max-pooled 64`, and snapshots that work on the host.
 
 **Caution:** Use a machine that has no sandboxes that you want to keep. The scripts restart the daemon and kill containers.
 
-**Caution:** Do not stop a script before its end. Both scripts change `AGENTBOX_EXTRA_ARGS` in the settings file and put the old value back later.
+**Caution:** Do not stop a script before its end. Both scripts change `BOXFORK_EXTRA_ARGS` in the settings file and put the old value back later.
 If a script stops in the middle, the daemon can run with the changed settings.
-Then compare the settings file with your settings and run `systemctl restart agentbox`.
+Then compare the settings file with your settings and run `systemctl restart boxfork`.
 
 ### How to run them
 
 1. Copy the directory `scripts/proof` to the machine.
 2. Become root.
-3. Run `KEY=$(cat /var/lib/agentbox/api-key) N=20 sh pool.sh`.
-4. Run `KEY=$(cat /var/lib/agentbox/api-key) N=30 sh conn.sh`.
+3. Run `KEY=$(cat /var/lib/boxfork/api-key) N=20 sh pool.sh`.
+4. Run `KEY=$(cat /var/lib/boxfork/api-key) N=30 sh conn.sh`.
 5. Read each line that starts with `FAIL`. Read the last line, `== done, <number> failed`.
 6. Keep the full output. Put it in the pull request.
 
@@ -339,13 +339,13 @@ The exit status of `pool.sh` is zero also when a check failed. Read its last lin
 
 | Section | What it proves |
 |---|---|
-| Start | No container of agentbox runs. |
+| Start | No container of boxfork runs. |
 | 1. No pool | It measures a create and the first command without a pool. This is the base value. |
 | 2. A pool of the image | A pool of 4 fills. Four containers wait, and the list of sandboxes does not show them. In each round the container of the new sandbox ran before the request. The sandbox has the metadata and the timeout of the request. The pool fills again. |
 | 3. A request of a different kind | A create with an environment variable does not come from the pool. The daemon starts a new container, and the pool keeps its four. |
 | 4. A burst of 8 on a pool of 4 | All eight creates get a sandbox. The pool fills again. After the kills, only the four waiting sandboxes stay. |
 | 5. A pool of a snapshot | A sandbox from the pool has the files of the snapshot: one small file and one file of 20 MB. The daemon refuses to delete the snapshot while the pool exists. |
-| 6. The daemon restarts | After `systemctl restart agentbox` the two pools are full with the same eight containers. The first create after the restart gets one of them. |
+| 6. The daemon restarts | After `systemctl restart boxfork` the two pools are full with the same eight containers. The first create after the restart gets one of them. |
 | 6b. Waiting sandboxes that die | The script kills three of four waiting containers with `docker kill`. No one of the next four creates gets a dead sandbox. The pool fills again, and the dead containers go. |
 | 6c. The limit of the host | The daemon refuses a pool, and a larger size, above `--max-pooled`. A new size through the id of the pool works. The daemon removes the sandboxes that are too many. A new size for a pool that does not exist gives `pool_not_found`. |
 | 6d. Different name servers | The script adds `--dns 9.9.9.9` and restarts the daemon. The next create does not get an old waiting sandbox. Its resolver file has the new server. Both pools fill with eight new containers. The script then puts the settings back. |
@@ -353,7 +353,7 @@ The exit status of `pool.sh` is zero also when a check failed. Read its last lin
 
 ### What `conn.sh` proves
 
-The script counts the processes `/.agentbox/guest serve` in a container. One such process is one kept connection.
+The script counts the processes `/.boxfork/guest serve` in a container. One such process is one kept connection.
 
 | Section | What it proves |
 |---|---|
@@ -369,7 +369,7 @@ The script counts the processes `/.agentbox/guest serve` in a container. One suc
 | 10. The daemon restarts | The helper of the old connection goes. A command gets an answer after the restart. |
 | 11. An idle connection | With `--connection-idle 3s` the helper goes after the idle time. The sandbox then runs only its first process. The next command opens a new connection. |
 | 12. No kept connection | With `--connection-idle 0` no helper stays. A fixed command gives the same output with and without the kept connection. The script then puts the settings back. |
-| End | No container of agentbox stays. |
+| End | No container of boxfork stays. |
 
 [performance.md](performance.md) gives the numbers that these scripts measured.
 

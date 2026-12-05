@@ -75,7 +75,7 @@ func selfSigned(t *testing.T) (certFile, keyFile string, cert *x509.Certificate)
 	}
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
-		Subject:      pkix.Name{CommonName: "agentbox test"},
+		Subject:      pkix.Name{CommonName: "boxfork test"},
 		NotBefore:    time.Now().Add(-time.Hour),
 		NotAfter:     time.Now().Add(time.Hour),
 		IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},

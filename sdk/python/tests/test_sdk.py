@@ -20,8 +20,8 @@ import warnings
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
-import agentbox  # noqa: E402
-from agentbox import (AgentboxError, APIError, CommandError, DaemonUnreachable, GPUUnavailable, NotFound,  # noqa: E402
+import boxfork  # noqa: E402
+from boxfork import (BoxforkError, APIError, CommandError, DaemonUnreachable, GPUUnavailable, NotFound,  # noqa: E402
                       Mount, Pool, Sandbox, Snapshot, Toolkit, Unauthorized, Volume)
 
 SERVER = None
@@ -30,11 +30,11 @@ DIR = ""
 
 def setUpModule():
     global SERVER, DIR
-    binary = os.environ.get("AGENTBOX_TESTSERVER") or os.path.join(
-        os.path.dirname(__file__), "..", "..", "..", "bin", "agentbox-testserver")
+    binary = os.environ.get("BOXFORK_TESTSERVER") or os.path.join(
+        os.path.dirname(__file__), "..", "..", "..", "bin", "boxfork-testserver")
     SERVER = subprocess.Popen([binary, "--gpus", "1"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     hello = json.loads(SERVER.stdout.readline())
-    os.environ["AGENTBOX_URL"], os.environ["AGENTBOX_API_KEY"] = hello["url"], hello["key"]
+    os.environ["BOXFORK_URL"], os.environ["BOXFORK_API_KEY"] = hello["url"], hello["key"]
     DIR = hello["dir"]
 
 
@@ -86,7 +86,7 @@ class TestCommands(Base):
         self.assertEqual(info.suspend_after, 0)
         self.assertEqual(self.sandbox(suspend_after=90).info.suspend_after, 90)
         self.assertEqual(self.sandbox(suspend_after=0).info.suspend_after, 0)
-        with self.assertRaises(agentbox.APIError) as bad:
+        with self.assertRaises(boxfork.APIError) as bad:
             self.sandbox(suspend_after=2)
         self.assertEqual((bad.exception.code, len(Sandbox.list())), ("invalid_request", 5))
 
@@ -119,7 +119,7 @@ class TestCommands(Base):
         with self.assertRaises(CommandError) as raised:
             sbx.run("sleep 30", timeout=0.3, check=True)
         self.assertIn("timed out", str(raised.exception))
-        with self.assertRaises(AgentboxError) as raised:
+        with self.assertRaises(BoxforkError) as raised:
             sbx.run("true", cwd=path("no-such-directory"))
         self.assertIn("could not be started", str(raised.exception))
 
@@ -238,14 +238,14 @@ class TestFiles(Base):
         threading.Thread(target=serve, daemon=True).start()
 
         real = self.sandbox()
-        from agentbox._http import Connection
+        from boxfork._http import Connection
         broken = Sandbox(real._info, Connection("http://127.0.0.1:%d" % listener.getsockname()[1], "abx_some_key_0000000000000"))
-        with self.assertRaises(AgentboxError) as raised:
+        with self.assertRaises(BoxforkError) as raised:
             broken.files.read_bytes("/any")
         self.assertIn("cut short", str(raised.exception))
         target = path("cut-short")
         os.mkdir(target)
-        with self.assertRaises(AgentboxError) as raised:
+        with self.assertRaises(BoxforkError) as raised:
             broken.files.download("/any", os.path.join(target, "file"))
         self.assertIn("cut short", str(raised.exception))
         # Neither the file nor a partial copy of it is left.
@@ -366,7 +366,7 @@ class TestLifecycle(Base):
 
         # A pool that cannot be filled says why, and wait() does not sit it out.
         broken = Pool.create("registry.invalid/none:1", size=1)
-        with self.assertRaises(AgentboxError) as raised:
+        with self.assertRaises(BoxforkError) as raised:
             broken.wait(10)
         self.assertIn("cannot be started", str(raised.exception))
         self.assertNotEqual(broken.refresh().last_error, "")
@@ -456,13 +456,13 @@ class TestLifecycle(Base):
         self.assertEqual([v.name for v in Volume.list()], ["models"])
 
     def test_gpus(self):
-        self.assertEqual([(g.name, g.sandbox_id, g.missing, g.suspect) for g in agentbox.gpus()], [("NVIDIA A100", "", False, False)])
+        self.assertEqual([(g.name, g.sandbox_id, g.missing, g.suspect) for g in boxfork.gpus()], [("NVIDIA A100", "", False, False)])
         sbx = self.sandbox(gpu=1)
         self.assertEqual([g.name for g in sbx.gpus], ["NVIDIA A100"])
         # The sandbox was asked which GPU it sees, and it is this one.
         self.assertTrue(sbx.info.gpu_verified)
         self.assertFalse(self.sandbox().info.gpu_verified)
-        self.assertEqual([g.sandbox_id for g in agentbox.gpus()], [sbx.id])
+        self.assertEqual([g.sandbox_id for g in boxfork.gpus()], [sbx.id])
         with self.assertRaises(GPUUnavailable):
             self.sandbox(gpu=1)
         # Each copy of a GPU sandbox wants a GPU of its own...
@@ -471,9 +471,9 @@ class TestLifecycle(Base):
         # ...unless the copies are asked for without one.
         self.assertEqual(sbx.fork(2, gpu=0)[0].gpus, [])
         sbx.kill()
-        self.assertEqual([g.sandbox_id for g in agentbox.gpus()], [""])
+        self.assertEqual([g.sandbox_id for g in boxfork.gpus()], [""])
         self.assertEqual(self.sandbox().gpus, [])
-        self.assertEqual(agentbox.host_info()["gpus"], 1)
+        self.assertEqual(boxfork.host_info()["gpus"], 1)
 
     def test_pause_timeout_and_kill(self):
         sbx = self.sandbox(timeout=600)
@@ -513,33 +513,33 @@ class TestLifecycle(Base):
             Sandbox.list(api_key="abx_not_the_key_0000000000")
         with self.assertRaises(DaemonUnreachable) as raised:
             Sandbox.list(url="http://127.0.0.1:1")
-        self.assertIn("agentbox serve", str(raised.exception))
-        with self.assertRaises(AgentboxError):
+        self.assertIn("boxfork serve", str(raised.exception))
+        with self.assertRaises(BoxforkError):
             Sandbox.list(url="ftp://example.com")
 
     def test_where_the_key_comes_from(self):
-        saved = {k: os.environ.pop(k) for k in ("AGENTBOX_URL", "AGENTBOX_API_KEY")}
+        saved = {k: os.environ.pop(k) for k in ("BOXFORK_URL", "BOXFORK_API_KEY")}
         home = path("keyhome")
         os.makedirs(home, exist_ok=True)
-        os.environ["AGENTBOX_DATA_DIR"] = home
+        os.environ["BOXFORK_DATA_DIR"] = home
         try:
-            from agentbox._http import DEFAULT_URL, Connection
-            with self.assertRaises(AgentboxError) as raised:
+            from boxfork._http import DEFAULT_URL, Connection
+            with self.assertRaises(BoxforkError) as raised:
                 Connection()
-            self.assertIn("AGENTBOX_API_KEY", str(raised.exception))
+            self.assertIn("BOXFORK_API_KEY", str(raised.exception))
             with open(os.path.join(home, "api-key"), "w") as f:
                 f.write("abx_from_the_file_00000000\n")
             conn = Connection()
             self.assertEqual((conn.url, conn.api_key), (DEFAULT_URL, "abx_from_the_file_00000000"))
             # The local daemon's key is never sent to another machine.
-            with self.assertRaises(AgentboxError):
+            with self.assertRaises(BoxforkError):
                 Connection("https://sandboxes.example.com")
-            os.environ["AGENTBOX_API_KEY"] = "abx_from_the_environment_0"
+            os.environ["BOXFORK_API_KEY"] = "abx_from_the_environment_0"
             conn = Connection("sandboxes.example.com:7070/")
             self.assertEqual((conn.url, conn.api_key), ("http://sandboxes.example.com:7070", "abx_from_the_environment_0"))
             self.assertEqual(Connection(api_key="abx_passed_in_000000000000").api_key, "abx_passed_in_000000000000")
         finally:
-            os.environ.pop("AGENTBOX_DATA_DIR", None)
+            os.environ.pop("BOXFORK_DATA_DIR", None)
             os.environ.update(saved)
 
 
@@ -582,7 +582,7 @@ class TestToolkit(Base):
 
         for shape in ("openai", "openai-responses", "anthropic", "gemini", "raw"):
             json.dumps(kit.tools(shape))  # every shape is plain JSON
-        with self.assertRaises(AgentboxError):
+        with self.assertRaises(BoxforkError):
             kit.tools("cobol")
         # Asking for definitions starts nothing.
         self.assertEqual(Sandbox.list(), [])
@@ -658,10 +658,10 @@ class TestToolkit(Base):
         self.assertEqual(len(Sandbox.list()), 1)
 
     def test_bad_session_settings(self):
-        # Refused at the start, as agentbox mcp refuses them.
+        # Refused at the start, as boxfork mcp refuses them.
         for options, say in (({"gpu": -1}, "gpu cannot be negative"),
                              ({"idle_timeout": 0}, "idle_timeout must be more than zero")):
-            with self.assertRaises(AgentboxError) as caught:
+            with self.assertRaises(BoxforkError) as caught:
                 Toolkit(url="http://127.0.0.1:1", api_key="abx_some_key_0000000000000", **options)
             self.assertIn(say, str(caught.exception))
 
@@ -670,7 +670,7 @@ class TestToolkit(Base):
         r = kit.run_tool("sandbox_exec", {"command": "true"})
         self.assertTrue(r.is_error)
         self.assertEqual(r.code, "unreachable")
-        self.assertIn("agentbox serve", r.text)
+        self.assertIn("boxfork serve", r.text)
         kit.close()  # nothing to remove, nothing raised
 
     def test_the_cap(self):
@@ -726,13 +726,13 @@ class TestToolkit(Base):
             self.assertIn(say, r.text)
 
     def test_a_cleanup_that_fails_is_said(self):
-        from agentbox._http import Connection
+        from boxfork._http import Connection
         kit = Toolkit()
         kit.run_tool("sandbox_exec", {"command": "true"})
         kit.run_tool("sandbox_create", {})
         ids = sorted(kit.sandboxes)
         real, kit._conn = kit._conn, Connection("http://127.0.0.1:1", "abx_some_key_0000000000000")
-        with self.assertRaises(AgentboxError) as raised:
+        with self.assertRaises(BoxforkError) as raised:
             kit.close()
         for sid in ids:
             self.assertIn(sid, str(raised.exception))
@@ -759,7 +759,7 @@ class TestToolkit(Base):
             self.assertEqual(len(Sandbox.list()), 4)
         # What the toolkit started is gone, the GPU is free, the rest is not touched.
         self.assertEqual([s.id for s in Sandbox.list()], [outside.id])
-        self.assertEqual(agentbox.gpus()[0].sandbox_id, "")
+        self.assertEqual(boxfork.gpus()[0].sandbox_id, "")
         self.assertEqual(kit.sandboxes, [])
 
         with Toolkit(keep=True) as kit:
@@ -886,7 +886,7 @@ class TestTheKeyGoesNowhereElse(Base):
         self.assertEqual(len(Sandbox.list()), 1)
         self.assertEqual(proxy.heard, [])
         # By each of its names.
-        port = os.environ["AGENTBOX_URL"].rsplit(":", 1)[1]
+        port = os.environ["BOXFORK_URL"].rsplit(":", 1)[1]
         self.assertEqual(len(Sandbox.list(url="http://localhost:" + port)), 1)
         self.assertEqual(proxy.heard, [])
 
@@ -898,7 +898,7 @@ class TestTheKeyGoesNowhereElse(Base):
         self.assertEqual(proxy.heard, [("GET http://sandboxes.example.com:7070/v1/sandboxes HTTP/1.1", True)])
 
     def test_the_key_does_not_follow_a_redirect(self):
-        from agentbox._http import Connection
+        from boxfork._http import Connection
         elsewhere = Listener(self)
         for status in (301, 302, 303, 307, 308):
             not_the_daemon = Listener(self, status, ["Location: " + elsewhere.url + "/v1/sandboxes"], b"")
@@ -957,7 +957,7 @@ class TestBytesAndModes(Base):
         # Over a file that is there, the copy has the source's mode too.
         sbx.files.download(os.path.join(folder, "in-private"), os.path.join(folder, "out-run.sh"))
         self.assertEqual(oct(os.stat(os.path.join(folder, "out-run.sh")).st_mode & 0o777), "0o600")
-        self.assertEqual([n for n in os.listdir(folder) if n.startswith(".agentbox-download-")], [])
+        self.assertEqual([n for n in os.listdir(folder) if n.startswith(".boxfork-download-")], [])
 
     def test_a_streamed_command_that_never_stops_printing(self):
         sbx = self.sandbox()

@@ -51,7 +51,7 @@ A value of zero in the request means "never", also on a host with a default. `Cr
 A command can start a process and return. The process continues, and the daemon has no connection to it.
 `inUse` is then zero, but the sandbox does work. Thus the daemon asks the helper.
 
-`suspend` calls `m.ask(ctx, containerID, "procs", 30*time.Second)`. `ask` runs `/.agentbox/guest procs` in the container through `Engine.Exec`.
+`suspend` calls `m.ask(ctx, containerID, "procs", 30*time.Second)`. `ask` runs `/.boxfork/guest procs` in the container through `Engine.Exec`.
 The helper prints one number. The code is in [internal/guest/procs.go](../../internal/guest/procs.go).
 
 `countProcs` counts the process directories in `/proc`. It does not count these processes:
@@ -59,7 +59,7 @@ The helper prints one number. The code is in [internal/guest/procs.go](../../int
 - process 1, which is the first process;
 - the `procs` process itself;
 - a process that ended and that its parent did not collect (state `Z`);
-- a helper that serves the kept connection, with the command line `/.agentbox/guest serve`.
+- a helper that serves the kept connection, with the command line `/.boxfork/guest serve`.
 
 The helper of the kept connection belongs to the daemon and does not make a sandbox busy.
 A command that this helper started is a normal process, and `countProcs` counts it. See [kept-connection.md](kept-connection.md) and [helper.md](helper.md).
@@ -143,7 +143,7 @@ The context of the request does not cancel steps 8 and 10. The commit has a limi
 
 | Item | What happens | Where |
 |---|---|---|
-| The files of the container | The engine commits them to the image `agentbox-snapshot:<id>`. A temporary snapshot record holds the image. | `snapshot`, `Engine.Commit` |
+| The files of the container | The engine commits them to the image `boxfork-snapshot:<id>`. A temporary snapshot record holds the image. | `snapshot`, `Engine.Commit` |
 | The files on mounted volumes | They stay on the volumes. They are not in the snapshot. | [volumes.md](volumes.md) |
 | The files in volumes that the image makes for itself | They are not saved. Thus a sandbox with unsaved paths is never idle. | `idle`, `unsaved` |
 | Processes and memory | Lost. The daemon suspends only when `procs` answers `0`. | `suspend` |
@@ -222,7 +222,7 @@ The client cannot cancel step 6, because a cancel in the middle leaves a contain
 - `engineMounts` makes sure that each volume of the record exists.
 - `boot` copies the helper of the current daemon into the new container.
 - `NetworkReady`, `setDNS`, `giveVolumes` and `checkGPUs` run again, as for a new sandbox.
-- The new container has the same name, `agentbox-<sandbox ID>`, and a new container ID.
+- The new container has the same name, `boxfork-<sandbox ID>`, and a new container ID.
 
 ### What a wake restores and what is lost
 

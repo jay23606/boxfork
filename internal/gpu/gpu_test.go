@@ -218,7 +218,7 @@ func TestAllocateFiltersByModelAndMemory(t *testing.T) {
 	unavailable(t, err, "this host has 0 GPUs matching the request")
 }
 
-func TestAllocateSkipsDevicesUsedOutsideAgentbox(t *testing.T) {
+func TestAllocateSkipsDevicesUsedOutsideBoxfork(t *testing.T) {
 	ctx := context.Background()
 	p := threeGPUs()
 	p.usage["GPU-0"] = Usage{MemoryUsedMB: 9000}
@@ -229,7 +229,7 @@ func TestAllocateSkipsDevicesUsedOutsideAgentbox(t *testing.T) {
 		t.Fatalf("got %s, %v", uuids(got), err)
 	}
 	_, err = a.Allocate(ctx, "b", Request{Count: 1})
-	unavailable(t, err, "1 in use by programs outside agentbox")
+	unavailable(t, err, "1 in use by programs outside boxfork")
 
 	for _, s := range a.Status(ctx) {
 		if wantBusy := s.UUID == "GPU-0"; s.Busy != wantBusy {
@@ -248,7 +248,7 @@ func TestAllocateSkipsDevicesThatStoppedAnswering(t *testing.T) {
 	ctx := context.Background()
 	p := threeGPUs()
 	p.gone = map[string]bool{"GPU-0": true}
-	// The check for programs outside agentbox is off: a missing device is
+	// The check for programs outside boxfork is off: a missing device is
 	// noticed regardless.
 	a := newAllocator(t, p, 0)
 

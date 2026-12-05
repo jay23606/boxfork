@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"agentbox/internal/sandbox"
-	"agentbox/internal/tools"
+	"boxfork/internal/sandbox"
+	"boxfork/internal/tools"
 )
 
 // Backend is what a session needs from a daemon.
@@ -86,7 +86,7 @@ func with(args json.RawMessage, key string, value any) json.RawMessage {
 func refused(err error) tools.Result {
 	var coded interface{ ErrorCode() string }
 	if errors.As(err, &coded) && coded.ErrorCode() != "" {
-		return tools.Result{Text: "The agentbox daemon refused the call: " + err.Error(), IsError: true, Code: coded.ErrorCode()}
+		return tools.Result{Text: "The boxfork daemon refused the call: " + err.Error(), IsError: true, Code: coded.ErrorCode()}
 	}
 	return tools.Result{Text: err.Error(), IsError: true, Code: "unreachable"}
 }

@@ -1,6 +1,6 @@
-# agentbox on Google Cloud
+# boxfork on Google Cloud
 
-This guide tells you how to run agentbox on one Compute Engine VM in your own Google Cloud project.
+This guide tells you how to run boxfork on one Compute Engine VM in your own Google Cloud project.
 The machine, its data and its bill are yours.
 Nothing goes through a different person or company.
 
@@ -12,7 +12,7 @@ Nothing goes through a different person or company.
 **CPU sandboxes:** Use any x86_64 or arm64 machine type with the Ubuntu 24.04 LTS image.
 
 ```sh
-gcloud compute instances create agentbox-1 --zone=us-central1-a \
+gcloud compute instances create boxfork-1 --zone=us-central1-a \
   --machine-type=e2-standard-4 \
   --image-family=ubuntu-2404-lts-amd64 --image-project=ubuntu-os-cloud \
   --boot-disk-size=100GB \
@@ -23,8 +23,8 @@ gcloud compute instances create agentbox-1 --zone=us-central1-a \
 Without it, the VM gets the default service account of the project.
 Then the metadata service of the VM gives tokens for that account to each program that asks from the VM.
 
-agentbox blocks the metadata address for sandboxes in the firewall of the VM.
-`agentbox info` shows if the block is active.
+boxfork blocks the metadata address for sandboxes in the firewall of the VM.
+`boxfork info` shows if the block is active.
 See [install.md](install.md#the-clouds-metadata-service).
 But a VM that holds no credentials cannot lose credentials.
 If something on the VM needs a service account, give it an account of its own with only the necessary roles.
@@ -33,7 +33,7 @@ If something on the VM needs a service account, give it an account of its own wi
 The Deep Learning VM images of Google install the driver when you set `install-nvidia-driver=True`:
 
 ```sh
-gcloud compute instances create agentbox-gpu-1 --zone=us-central1-a \
+gcloud compute instances create boxfork-gpu-1 --zone=us-central1-a \
   --machine-type=n1-standard-8 \
   --accelerator=type=nvidia-tesla-t4,count=1 \
   --maintenance-policy=TERMINATE \
@@ -48,10 +48,10 @@ gcloud compute instances create agentbox-gpu-1 --zone=us-central1-a \
   Select a GPU image family that has Ubuntu or Debian as its base.
 - The image installs the driver during the first boot.
   This takes some minutes and ends with a restart.
-  Wait until `nvidia-smi` answers on the VM before you install agentbox.
+  Wait until `nvidia-smi` answers on the VM before you install boxfork.
 - VMs with GPUs must have `--maintenance-policy=TERMINATE`.
 - This guide cannot promise which version of the driver the image installs.
-  The agentbox installer compares the version with the versions that gVisor supports.
+  The boxfork installer compares the version with the versions that gVisor supports.
   If the version is not one of them, the installer gives a warning.
 
 A sandbox with a GPU gets a whole GPU.
@@ -73,16 +73,16 @@ If you prefer to permit only SSH, use a network of your own with that one rule.
 This way works at this time, with a release that you built (`make dist`, see [install.md](install.md)).
 
 ```sh
-gcloud compute scp dist/install.sh dist/agentbox-linux-amd64.tar.gz agentbox-1:~/ --zone=us-central1-a
-gcloud compute ssh agentbox-1 --zone=us-central1-a \
-  --command "sudo sh install.sh --from ./agentbox-linux-amd64.tar.gz"
+gcloud compute scp dist/install.sh dist/boxfork-linux-amd64.tar.gz boxfork-1:~/ --zone=us-central1-a
+gcloud compute ssh boxfork-1 --zone=us-central1-a \
+  --command "sudo sh install.sh --from ./boxfork-linux-amd64.tar.gz"
 ```
 
-On an arm64 VM, use `agentbox-linux-arm64.tar.gz`.
+On an arm64 VM, use `boxfork-linux-arm64.tar.gz`.
 
 ## Way 2: install at first boot
 
-The VM installs agentbox by itself while it starts.
+The VM installs boxfork by itself while it starts.
 For this, the release must be at an https address that the VM can read.
 An example is a folder in a Cloud Storage bucket of yours.
 The files contain nothing secret.
@@ -91,8 +91,8 @@ The files contain nothing secret.
    Then publish the release:
 
    ```sh
-   make dist VERSION=0.1.0 RELEASE=https://storage.googleapis.com/<bucket>/agentbox/0.1.0
-   gcloud storage cp dist/* gs://<bucket>/agentbox/0.1.0/
+   make dist VERSION=0.1.0 RELEASE=https://storage.googleapis.com/<bucket>/boxfork/0.1.0
+   gcloud storage cp dist/* gs://<bucket>/boxfork/0.1.0/
    ```
 
    The VM must be able to read the objects without a sign-in.
@@ -109,7 +109,7 @@ The files contain nothing secret.
 3. Create the VM with the script:
 
    ```sh
-   gcloud compute instances create agentbox-1 --zone=us-central1-a \
+   gcloud compute instances create boxfork-1 --zone=us-central1-a \
      --machine-type=e2-standard-4 \
      --image-family=ubuntu-2404-lts-amd64 --image-project=ubuntu-os-cloud \
      --boot-disk-size=100GB \
@@ -118,47 +118,47 @@ The files contain nothing secret.
    ```
 
    Compute Engine runs a startup script at each boot.
-   This script does nothing after agentbox is installed and its service answers.
+   This script does nothing after boxfork is installed and its service answers.
    If an installation did not get to that point, the script tries it again at the next boot.
-   A VM that already has an agentbox with settings of its own keeps those settings and that build.
-   A VM from which you removed agentbox with `install.sh --uninstall` stays without agentbox.
+   A VM that already has an boxfork with settings of its own keeps those settings and that build.
+   A VM from which you removed boxfork with `install.sh --uninstall` stays without boxfork.
 
 4. After some minutes, look at the result:
 
    ```sh
-   gcloud compute ssh agentbox-1 --zone=us-central1-a \
-     --command "sudo tail -40 /var/log/agentbox-install.log"
+   gcloud compute ssh boxfork-1 --zone=us-central1-a \
+     --command "sudo tail -40 /var/log/boxfork-install.log"
    ```
 
    If that file does not exist, the script did not start.
    In that case, look at `sudo journalctl -u google-startup-scripts.service`.
 
 On a GPU VM, the installation of the NVIDIA driver is not complete at the first boot.
-Thus the startup script finds no GPU at that time and installs agentbox without a GPU.
+Thus the startup script finds no GPU at that time and installs boxfork without a GPU.
 The installation of the driver ends with a restart.
 At that boot, the script sees the GPU and runs the installer one more time to set up the GPU.
 This run keeps the settings of the service.
-Use `agentbox info` to make sure that it counts the GPUs.
+Use `boxfork info` to make sure that it counts the GPUs.
 
 If you use Way 1 after `nvidia-smi` answers, you get the same result in one step.
 
 The first-boot script sets up the service only for the VM itself.
 To change this later, run the installer that the script kept.
 This is also the way to change to HTTPS.
-Use `sudo sh /etc/agentbox/install.sh --from /usr/local/bin/agentbox` with the options from [install.md](install.md#serving-the-api-to-other-machines).
+Use `sudo sh /etc/boxfork/install.sh --from /usr/local/bin/boxfork` with the options from [install.md](install.md#serving-the-api-to-other-machines).
 
 ## Use it
 
-The `agentbox` command on your own computer is the same binary, built for your computer.
-`make build` in the source tree puts the binary in `bin/agentbox`.
+The `boxfork` command on your own computer is the same binary, built for your computer.
+`make build` in the source tree puts the binary in `bin/boxfork`.
 The commands below assume that the binary is on your `PATH` (`export PATH="$PWD/bin:$PATH"`).
 
 ```sh
-gcloud compute ssh agentbox-1 --zone=us-central1-a --command "sudo cat /var/lib/agentbox/api-key"
-gcloud compute ssh agentbox-1 --zone=us-central1-a -- -N -L 7070:127.0.0.1:7070 &
-export AGENTBOX_URL=http://127.0.0.1:7070
-export AGENTBOX_API_KEY=<the key>
-agentbox info   # isolation should say gvisor; GPUs, how many it found;
+gcloud compute ssh boxfork-1 --zone=us-central1-a --command "sudo cat /var/lib/boxfork/api-key"
+gcloud compute ssh boxfork-1 --zone=us-central1-a -- -N -L 7070:127.0.0.1:7070 &
+export BOXFORK_URL=http://127.0.0.1:7070
+export BOXFORK_API_KEY=<the key>
+boxfork info   # isolation should say gvisor; GPUs, how many it found;
                 # "kept from the cloud metadata service" should say yes
 ```
 

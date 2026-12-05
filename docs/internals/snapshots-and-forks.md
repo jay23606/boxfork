@@ -16,7 +16,7 @@ The daemon makes it with the `Commit` call of the engine, see [engine.md](engine
 The Docker implementation sends `pause=true`, thus the engine freezes the container while it reads the files.
 After the commit the sandbox continues, with its processes.
 
-The name of the image is `agentbox-snapshot:<id>`, where `<id>` is the snapshot id without the prefix `snap_`.
+The name of the image is `boxfork-snapshot:<id>`, where `<id>` is the snapshot id without the prefix `snap_`.
 The function `snapshotRef` makes this name. The constant `snapshotRepo` is the first part.
 
 The daemon keeps one `snapRecord` for each snapshot, in `Manager.snaps` and in the state file.
@@ -54,7 +54,7 @@ The daemon has no code for `/dev/shm` in a snapshot. This is the behavior of the
 
 The daemon sets no label on a snapshot image. The `Commit` call sends an empty body.
 The comments in `New` and `boot` in [internal/sandbox/manager.go](../../internal/sandbox/manager.go) say that the image carries the labels of the container.
-A container that starts from a snapshot thus gets the labels `agentbox.managed`, `agentbox.id` and `agentbox.gpus` of the source sandbox, unless something replaces them.
+A container that starts from a snapshot thus gets the labels `boxfork.managed`, `boxfork.id` and `boxfork.gpus` of the source sandbox, unless something replaces them.
 
 Four parts of the code make this safe:
 
@@ -62,8 +62,8 @@ Four parts of the code make this safe:
 |---|---|
 | `boot` | Sets all three labels on each container. A copy does not keep the id or the GPUs of its source. |
 | `boot` | Sets the variable `NVIDIA_VISIBLE_DEVICES` on each container. Without GPUs the value is `void`. |
-| `New` | Treats a container as its own only when the name starts with `agentbox-`. A container that a person starts from a snapshot image by hand stays. |
-| `Create` and `SetPool` | Refuse an image reference whose name is `agentbox-snapshot` (`isSnapshotImage`). The client must use the snapshot option. |
+| `New` | Treats a container as its own only when the name starts with `boxfork-`. A container that a person starts from a snapshot image by hand stays. |
+| `Create` and `SetPool` | Refuse an image reference whose name is `boxfork-snapshot` (`isSnapshotImage`). The client must use the snapshot option. |
 
 The last rule keeps the count of users correct.
 A sandbox that starts from the image by name is not a user of the snapshot in `refs`.
@@ -86,7 +86,7 @@ sequenceDiagram
     M->>S: save: discarded[snap] = zero time
     M->>M: take rec.opMu
     M->>M: wakeLocked (if the sandbox is suspended)
-    M->>E: Commit(container, agentbox-snapshot:id)
+    M->>E: Commit(container, boxfork-snapshot:id)
     Note over E: the engine freezes the container, reads the files, continues
     E-->>M: done
     M->>M: release rec.opMu
@@ -124,7 +124,7 @@ The reason is in the code: an engine can finish a commit after the daemon stoppe
 
 A runtime can keep the file changes of a container to itself.
 The engine then saves a snapshot without those changes and reports success.
-`Manager.CheckSnapshots` finds this at startup. [cmd/agentbox/main.go](../../cmd/agentbox/main.go) calls it one time.
+`Manager.CheckSnapshots` finds this at startup. [cmd/boxfork/main.go](../../cmd/boxfork/main.go) calls it one time.
 
 1. It starts a trial container from the default image, with the helper as its first process.
 2. It makes a directory in the container with the `fs` mode of the helper.

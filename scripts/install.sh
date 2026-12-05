@@ -1,8 +1,8 @@
 #!/bin/sh
-# Installs agentbox on a Linux machine: the binary, gVisor, and a service
+# Installs boxfork on a Linux machine: the binary, gVisor, and a service
 # that starts on boot. Safe to run again; a second run upgrades in place.
 #
-#   sudo sh install.sh --from ./agentbox-linux-amd64.tar.gz
+#   sudo sh install.sh --from ./boxfork-linux-amd64.tar.gz
 #
 # Run with --help for the options.
 set -eu
@@ -11,45 +11,45 @@ set -eu
 umask 022
 
 # Where releases are downloaded from when --from is not given. Each release
-# holds agentbox-linux-amd64.tar.gz and agentbox-linux-arm64.tar.gz, each
+# holds boxfork-linux-amd64.tar.gz and boxfork-linux-arm64.tar.gz, each
 # with a .sha256 file beside it.
-RELEASE_URL="${AGENTBOX_RELEASE_URL:-}"
+RELEASE_URL="${BOXFORK_RELEASE_URL:-}"
 
-FROM="${AGENTBOX_FROM:-}"
-SHA256="${AGENTBOX_SHA256:-}"
+FROM="${BOXFORK_FROM:-}"
+SHA256="${BOXFORK_SHA256:-}"
 # These three are settings of the service. Left unset on a second run, each
 # keeps the value the service already has.
-LISTEN="${AGENTBOX_LISTEN-}"
-ISOLATION="${AGENTBOX_ISOLATION-}"
-EXTRA_ARGS="${AGENTBOX_EXTRA_ARGS-}"
-EXTRA_ARGS_SET="${AGENTBOX_EXTRA_ARGS+yes}"
+LISTEN="${BOXFORK_LISTEN-}"
+ISOLATION="${BOXFORK_ISOLATION-}"
+EXTRA_ARGS="${BOXFORK_EXTRA_ARGS-}"
+EXTRA_ARGS_SET="${BOXFORK_EXTRA_ARGS+yes}"
 # The certificate and key the API is served with over HTTPS; both or neither.
-TLS_CERT="${AGENTBOX_TLS_CERT-}"
-TLS_KEY="${AGENTBOX_TLS_KEY-}"
+TLS_CERT="${BOXFORK_TLS_CERT-}"
+TLS_KEY="${BOXFORK_TLS_KEY-}"
 # Empty, the two say nothing: a script that passes them along unfilled must
 # not turn HTTPS off by doing so. Only --no-tls does that.
 TLS_SET=""
 [ -z "$TLS_CERT$TLS_KEY" ] || TLS_SET=yes
-NO_TLS="${AGENTBOX_NO_TLS:-no}"
-ENGINE_ONLY="${AGENTBOX_ENGINE_ONLY:-no}"
-REQUIRE_DAEMON="${AGENTBOX_REQUIRE_DAEMON:-no}"
-INSTALL_DOCKER="${AGENTBOX_INSTALL_DOCKER:-yes}"
-INSTALL_GVISOR="${AGENTBOX_INSTALL_GVISOR:-yes}"
-INSTALL_NVIDIA_TOOLKIT="${AGENTBOX_INSTALL_NVIDIA_TOOLKIT:-yes}"
-SERVICE="${AGENTBOX_SERVICE:-yes}"
-SELF_TEST="${AGENTBOX_SELF_TEST:-yes}"
+NO_TLS="${BOXFORK_NO_TLS:-no}"
+ENGINE_ONLY="${BOXFORK_ENGINE_ONLY:-no}"
+REQUIRE_DAEMON="${BOXFORK_REQUIRE_DAEMON:-no}"
+INSTALL_DOCKER="${BOXFORK_INSTALL_DOCKER:-yes}"
+INSTALL_GVISOR="${BOXFORK_INSTALL_GVISOR:-yes}"
+INSTALL_NVIDIA_TOOLKIT="${BOXFORK_INSTALL_NVIDIA_TOOLKIT:-yes}"
+SERVICE="${BOXFORK_SERVICE:-yes}"
+SELF_TEST="${BOXFORK_SELF_TEST:-yes}"
 UNINSTALL=no
 
 # ROOT is put in front of every path this script writes. It is empty for a
 # real install; the script's tests point it at a scratch folder.
-ROOT="${AGENTBOX_INSTALL_ROOT:-}"
+ROOT="${BOXFORK_INSTALL_ROOT:-}"
 BIN_DIR="$ROOT/usr/local/bin"
-ETC_DIR="$ROOT/etc/agentbox"
+ETC_DIR="$ROOT/etc/boxfork"
 UNIT_DIR="$ROOT/etc/systemd/system"
 KEYRING_DIR="$ROOT/usr/share/keyrings"
 APT_DIR="$ROOT/etc/apt/sources.list.d"
 YUM_DIR="$ROOT/etc/yum.repos.d"
-DATA_DIR="/var/lib/agentbox"
+DATA_DIR="/var/lib/boxfork"
 # Where earlier runs of this script put programs, which "sudo" on some
 # systems leaves off the PATH.
 PATH="$BIN_DIR:$PATH"
@@ -71,12 +71,12 @@ have() { command -v "$1" >/dev/null 2>&1; }
 
 usage() {
 	cat <<'EOF'
-Installs agentbox on this Linux machine.
+Installs boxfork on this Linux machine.
 
   sudo sh install.sh [options]
 
 Options:
-  --from <file or URL>     the agentbox release archive (.tar.gz) or binary to
+  --from <file or URL>     the boxfork release archive (.tar.gz) or binary to
                            install; needed until a release address is set
   --sha256 <hex>           the expected SHA-256 of that file; a downloaded file
                            is refused without a checksum
@@ -88,7 +88,7 @@ Options:
   --tls-key <file>         (PEM, with its chain) and this private key; give
                            both, as full paths
   --no-tls                 go back to plain HTTP on a machine set up for HTTPS
-  --extra-args "<flags>"   more flags for "agentbox serve", such as
+  --extra-args "<flags>"   more flags for "boxfork serve", such as
                            "--max-sandboxes 50"; replaces the ones given before
   --no-docker              do not install Docker if it is missing
   --no-gvisor              do not install gVisor
@@ -98,10 +98,10 @@ Options:
   --require-daemon         fail, where this only warns, when the service does
                            not answer at the end
   --engine-only            set up Docker, gVisor and the GPU tools and stop:
-                           no agentbox binary, no service. For a machine that
+                           no boxfork binary, no service. For a machine that
                            runs the daemon as a container
   --uninstall              remove the service and the binary; keeps the data
-                           in /var/lib/agentbox, Docker and gVisor
+                           in /var/lib/boxfork, Docker and gVisor
   -h, --help               show this
 
 Run again, it upgrades in place: sandboxes keep running, and the service
@@ -109,12 +109,12 @@ keeps the settings (--listen, --isolation, --tls-cert and --tls-key,
 --extra-args) it was not given anew.
 
 Every option can also be given as an environment variable, which is how a
-cloud startup script passes them: AGENTBOX_FROM, AGENTBOX_SHA256,
-AGENTBOX_LISTEN, AGENTBOX_ISOLATION, AGENTBOX_TLS_CERT, AGENTBOX_TLS_KEY,
-AGENTBOX_EXTRA_ARGS, and AGENTBOX_INSTALL_DOCKER, AGENTBOX_INSTALL_GVISOR,
-AGENTBOX_INSTALL_NVIDIA_TOOLKIT, AGENTBOX_SERVICE, AGENTBOX_SELF_TEST set to
-"no", AGENTBOX_ENGINE_ONLY, AGENTBOX_NO_TLS, AGENTBOX_REQUIRE_DAEMON set to
-"yes". An empty AGENTBOX_TLS_CERT or AGENTBOX_TLS_KEY is the same as none.
+cloud startup script passes them: BOXFORK_FROM, BOXFORK_SHA256,
+BOXFORK_LISTEN, BOXFORK_ISOLATION, BOXFORK_TLS_CERT, BOXFORK_TLS_KEY,
+BOXFORK_EXTRA_ARGS, and BOXFORK_INSTALL_DOCKER, BOXFORK_INSTALL_GVISOR,
+BOXFORK_INSTALL_NVIDIA_TOOLKIT, BOXFORK_SERVICE, BOXFORK_SELF_TEST set to
+"no", BOXFORK_ENGINE_ONLY, BOXFORK_NO_TLS, BOXFORK_REQUIRE_DAEMON set to
+"yes". An empty BOXFORK_TLS_CERT or BOXFORK_TLS_KEY is the same as none.
 EOF
 }
 
@@ -154,9 +154,9 @@ done
 
 # A switch given through the environment is yes or no. Anything else, such
 # as "true", would otherwise be read as one of the two without a word.
-for sw in "AGENTBOX_ENGINE_ONLY=$ENGINE_ONLY" "AGENTBOX_INSTALL_DOCKER=$INSTALL_DOCKER" "AGENTBOX_INSTALL_GVISOR=$INSTALL_GVISOR" \
-	"AGENTBOX_INSTALL_NVIDIA_TOOLKIT=$INSTALL_NVIDIA_TOOLKIT" "AGENTBOX_SERVICE=$SERVICE" "AGENTBOX_SELF_TEST=$SELF_TEST" \
-	"AGENTBOX_NO_TLS=$NO_TLS" "AGENTBOX_REQUIRE_DAEMON=$REQUIRE_DAEMON"; do
+for sw in "BOXFORK_ENGINE_ONLY=$ENGINE_ONLY" "BOXFORK_INSTALL_DOCKER=$INSTALL_DOCKER" "BOXFORK_INSTALL_GVISOR=$INSTALL_GVISOR" \
+	"BOXFORK_INSTALL_NVIDIA_TOOLKIT=$INSTALL_NVIDIA_TOOLKIT" "BOXFORK_SERVICE=$SERVICE" "BOXFORK_SELF_TEST=$SELF_TEST" \
+	"BOXFORK_NO_TLS=$NO_TLS" "BOXFORK_REQUIRE_DAEMON=$REQUIRE_DAEMON"; do
 	case "${sw#*=}" in
 	yes | no) ;;
 	*) die "${sw%%=*} must be yes or no, not \"${sw#*=}\"" ;;
@@ -170,14 +170,14 @@ fi
 
 # ---------------------------------------------------------------- the machine
 
-[ "$(uname -s)" = "Linux" ] || die "agentbox runs sandboxes on Linux; this machine is $(uname -s). On a Mac, build from source and use a local container engine."
+[ "$(uname -s)" = "Linux" ] || die "boxfork runs sandboxes on Linux; this machine is $(uname -s). On a Mac, build from source and use a local container engine."
 if [ -z "$ROOT" ] && [ "$(id -u)" != "0" ]; then
 	die "run this as root, for example: sudo sh install.sh"
 fi
 case "$(uname -m)" in
 x86_64 | amd64) ARCH=amd64; GVISOR_ARCH=x86_64 ;;
 aarch64 | arm64) ARCH=arm64; GVISOR_ARCH=aarch64 ;;
-*) die "unsupported chip type $(uname -m); agentbox is built for x86_64 and arm64" ;;
+*) die "unsupported chip type $(uname -m); boxfork is built for x86_64 and arm64" ;;
 esac
 
 systemd_running() { [ -d "$ROOT/run/systemd/system" ] && have systemctl; }
@@ -185,13 +185,13 @@ systemd_running() { [ -d "$ROOT/run/systemd/system" ] && have systemctl; }
 # ------------------------------------------------------------------ uninstall
 
 if [ "$UNINSTALL" = yes ]; then
-	step "Removing agentbox"
+	step "Removing boxfork"
 	if systemd_running; then
-		systemctl disable --now agentbox.service >/dev/null 2>&1 || true
+		systemctl disable --now boxfork.service >/dev/null 2>&1 || true
 	fi
-	rm -f "$UNIT_DIR/agentbox.service" "$BIN_DIR/agentbox"
+	rm -f "$UNIT_DIR/boxfork.service" "$BIN_DIR/boxfork"
 	# A cloud that runs its startup script at every boot would otherwise
-	# install agentbox again at the next one. The mark is left whether or
+	# install boxfork again at the next one. The mark is left whether or
 	# not that script has left one before: a first boot that did not finish
 	# leaves none, and the machine may have been set up by hand since.
 	mkdir -p "$ETC_DIR"
@@ -213,24 +213,24 @@ fi
 #
 # A line that ends in a backslash goes on in the next one. This script
 # rewrites the file line by line and would cut such a setting in two.
-if [ -f "$ETC_DIR/agentbox.env" ] && grep -q '^[[:space:]]*AGENTBOX_[A-Z_]*[[:space:]]*=.*\\$' "$ETC_DIR/agentbox.env"; then
-	die "a setting in /etc/agentbox/agentbox.env goes on in the next line (it ends in a backslash), which this installer cannot rewrite safely. Put it on one line and run this again. Nothing was changed."
+if [ -f "$ETC_DIR/boxfork.env" ] && grep -q '^[[:space:]]*BOXFORK_[A-Z_]*[[:space:]]*=.*\\$' "$ETC_DIR/boxfork.env"; then
+	die "a setting in /etc/boxfork/boxfork.env goes on in the next line (it ends in a backslash), which this installer cannot rewrite safely. Put it on one line and run this again. Nothing was changed."
 fi
 # What the service was set to by an earlier run, for the settings that were
 # not given this time.
 setting() {
-	[ -f "$ETC_DIR/agentbox.env" ] || return 0
-	sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$ETC_DIR/agentbox.env" | sed -n '$p' |
+	[ -f "$ETC_DIR/boxfork.env" ] || return 0
+	sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$ETC_DIR/boxfork.env" | sed -n '$p' |
 		sed -e 's/[[:space:]]*$//' -e 's/^"\([^"]*\)"$/\1/' -e "s/^'\([^']*\)'\$/\1/"
 }
-[ -n "$LISTEN" ] || LISTEN="$(setting AGENTBOX_LISTEN)"
+[ -n "$LISTEN" ] || LISTEN="$(setting BOXFORK_LISTEN)"
 [ -n "$LISTEN" ] || LISTEN=127.0.0.1:7070
-[ -n "$ISOLATION" ] || ISOLATION="$(setting AGENTBOX_ISOLATION)"
+[ -n "$ISOLATION" ] || ISOLATION="$(setting BOXFORK_ISOLATION)"
 [ -n "$ISOLATION" ] || ISOLATION=auto
-[ -n "$EXTRA_ARGS_SET" ] || EXTRA_ARGS="$(setting AGENTBOX_EXTRA_ARGS)"
+[ -n "$EXTRA_ARGS_SET" ] || EXTRA_ARGS="$(setting BOXFORK_EXTRA_ARGS)"
 if [ -z "$TLS_SET" ]; then
-	TLS_CERT="$(setting AGENTBOX_TLS_CERT)"
-	TLS_KEY="$(setting AGENTBOX_TLS_KEY)"
+	TLS_CERT="$(setting BOXFORK_TLS_CERT)"
+	TLS_KEY="$(setting BOXFORK_TLS_KEY)"
 fi
 
 case "$ISOLATION" in
@@ -246,7 +246,7 @@ esac
 case "$LISTEN$ISOLATION$EXTRA_ARGS$TLS_CERT$TLS_KEY" in
 *'
 '*) die "options cannot contain a line break" ;;
-*\\*) die "options cannot contain a backslash: systemd, which reads the service's settings, would take it out. (Settings kept from /etc/agentbox/agentbox.env count too.)" ;;
+*\\*) die "options cannot contain a backslash: systemd, which reads the service's settings, would take it out. (Settings kept from /etc/boxfork/boxfork.env count too.)" ;;
 esac
 # HTTPS is a setting of its own. Among the extra flags it would be lost the
 # next time other extra flags were given, and the API would be back on plain
@@ -310,7 +310,7 @@ trap cleanup EXIT
 docker_ready() { have docker && docker info >/dev/null 2>&1; }
 
 # This script changes Docker's settings and then asks systemd to have Docker
-# read them, and the agentbox service is started after Docker's. Both need
+# read them, and the boxfork service is started after Docker's. Both need
 # Docker to be a systemd service of that name. A Docker from snap, or another
 # engine answering to the docker command, is not.
 need_docker_unit() {
@@ -377,7 +377,7 @@ run_docker_script() {
 	fetch https://get.docker.com "$WORK/get-docker.sh"
 	i=1
 	until sh "$WORK/get-docker.sh"; do
-		[ "$i" -lt 3 ] || die "Docker's install script failed $i times; see its messages above. Nothing of agentbox was installed."
+		[ "$i" -lt 3 ] || die "Docker's install script failed $i times; see its messages above. Nothing of boxfork was installed."
 		i=$((i + 1))
 		say "Docker's install script failed; trying again shortly."
 		sleep 20
@@ -593,15 +593,15 @@ check_gpu_driver() {
 	warn "NVIDIA driver $GPU_DRIVER is not one this gVisor supports, so GPU sandboxes will fail to start under gVisor. Supported: $(printf '%s' "$supported" | tr '\n' ' '). Install one of those drivers; or, for code you trust, run with --isolation container."
 }
 
-# ------------------------------------------------------------------ agentbox
+# ------------------------------------------------------------------ boxfork
 
 install_binary() {
-	step "agentbox"
+	step "boxfork"
 	src="$FROM"
 	if [ -z "$src" ]; then
-		[ -n "$RELEASE_URL" ] || die "say where to take agentbox from: --from <file or URL> (a release archive or the binary). No release address is set in this script yet."
+		[ -n "$RELEASE_URL" ] || die "say where to take boxfork from: --from <file or URL> (a release archive or the binary). No release address is set in this script yet."
 		RELEASE_URL="${RELEASE_URL%/}"
-		src="$RELEASE_URL/agentbox-linux-$ARCH.tar.gz"
+		src="$RELEASE_URL/boxfork-linux-$ARCH.tar.gz"
 		if [ -z "$SHA256" ]; then
 			# The checksum comes from the same place as the file, so it is
 			# only worth anything over a connection that cannot be altered.
@@ -632,33 +632,33 @@ install_binary() {
 		[ "$got" = "$(lower "$SHA256")" ] || die "checksum mismatch for $src: expected $SHA256, got $got. Nothing was installed."
 		say "Checksum matches."
 	fi
-	# An archive holds the binary under the name "agentbox"; anything else is
+	# An archive holds the binary under the name "boxfork"; anything else is
 	# taken to be the binary itself.
 	if tar -tzf "$file" >/dev/null 2>&1; then
 		mkdir -p "$WORK/unpacked"
 		tar -xzf "$file" -C "$WORK/unpacked"
-		[ -f "$WORK/unpacked/agentbox" ] || die "$src is an archive without an \"agentbox\" file in it"
-		file="$WORK/unpacked/agentbox"
+		[ -f "$WORK/unpacked/boxfork" ] || die "$src is an archive without an \"boxfork\" file in it"
+		file="$WORK/unpacked/boxfork"
 	fi
 	mkdir -p "$BIN_DIR"
 	# Written beside the old one and moved over it, so a daemon that is
 	# running keeps a whole binary. The name is this run's own: two runs at
 	# once do not write into each other's file.
-	new="$BIN_DIR/agentbox.new.$$"
+	new="$BIN_DIR/boxfork.new.$$"
 	cp "$file" "$new"
 	chmod 755 "$new"
 	if ! version="$("$new" version 2>/dev/null)"; then
 		rm -f "$new"
 		die "$src does not run on this machine (it must be the Linux $ARCH build)"
 	fi
-	mv -f "$new" "$BIN_DIR/agentbox"
-	say "Installed $BIN_DIR/agentbox, version $version"
+	mv -f "$new" "$BIN_DIR/boxfork"
+	say "Installed $BIN_DIR/boxfork, version $version"
 }
 
 # The command that runs the daemon with the settings chosen, for where no
 # service does it.
 serve_command() {
-	printf 'agentbox serve --listen %s --isolation %s --data-dir %s' "$LISTEN" "$ISOLATION" "$DATA_DIR"
+	printf 'boxfork serve --listen %s --isolation %s --data-dir %s' "$LISTEN" "$ISOLATION" "$DATA_DIR"
 	if https; then printf ' --tls-cert %s --tls-key %s' "$TLS_CERT" "$TLS_KEY"; fi
 	if [ -n "$EXTRA_ARGS" ]; then printf ' %s' "$EXTRA_ARGS"; fi
 }
@@ -670,45 +670,45 @@ install_service() {
 	step "Service"
 	mkdir -p "$ETC_DIR" "$UNIT_DIR"
 	# The settings live in a file of their own so that an upgrade keeps them
-	# and a person can change them: edit, then "systemctl restart agentbox".
+	# and a person can change them: edit, then "systemctl restart boxfork".
 	# Lines a person added to it are kept; the installer's own are rewritten.
-	touch "$ETC_DIR/agentbox.env"
+	touch "$ETC_DIR/boxfork.env"
 	# Every line systemd would read as one of the installer's settings goes,
 	# wherever a person put it: the value in force was read above, from the
 	# last of them, and is written once.
-	grep -v -e '^#agentbox# ' -e '^[[:space:]]*AGENTBOX_LISTEN[[:space:]]*=' -e '^[[:space:]]*AGENTBOX_ISOLATION[[:space:]]*=' \
-		-e '^[[:space:]]*AGENTBOX_TLS_CERT[[:space:]]*=' -e '^[[:space:]]*AGENTBOX_TLS_KEY[[:space:]]*=' -e '^[[:space:]]*AGENTBOX_EXTRA_ARGS[[:space:]]*=' \
-		-e '^# Settings for the agentbox service\.' -e '^# Sandboxes keep running across a restart\.' -e '^# More flags for "agentbox serve"' \
-		"$ETC_DIR/agentbox.env" >"$WORK/kept.env" || true
+	grep -v -e '^#boxfork# ' -e '^[[:space:]]*BOXFORK_LISTEN[[:space:]]*=' -e '^[[:space:]]*BOXFORK_ISOLATION[[:space:]]*=' \
+		-e '^[[:space:]]*BOXFORK_TLS_CERT[[:space:]]*=' -e '^[[:space:]]*BOXFORK_TLS_KEY[[:space:]]*=' -e '^[[:space:]]*BOXFORK_EXTRA_ARGS[[:space:]]*=' \
+		-e '^# Settings for the boxfork service\.' -e '^# Sandboxes keep running across a restart\.' -e '^# More flags for "boxfork serve"' \
+		"$ETC_DIR/boxfork.env" >"$WORK/kept.env" || true
 	{
 		cat <<EOF
-#agentbox# Settings for the agentbox service. After a change: systemctl restart agentbox
-#agentbox# Sandboxes keep running across a restart. The installer rewrites the lines
-#agentbox# below when it is given new values, and keeps any other line in this file.
-#agentbox# A line further down that sets one of these five again is taken as the
-#agentbox# value in force and folded into its line here at the next install.
-AGENTBOX_LISTEN=$LISTEN
-AGENTBOX_ISOLATION=$ISOLATION
-#agentbox# The certificate and key the API is served with over HTTPS; empty for plain HTTP.
-AGENTBOX_TLS_CERT=$TLS_CERT
-AGENTBOX_TLS_KEY=$TLS_KEY
-#agentbox# More flags for "agentbox serve", as on a command line. See: agentbox serve --help
-AGENTBOX_EXTRA_ARGS=$EXTRA_ARGS
+#boxfork# Settings for the boxfork service. After a change: systemctl restart boxfork
+#boxfork# Sandboxes keep running across a restart. The installer rewrites the lines
+#boxfork# below when it is given new values, and keeps any other line in this file.
+#boxfork# A line further down that sets one of these five again is taken as the
+#boxfork# value in force and folded into its line here at the next install.
+BOXFORK_LISTEN=$LISTEN
+BOXFORK_ISOLATION=$ISOLATION
+#boxfork# The certificate and key the API is served with over HTTPS; empty for plain HTTP.
+BOXFORK_TLS_CERT=$TLS_CERT
+BOXFORK_TLS_KEY=$TLS_KEY
+#boxfork# More flags for "boxfork serve", as on a command line. See: boxfork serve --help
+BOXFORK_EXTRA_ARGS=$EXTRA_ARGS
 EOF
 		cat "$WORK/kept.env"
-	} >"$ETC_DIR/agentbox.env.new"
-	chmod 644 "$ETC_DIR/agentbox.env.new"
-	mv -f "$ETC_DIR/agentbox.env.new" "$ETC_DIR/agentbox.env"
-	cat >"$UNIT_DIR/agentbox.service" <<'EOF'
+	} >"$ETC_DIR/boxfork.env.new"
+	chmod 644 "$ETC_DIR/boxfork.env.new"
+	mv -f "$ETC_DIR/boxfork.env.new" "$ETC_DIR/boxfork.env"
+	cat >"$UNIT_DIR/boxfork.service" <<'EOF'
 [Unit]
-Description=agentbox: isolated CPU and GPU sandboxes for AI agents
+Description=boxfork: isolated CPU and GPU sandboxes for AI agents
 After=docker.service network-online.target
 Wants=docker.service network-online.target
 
 [Service]
-EnvironmentFile=/etc/agentbox/agentbox.env
+EnvironmentFile=/etc/boxfork/boxfork.env
 # The two certificate flags are always passed; empty values mean plain HTTP.
-ExecStart=/usr/local/bin/agentbox serve --listen ${AGENTBOX_LISTEN} --isolation ${AGENTBOX_ISOLATION} --data-dir /var/lib/agentbox --tls-cert ${AGENTBOX_TLS_CERT} --tls-key ${AGENTBOX_TLS_KEY} $AGENTBOX_EXTRA_ARGS
+ExecStart=/usr/local/bin/boxfork serve --listen ${BOXFORK_LISTEN} --isolation ${BOXFORK_ISOLATION} --data-dir /var/lib/boxfork --tls-cert ${BOXFORK_TLS_CERT} --tls-key ${BOXFORK_TLS_KEY} $BOXFORK_EXTRA_ARGS
 # Docker being stopped does not stop this service: it carries on and finds
 # Docker again when Docker is back. Where Docker is not up yet, it leaves
 # and is started again until Docker is.
@@ -721,17 +721,17 @@ RestartSec=2
 [Install]
 WantedBy=multi-user.target
 EOF
-	chmod 644 "$UNIT_DIR/agentbox.service"
+	chmod 644 "$UNIT_DIR/boxfork.service"
 	if ! systemd_running; then
 		warn "systemd is not running here, so the service was written but not started. Start the daemon yourself: $(serve_command)"
 		return 0
 	fi
 	systemctl daemon-reload
-	systemctl enable agentbox.service >/dev/null 2>&1
+	systemctl enable boxfork.service >/dev/null 2>&1
 	# restart, not start: on an upgrade the new binary has to take over.
-	systemctl restart agentbox.service
+	systemctl restart boxfork.service
 	SERVICE_RUNS=yes
-	say "The agentbox service is enabled and started."
+	say "The boxfork service is enabled and started."
 }
 
 port_of() { printf '%s' "${1##*:}"; }
@@ -747,7 +747,7 @@ local_url() {
 	printf '%s://%s:%s' "$scheme" "$host" "$(port_of "$LISTEN")"
 }
 
-# cli runs the installed agentbox against the daemon on this machine. The
+# cli runs the installed boxfork against the daemon on this machine. The
 # key is passed, because the CLI reads the key file by itself only for an
 # address that is plainly this machine's. Over HTTPS the daemon's certificate
 # is for its public name, not the local address, so the CLI is told to
@@ -755,9 +755,9 @@ local_url() {
 cli() {
 	key="$(cat "$ROOT$DATA_DIR/api-key" 2>/dev/null || true)"
 	if https; then
-		AGENTBOX_URL="$(local_url)" AGENTBOX_API_KEY="$key" AGENTBOX_PIN_CERT="$TLS_CERT" "$BIN_DIR/agentbox" "$@"
+		BOXFORK_URL="$(local_url)" BOXFORK_API_KEY="$key" BOXFORK_PIN_CERT="$TLS_CERT" "$BIN_DIR/boxfork" "$@"
 	else
-		AGENTBOX_URL="$(local_url)" AGENTBOX_API_KEY="$key" "$BIN_DIR/agentbox" "$@"
+		BOXFORK_URL="$(local_url)" BOXFORK_API_KEY="$key" "$BIN_DIR/boxfork" "$@"
 	fi
 }
 
@@ -802,7 +802,7 @@ summary() {
 		say ""
 		say "The API key is written to $DATA_DIR/api-key when the daemon first starts."
 		if [ "$SERVICE" = yes ]; then
-			say "Settings for the service, once systemd runs it: /etc/agentbox/agentbox.env"
+			say "Settings for the service, once systemd runs it: /etc/boxfork/boxfork.env"
 		fi
 		closing_warnings
 		return 0
@@ -813,26 +813,26 @@ summary() {
 		say "API address on this machine:  $(local_url)"
 	fi
 	say "API key (root can read it):   $DATA_DIR/api-key"
-	say "Settings:                     /etc/agentbox/agentbox.env"
-	say "Logs:                         journalctl -u agentbox"
+	say "Settings:                     /etc/boxfork/boxfork.env"
+	say "Logs:                         journalctl -u boxfork"
 	say ""
 	if https; then
 		say "The API is served over HTTPS, with $TLS_CERT. From your own computer:"
 		say ""
-		say "    export AGENTBOX_URL=https://<the name the certificate is for>:$(port_of "$LISTEN")"
-		say "    export AGENTBOX_API_KEY=<the key from $DATA_DIR/api-key>"
-		say "    agentbox info"
+		say "    export BOXFORK_URL=https://<the name the certificate is for>:$(port_of "$LISTEN")"
+		say "    export BOXFORK_API_KEY=<the key from $DATA_DIR/api-key>"
+		say "    boxfork info"
 		say ""
 		say "After the certificate is renewed, restart the service to load the new one"
-		say "(systemctl restart agentbox); sandboxes keep running across a restart."
+		say "(systemctl restart boxfork); sandboxes keep running across a restart."
 	else case "${LISTEN%:*}" in
 	127.0.0.1 | localhost | '[::1]')
 		say "The API listens on this machine only. To use it from your own computer, open"
 		say "a tunnel and point the SDK or CLI at it:"
 		say ""
 		say "    ssh -N -L $(port_of "$LISTEN"):127.0.0.1:$(port_of "$LISTEN") <user>@<this machine>"
-		say "    export AGENTBOX_URL=http://127.0.0.1:$(port_of "$LISTEN")"
-		say "    export AGENTBOX_API_KEY=<the key from $DATA_DIR/api-key>"
+		say "    export BOXFORK_URL=http://127.0.0.1:$(port_of "$LISTEN")"
+		say "    export BOXFORK_API_KEY=<the key from $DATA_DIR/api-key>"
 		;;
 	*)
 		say "The API listens on $LISTEN over plain HTTP: the key and everything sent travel"
@@ -865,9 +865,9 @@ if [ "$ENGINE_ONLY" = yes ]; then
 	step "Done"
 	if [ "$GVISOR_MISSING" = yes ]; then
 		say "Docker is set up; gVisor is not in use yet (see the warning below). Nothing of"
-		say "agentbox was installed (--engine-only)."
+		say "boxfork was installed (--engine-only)."
 	else
-		say "Docker and gVisor are set up. Nothing of agentbox was installed (--engine-only):"
+		say "Docker and gVisor are set up. Nothing of boxfork was installed (--engine-only):"
 		say "run the daemon yourself, for example as a container (see docs/install.md)."
 	fi
 	closing_warnings
@@ -883,15 +883,15 @@ if [ "$SERVICE" = yes ]; then
 			# gVisor was set up and "auto" lets the daemon go on without it:
 			# that must not pass without a word.
 			if [ "$GVISOR_WANTED" = yes ] && ! grep -q '^isolation[: ] *gvisor' "$WORK/info" 2>/dev/null; then
-				warn "gVisor was set up on this machine, but the daemon says sandboxes do not run under it: they share this machine's kernel. Run only code you trust until this is put right. The daemon's log says why: journalctl -u agentbox"
+				warn "gVisor was set up on this machine, but the daemon says sandboxes do not run under it: they share this machine's kernel. Run only code you trust until this is put right. The daemon's log says why: journalctl -u boxfork"
 			fi
 			if grep -q '^sandboxes kept from the cloud metadata service  *no$' "$WORK/info" 2>/dev/null; then
-				warn "sandboxes on this machine can reach the cloud's metadata service (169.254.169.254), which hands out the machine's credentials where it has any. The daemon's log says why it could not block that: journalctl -u agentbox"
+				warn "sandboxes on this machine can reach the cloud's metadata service (169.254.169.254), which hands out the machine's credentials where it has any. The daemon's log says why it could not block that: journalctl -u boxfork"
 			fi
 			if [ "$SELF_TEST" = yes ]; then self_test; fi
 		else
 			ANSWERED=no
-			warn "the daemon did not answer within a minute: $(tr '\n' ' ' <"$WORK/info.err" 2>/dev/null). See: journalctl -u agentbox"
+			warn "the daemon did not answer within a minute: $(tr '\n' ' ' <"$WORK/info.err" 2>/dev/null). See: journalctl -u boxfork"
 		fi
 	fi
 fi

@@ -1,9 +1,9 @@
-# How to contribute to agentbox
+# How to contribute to boxfork
 
-This page tells you how to make a change to agentbox and how to send the change.
+This page tells you how to make a change to boxfork and how to send the change.
 It is for a person who does not know the code.
 
-agentbox is a daemon in Go that runs sandboxes for AI agents as containers.
+boxfork is a daemon in Go that runs sandboxes for AI agents as containers.
 The repository also contains the helper, the CLI, the MCP server and the Python SDK.
 
 Read these pages before you start:
@@ -23,7 +23,7 @@ Section 5 of the licence applies to each change that you send: the change gets t
 - A report of a run on hardware or software that the project did not use. See "Not proven" below.
 - An item from version 2 in [ROADMAP.md](ROADMAP.md).
 - A new feature in the Python SDK. Python gets new features first.
-- A call of the Python SDK that the TypeScript SDK does not have. Issue [#55](https://github.com/mvplab-ai/agentbox/issues/55) gives the list.
+- A call of the Python SDK that the TypeScript SDK does not have. Issue [#55](https://github.com/mvplab-ai/boxfork/issues/55) gives the list.
 - A correction or an addition to the documentation.
 
 Open an issue before you write code for these changes:
@@ -38,9 +38,9 @@ The issue lets us agree on the design before you do the work.
 
 ## How to find work
 
-- Issues with the label [`good first issue`](https://github.com/mvplab-ai/agentbox/labels/good%20first%20issue) are small and have a clear end.
-- Issues with the label [`help wanted`](https://github.com/mvplab-ai/agentbox/labels/help%20wanted) are larger. Nobody works on them.
-- The [milestones](https://github.com/mvplab-ai/agentbox/milestones) group the issues of one release.
+- Issues with the label [`good first issue`](https://github.com/mvplab-ai/boxfork/labels/good%20first%20issue) are small and have a clear end.
+- Issues with the label [`help wanted`](https://github.com/mvplab-ai/boxfork/labels/help%20wanted) are larger. Nobody works on them.
+- The [milestones](https://github.com/mvplab-ai/boxfork/milestones) group the issues of one release.
 - [ROADMAP.md](ROADMAP.md) gives the order of the work and the list of things that are not proven.
 
 Write a comment on the issue when you start the work.
@@ -66,8 +66,8 @@ Then two persons do not do the same work.
 These commands do steps 2, 4, 5 and 6:
 
 ```sh
-git clone https://github.com/<your account>/agentbox.git
-cd agentbox
+git clone https://github.com/<your account>/boxfork.git
+cd boxfork
 make build
 make test
 git switch -c <name of your branch>
@@ -122,7 +122,7 @@ Change the test in a commit that contains only that change, and give the reason 
 - **Time.** Code in [internal/sandbox](internal/sandbox) reads the time from `Config.Now`, not from `time.Now`. Then a test can control the time.
 - **Names in the API.** A JSON field is in snake case, for example `memory_mb`. A flag is in kebab case, for example `--max-pooled`.
 
-This comment from [cmd/agentbox/main.go](cmd/agentbox/main.go) is an example of a comment that gives the reason:
+This comment from [cmd/boxfork/main.go](cmd/boxfork/main.go) is an example of a comment that gives the reason:
 
 ```go
 // O_EXCL: two daemons starting at once must not each believe in a
@@ -147,9 +147,9 @@ fmt.Errorf("the API key file %s can be read by other users of this machine (mode
 
 | Path | Content |
 |---|---|
-| [cmd/agentbox](cmd/agentbox) | The program `agentbox`: the daemon (`serve`), the commands of the CLI and the MCP server (`mcp`). |
-| [cmd/agentbox-guest](cmd/agentbox-guest) | The `main` function of the helper. |
-| [cmd/agentbox-testserver](cmd/agentbox-testserver) | The real HTTP API on the test engine, for the tests of the SDKs. |
+| [cmd/boxfork](cmd/boxfork) | The program `boxfork`: the daemon (`serve`), the commands of the CLI and the MCP server (`mcp`). |
+| [cmd/boxfork-guest](cmd/boxfork-guest) | The `main` function of the helper. |
+| [cmd/boxfork-testserver](cmd/boxfork-testserver) | The real HTTP API on the test engine, for the tests of the SDKs. |
 | [internal/api](internal/api) | The HTTP API: routes, the API key, errors, limits on a request. |
 | [internal/apitest](internal/apitest) | A daemon on the test engine, for the tests of clients. |
 | [internal/client](internal/client) | The Go client of the HTTP API. The CLI and the MCP server use it. |
@@ -164,7 +164,7 @@ fmt.Errorf("the API key file %s can be read by other users of this machine (mode
 | [internal/tools](internal/tools) | The tools that a model can call, and the code that runs a call. |
 | [scripts](scripts) | The installer, the first-boot script, their tests, the proof scripts, the checker for the documentation. |
 | [sdk/python](sdk/python) | The Python SDK. |
-| [sdk/typescript](sdk/typescript) | The TypeScript SDK. It has all calls except the pool calls. It gets new features after the Python SDK. Issue [#55](https://github.com/mvplab-ai/agentbox/issues/55) brings it level. |
+| [sdk/typescript](sdk/typescript) | The TypeScript SDK. It has all calls except the pool calls. It gets new features after the Python SDK. Issue [#55](https://github.com/mvplab-ai/boxfork/issues/55) brings it level. |
 
 All Go packages are below `internal/` or `cmd/`. No Go package is a public library.
 
@@ -172,7 +172,7 @@ All Go packages are below `internal/` or `cmd/`. No Go package is a public libra
 
 - The installer and the first-boot script are POSIX shell. `make test-install` runs their tests with `sh`, and also with `dash` if `dash` is installed.
 - Each script starts with a comment that says what the script does and gives an example command.
-- [scripts/install.sh](scripts/install.sh) writes below the directory in `AGENTBOX_INSTALL_ROOT`. Only its tests set this variable. Keep this rule for each new path.
+- [scripts/install.sh](scripts/install.sh) writes below the directory in `BOXFORK_INSTALL_ROOT`. Only its tests set this variable. Keep this rule for each new path.
 
 ### Python
 

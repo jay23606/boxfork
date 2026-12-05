@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"agentbox/internal/apitest"
-	"agentbox/internal/gpu"
-	"agentbox/internal/sandbox"
-	"agentbox/internal/tools"
+	"boxfork/internal/apitest"
+	"boxfork/internal/gpu"
+	"boxfork/internal/sandbox"
+	"boxfork/internal/tools"
 )
 
 type kit struct {

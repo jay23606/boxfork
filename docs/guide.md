@@ -1,7 +1,7 @@
 # User guide
 
-This page tells you how to use the features of agentbox after the first session.
-Read the [README](../README.md) first. It tells you what agentbox is, how to install it and how to create a first sandbox.
+This page tells you how to use the features of boxfork after the first session.
+Read the [README](../README.md) first. It tells you what boxfork is, how to install it and how to create a first sandbox.
 
 The [CLI reference](reference/cli.md), the [Python SDK reference](reference/python-sdk.md) and the [HTTP API reference](reference/http-api.md) give each flag, call and field.
 This page tells you how the features work together and what to expect from them.
@@ -26,14 +26,14 @@ When a client asks for a sandbox of that kind, the daemon hands out a waiting sa
 Then the daemon starts a replacement in the background.
 
 ```sh
-agentbox pool --image python:3.12 --size 8     # prints a pool id
-agentbox pools                                 # READY shows 8/8 once they run
-agentbox create --image python:3.12            # one of the eight, already running
-agentbox rmpool <pool>
+boxfork pool --image python:3.12 --size 8     # prints a pool id
+boxfork pools                                 # READY shows 8/8 once they run
+boxfork create --image python:3.12            # one of the eight, already running
+boxfork rmpool <pool>
 ```
 
 ```python
-from agentbox import Pool, Sandbox
+from boxfork import Pool, Sandbox
 
 Pool.create("python:3.12", size=8).wait()
 sbx = Sandbox.create("python:3.12")            # already running
@@ -53,7 +53,7 @@ We measured these times on the test machine (Docker with gVisor, 20 rounds for e
   The request must also have the `cpus`, the `memory_mb` and the network setting of the pool.
   Write the image as the pool has it, because `ubuntu` and `ubuntu:24.04` are two kinds.
   If you omit these values, the request and the pool get the defaults of the daemon.
-  Thus `agentbox pool --size 4` serves a plain `agentbox create`.
+  Thus `boxfork pool --size 4` serves a plain `boxfork create`.
 - **What a pool does not serve.** The daemon starts these sandboxes in the usual way:
   - a sandbox with a GPU
   - a sandbox with environment variables
@@ -62,7 +62,7 @@ We measured these times on the test machine (Docker with gVisor, 20 rounds for e
 
   The daemon does not refuse a create request because the pool has no sandbox that the request can use.
   The daemon starts that sandbox as if there is no pool.
-- **A pool of a snapshot.** `agentbox pool --snapshot <id> --size 8` keeps copies of a prepared environment ready.
+- **A pool of a snapshot.** `boxfork pool --snapshot <id> --size 8` keeps copies of a prepared environment ready.
   This is the fast way to give many identical environments to parallel runs.
   You cannot delete the snapshot while it has a pool.
 - **The cost of a waiting sandbox.** A waiting sandbox is a started container.
@@ -74,7 +74,7 @@ We measured these times on the test machine (Docker with gVisor, 20 rounds for e
   The list of sandboxes does not show waiting sandboxes, and waiting sandboxes do not expire.
   The timeout of a sandbox starts when the daemon hands out the sandbox.
 - **The number of waiting sandboxes.** Waiting sandboxes do not count against `--max-sandboxes`.
-  The limit for waiting sandboxes is `agentbox serve --max-pooled <n>`.
+  The limit for waiting sandboxes is `boxfork serve --max-pooled <n>`.
   This is the maximum number of sandboxes that the host keeps ready in all its pools together.
   The default is 64.
   The daemon refuses a pool that goes above this limit, and `--max-pooled 0` keeps no waiting sandboxes.
@@ -89,7 +89,7 @@ We measured these times on the test machine (Docker with gVisor, 20 rounds for e
 
 If you ask for a pool that exists, the daemon changes the size of that pool.
 Pools and their waiting sandboxes stay after a restart of the daemon.
-If the daemon cannot start a sandbox for a pool, `agentbox pools` shows the cause in its last column.
+If the daemon cannot start a sandbox for a pool, `boxfork pools` shows the cause in its last column.
 The daemon tries again each half minute.
 
 ## Commands that follow one another
@@ -112,13 +112,13 @@ The client uses the same call and gets the same answer sooner.
 The kept connection applies to commands that the daemon answers in one piece.
 These are `run()` in the Python SDK without `on_stdout` or `on_stderr`, `sandbox_exec` for an agent, and `POST /v1/sandboxes/{id}/exec` without `stream`.
 A command whose output the daemon streams still gets a connection of its own.
-`agentbox exec` in the CLI streams the output, so it does not use the kept connection.
+`boxfork exec` in the CLI streams the output, so it does not use the kept connection.
 A file operation also gets a connection of its own.
 
 - **The cost.** While the kept connection is open, the helper holds about 15 MB of the memory of the sandbox.
 - **When the daemon closes it.** The daemon closes the kept connection a minute after the last command of the sandbox.
   Then an unused sandbox runs only its first process.
-  `agentbox serve --connection-idle <time>` changes the minute.
+  `boxfork serve --connection-idle <time>` changes the minute.
   `--connection-idle 0` gives each command a connection of its own, as before.
 - **What a sandbox can do to it.** The helper runs in the sandbox, so a process in the sandbox can kill the helper or stop it.
   If a process kills the helper, you lose the commands that ran at that time, and the next command opens a new connection.
@@ -134,15 +134,15 @@ Create a volume, and mount it at a path in any sandbox.
 The data that a sandbox writes there stays for the next sandbox that mounts the volume.
 
 ```sh
-agentbox mkvolume data
-agentbox create --volume data:/data            # read and write
-agentbox create --volume data:/data:ro         # read only
-agentbox volumes                               # which exist, and who has them mounted
-agentbox rmvolume data                         # refused while a sandbox has it mounted
+boxfork mkvolume data
+boxfork create --volume data:/data            # read and write
+boxfork create --volume data:/data:ro         # read only
+boxfork volumes                               # which exist, and who has them mounted
+boxfork rmvolume data                         # refused while a sandbox has it mounted
 ```
 
 ```python
-from agentbox import Sandbox, Volume
+from boxfork import Sandbox, Volume
 
 data = Volume.create("data")
 with Sandbox.create(volumes=[data.at("/data")]) as sbx:
@@ -157,15 +157,15 @@ with Sandbox.create(volumes=["data:/data:ro"]) as sbx:
 - A snapshot does not contain the data of a volume.
   The snapshot lists the mount paths as `excluded_paths`.
   A suspended sandbox gets its volumes back when it wakes.
-- A volume is a volume of the engine, and agentbox creates it.
+- A volume is a volume of the engine, and boxfork creates it.
   You cannot give a directory of the host to a sandbox in this way.
-  Also, agentbox does not mount or delete a volume that it did not create.
+  Also, boxfork does not mount or delete a volume that it did not create.
 - The daemon makes the user that runs the commands of the sandbox the owner of a new volume.
   Thus an image that does not run as root can write to the volume.
   This occurs one time, while the volume is still empty.
   If one user fills a volume first, the volume belongs to that user.
   Then it is possible that a sandbox whose image runs as a different user cannot write there.
-- If something outside agentbox deleted the volume of a suspended sandbox, the sandbox cannot wake.
+- If something outside boxfork deleted the volume of a suspended sandbox, the sandbox cannot wake.
   The daemon refuses the calls of the sandbox with `sandbox_stuck`.
   This continues until a volume with that name exists again or you kill the sandbox.
 - A volume has no size limit of its own.
@@ -181,15 +181,15 @@ That sandbox can write to the volume.
 
 ```sh
 # once: download into the shared volume
-id=$(agentbox create --image python:3.12-slim --volume models:/models \
+id=$(boxfork create --image python:3.12-slim --volume models:/models \
        --env HF_HUB_CACHE=/models/hub)
-agentbox exec $id -- pip install -q huggingface_hub
-agentbox exec $id -- python3 -c \
+boxfork exec $id -- pip install -q huggingface_hub
+boxfork exec $id -- python3 -c \
   "from huggingface_hub import snapshot_download as d; d('hf-internal-testing/tiny-random-bert')"
-agentbox kill $id
+boxfork kill $id
 
 # every sandbox after that: the model is there, read-only
-id=$(agentbox create --image python:3.12-slim --env HF_HUB_CACHE=/models/hub)
+id=$(boxfork create --image python:3.12-slim --env HF_HUB_CACHE=/models/hub)
 ```
 
 Set `HF_HUB_CACHE` to the shared path.
@@ -217,7 +217,7 @@ A sandbox that you create without this option gets no GPU.
   The answer comes from the sandbox.
   Thus the check protects against a defective GPU setup, but not against an image that somebody built to lie.
 - **Health.** When a GPU does not answer the `nvidia-smi` of the host, the daemon does not give that GPU to a sandbox.
-  `agentbox gpus` shows that the GPU does not answer.
+  `boxfork gpus` shows that the GPU does not answer.
   If a sandbox failed the check above on a GPU, the daemon gives that GPU only when no other GPU is available.
   This continues until a sandbox sees that GPU again.
 - **An idle sandbox releases its GPU, if you ask for this.** `create --suspend-after 10m` suspends a sandbox that ran nothing for that time.
@@ -242,18 +242,18 @@ A sandbox that you create without this option gets no GPU.
 
 ## Give it to an agent
 
-**Over MCP.** `agentbox mcp` serves the sandbox tools on standard input and standard output.
+**Over MCP.** `boxfork mcp` serves the sandbox tools on standard input and standard output.
 In Claude Code, use this command:
 
 ```sh
-claude mcp add agentbox -- agentbox mcp
+claude mcp add boxfork -- boxfork mcp
 ```
 
 All other MCP clients use the same command.
 The agent gets a sandbox of its own on its first call.
 
-- When the agent disconnects, `agentbox mcp` removes the sandboxes that the agent started.
-- This does not occur with `--keep`, or when something kills the `agentbox mcp` process or stops the machine.
+- When the agent disconnects, `boxfork mcp` removes the sandboxes that the agent started.
+- This does not occur with `--keep`, or when something kills the `boxfork mcp` process or stops the machine.
   Then each sandbox stays until its own timeout. A sandbox with `timeout_seconds` 0 has no timeout.
 - While the agent uses a sandbox that it started, the session moves the timeout of that sandbox later.
   A `sandbox_exec` command that still runs counts as use. A command in the background does not count.
@@ -269,7 +269,7 @@ Thus they are compatible with these APIs:
 - the API of Gemini
 
 ```python
-from agentbox import Toolkit
+from boxfork import Toolkit
 
 with Toolkit() as kit:
     reply = client.chat.completions.create(model=..., messages=messages,
@@ -298,7 +298,7 @@ These are the nine tools:
 - **The internet.** A sandbox can reach the internet, unless you created it with the network off (`--no-network`).
 - **Not the other sandboxes, on Docker.** On Docker, a sandbox cannot reach the other sandboxes.
   Podman does not support this setting.
-  `agentbox info` shows which of the two applies.
+  `boxfork info` shows which of the two applies.
 - **Not the metadata service of the cloud.** On a cloud machine, this service is at `169.254.169.254`.
   The service gives the start-up script of the machine to each program that asks.
   If the machine has a role or a service account, the service also gives credentials for it.
@@ -306,7 +306,7 @@ These are the nine tools:
 
   For this rule, the daemon must run as root on the machine on which Docker runs.
   The installer sets up the daemon in this way.
-  `agentbox info` shows if the rule is in position.
+  `boxfork info` shows if the rule is in position.
   With `serve --block-metadata require`, the daemon does not start where it cannot set the rule.
   With this option, the daemon also does not put a sandbox on the network where it cannot set the rule.
 
@@ -322,7 +322,7 @@ These are the nine tools:
   `serve --dns <address>` gives different name servers.
 - **The services of the machine itself.** A sandbox can reach these services where they listen on more than `127.0.0.1`.
   For a sandbox, the machine is one hop away.
-  This includes the agentbox API when the daemon serves it to other machines.
+  This includes the boxfork API when the daemon serves it to other machines.
   The API still asks for the API key.
 
 ## What it does not do yet
@@ -334,7 +334,7 @@ These are the nine tools:
 - Volumes have no size limit.
   A model that has the tools above cannot create or mount a volume.
   The person or the program that creates the sandbox sets up the volumes.
-- agentbox runs on one machine only, with one daemon for each engine.
+- boxfork runs on one machine only, with one daemon for each engine.
 - You cannot run Docker in a sandbox.
 - The daemon has one API key.
   Each client of the daemon sees all sandboxes.

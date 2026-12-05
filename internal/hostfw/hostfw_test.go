@@ -462,7 +462,7 @@ func TestExecRunsACommandWithItsInput(t *testing.T) {
 	if out, err := Exec(context.Background(), "", "sh", "-c", "echo why >&2; exit 3"); err == nil || out != "why\n" {
 		t.Fatalf("a failing command: %q, %v", out, err)
 	}
-	if _, err := Exec(context.Background(), "", "agentbox-no-such-tool"); err == nil {
+	if _, err := Exec(context.Background(), "", "boxfork-no-such-tool"); err == nil {
 		t.Fatal("a tool that is not there ran")
 	}
 }

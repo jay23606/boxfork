@@ -15,7 +15,7 @@ An **exec** is one process that the engine starts in a container for the daemon,
 | [internal/engine/docker.go](../../internal/engine/docker.go) | The type `Docker`: the driver for the Docker Engine API. |
 | [internal/engine/enginetest/fake.go](../../internal/engine/enginetest/fake.go) | The type `Fake`: the test engine. |
 | [internal/sandbox/manager.go](../../internal/sandbox/manager.go) | `Detect` and `tryRuntime`: the selection and the check of the isolation. `Manager.boot`: the user of most methods. |
-| [cmd/agentbox/main.go](../../cmd/agentbox/main.go) | `serve` makes the driver with `engine.NewDocker` and gives it to `sandbox.Config.Engine`. |
+| [cmd/boxfork/main.go](../../cmd/boxfork/main.go) | `serve` makes the driver with `engine.NewDocker` and gives it to `sandbox.Config.Engine`. |
 
 The rest of the daemon uses only the interface.
 The package `internal/sandbox` does not import the Docker driver.
@@ -79,7 +79,7 @@ See [helper.md](helper.md).
 | `Volume` | A volume | `Name`, `Labels`, `CreatedAt` |
 
 `CreateSpec.Network` has three values: `none`, a network name, or empty for the default of the engine.
-The daemon sets `none` or the name `agentbox`. See [network.md](network.md).
+The daemon sets `none` or the name `boxfork`. See [network.md](network.md).
 
 ## The Docker driver
 
@@ -243,7 +243,7 @@ A close of the stream closes the full connection.
 
 `Docker.Commit` divides `ref` with `splitRef` and sends `pause=true`.
 The engine thus freezes the container during the read of its files.
-The daemon gives a snapshot the image name `agentbox-snapshot:<id>`: see `snapshotRef` in [internal/sandbox/snapshot.go](../../internal/sandbox/snapshot.go).
+The daemon gives a snapshot the image name `boxfork-snapshot:<id>`: see `snapshotRef` in [internal/sandbox/snapshot.go](../../internal/sandbox/snapshot.go).
 
 An image from a commit keeps the labels of its container.
 For this reason `Manager.boot` sets all three labels on each container, also the empty ones.
@@ -256,13 +256,13 @@ The driver only sends them and reads them.
 
 | Item | Value | Constant |
 |---|---|---|
-| Label on each container, each volume and the network | `agentbox.managed=true` | `LabelManaged` |
-| Label with the sandbox ID | `agentbox.id` | `LabelID` |
-| Label with the GPU identifiers, or empty | `agentbox.gpus` | `LabelGPUs` |
-| Label on each volume | `agentbox.volume` | `LabelVolume` |
-| Container name | `agentbox-<sandbox ID>` | in `Manager.boot` |
-| Volume name | `agentbox-vol-<name>` | `volumePrefix` |
-| Network name | `agentbox` | `NetworkName` |
+| Label on each container, each volume and the network | `boxfork.managed=true` | `LabelManaged` |
+| Label with the sandbox ID | `boxfork.id` | `LabelID` |
+| Label with the GPU identifiers, or empty | `boxfork.gpus` | `LabelGPUs` |
+| Label on each volume | `boxfork.volume` | `LabelVolume` |
+| Container name | `boxfork-<sandbox ID>` | in `Manager.boot` |
+| Volume name | `boxfork-vol-<name>` | `volumePrefix` |
+| Network name | `boxfork` | `NetworkName` |
 
 `Docker.List` and `Docker.Volumes` send a label filter to the engine.
 Then they examine each result and drop an item that does not have the label.
@@ -270,7 +270,7 @@ The reason: the callers remove what these methods give.
 With no such check, an engine that ignores the filter gives each container on the host to the callers.
 
 When the daemon starts, `sandbox.New` removes each labeled container that no record knows.
-It removes only a container with a name that starts with `agentbox-`.
+It removes only a container with a name that starts with `boxfork-`.
 A container that a person starts by hand from a snapshot image has the labels but not the name.
 
 ### Network and volumes
@@ -291,7 +291,7 @@ It reports that the engine is on a different machine: a `tcp` address that is no
 ## How the daemon selects and verifies the isolation
 
 The isolation is gVisor (`gvisor`) or a plain container (`container`).
-The flag `--isolation` of `agentbox serve` has the values `auto`, `gvisor` and `container`.
+The flag `--isolation` of `boxfork serve` has the values `auto`, `gvisor` and `container`.
 `sandbox.Detect` makes the decision when the daemon starts.
 
 An engine can show the runtime name `runsc` when gVisor is not installed.
@@ -314,7 +314,7 @@ flowchart TD
 
 The trial container has these properties:
 
-- The name `agentbox-probe-<random>` and the labels `agentbox.managed=true` and `agentbox.id=probe`.
+- The name `boxfork-probe-<random>` and the labels `boxfork.managed=true` and `boxfork.id=probe`.
 - 1 CPU, 256 MB of memory, a limit of 64 processes, and the network `none`.
 - The helper as its first process.
 
@@ -348,7 +348,7 @@ The code and the tests record these differences:
 
 | Topic | On Podman | Where the daemon handles it |
 |---|---|---|
-| Product name | A component name of `GET /version` contains `podman`. | `Docker.Info` sets `Info.Product`. `agentbox info` shows it. |
+| Product name | A component name of `GET /version` contains `podman`. | `Docker.Info` sets `Info.Product`. `boxfork info` shows it. |
 | Runtime | The API accepts a runtime name and runs the container with its default runtime. | `tryRuntime` compares `Container.Runtime`. The result is isolation `container`. |
 | Sandbox-to-sandbox block | Podman drops the bridge option that it does not know. | `EnsureNetwork` reads the option again and gives `isolated` false. `serve` writes a warning. |
 | Metadata-service block | The daemon cannot set the rule. | `hostfw.Block` needs the `DOCKER-USER` chain of Docker and gives `ErrUnavailable`. See [network.md](network.md). |
@@ -356,7 +356,7 @@ The code and the tests record these differences:
 ## The test engine
 
 `enginetest.Fake` is an engine in memory.
-The unit tests of `internal/sandbox` and `internal/api` use it, and so does the program `cmd/agentbox-testserver` for the SDK tests.
+The unit tests of `internal/sandbox` and `internal/api` use it, and so does the program `cmd/boxfork-testserver` for the SDK tests.
 
 ### What it imitates
 
@@ -464,7 +464,7 @@ If the backend cannot save files, `Commit` must give an error.
 6. Run the helper modes `version`, `run`, `serve` and `fs` through your `Exec` by hand.
 7. Add a constant for the isolation next to `IsolationGVisor` in [internal/sandbox/manager.go](../../internal/sandbox/manager.go).
 8. Change `sandbox.Detect`, which knows only `runsc`, to select and verify the new isolation.
-9. Add a flag to `serve` in [cmd/agentbox/main.go](../../cmd/agentbox/main.go) that selects the backend.
+9. Add a flag to `serve` in [cmd/boxfork/main.go](../../cmd/boxfork/main.go) that selects the backend.
 10. Give the `metadataGuard` a value for `remote`, which now comes from `Docker.Remote`.
 11. Decide how the backend blocks the metadata service, because `hostfw` uses a chain of Docker.
 12. Decide if `Manager.setDNS` is necessary, because it runs only for the runtime `runsc`.

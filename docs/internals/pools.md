@@ -86,8 +86,8 @@ Because step 3 comes before step 5, a request without an image and a request wit
 ### `--max-pooled`
 
 `Config.MaxPooled` is the maximum number of waiting sandboxes in all pools together.
-The flag `--max-pooled` of `agentbox serve` sets it. The default is `DefaultMaxPooled`, 64.
-[cmd/agentbox/main.go](../../cmd/agentbox/main.go) changes a value of zero or less to -1, which means "keep none".
+The flag `--max-pooled` of `boxfork serve` sets it. The default is `DefaultMaxPooled`, 64.
+[cmd/boxfork/main.go](../../cmd/boxfork/main.go) changes a value of zero or less to -1, which means "keep none".
 
 `sizeAllowed` applies these rules:
 

@@ -1,4 +1,4 @@
-# How to write documentation for agentbox
+# How to write documentation for boxfork
 
 All documentation in this repository uses the writing rules of ASD-STE100, Simplified Technical English (STE).
 STE makes technical text easy to read, also for readers whose first language is not English.
@@ -80,11 +80,11 @@ Use these names. Do not use a different name for the same thing.
 | Name | Meaning |
 |---|---|
 | sandbox | An isolated Linux environment in which a client runs commands. One sandbox is one container. |
-| daemon | The process that `agentbox serve` starts. It owns all sandboxes on one machine. |
+| daemon | The process that `boxfork serve` starts. It owns all sandboxes on one machine. |
 | client | A program that calls the HTTP API: the CLI, the Python SDK, the MCP server or your code. |
 | engine | The container engine that the daemon controls through the Docker Engine API. |
 | container | The object that the engine runs for one sandbox. |
-| helper | The small program `/.agentbox/guest` that the daemon puts in each sandbox. |
+| helper | The small program `/.boxfork/guest` that the daemon puts in each sandbox. |
 | first process | Process 1 of a sandbox. It is the helper in its `init` mode. |
 | command | A program that a client runs in a sandbox. |
 | kept connection | The connection to the helper that the daemon keeps open for the commands of one sandbox. |

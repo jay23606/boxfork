@@ -11,8 +11,8 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	"agentbox/internal/engine"
-	"agentbox/internal/guest"
+	"boxfork/internal/engine"
+	"boxfork/internal/guest"
 )
 
 // Event is one thing a running command reported.

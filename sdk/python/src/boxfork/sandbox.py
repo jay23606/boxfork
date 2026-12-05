@@ -16,7 +16,7 @@ from datetime import datetime
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 from ._http import Connection, sandbox_path
-from .errors import AgentboxError, CommandError, NotFound
+from .errors import BoxforkError, CommandError, NotFound
 
 
 _FRACTION = re.compile(r"\.(\d+)")
@@ -43,7 +43,7 @@ class GPU:
     memory_mb: int
     #: The sandbox that has it, or "" if it is free.
     sandbox_id: str = ""
-    #: True when a program outside agentbox is using it.
+    #: True when a program outside boxfork is using it.
     busy: bool = False
     #: True when the driver no longer lists it. It is not handed out.
     missing: bool = False
@@ -211,7 +211,7 @@ class Commands:
         if on_stdout is None and on_stderr is None:
             d = self._sb._conn.call("POST", path, json_body=body)
             if d.get("error"):
-                raise AgentboxError("the command could not be started: " + d["error"])
+                raise BoxforkError("the command could not be started: " + d["error"])
             result = CommandResult(stdout=d["stdout"], stderr=d["stderr"], exit_code=d["exit_code"],
                                    signal=d.get("signal", ""), timed_out=d.get("timed_out", False),
                                    truncated=d.get("truncated", False))
@@ -252,14 +252,14 @@ class Commands:
                         callback(text)
                 elif kind == "exit":
                     if ev.get("error"):
-                        raise AgentboxError("the command could not be started: " + ev["error"])
+                        raise BoxforkError("the command could not be started: " + ev["error"])
                     return CommandResult(stdout=b"".join(kept["stdout"]).decode("utf-8", "replace"),
                                          stderr=b"".join(kept["stderr"]).decode("utf-8", "replace"),
                                          exit_code=ev.get("exit_code", -1), signal=ev.get("signal", ""),
                                          timed_out=ev.get("timed_out", False), truncated=truncated)
                 elif kind == "error":
-                    raise AgentboxError(ev.get("message") or "the command failed")
-        raise AgentboxError("the connection ended before the command did; whether it finished is not known")
+                    raise BoxforkError(ev.get("message") or "the command failed")
+        raise BoxforkError("the connection ended before the command did; whether it finished is not known")
 
 
 class Files:
@@ -277,9 +277,9 @@ class Files:
             try:
                 data = res.read()
             except (http.client.HTTPException, OSError) as e:
-                raise AgentboxError(f"the download of {path} was cut short ({e})") from None
+                raise BoxforkError(f"the download of {path} was cut short ({e})") from None
         if want is not None and len(data) != int(want):
-            raise AgentboxError(f"the download of {path} was cut short: {len(data)} of {want} bytes arrived")
+            raise BoxforkError(f"the download of {path} was cut short: {len(data)} of {want} bytes arrived")
         return data
 
     def read(self, path: str) -> str:
@@ -317,10 +317,10 @@ class Files:
         with self._sb._conn.open("GET", self._path(), query={"path": path}) as res:
             want = res.headers.get("Content-Length")
             try:
-                mode = int(res.headers.get("X-Agentbox-Mode") or "", 8) & 0o777
+                mode = int(res.headers.get("X-Boxfork-Mode") or "", 8) & 0o777
             except ValueError:
                 mode = 0
-            tmp = os.path.join(folder, ".agentbox-download-" + secrets.token_hex(8))
+            tmp = os.path.join(folder, ".boxfork-download-" + secrets.token_hex(8))
             # Created with the mode it is to have: the system takes the umask off.
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode or 0o666)
             try:
@@ -330,13 +330,13 @@ class Files:
                         try:
                             chunk = res.read(1 << 16)
                         except (http.client.HTTPException, OSError) as e:
-                            raise AgentboxError(f"the download of {path} was cut short ({e})") from None
+                            raise BoxforkError(f"the download of {path} was cut short ({e})") from None
                         if not chunk:
                             break
                         f.write(chunk)
                         size += len(chunk)
                 if want is not None and size != int(want):
-                    raise AgentboxError(f"the download of {path} was cut short: {size} of {want} bytes arrived")
+                    raise BoxforkError(f"the download of {path} was cut short: {size} of {want} bytes arrived")
                 os.replace(tmp, local_path)
             except BaseException:
                 try:
@@ -548,7 +548,7 @@ class Pool:
 
     def wait(self, timeout: float = 120.0) -> "Pool":
         """Wait until the pool has all its sandboxes ready, and return it as
-        it is then. Raises :class:`AgentboxError` with the host's reason as
+        it is then. Raises :class:`BoxforkError` with the host's reason as
         soon as a sandbox for it cannot be started, and :class:`TimeoutError`
         after ``timeout`` seconds."""
         deadline = time.monotonic() + timeout
@@ -557,7 +557,7 @@ class Pool:
             if pool.ready >= pool.size:
                 return pool
             if pool.last_error:
-                raise AgentboxError("the pool's sandboxes cannot be started: " + pool.last_error)
+                raise BoxforkError("the pool's sandboxes cannot be started: " + pool.last_error)
             if time.monotonic() >= deadline:
                 raise TimeoutError("pool %s has %d of %d sandboxes ready after %g seconds"
                                    % (pool.id, pool.ready, pool.size, timeout))
@@ -577,7 +577,7 @@ class Pool:
 
 
 class Sandbox:
-    """An isolated Linux machine on an agentbox host.
+    """An isolated Linux machine on an boxfork host.
 
     Start one with :meth:`create`, or attach to one that exists with
     :meth:`connect`. Used in a ``with`` block, it is removed at the end::

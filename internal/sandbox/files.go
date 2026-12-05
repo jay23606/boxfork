@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"io"
 
-	"agentbox/internal/engine"
-	"agentbox/internal/guest"
+	"boxfork/internal/engine"
+	"boxfork/internal/guest"
 )
 
 // FSError is a file operation the sandbox refused, with one of the guest

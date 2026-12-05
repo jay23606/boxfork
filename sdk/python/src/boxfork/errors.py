@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 
-class AgentboxError(Exception):
+class BoxforkError(Exception):
     """Base class of every error this SDK raises."""
 
 
-class DaemonUnreachable(AgentboxError):
+class DaemonUnreachable(BoxforkError):
     """No answer came from the daemon: it is not running, or the address is wrong."""
 
 
-class APIError(AgentboxError):
+class APIError(BoxforkError):
     """The daemon answered with an error."""
 
     def __init__(self, status: int, code: str, message: str):
@@ -33,7 +33,7 @@ class GPUUnavailable(APIError):
     """The host has no free GPU of the kind asked for."""
 
 
-class CommandError(AgentboxError):
+class CommandError(BoxforkError):
     """A command run with check=True ended with a non-zero exit code, a signal or a timeout."""
 
     def __init__(self, result):

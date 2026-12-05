@@ -4,7 +4,7 @@ GUEST_FLAGS := -trimpath -ldflags "-s -w"
 VERSION ?= dev
 # The https address the release will be served from. Given, it is written
 # into the first-boot script of the release, which then needs no editing:
-#   make dist VERSION=0.1.0 RELEASE=https://example.com/agentbox/0.1.0
+#   make dist VERSION=0.1.0 RELEASE=https://example.com/boxfork/0.1.0
 RELEASE ?=
 
 # Keeps the builder out of a release archive: no Mac file attributes, which
@@ -19,11 +19,11 @@ all: build
 # The helper that runs inside every sandbox, for both chip types. It is
 # embedded into the daemon, so it must be built first.
 guest:
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build $(GUEST_FLAGS) -o $(GUEST_OUT)/agentbox-guest-linux-amd64 ./cmd/agentbox-guest
-	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build $(GUEST_FLAGS) -o $(GUEST_OUT)/agentbox-guest-linux-arm64 ./cmd/agentbox-guest
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build $(GUEST_FLAGS) -o $(GUEST_OUT)/boxfork-guest-linux-amd64 ./cmd/boxfork-guest
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build $(GUEST_FLAGS) -o $(GUEST_OUT)/boxfork-guest-linux-arm64 ./cmd/boxfork-guest
 
 build: guest
-	go build -trimpath -ldflags "-X main.version=$(VERSION)" -o bin/agentbox ./cmd/agentbox
+	go build -trimpath -ldflags "-X main.version=$(VERSION)" -o bin/boxfork ./cmd/boxfork
 
 # What a release holds: the daemon for Linux on both chip types, each as an
 # archive with its checksum beside it, the installer, and the script a cloud
@@ -32,21 +32,21 @@ build: guest
 # the first-boot script installs from.
 dist: guest
 	rm -rf dist && mkdir -p dist/amd64 dist/arm64
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o dist/amd64/agentbox ./cmd/agentbox
-	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o dist/arm64/agentbox ./cmd/agentbox
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o dist/amd64/boxfork ./cmd/boxfork
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o dist/arm64/boxfork ./cmd/boxfork
 	cp LICENSE dist/amd64/ && cp LICENSE dist/arm64/
-	tar $(TAR_PLAIN) -czf dist/agentbox-linux-amd64.tar.gz -C dist/amd64 agentbox LICENSE
-	tar $(TAR_PLAIN) -czf dist/agentbox-linux-arm64.tar.gz -C dist/arm64 agentbox LICENSE
+	tar $(TAR_PLAIN) -czf dist/boxfork-linux-amd64.tar.gz -C dist/amd64 boxfork LICENSE
+	tar $(TAR_PLAIN) -czf dist/boxfork-linux-arm64.tar.gz -C dist/arm64 boxfork LICENSE
 	cp scripts/install.sh LICENSE dist/
-	cd dist && for f in agentbox-linux-amd64.tar.gz agentbox-linux-arm64.tar.gz install.sh; do \
+	cd dist && for f in boxfork-linux-amd64.tar.gz boxfork-linux-arm64.tar.gz install.sh; do \
 		if command -v sha256sum >/dev/null 2>&1; then sha256sum $$f; else shasum -a 256 $$f; fi > $$f.sha256; \
 	done
 	# The first-boot script of a release carries the checksums of that
 	# release's installer and archives: a machine started with it installs
 	# those files or nothing.
 	awk -v i="$$(cut -d' ' -f1 dist/install.sh.sha256)" \
-	    -v a="$$(cut -d' ' -f1 dist/agentbox-linux-amd64.tar.gz.sha256)" \
-	    -v r="$$(cut -d' ' -f1 dist/agentbox-linux-arm64.tar.gz.sha256)" \
+	    -v a="$$(cut -d' ' -f1 dist/boxfork-linux-amd64.tar.gz.sha256)" \
+	    -v r="$$(cut -d' ' -f1 dist/boxfork-linux-arm64.tar.gz.sha256)" \
 	    -v rel="$(RELEASE)" ' \
 		/^RELEASE=/ && rel != "" { print "RELEASE=\"$${RELEASE:-" rel "}\""; next } \
 		/^INSTALL_SHA256=/ { print "INSTALL_SHA256=\"$${INSTALL_SHA256:-" i "}\""; next } \
@@ -70,7 +70,7 @@ test-go: guest
 # The daemon's real API on an in-memory engine, for the SDK tests. Its
 # sandboxes are not isolated; it is for tests only.
 testserver:
-	go build -o bin/agentbox-testserver ./cmd/agentbox-testserver
+	go build -o bin/boxfork-testserver ./cmd/boxfork-testserver
 
 test-python: testserver
 	cd sdk/python && python3 -W error -m unittest discover -s tests -v
@@ -93,4 +93,4 @@ docs-check:
 	git ls-files -co --exclude-standard '*.md' | grep -v '^sdk/typescript/' | xargs python3 -I scripts/docs_links.py
 
 clean:
-	rm -rf bin dist $(GUEST_OUT)/agentbox-guest-*
+	rm -rf bin dist $(GUEST_OUT)/boxfork-guest-*

@@ -1,4 +1,4 @@
-# Architecture of agentbox
+# Architecture of boxfork
 
 This page describes the full system.
 It is for a new contributor who does not know the code.
@@ -16,7 +16,7 @@ Each statement about behavior comes from the code in the repository.
 A link gives the source file for each mechanism.
 The pages in [Where to go next](#where-to-go-next) give more detail for each part.
 
-## What agentbox is
+## What boxfork is
 
 The project runs sandboxes for AI agents on one Linux machine.
 A sandbox is an isolated Linux environment in which a client runs commands.
@@ -32,8 +32,8 @@ A client can do these operations on a sandbox:
 
 The design has these aims:
 
-- **One binary.** The file `agentbox` contains the daemon, the CLI and the MCP server. It also contains the helper for `amd64` and for `arm64` ([internal/guestbin/guestbin.go](../internal/guestbin/guestbin.go)). The Go module uses only the standard library ([go.mod](../go.mod)).
-- **One machine.** One daemon owns all sandboxes of one engine. At its start, a daemon removes each agentbox container that its state file does not know. Thus two daemons cannot use one engine.
+- **One binary.** The file `boxfork` contains the daemon, the CLI and the MCP server. It also contains the helper for `amd64` and for `arm64` ([internal/guestbin/guestbin.go](../internal/guestbin/guestbin.go)). The Go module uses only the standard library ([go.mod](../go.mod)).
+- **One machine.** One daemon owns all sandboxes of one engine. At its start, a daemon removes each boxfork container that its state file does not know. Thus two daemons cannot use one engine.
 - **No database.** The daemon keeps its records in memory and in one JSON file. The engine keeps the containers, the images and the volumes, with labels that identify them.
 - **CPU and GPU sandboxes.** A sandbox gets zero or more full GPUs. The GPU allocator gives each GPU to a maximum of one sandbox.
 - **Snapshot and fork of files only.** A snapshot is an image that the engine makes from the files of a container. A snapshot does not contain processes or memory.
@@ -46,20 +46,20 @@ The design has these aims:
 
 | Process | What starts it | What it does |
 |---|---|---|
-| daemon | The command `agentbox serve` (`serve` in [cmd/agentbox/main.go](../cmd/agentbox/main.go)) | Serves the HTTP API. Keeps the records. Controls the engine. Runs the background loops. |
-| engine | Not a part of agentbox | Runs the containers. Keeps the images, the snapshots, the volumes and the network of the sandboxes. |
-| container | `Engine.Create` and `Engine.Start`, called from `Manager.boot` | One container for each sandbox. Its name is `agentbox-` and the ID of the sandbox. |
-| first process | The entrypoint of the container: `/.agentbox/guest init` | `runInit` collects the exit status of each child process that lost its parent. It stops on `SIGTERM` or `SIGINT`. It does nothing else. |
+| daemon | The command `boxfork serve` (`serve` in [cmd/boxfork/main.go](../cmd/boxfork/main.go)) | Serves the HTTP API. Keeps the records. Controls the engine. Runs the background loops. |
+| engine | Not a part of boxfork | Runs the containers. Keeps the images, the snapshots, the volumes and the network of the sandboxes. |
+| container | `Engine.Create` and `Engine.Start`, called from `Manager.boot` | One container for each sandbox. Its name is `boxfork-` and the ID of the sandbox. |
+| first process | The entrypoint of the container: `/.boxfork/guest init` | `runInit` collects the exit status of each child process that lost its parent. It stops on `SIGTERM` or `SIGINT`. It does nothing else. |
 | helper for one operation | `Engine.Exec`, one call for each operation | Does one operation and stops. See the table of modes below. |
 | helper in `serve` mode | `Engine.Exec`, called from `openKept` | Serves the kept connection. It starts each command that the daemon sends as a frame. It stops when the daemon closes the connection. |
-| MCP server | The command `agentbox mcp`, which the agent starts | Speaks the Model Context Protocol on its standard input and output. It is a client of the daemon. |
+| MCP server | The command `boxfork mcp`, which the agent starts | Speaks the Model Context Protocol on its standard input and output. It is a client of the daemon. |
 
 The daemon never opens a network connection to a sandbox.
 Each exchange between the daemon and a sandbox goes through `Engine.Exec`.
 The engine starts the helper in the container and connects the standard input and output of the helper to the daemon.
 The package comment in [internal/guest/proto.go](../internal/guest/proto.go) gives this rule.
 
-The helper is one program, `/.agentbox/guest`, with these modes ([internal/guest/main.go](../internal/guest/main.go)):
+The helper is one program, `/.boxfork/guest`, with these modes ([internal/guest/main.go](../internal/guest/main.go)):
 
 | Mode | Caller in the daemon | Purpose |
 |---|---|---|
@@ -80,11 +80,11 @@ All clients use the same HTTP API ([internal/api/server.go](../internal/api/serv
 
 | Client | Source | How it calls the daemon |
 |---|---|---|
-| CLI | [cmd/agentbox/cli.go](../cmd/agentbox/cli.go), [internal/client/client.go](../internal/client/client.go) | Each command, such as `agentbox create`, is one or more HTTP requests through `client.Client`. The command `agentbox exec` always asks for a streamed command (`Client.ExecStream`). |
-| Python SDK | [sdk/python/src/agentbox](../sdk/python/src/agentbox) | HTTP with the standard library of Python. `Sandbox.run` asks for a streamed command only when the caller gives a callback for the output. |
+| CLI | [cmd/boxfork/cli.go](../cmd/boxfork/cli.go), [internal/client/client.go](../internal/client/client.go) | Each command, such as `boxfork create`, is one or more HTTP requests through `client.Client`. The command `boxfork exec` always asks for a streamed command (`Client.ExecStream`). |
+| Python SDK | [sdk/python/src/boxfork](../sdk/python/src/boxfork) | HTTP with the standard library of Python. `Sandbox.run` asks for a streamed command only when the caller gives a callback for the output. |
 | TypeScript SDK | [sdk/typescript/src](../sdk/typescript/src) | HTTP. It does not have the pool calls. |
 | MCP server | [internal/mcp/server.go](../internal/mcp/server.go), [internal/mcp/session.go](../internal/mcp/session.go) | `Session.Call` sends each tool call to `POST /v1/tools/{name}` through `Client.CallTool`. |
-| tool kit | [sdk/python/src/agentbox/toolkit.py](../sdk/python/src/agentbox/toolkit.py), [sdk/typescript/src/toolkit.ts](../sdk/typescript/src/toolkit.ts) | Gets the tool definitions from `GET /v1/tools`. Sends each tool call to `POST /v1/tools/{name}`. |
+| tool kit | [sdk/python/src/boxfork/toolkit.py](../sdk/python/src/boxfork/toolkit.py), [sdk/typescript/src/toolkit.ts](../sdk/typescript/src/toolkit.ts) | Gets the tool definitions from `GET /v1/tools`. Sends each tool call to `POST /v1/tools/{name}`. |
 | plain HTTP | Your code | Each program that has the API key can call the API. |
 
 The nine tools have one definition, in [internal/tools/tools.go](../internal/tools/tools.go).
@@ -105,11 +105,11 @@ flowchart LR
         CLI["CLI"]
         PY["Python SDK"]
         TS["TypeScript SDK"]
-        MCP["MCP server: agentbox mcp"]
+        MCP["MCP server: boxfork mcp"]
         KIT["Tool kit of an SDK"]
         CODE["Your code"]
     end
-    subgraph DAEMON["Daemon: agentbox serve"]
+    subgraph DAEMON["Daemon: boxfork serve"]
         API["api.Server"]
         TOOLS["tools.Kit"]
         MGR["sandbox.Manager"]
@@ -160,18 +160,18 @@ flowchart LR
 | daemon | helper | The connection of one `Engine.Exec`: frames or lines on standard input and output. | [internal/guest/proto.go](../internal/guest/proto.go) |
 | daemon | GPUs | The command `nvidia-smi` on the machine of the daemon. | `NvidiaSMI` in [internal/gpu/gpu.go](../internal/gpu/gpu.go) |
 | daemon | firewall | The commands `iptables` and `ip6tables` on the machine of the daemon. | [internal/hostfw/hostfw.go](../internal/hostfw/hostfw.go) |
-| sandbox | internet | The bridge network `agentbox` of the engine, if the sandbox has networking. | `Docker.EnsureNetwork` |
+| sandbox | internet | The bridge network `boxfork` of the engine, if the sandbox has networking. | `Docker.EnsureNetwork` |
 
 ## Map of the repository
 
-The Go module is `agentbox`.
+The Go module is `boxfork`.
 All Go packages are below `cmd/` and `internal/`.
 
 | Path | What it does | What it uses |
 |---|---|---|
-| [cmd/agentbox](../cmd/agentbox) | The binary. `main.go` has `serve`, which starts the daemon. `cli.go` has the CLI commands and `runMCP`. `metadata.go` has `metadataGuard`, which sets the firewall rules again and again. | `api`, `client`, `engine`, `gpu`, `guestbin`, `hostfw`, `mcp`, `sandbox` |
-| [cmd/agentbox-guest](../cmd/agentbox-guest) | The `main` function of the helper. It calls `guest.Main`. | `guest` |
-| [cmd/agentbox-testserver](../cmd/agentbox-testserver) | Serves the real API on the test engine, for the tests of the SDKs. Its sandboxes are not isolated. | `apitest` |
+| [cmd/boxfork](../cmd/boxfork) | The binary. `main.go` has `serve`, which starts the daemon. `cli.go` has the CLI commands and `runMCP`. `metadata.go` has `metadataGuard`, which sets the firewall rules again and again. | `api`, `client`, `engine`, `gpu`, `guestbin`, `hostfw`, `mcp`, `sandbox` |
+| [cmd/boxfork-guest](../cmd/boxfork-guest) | The `main` function of the helper. It calls `guest.Main`. | `guest` |
+| [cmd/boxfork-testserver](../cmd/boxfork-testserver) | Serves the real API on the test engine, for the tests of the SDKs. Its sandboxes are not isolated. | `apitest` |
 | [internal/api](../internal/api) | The HTTP API: routes, API key, JSON bodies, error codes. It changes each request to a call of the `Manager`. | `gpu`, `guest`, `sandbox`, `tools` |
 | [internal/apitest](../internal/apitest) | Builds a daemon on the test engine, with a clock that a test can move and GPUs that are not real. | `api`, `engine`, `enginetest`, `gpu`, `sandbox`, `tools` |
 | [internal/client](../internal/client) | The Go client of the HTTP API. The CLI and the MCP server use it. It finds the address and the API key. | `api`, `gpu`, `sandbox`, `tools` |
@@ -187,7 +187,7 @@ All Go packages are below `cmd/` and `internal/`.
 | [sdk/python](../sdk/python) | The Python SDK: `Sandbox`, `Snapshot`, `Volume`, `Pool`, `Toolkit`. It has no dependencies. New features come here first. | The HTTP API |
 | [sdk/typescript](../sdk/typescript) | The TypeScript SDK. It does not have the pool calls. | The HTTP API |
 | [scripts/install.sh](../scripts/install.sh) | The installer for a Linux machine. [scripts/install_test.sh](../scripts/install_test.sh) does tests on it with stand-ins. | A POSIX shell |
-| [scripts/cloud-startup.sh](../scripts/cloud-startup.sh) | Installs agentbox at the first start of a new cloud machine. | `install.sh` |
+| [scripts/cloud-startup.sh](../scripts/cloud-startup.sh) | Installs boxfork at the first start of a new cloud machine. | `install.sh` |
 | [scripts/proof](../scripts/proof) | The proof scripts `pool.sh` and `conn.sh`. They do checks and time measurements through the HTTP API on a real engine. | `curl`, a daemon that runs |
 | [scripts/ste_check.py](../scripts/ste_check.py) | The checker for the rules of [STYLE.md](STYLE.md). | Python |
 | [Makefile](../Makefile) | `make guest` builds the two helper binaries. `make build` builds the daemon. `make test` runs all tests. `make dist` makes a release. | Go 1.26 |
@@ -239,7 +239,7 @@ Source: `Manager.Create` and `Manager.boot` in [internal/sandbox/manager.go](../
 7. `boot` gets the image with `Engine.EnsureImage`. The engine pulls the image if it is not local.
 8. `boot` makes sure with `engineMounts` that each volume exists. It gets the helper binary for the architecture of the image.
 9. For a sandbox with networking, `boot` calls `Engine.EnsureNetwork` and then `Config.NetworkReady`.
-10. `boot` calls `Engine.Create`. The entrypoint is `/.agentbox/guest init`. The labels carry the ID of the sandbox.
+10. `boot` calls `Engine.Create`. The entrypoint is `/.boxfork/guest init`. The labels carry the ID of the sandbox.
 11. `boot` copies the helper into the container with `Engine.CopyIn`. Then it calls `Engine.Start`.
 12. If the daemon uses a runtime such as `runsc`, `boot` gets the runtime of the container from `Engine.Inspect`. A different runtime is an error.
 13. `Manager.probe` runs `guest version` in the container. An answer shows that the helper works.
@@ -255,7 +255,7 @@ Thus a failed create leaves nothing.
 
 The container of a sandbox always has these properties (`Docker.Create` in [internal/engine/docker.go](../internal/engine/docker.go)):
 
-- The network is `none`, or the bridge network `agentbox` for a sandbox with networking.
+- The network is `none`, or the bridge network `boxfork` for a sandbox with networking.
 - The entrypoint is the helper and the command list is empty. The entrypoint and the command of the image do not run.
 - The environment variable `NVIDIA_VISIBLE_DEVICES` is `void` for a sandbox without a GPU.
 - The memory limit and the swap limit are the same value. The size of `/dev/shm` is half of the memory.
@@ -335,7 +335,7 @@ The steps are those of a create without a pool, with these additions:
 5. `Allocate` selects a GPU with the `suspect` mark only when no other GPU is free.
 6. With the `nvidia` driver, `boot` gives the UUIDs to the engine and sets `NVIDIA_VISIBLE_DEVICES` to the UUIDs.
 7. With the `cdi` driver, `boot` gives the device names `nvidia.com/gpu=<index>` to the engine.
-8. `boot` writes the UUIDs in the label `agentbox.gpus` of the container.
+8. `boot` writes the UUIDs in the label `boxfork.gpus` of the container.
 9. After the helper answers, `checkGPUs` runs `guest gpus`. The helper runs `nvidia-smi` in the sandbox.
 10. If the sandbox sees exactly its GPUs, the sandbox gets `gpu_verified` and `Allocator.Trust` clears the `suspect` mark.
 11. If the answer is wrong, `Allocator.Distrust` sets the `suspect` mark, `discard` removes the container and the create fails.
@@ -358,7 +358,7 @@ The request is `POST /v1/sandboxes/{id}/exec` without `"stream": true`.
 3. `runKept` also does not use the kept connection if the input for the command is larger than `keptStdin`.
 4. `runKept` calls `Manager.use`.
 5. `keptFor` takes the place in `record.connGate`. The record has no connection, thus `keptFor` calls `openKept`.
-6. `openKept` calls `Engine.Exec` with `/.agentbox/guest serve`. The engine starts the helper in the container.
+6. `openKept` calls `Engine.Exec` with `/.boxfork/guest serve`. The engine starts the helper in the container.
 7. The helper sends a `FrameHello` frame. `openKept` waits a maximum of `keptHello` for it.
 8. `openKept` makes a `cmdConn` and starts the goroutine `cmdConn.read`. `keptFor` puts the connection in `record.conn`.
 9. `cmdConn.run` gives the command a number and sends one `FrameSpec` frame with the `RunSpec` as JSON.
@@ -434,7 +434,7 @@ The daemon uses a connection of its own for a command in these cases:
 Source: `Manager.Exec` in [internal/sandbox/run.go](../internal/sandbox/run.go), `runCmd` in [internal/guest/run.go](../internal/guest/run.go), `Server.exec` in [internal/api/server.go](../internal/api/server.go).
 
 1. The client sends the exec request with `"stream": true`. `Server.exec` calls `Manager.Exec`.
-2. `Exec` calls `use`. Then it calls `Engine.Exec` with `/.agentbox/guest run`.
+2. `Exec` calls `use`. Then it calls `Engine.Exec` with `/.boxfork/guest run`.
 3. `released` connects the close of the stream to the `done` function of `use`.
 4. `Exec` sends one `FrameSpec` frame. In the helper, `runCmd` calls `start`.
 5. `Server.exec` sends status 200 with the content type `application/x-ndjson`.
@@ -457,7 +457,7 @@ Source: [internal/sandbox/files.go](../internal/sandbox/files.go), [internal/gue
 5. The helper writes one header line, an `FSHeader` as JSON with the size and the mode. Then it writes exactly that number of bytes.
 6. In the daemon, `answer` reads the header line. It reads a maximum of `maxAnswer` bytes for this line.
 7. An error header becomes an `FSError`. `Server.writeErr` changes its code to an HTTP status with the table `fsStatus`.
-8. `Server.readFile` sets `Content-Length` and `X-Agentbox-Mode`. It copies the bytes to the client.
+8. `Server.readFile` sets `Content-Length` and `X-Boxfork-Mode`. It copies the bytes to the client.
 9. `FileReader.Close` closes the stream, and that calls the `done` function of `use`.
 
 If the copy stops early, the client gets fewer bytes than `Content-Length`.
@@ -470,7 +470,7 @@ This is how the client knows that the file is not complete.
 3. `fsOp` starts `guest fs` with the operation `write`.
 4. `WriteFile` reads the body in pieces of 256 KiB. It sends each piece as a `FrameStdin` frame.
 5. At the end of the body, `WriteFile` sends `FrameStdinEOF`.
-6. In the helper, `fsWrite` writes the pieces to a temporary file `.agentbox-write-*` in the directory of the target.
+6. In the helper, `fsWrite` writes the pieces to a temporary file `.boxfork-write-*` in the directory of the target.
 7. After `FrameStdinEOF`, the helper sets the mode and renames the temporary file to the target.
 8. The helper answers with a header line that has the size. The daemon returns the path and the size as JSON.
 
@@ -490,7 +490,7 @@ Source: `Manager.snapshot` in [internal/sandbox/snapshot.go](../internal/sandbox
 3. `snapshot` makes an ID with the prefix `snap_`. It puts the ID in `Manager.trash` with the zero time and in `Manager.committing`.
 4. `snapshot` writes the state file. This write is before the engine call.
 5. `snapshot` locks `record.opMu`. `wakeLocked` wakes the sandbox if it is suspended.
-6. `Engine.Commit` saves the files of the container as the image `agentbox-snapshot:<ID>`. The engine pauses the container during the commit.
+6. `Engine.Commit` saves the files of the container as the image `boxfork-snapshot:<ID>`. The engine pauses the container during the commit.
 7. `snapshot` unlocks `record.opMu`.
 8. On success, `snapshot` removes the ID from `trash`, adds the record to `Manager.snaps` and writes the state file.
 9. On failure, `snapshot` sets the time of the `trash` entry to the current time. `emptyTrash` then deletes the image.
@@ -749,9 +749,9 @@ The state file is `state.json` in the data directory of the daemon.
 The data directory is the value of `--data-dir`.
 `client.DefaultDataDir` gives the default:
 
-- the value of `AGENTBOX_DATA_DIR`, if it is set
-- `/var/lib/agentbox` for the user root
-- `.agentbox` in the home directory for other users
+- the value of `BOXFORK_DATA_DIR`, if it is set
+- `/var/lib/boxfork` for the user root
+- `.boxfork` in the home directory for other users
 
 The file is one JSON object (`stateFile`) with these fields:
 
@@ -811,24 +811,24 @@ The daemon marks all that it makes in the engine.
 
 | Object | Name | Labels and options | Source |
 |---|---|---|---|
-| container of a sandbox | `agentbox-<sandbox ID>` | `agentbox.managed=true`, `agentbox.id=<sandbox ID>`, `agentbox.gpus=<UUIDs with commas>` (empty without GPUs) | `boot` |
-| trial container for the runtime | `agentbox-probe-<ID>` | `agentbox.managed=true`, `agentbox.id=probe` | `tryRuntime` |
-| trial containers for the snapshot check | `agentbox-check-<ID>` | `agentbox.managed=true`, `agentbox.id=check`, `agentbox.gpus=` | `checkSnapshots` |
-| snapshot image | `agentbox-snapshot:<snapshot ID without snap_>` | The daemon sets no label on an image. The code comments in `New` and `boot` say that an image from a commit carries the labels of its container. | `snapshotRef`, `Engine.Commit` |
-| volume | `agentbox-vol-<name>` | `agentbox.managed=true`, `agentbox.volume=<name>` | `createVolume` |
-| network | `agentbox` | `agentbox.managed=true`, driver `bridge`, option `com.docker.network.bridge.enable_icc=false` | `Docker.EnsureNetwork` |
+| container of a sandbox | `boxfork-<sandbox ID>` | `boxfork.managed=true`, `boxfork.id=<sandbox ID>`, `boxfork.gpus=<UUIDs with commas>` (empty without GPUs) | `boot` |
+| trial container for the runtime | `boxfork-probe-<ID>` | `boxfork.managed=true`, `boxfork.id=probe` | `tryRuntime` |
+| trial containers for the snapshot check | `boxfork-check-<ID>` | `boxfork.managed=true`, `boxfork.id=check`, `boxfork.gpus=` | `checkSnapshots` |
+| snapshot image | `boxfork-snapshot:<snapshot ID without snap_>` | The daemon sets no label on an image. The code comments in `New` and `boot` say that an image from a commit carries the labels of its container. | `snapshotRef`, `Engine.Commit` |
+| volume | `boxfork-vol-<name>` | `boxfork.managed=true`, `boxfork.volume=<name>` | `createVolume` |
+| network | `boxfork` | `boxfork.managed=true`, driver `bridge`, option `com.docker.network.bridge.enable_icc=false` | `Docker.EnsureNetwork` |
 
 `boot` sets all three labels on each container.
 The reason is the snapshot image: a copy must not get the GPU label of the original.
 
 The daemon does not trust the label filter of the engine.
 `Docker.List` and `Docker.Volumes` examine the labels again.
-`New` removes only a container that carries the label and a name that starts with `agentbox-`.
+`New` removes only a container that carries the label and a name that starts with `boxfork-`.
 `engineVolume` accepts only a volume with the two labels and the correct name.
 
 ### What the daemon does at its start
 
-Source: `serve` in [cmd/agentbox/main.go](../cmd/agentbox/main.go), `New` in [internal/sandbox/manager.go](../internal/sandbox/manager.go).
+Source: `serve` in [cmd/boxfork/main.go](../cmd/boxfork/main.go), `New` in [internal/sandbox/manager.go](../internal/sandbox/manager.go).
 
 1. `serve` reads the flags and the TLS files. `engine.NewDocker` makes the engine client, and `Engine.Info` makes sure that the engine answers.
 2. `sandbox.Detect` selects the isolation. If the engine lists `runsc`, `tryRuntime` starts one trial container with it.
@@ -839,7 +839,7 @@ Source: `serve` in [cmd/agentbox/main.go](../cmd/agentbox/main.go), `New` in [in
 7. `New` copies the `discarded` IDs to `Manager.trash`. An ID with the zero time gets the current time.
 8. `New` keeps each snapshot record, unless `Engine.LocalImage` says that its image is gone.
 9. `New` keeps each pool record, unless its snapshot is gone.
-10. `New` gets the containers with the label `agentbox.managed=true` from `Engine.List`.
+10. `New` gets the containers with the label `boxfork.managed=true` from `Engine.List`.
 11. `New` keeps a suspended record with no container only if its `Disk` snapshot exists. It clears the GPUs of the record.
 12. A record with the state `suspended` and a container becomes `running`.
 13. `New` drops a record if its container is gone or does not run.
@@ -847,10 +847,10 @@ Source: `serve` in [cmd/agentbox/main.go](../cmd/agentbox/main.go), `New` in [in
 15. `New` drops a GPU record if the machine has no GPUs now. It also drops the record if another sandbox holds one of its GPUs.
 16. If the record and the container disagree about pause, `markPaused` or `markResumed` corrects the record.
 17. `New` adds each kept sandbox as a user of its `Snapshot` and its `Disk` snapshot.
-18. `New` removes each agentbox container that no kept record owns.
-19. If a removal fails, the container goes to `Manager.orphans`. `Restore` holds the GPUs from its label `agentbox.gpus`.
+18. `New` removes each boxfork container that no kept record owns.
+19. If a removal fails, the container goes to `Manager.orphans`. `Restore` holds the GPUs from its label `boxfork.gpus`.
 20. `New` writes the state file. Then `sweepSnapshots` deletes the temporary snapshots with no user and the images in `trash`.
-21. `Manager.CheckNetwork` makes the network `agentbox` and reads if the engine blocks traffic between sandboxes.
+21. `Manager.CheckNetwork` makes the network `boxfork` and reads if the engine blocks traffic between sandboxes.
 22. `metadataGuard.start` sets the firewall rules. `Manager.CheckSnapshots` does a snapshot of a trial container.
 23. `serve` starts `Manager.Watch` and then the HTTP server.
 
@@ -878,7 +878,7 @@ The daemon then does not know those images.
 | `cmdConn.mu` | [kept.go](../internal/sandbox/kept.go) | The commands on one kept connection (`runs`, `next`), `idleAt`, `retired`, and the close of the channel `ended`. |
 | `MuxWriter.mu`, `FrameWriter.mu` | [proto.go](../internal/guest/proto.go) | One frame at a time on one stream. |
 | `Allocator.mu` | [gpu.go](../internal/gpu/gpu.go) | The maps `owner` and `suspect`. |
-| `metadataGuard.mu` | [metadata.go](../cmd/agentbox/metadata.go) | One pass over the firewall rules at a time. |
+| `metadataGuard.mu` | [metadata.go](../cmd/boxfork/metadata.go) | One pass over the firewall rules at a time. |
 | `demux.mu` | [docker.go](../internal/engine/docker.go) | The buffer for the error output of one exec. |
 | `Session.mu`, `Session.ownMu` | [session.go](../internal/mcp/session.go) | The sandboxes of one MCP session, and the start of the own sandbox of the session. These locks are in the MCP server process. |
 
@@ -1023,7 +1023,7 @@ Source: [internal/sandbox](../internal/sandbox).
 
 ### Limits in the API, the daemon command and the clients
 
-Source: [internal/api/server.go](../internal/api/server.go), [cmd/agentbox/main.go](../cmd/agentbox/main.go), [cmd/agentbox/cli.go](../cmd/agentbox/cli.go), [internal/client/client.go](../internal/client/client.go).
+Source: [internal/api/server.go](../internal/api/server.go), [cmd/boxfork/main.go](../cmd/boxfork/main.go), [cmd/boxfork/cli.go](../cmd/boxfork/cli.go), [internal/client/client.go](../internal/client/client.go).
 
 | Limit | Name | Value |
 |---|---|---|
@@ -1042,8 +1042,8 @@ Source: [internal/api/server.go](../internal/api/server.go), [cmd/agentbox/main.
 | Minimum TLS version | `tlsConfig`, `pinned` | TLS 1.2 |
 | Memory in use above which a free GPU counts as busy | `--gpu-busy-mb` | 512 MB |
 | Period of the firewall pass | `guard.watch` in `serve` | 30 seconds |
-| Idle time of a sandbox of an MCP session | `--idle-timeout` of `agentbox mcp` | 30 minutes |
-| Sandboxes of one MCP session | `--max-sandboxes` of `agentbox mcp` | 16 |
+| Idle time of a sandbox of an MCP session | `--idle-timeout` of `boxfork mcp` | 30 minutes |
+| Sandboxes of one MCP session | `--max-sandboxes` of `boxfork mcp` | 16 |
 | Time to remove the sandboxes at the end of an MCP session | `runMCP` | 30 seconds |
 | Error body that the Go client reads | `Client.request` | 1 MiB |
 
@@ -1090,9 +1090,9 @@ The other defences:
 - **Runtime.** `boot` reads the runtime of each new container from the engine. `boot` removes a container that has a different runtime ([manager.go](../internal/sandbox/manager.go)).
 - **GPUs.** The daemon always sets `NVIDIA_VISIBLE_DEVICES`. A client cannot set this variable. `checkGPUs` asks the sandbox which GPUs it sees.
 - **Images.** `imageRef` limits the characters of an image name, because the name goes into a URL of the engine API. `Create` refuses the name of a snapshot image.
-- **Mounts.** A mount is always a volume of the engine with the agentbox labels, never a directory of the machine. `checkMounts` refuses `/`, `/.agentbox`, `/proc`, `/sys` and `/dev`.
+- **Mounts.** A mount is always a volume of the engine with the boxfork labels, never a directory of the machine. `checkMounts` refuses `/`, `/.boxfork`, `/proc`, `/sys` and `/dev`.
 - **Container.** `Docker.Create` sets `no-new-privileges`, removes three capabilities and sets the limits for memory, swap and processes.
-- **Network.** The network `agentbox` has traffic between containers off. `Docker.EnsureNetwork` reads the option back from the engine, and `agentbox info` shows the result.
+- **Network.** The network `boxfork` has traffic between containers off. `Docker.EnsureNetwork` reads the option back from the engine, and `boxfork info` shows the result.
 - **Metadata service.** `hostfw.Block` puts rules in the `DOCKER-USER` chain. The rules reject traffic from the sandbox network to the metadata addresses, but port 53 stays open ([hostfw.go](../internal/hostfw/hostfw.go)).
 - **API key.** `Server.auth` compares in constant time. `loadKey` refuses a key file that other users can read. The Go client follows no redirect, thus the key goes to no other address.
 - **Requests.** `decode` refuses unknown fields and large bodies.
@@ -1107,11 +1107,11 @@ The page [docs/decisions.md](decisions.md) has the full list.
 
 ### A helper through the exec of the engine, and no network connection into the sandbox
 
-- **Choice.** The daemon puts one static binary at `/.agentbox/guest` in each container. Each exchange is an `Engine.Exec` of this binary, with frames or lines on standard input and output.
+- **Choice.** The daemon puts one static binary at `/.boxfork/guest` in each container. Each exchange is an `Engine.Exec` of this binary, with frames or lines on standard input and output.
 - **Reason.** A sandbox with the network off works the same as one with the network on. The sandbox has no open port for the daemon. An idle sandbox runs only its first process. The helper needs nothing from the image.
 - **Cost.** Each exec is a new process that the engine starts. On the test machine, a command on a connection of its own took a median of 13 ms.
 - **Cost.** The helper runs where the client code runs, thus the daemon cannot trust its answers. All the size limits and timers in [Defences](#defences) come from this.
-- **Cost.** The entrypoint of the image does not run, because the helper is the entrypoint. The directory `/.agentbox` is in each sandbox and in each snapshot.
+- **Cost.** The entrypoint of the image does not run, because the helper is the entrypoint. The directory `/.boxfork` is in each sandbox and in each snapshot.
 
 Source: [internal/guest/proto.go](../internal/guest/proto.go), `boot` in [internal/sandbox/manager.go](../internal/sandbox/manager.go).
 
@@ -1134,7 +1134,7 @@ Source: [internal/sandbox/state.go](../internal/sandbox/state.go).
 
 ### Snapshots as images of the engine, files only
 
-- **Choice.** A snapshot is the result of `Engine.Commit`: a local image with the name `agentbox-snapshot:<ID>`. A fork and a suspend use the same mechanism with a temporary snapshot.
+- **Choice.** A snapshot is the result of `Engine.Commit`: a local image with the name `boxfork-snapshot:<ID>`. A fork and a suspend use the same mechanism with a temporary snapshot.
 - **Reason.** Each engine with the Docker API has the commit. The engine shares the layers that did not change between the copies. The daemon needs no storage system of its own.
 - **Cost.** A snapshot has no processes and no memory. A wake or a fork starts with the files only.
 - **Cost.** The directories that an image keeps in volumes of its own are not in a snapshot. The daemon never suspends a sandbox that has such a directory with no volume mounted on it.
@@ -1162,7 +1162,7 @@ Source: `Detect` and `tryRuntime` in [internal/sandbox/manager.go](../internal/s
 - **Cost.** Each client with the key sees and controls all sandboxes. The API has no limits or records for each client.
 - **Cost.** The limits of an MCP session are in the client process (`Session.room`). They are not a defence against a client that has the key.
 
-Source: `loadKey` in [cmd/agentbox/main.go](../cmd/agentbox/main.go), `Server.auth` in [internal/api/server.go](../internal/api/server.go).
+Source: `loadKey` in [cmd/boxfork/main.go](../cmd/boxfork/main.go), `Server.auth` in [internal/api/server.go](../internal/api/server.go).
 
 ### A pool hands out sandboxes that already run
 
@@ -1207,7 +1207,7 @@ Reference:
 
 - [reference/http-api.md](reference/http-api.md): the HTTP API
 - [reference/cli.md](reference/cli.md): the CLI
-- [reference/configuration.md](reference/configuration.md): the flags of `agentbox serve` and the environment variables
+- [reference/configuration.md](reference/configuration.md): the flags of `boxfork serve` and the environment variables
 - [reference/python-sdk.md](reference/python-sdk.md): the Python SDK
 - [reference/mcp-and-tools.md](reference/mcp-and-tools.md): the MCP server and the tools
 

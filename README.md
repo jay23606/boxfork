@@ -1,14 +1,17 @@
-# agentbox
+# boxfork
 
-**Open-source sandboxes for AI agents, with CPU and GPU, on your own machine.**
+**The open-source AI sandbox for agents: CPU and GPU sandboxes that you can snapshot and fork, on your own machine.**
 
 An AI agent writes code, and then it must run that code.
-agentbox gives the agent an isolated Linux sandbox for that code.
+boxfork gives the agent an isolated Linux sandbox for that code.
 One binary changes a Linux machine into a sandbox service, with a whole GPU for each sandbox that needs one.
 Your code and your data stay on your machine.
 
+boxfork gives the same kind of agent sandbox as hosted services such as E2B, Modal and Daytona, but you run it yourself.
+The name tells you what it does: a box, which is the sandbox, that you can fork.
+
 ```python
-from agentbox import Sandbox
+from boxfork import Sandbox
 
 with Sandbox.create("python:3.12", gpu=1) as sbx:
     sbx.files.write("/work/train.py", code)
@@ -16,7 +19,7 @@ with Sandbox.create("python:3.12", gpu=1) as sbx:
     copies = sbx.fork(4)          # four sandboxes with the same files
 ```
 
-## Why agentbox is important
+## Why boxfork is important
 
 AI agents do more than write text.
 They install packages, run tests, change files and train models.
@@ -33,9 +36,9 @@ A team that needs sandboxes has two usual choices today, and each choice has a c
   You cannot run the service in your own network.
 - **A sandbox platform that you run yourself.** The open-source platforms that we examined need a cluster and many components, or they give no GPU.
 
-agentbox is a third choice:
+boxfork is a third choice:
 
-| | Hosted service | Platform that you run yourself | agentbox |
+| | Hosted service | Platform that you run yourself | boxfork |
 |---|---|---|---|
 | Where your code and data go | To the computers of the provider | To your machines | To your machine |
 | What you set up | An account | Often a cluster and many components | One binary on one Linux machine |
@@ -43,7 +46,7 @@ agentbox is a third choice:
 | What you pay | A price for the time that you use | Your machines | Your machine, with no markup |
 | A private network with no internet | Not possible | Possible | Possible |
 
-## What agentbox gives you
+## What boxfork gives you
 
 - **One binary and one command.** There is no Kubernetes, no database and no account.
   On a Linux machine, the installer sets up gVisor and the service.
@@ -64,7 +67,7 @@ agentbox is a third choice:
   The tool kit gives them in the formats of OpenAI-compatible APIs such as GLM and DeepSeek, of the Anthropic API and of the Gemini API.
   Programs use the Python SDK or the HTTP API.
   The daemon itself never calls a model.
-- **Any cloud.** agentbox runs on each Linux machine that has Docker.
+- **Any cloud.** boxfork runs on each Linux machine that has Docker.
   This includes AWS, Google Cloud, a GPU cloud and a server in your office.
   There are guides for [AWS](docs/aws.md) and [Google Cloud](docs/gcp.md).
 - **Free and open.** The licence is Apache-2.0.
@@ -74,7 +77,7 @@ agentbox is a third choice:
 
 - Teams that must keep their code and data in their own network.
 - Builders of agents that need a GPU in the sandbox, to run a model, to fine-tune it or to train it.
-- Reinforcement learning and evaluation, where many identical environments start from one snapshot.
+- Reinforcement learning and evaluation, where many identical RL environments start from one snapshot.
 - Persons who own or rent a GPU machine and want their agents to use all of it.
 - Persons who need a safe place to run code that they do not trust, with no AI at all.
 
@@ -87,7 +90,7 @@ agentbox is a third choice:
                      │  HTTP, with the API key
                      ▼
    ┌───────────────────────────────────────────┐
-   │ agentbox daemon: one Go binary            │
+   │ boxfork daemon: one Go binary            │
    │ sandboxes · snapshots · pools · volumes   │
    │ GPU allocator · timeouts · one state file │
    └───────────────────────────────────────────┘
@@ -115,7 +118,7 @@ agentbox is a third choice:
 
 ## Status
 
-agentbox is new.
+boxfork is new.
 The six steps of version 1 are built, and tests show each of them:
 
 - the core: sandboxes, commands, files, timeouts, pause and resume
@@ -125,10 +128,13 @@ The six steps of version 1 are built, and tests show each of them:
 - volumes and one model cache for all sandboxes
 - the installer, with guides for AWS and Google Cloud
 
-agentbox ran on Docker with gVisor on Ubuntu 24.04 (arm64) and on Podman on macOS.
+boxfork ran on Docker with gVisor on Ubuntu 24.04 (arm64) and on Podman on macOS.
 It did not run on a machine with an NVIDIA GPU, on x86_64 or on a cloud account.
 Thus nothing about GPUs is proven yet.
 The tool kit for models did not run with a live model yet.
+
+boxfork runs on one machine now, and has no cluster support.
+Version 3 of the roadmap adds more than one machine and Kubernetes.
 
 The work on version 2 started.
 Pools and the kept connection for commands are complete.
@@ -144,19 +150,19 @@ On a GPU machine, the command also installs the NVIDIA Container Toolkit.
 
 ```sh
 make dist VERSION=0.1.0     # on a computer with Go 1.26 or later
-scp dist/install.sh dist/agentbox-linux-amd64.tar.gz <user>@<machine>:
-ssh <user>@<machine> sudo sh install.sh --from ./agentbox-linux-amd64.tar.gz
+scp dist/install.sh dist/boxfork-linux-amd64.tar.gz <user>@<machine>:
+ssh <user>@<machine> sudo sh install.sh --from ./boxfork-linux-amd64.tar.gz
 ```
 
-[docs/install.md](docs/install.md) tells you how to upgrade, how to use HTTPS, how to run the daemon as a container and how to remove agentbox.
-The guides for [AWS](docs/aws.md) and [Google Cloud](docs/gcp.md) include a script that installs agentbox while a new machine starts.
+[docs/install.md](docs/install.md) tells you how to upgrade, how to use HTTPS, how to run the daemon as a container and how to remove boxfork.
+The guides for [AWS](docs/aws.md) and [Google Cloud](docs/gcp.md) include a script that installs boxfork while a new machine starts.
 We did not do the steps of these two guides on a real account.
 
 ### Run it from source
 
 ```sh
 make build              # needs Go 1.26 or later
-./bin/agentbox serve    # needs a running container engine
+./bin/boxfork serve    # needs a running container engine
 ```
 
 On the first start, the daemon prints an API key one time.
@@ -172,17 +178,17 @@ If gVisor is not installed, the sandboxes are plain containers, and the daemon t
 ### Use it from a terminal
 
 ```sh
-agentbox create --image python:3.12       # prints a sandbox id
-agentbox exec <id> -- python3 -c 'print(6 * 7)'
-agentbox cp ./data.csv <id>:/work/data.csv
-agentbox fork <id> --count 3
-agentbox kill <id>
+boxfork create --image python:3.12       # prints a sandbox id
+boxfork exec <id> -- python3 -c 'print(6 * 7)'
+boxfork cp ./data.csv <id>:/work/data.csv
+boxfork fork <id> --count 3
+boxfork kill <id>
 ```
 
 ### Use it from Python
 
 ```python
-from agentbox import Sandbox
+from boxfork import Sandbox
 
 with Sandbox.create("python:3.12") as sbx:
     sbx.files.write("/work/hello.py", "print('hello')")
@@ -191,25 +197,25 @@ with Sandbox.create("python:3.12") as sbx:
 
 The Python SDK is in [sdk/python](sdk/python).
 New features come to the Python SDK first.
-The [TypeScript SDK](sdk/typescript) has all calls except the pool calls, and issue [#55](https://github.com/mvplab-ai/agentbox/issues/55) brings it level.
+The [TypeScript SDK](sdk/typescript) has all calls except the pool calls, and issue [#55](https://github.com/mvplab-ai/boxfork/issues/55) brings it level.
 
 ### Give it to an agent
 
-An agent app that speaks MCP starts `agentbox mcp`.
+An agent app that speaks MCP starts `boxfork mcp`.
 In Claude Code, use this command:
 
 ```sh
-claude mcp add agentbox -- agentbox mcp
+claude mcp add boxfork -- boxfork mcp
 ```
 
 All other MCP clients use the same command.
 The agent gets a sandbox of its own on its first call.
-When the agent disconnects, `agentbox mcp` removes the sandboxes that the agent started, unless you start it with `--keep`.
+When the agent disconnects, `boxfork mcp` removes the sandboxes that the agent started, unless you start it with `--keep`.
 
 A model that calls tools gets the same tools as plain JSON Schema:
 
 ```python
-from agentbox import Toolkit
+from boxfork import Toolkit
 
 with Toolkit() as kit:
     reply = client.chat.completions.create(model=..., messages=messages,
@@ -225,27 +231,27 @@ The [user guide](docs/guide.md#give-it-to-an-agent) gives the nine tools and the
 | Page | What it tells you |
 |---|---|
 | [docs/guide.md](docs/guide.md) | How to use pools, volumes, GPUs, agents and the network of a sandbox |
-| [docs/install.md](docs/install.md) | How to install, upgrade and remove agentbox, and how to use HTTPS |
+| [docs/install.md](docs/install.md) | How to install, upgrade and remove boxfork, and how to use HTTPS |
 | [docs/reference/cli.md](docs/reference/cli.md) | Each command and flag of the CLI |
 | [docs/reference/python-sdk.md](docs/reference/python-sdk.md) | Each call of the Python SDK |
 | [docs/reference/http-api.md](docs/reference/http-api.md) | Each route, field and error code of the HTTP API |
 | [docs/reference/mcp-and-tools.md](docs/reference/mcp-and-tools.md) | The MCP server and the tools for models |
-| [docs/security.md](docs/security.md) | The threat model: what agentbox protects and what it does not protect |
+| [docs/security.md](docs/security.md) | The threat model: what boxfork protects and what it does not protect |
 | [docs/architecture.md](docs/architecture.md) | The parts of the system and how they work together |
 | [docs/README.md](docs/README.md) | The index of all pages |
 
 ## Contribute
 
-agentbox is new, so each contribution has a large effect now.
+boxfork is new, so each contribution has a large effect now.
 Each issue on GitHub gives the goal, the place in the code, the steps and the condition for done.
 
 1. Read [CONTRIBUTING.md](CONTRIBUTING.md).
 2. Set up your computer with [docs/development.md](docs/development.md).
-3. Select an issue with the label [`good first issue`](https://github.com/mvplab-ai/agentbox/labels/good%20first%20issue), or an item from [ROADMAP.md](ROADMAP.md).
+3. Select an issue with the label [`good first issue`](https://github.com/mvplab-ai/boxfork/labels/good%20first%20issue), or an item from [ROADMAP.md](ROADMAP.md).
 4. Write a comment on the issue, so that two persons do not do the same work.
 5. Send a pull request.
 
-These commands build agentbox and run all tests.
+These commands build boxfork and run all tests.
 The tests do not need a container engine.
 
 ```sh

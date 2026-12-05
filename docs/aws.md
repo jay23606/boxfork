@@ -1,6 +1,6 @@
-# agentbox on AWS
+# boxfork on AWS
 
-This guide tells you how to run agentbox on one EC2 instance in your own AWS account.
+This guide tells you how to run boxfork on one EC2 instance in your own AWS account.
 The machine, its data and its bill are yours.
 Nothing goes through a different person or company.
 
@@ -38,8 +38,8 @@ Each measure is sufficient for the usual case:
 - **Require IMDSv2 with a hop limit of 1.** In the console: Advanced details → Metadata version "V2 only", Metadata response hop limit 1.
   With the CLI: `--metadata-options "HttpTokens=required,HttpPutResponseHopLimit=1"`.
   A container is one hop farther away than the instance, so it cannot get the token that IMDSv2 asks for.
-- **agentbox blocks the metadata address for sandboxes.** It does this in the firewall of the machine when you install it as shown below.
-  `agentbox info` shows if the block is active.
+- **boxfork blocks the metadata address for sandboxes.** It does this in the firewall of the machine when you install it as shown below.
+  `boxfork info` shows if the block is active.
   See [install.md](install.md#the-clouds-metadata-service).
 
 ## Security group
@@ -58,15 +58,15 @@ This way works at this time, with a release that you built (`make dist`, see [in
    These commands do steps 2 and 3:
 
    ```sh
-   scp dist/install.sh dist/agentbox-linux-amd64.tar.gz ubuntu@<address>:
-   ssh ubuntu@<address> sudo sh install.sh --from ./agentbox-linux-amd64.tar.gz
+   scp dist/install.sh dist/boxfork-linux-amd64.tar.gz ubuntu@<address>:
+   ssh ubuntu@<address> sudo sh install.sh --from ./boxfork-linux-amd64.tar.gz
    ```
 
-   On a Graviton instance, use `agentbox-linux-arm64.tar.gz`.
+   On a Graviton instance, use `boxfork-linux-arm64.tar.gz`.
 
 ## Way 2: install at first boot
 
-The instance installs agentbox by itself while it starts.
+The instance installs boxfork by itself while it starts.
 For this, the release must be at an https address that the instance can read.
 An example is a folder in an S3 bucket of yours.
 The files contain nothing secret.
@@ -75,12 +75,12 @@ The files contain nothing secret.
    Then publish the release:
 
    ```sh
-   make dist VERSION=0.1.0 RELEASE=https://<bucket>.s3.<region>.amazonaws.com/agentbox/0.1.0
-   aws s3 cp dist/ s3://<bucket>/agentbox/0.1.0/ --recursive
+   make dist VERSION=0.1.0 RELEASE=https://<bucket>.s3.<region>.amazonaws.com/boxfork/0.1.0
+   aws s3 cp dist/ s3://<bucket>/boxfork/0.1.0/ --recursive
    ```
 
    The instance must be able to read the folder without a sign-in.
-   For this, you need a bucket policy that permits `s3:GetObject` on `agentbox/*` for everyone.
+   For this, you need a bucket policy that permits `s3:GetObject` on `boxfork/*` for everyone.
    S3 rejects such a policy while "Block public access" is on.
    This setting is in two places:
 
@@ -102,7 +102,7 @@ The files contain nothing secret.
 4. After some minutes, look at the result:
 
    ```sh
-   ssh ubuntu@<address> sudo tail -40 /var/log/agentbox-install.log
+   ssh ubuntu@<address> sudo tail -40 /var/log/boxfork-install.log
    ```
 
    If that file does not exist, the script did not start.
@@ -111,32 +111,32 @@ The files contain nothing secret.
 The first-boot script sets up the service only for the machine itself.
 To change this later, run the installer that the script kept.
 This is also the way to change to HTTPS.
-Use `sudo sh /etc/agentbox/install.sh --from /usr/local/bin/agentbox` with the options from [install.md](install.md#serving-the-api-to-other-machines).
+Use `sudo sh /etc/boxfork/install.sh --from /usr/local/bin/boxfork` with the options from [install.md](install.md#serving-the-api-to-other-machines).
 
 ## Use it
 
-The `agentbox` command on your own computer is the same binary, built for your computer.
-`make build` in the source tree puts the binary in `bin/agentbox`.
+The `boxfork` command on your own computer is the same binary, built for your computer.
+`make build` in the source tree puts the binary in `bin/boxfork`.
 The commands below assume that the binary is on your `PATH` (`export PATH="$PWD/bin:$PATH"`).
 
 ```sh
-ssh ubuntu@<address> sudo cat /var/lib/agentbox/api-key
+ssh ubuntu@<address> sudo cat /var/lib/boxfork/api-key
 ssh -N -L 7070:127.0.0.1:7070 ubuntu@<address> &
-export AGENTBOX_URL=http://127.0.0.1:7070
-export AGENTBOX_API_KEY=<the key>
-agentbox info   # isolation should say gvisor; GPUs, how many it found;
+export BOXFORK_URL=http://127.0.0.1:7070
+export BOXFORK_API_KEY=<the key>
+boxfork info   # isolation should say gvisor; GPUs, how many it found;
                 # "kept from the cloud metadata service" should say yes
 ```
 
 On a GPU instance, make sure that a sandbox gets a GPU:
 
 ```sh
-id=$(agentbox create --gpu 1)
-agentbox exec $id nvidia-smi
-agentbox kill $id
+id=$(boxfork create --gpu 1)
+boxfork exec $id nvidia-smi
+boxfork kill $id
 ```
 
-On a GPU instance, `agentbox info` must count the GPUs of the instance.
+On a GPU instance, `boxfork info` must count the GPUs of the instance.
 If it shows 0, read the warnings at the end of the install log.
 The warnings tell you what is missing.
 

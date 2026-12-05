@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"agentbox/internal/engine"
-	"agentbox/internal/gpu"
+	"boxfork/internal/engine"
+	"boxfork/internal/gpu"
 )
 
 // A sandbox that sits idle still holds its container's memory and, worse,

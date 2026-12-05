@@ -1,13 +1,13 @@
-# Install agentbox on a Linux machine
+# Install boxfork on a Linux machine
 
-This page tells you how to install agentbox on a Linux machine, and how to change, serve and remove it.
+This page tells you how to install boxfork on a Linux machine, and how to change, serve and remove it.
 
-agentbox runs on one Linux machine (x86_64 or arm64) that has Docker.
+boxfork runs on one Linux machine (x86_64 or arm64) that has Docker.
 The installer installs all other parts:
 
 - gVisor
 - the NVIDIA Container Toolkit, on a GPU machine
-- the `agentbox` binary
+- the `boxfork` binary
 - a service that starts at boot
 
 **What we tried.** We ran these items on a new Ubuntu 24.04 system (arm64) with Docker 29 and gVisor:
@@ -35,14 +35,14 @@ Then `dist/` contains all that a machine needs:
 
 | File | What it is |
 |---|---|
-| `agentbox-linux-amd64.tar.gz`, `agentbox-linux-arm64.tar.gz` | the daemon, for each chip type |
+| `boxfork-linux-amd64.tar.gz`, `boxfork-linux-arm64.tar.gz` | the daemon, for each chip type |
 | `install.sh` | the installer |
 | `cloud-startup.sh` | a script for a cloud's "run at first boot" field, with this release's checksums written into it |
 | `*.sha256` | the checksum of the installer and of each archive |
 
 If you plan to serve the release from an address (for the first-boot script), give the address.
 Then the build also writes the address into that script:
-`make dist VERSION=0.1.0 RELEASE=https://example.com/agentbox/0.1.0`.
+`make dist VERSION=0.1.0 RELEASE=https://example.com/boxfork/0.1.0`.
 
 ## 2. Install
 
@@ -50,7 +50,7 @@ Then the build also writes the address into that script:
 2. Run the installer on the machine:
 
    ```sh
-   sudo sh install.sh --from ./agentbox-linux-amd64.tar.gz
+   sudo sh install.sh --from ./boxfork-linux-amd64.tar.gz
    ```
 
 The installer does these steps:
@@ -69,7 +69,7 @@ Run `sh install.sh --help` to see the options.
 The installer does not install the NVIDIA *driver* itself.
 Start from a machine image that includes the driver.
 
-When you run the installer again, it upgrades agentbox in place.
+When you run the installer again, it upgrades boxfork in place.
 The sandboxes continue to run, and the service keeps its settings.
 
 If the service that the installer set up does not answer, the installer gives a warning and still ends with success.
@@ -80,16 +80,16 @@ With this option, a service that does not answer is a failure.
 
 The API listens only on the machine itself (`127.0.0.1:7070`).
 The API needs an API key.
-The daemon wrote the API key to `/var/lib/agentbox/api-key`.
+The daemon wrote the API key to `/var/lib/boxfork/api-key`.
 
 To use the API from your own computer, open a tunnel.
 Then set the CLI or an SDK to use the tunnel:
 
 ```sh
 ssh -N -L 7070:127.0.0.1:7070 <user>@<machine> &
-export AGENTBOX_URL=http://127.0.0.1:7070
-export AGENTBOX_API_KEY=<the key>
-agentbox info
+export BOXFORK_URL=http://127.0.0.1:7070
+export BOXFORK_API_KEY=<the key>
+boxfork info
 ```
 
 ## Serving the API to other machines
@@ -106,7 +106,7 @@ Let the firewall of the cloud control who can reach the port.
 This way is plain HTTP, and the API key goes through the network without encryption.
 
 ```sh
-sudo sh install.sh --from ./agentbox-linux-amd64.tar.gz --listen 10.0.0.5:7070
+sudo sh install.sh --from ./boxfork-linux-amd64.tar.gz --listen 10.0.0.5:7070
 ```
 
 ### Over HTTPS
@@ -119,8 +119,8 @@ The commands below need these two things:
 
 ```sh
 sudo certbot certonly --standalone -d box.example.com \
-  --deploy-hook "systemctl restart agentbox || true"
-sudo sh install.sh --from ./agentbox-linux-amd64.tar.gz --listen 0.0.0.0:443 \
+  --deploy-hook "systemctl restart boxfork || true"
+sudo sh install.sh --from ./boxfork-linux-amd64.tar.gz --listen 0.0.0.0:443 \
   --tls-cert /etc/letsencrypt/live/box.example.com/fullchain.pem \
   --tls-key /etc/letsencrypt/live/box.example.com/privkey.pem
 ```
@@ -134,12 +134,12 @@ sudo sh install.sh --from ./agentbox-linux-amd64.tar.gz --listen 0.0.0.0:443 \
 - HTTPS stays on when you run the installer again with other settings.
   Only `--no-tls` sets HTTPS to off.
 
-The first-boot script keeps the installer that it used at `/etc/agentbox/install.sh`.
+The first-boot script keeps the installer that it used at `/etc/boxfork/install.sh`.
 On a machine that the first-boot script installed, use this command to set HTTPS to on:
-`sudo sh /etc/agentbox/install.sh --from /usr/local/bin/agentbox --listen 0.0.0.0:443 --tls-cert ... --tls-key ...`.
+`sudo sh /etc/boxfork/install.sh --from /usr/local/bin/boxfork --listen 0.0.0.0:443 --tls-cert ... --tls-key ...`.
 The first-boot script cannot do this, because a new machine does not have a certificate.
 
-Then set `AGENTBOX_URL=https://box.example.com`.
+Then set `BOXFORK_URL=https://box.example.com`.
 The daemon reads the certificate when it starts, so the daemon must restart after a renewal.
 The hook in the command above does the restart.
 The first time, before the service exists, the hook does nothing.
@@ -153,18 +153,18 @@ One API key gives full control of all sandboxes.
 Put more flags for the daemon in `--extra-args`, for example:
 
 ```sh
-sudo sh install.sh --from ./agentbox-linux-amd64.tar.gz \
+sudo sh install.sh --from ./boxfork-linux-amd64.tar.gz \
   --extra-args "--max-sandboxes 50 --gpu-idle-suspend 15m"
 ```
 
-`agentbox serve --help` lists the flags.
+`boxfork serve --help` lists the flags.
 `--extra-args` replaces the extra flags that you gave before.
 The address, the isolation and HTTPS are separate settings, and the installer keeps them.
-To read the log of the service, use `journalctl -u agentbox`.
+To read the log of the service, use `journalctl -u boxfork`.
 
-The settings are in `/etc/agentbox/agentbox.env`, and systemd reads this file.
+The settings are in `/etc/boxfork/boxfork.env`, and systemd reads this file.
 You can edit the file.
-After an edit, run `systemctl restart agentbox`.
+After an edit, run `systemctl restart boxfork`.
 The installer uses the values that it finds in the file:
 
 - The installer keeps your own lines as they are, for example a proxy for the pull of images.
@@ -184,12 +184,12 @@ The traffic of a sandbox goes out through the machine, so code in a sandbox can 
 
 The service that the installer sets up prevents this.
 The daemon adds a rule to the firewall of the machine.
-The rule is a chain with the name `AGENTBOX-METADATA`, and the `DOCKER-USER` chain of Docker goes to it.
+The rule is a chain with the name `BOXFORK-METADATA`, and the `DOCKER-USER` chain of Docker goes to it.
 The rule refuses the traffic of sandboxes to that address and to the addresses near it.
 The daemon sets the rule again each half minute, in case something removed it.
 
 Name lookups (port 53) stay permitted, because on some clouds the name server is at the same address.
-`agentbox info` shows the result:
+`boxfork info` shows the result:
 
 ```
 sandboxes kept from the cloud metadata service  yes
@@ -228,14 +228,14 @@ In that case, give the name servers yourself with `--extra-args "--dns 10.0.0.2 
 To give each sandbox one shared, read-only directory, for example for model weights, add `--volume`:
 
 ```sh
-sudo sh install.sh --from ./agentbox-linux-amd64.tar.gz \
+sudo sh install.sh --from ./boxfork-linux-amd64.tar.gz \
   --extra-args "--volume models:/models:ro"
 ```
 
 The daemon creates the volume on the first start and keeps it during upgrades.
 The section about volumes in the README shows how to fill the volume.
 The volume is in the storage of Docker, so the disk of that storage needs the space.
-`docker volume inspect agentbox-vol-models` shows the location.
+`docker volume inspect boxfork-vol-models` shows the location.
 
 ## As a container
 
@@ -246,28 +246,28 @@ Because gVisor is a part of the machine and not of the image, set up gVisor firs
 
 ```sh
 sudo sh install.sh --engine-only
-sudo docker build -t agentbox .        # in the source tree
-sudo docker run -d --name agentbox --restart unless-stopped \
+sudo docker build -t boxfork .        # in the source tree
+sudo docker run -d --name boxfork --restart unless-stopped \
   -v /var/run/docker.sock:/var/run/docker.sock \
-  -v /var/lib/agentbox:/var/lib/agentbox \
-  -p 127.0.0.1:7070:7070 agentbox
-sudo cat /var/lib/agentbox/api-key
+  -v /var/lib/boxfork:/var/lib/boxfork \
+  -p 127.0.0.1:7070:7070 boxfork
+sudo cat /var/lib/boxfork/api-key
 ```
 
 There is no published image at this time.
 Thus `docker build` needs the source of this repository on the machine.
-As an alternative, build the image on a different computer and move it with `docker save agentbox | ssh <machine> sudo docker load`.
+As an alternative, build the image on a different computer and move it with `docker save boxfork | ssh <machine> sudo docker load`.
 
 - A program that can reach the Docker socket controls the machine.
   Thus this container has the same trust as root on the machine.
 - If the machine does not have gVisor, the daemon tells you that the sandboxes are plain containers.
 - From a container, the daemon cannot set the firewall of the machine.
-  Thus sandboxes can reach the metadata service of the cloud, and `agentbox info` shows this.
+  Thus sandboxes can reach the metadata service of the cloud, and `boxfork info` shows this.
   On a cloud machine, add the rule yourself after the daemon starts, and give the machine no role or service account.
   The rule stays until the machine restarts.
 
   ```sh
-  subnet=$(docker network inspect agentbox --format '{{(index .IPAM.Config 0).Subnet}}')
+  subnet=$(docker network inspect boxfork --format '{{(index .IPAM.Config 0).Subnet}}')
   for dst in 169.254.0.0/16 168.63.129.16 100.100.100.200 192.0.0.192; do
     sudo iptables -I DOCKER-USER -s "$subnet" -d "$dst" -p tcp ! --dport 53 -j REJECT
     sudo iptables -I DOCKER-USER -s "$subnet" -d "$dst" -p udp ! --dport 53 -j REJECT
@@ -276,7 +276,7 @@ As an alternative, build the image on a different computer and move it with `doc
 
   These are the addresses to which the rule of the daemon applies, for TCP and UDP.
   The rule of the daemon also refuses all other kinds of traffic to these addresses.
-  If something makes the `agentbox` network again, the network can get a different range.
+  If something makes the `boxfork` network again, the network can get a different range.
   Then you must set the rule again for the new range.
 - The image has no NVIDIA tools and gives no GPUs.
   On a GPU machine, use the installer.
@@ -295,34 +295,34 @@ This command removes the service and the binary.
 It keeps these items:
 
 - the sandboxes that run
-- the data in `/var/lib/agentbox`
+- the data in `/var/lib/boxfork`
 - the settings
 - Docker
 - gVisor
 
-A machine that the first-boot script installed stays without agentbox at later boots.
+A machine that the first-boot script installed stays without boxfork at later boots.
 
 ## What it assumes about the machine
 
 - **No other person has an account on the machine.** A person who can use Docker on the machine has the same power as root and can read the API key.
   With plain HTTP, there is one more risk.
   A local user can take the port of the API while the daemon does not run.
-  Then the next `agentbox` command that runs on the machine sends the API key to that user.
+  Then the next `boxfork` command that runs on the machine sends the API key to that user.
   With HTTPS, that command examines the certificate first.
 - **A machine image that you make from the machine is a copy of the machine.** The copy includes the API key.
   Each machine that starts from the image answers to the same API key.
   Before you make an image, do these steps:
 
   1. Stop the service.
-  2. Delete `/var/lib/agentbox/api-key`.
+  2. Delete `/var/lib/boxfork/api-key`.
 
   Then each new machine writes its own API key when the service starts for the first time.
 
 ## What cannot host it
 
-A service that rents a container, and not a machine, cannot run agentbox.
+A service that rents a container, and not a machine, cannot run boxfork.
 Docker and gVisor do not run in such a container.
-For agentbox, you need a virtual machine or a physical machine.
+For boxfork, you need a virtual machine or a physical machine.
 
 The installer also needs Docker as the systemd service `docker.service`.
 The packages from Docker set up this service.

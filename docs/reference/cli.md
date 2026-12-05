@@ -1,44 +1,44 @@
 # CLI reference
 
-This page gives each command of the `agentbox` program: the syntax, the flags, the output and the exit status.
+This page gives each command of the `boxfork` program: the syntax, the flags, the output and the exit status.
 The page is for a person who controls sandboxes from a terminal or from a script.
 
-One program has all the commands. `agentbox serve` starts the daemon.
-`agentbox mcp` starts the MCP server. The other commands are clients of the HTTP API of a daemon.
+One program has all the commands. `boxfork serve` starts the daemon.
+`boxfork mcp` starts the MCP server. The other commands are clients of the HTTP API of a daemon.
 
 Source:
 
-- [cmd/agentbox/cli.go](../../cmd/agentbox/cli.go) has the client commands and `agentbox mcp`.
-- [cmd/agentbox/main.go](../../cmd/agentbox/main.go) has the command selection and `agentbox serve`.
+- [cmd/boxfork/cli.go](../../cmd/boxfork/cli.go) has the client commands and `boxfork mcp`.
+- [cmd/boxfork/main.go](../../cmd/boxfork/main.go) has the command selection and `boxfork serve`.
 - [internal/client/client.go](../../internal/client/client.go) has the connection to the daemon.
 
 ## Commands
 
 | Command | Function |
 |---|---|
-| `agentbox serve [flags]` | Start the daemon. See [configuration.md](configuration.md). |
-| `agentbox mcp [flags]` | Give the sandbox tools to an agent through MCP. |
-| `agentbox version` | Print the version. |
-| `agentbox help` | Print the list of commands. |
-| `agentbox create [flags]` | Create a sandbox and print its identifier. |
-| `agentbox ls` | List the sandboxes. |
-| `agentbox exec [flags] <sandbox> <command> [args...]` | Run a command in a sandbox. |
-| `agentbox cp <from> <to>` | Copy one file into a sandbox or out of a sandbox. |
-| `agentbox kill <sandbox>...` | Kill sandboxes. |
-| `agentbox pause <sandbox>` | Pause a sandbox. |
-| `agentbox resume <sandbox>` | Resume a paused sandbox. |
-| `agentbox snapshot <sandbox>` | Create a snapshot and print its identifier. |
-| `agentbox snapshots` | List the snapshots. |
-| `agentbox rmsnapshot <snapshot>...` | Delete snapshots. |
-| `agentbox fork [flags] <sandbox>` | Fork a sandbox and print the identifiers of the forks. |
-| `agentbox mkvolume <name>` | Create a volume. |
-| `agentbox volumes` | List the volumes. |
-| `agentbox rmvolume <volume>...` | Delete volumes. |
-| `agentbox pool [flags]` | Create a pool, or change the size of a pool. |
-| `agentbox pools` | List the pools. |
-| `agentbox rmpool <pool>...` | Delete pools. |
-| `agentbox gpus` | List the GPUs of the host. |
-| `agentbox info` | Show the properties of the daemon. |
+| `boxfork serve [flags]` | Start the daemon. See [configuration.md](configuration.md). |
+| `boxfork mcp [flags]` | Give the sandbox tools to an agent through MCP. |
+| `boxfork version` | Print the version. |
+| `boxfork help` | Print the list of commands. |
+| `boxfork create [flags]` | Create a sandbox and print its identifier. |
+| `boxfork ls` | List the sandboxes. |
+| `boxfork exec [flags] <sandbox> <command> [args...]` | Run a command in a sandbox. |
+| `boxfork cp <from> <to>` | Copy one file into a sandbox or out of a sandbox. |
+| `boxfork kill <sandbox>...` | Kill sandboxes. |
+| `boxfork pause <sandbox>` | Pause a sandbox. |
+| `boxfork resume <sandbox>` | Resume a paused sandbox. |
+| `boxfork snapshot <sandbox>` | Create a snapshot and print its identifier. |
+| `boxfork snapshots` | List the snapshots. |
+| `boxfork rmsnapshot <snapshot>...` | Delete snapshots. |
+| `boxfork fork [flags] <sandbox>` | Fork a sandbox and print the identifiers of the forks. |
+| `boxfork mkvolume <name>` | Create a volume. |
+| `boxfork volumes` | List the volumes. |
+| `boxfork rmvolume <volume>...` | Delete volumes. |
+| `boxfork pool [flags]` | Create a pool, or change the size of a pool. |
+| `boxfork pools` | List the pools. |
+| `boxfork rmpool <pool>...` | Delete pools. |
+| `boxfork gpus` | List the GPUs of the host. |
+| `boxfork info` | Show the properties of the daemon. |
 
 ## General rules
 
@@ -49,17 +49,17 @@ Source:
 - A duration has a number and a unit, for example `30s`, `10m` or `1h30m`.
 - Each command accepts `-h`. It prints the syntax and the flags of the command.
 - For all client commands other than `exec`, you can put the flags before, between or after the arguments.
-- For `agentbox exec`, put the flags before the sandbox identifier. See [`agentbox exec`](#agentbox-exec).
+- For `boxfork exec`, put the flags before the sandbox identifier. See [`boxfork exec`](#boxfork-exec).
 - The argument `--` stops the flags. The program does not read a flag after it.
 
 ### Flags of all client commands
 
-Each client command accepts these flags. `agentbox serve`, `agentbox version` and `agentbox help` do not.
+Each client command accepts these flags. `boxfork serve`, `boxfork version` and `boxfork help` do not.
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--url <address>` | `AGENTBOX_URL`, then `http://127.0.0.1:7070` | The address of the daemon. An address without `http://` or `https://` gets `http://`. |
-| `--key <key>` | `AGENTBOX_API_KEY`, then the key file of a local daemon | The API key. |
+| `--url <address>` | `BOXFORK_URL`, then `http://127.0.0.1:7070` | The address of the daemon. An address without `http://` or `https://` gets `http://`. |
+| `--key <key>` | `BOXFORK_API_KEY`, then the key file of a local daemon | The API key. |
 | `--json` | off | Print the result as JSON, with an indent of two spaces. |
 
 `--json` prints the objects of the HTTP API. [http-api.md](http-api.md) describes their fields.
@@ -70,10 +70,10 @@ A list command prints a JSON array of the objects.
 
 | Variable | Read by | Meaning |
 |---|---|---|
-| `AGENTBOX_URL` | client commands, `mcp` | The address of the daemon when `--url` is not given. |
-| `AGENTBOX_API_KEY` | client commands, `mcp` | The API key when `--key` is not given. |
-| `AGENTBOX_DATA_DIR` | client commands, `mcp`, `serve` | The data directory. The client reads the key file from it. For `serve`, it is the default of `--data-dir`. |
-| `AGENTBOX_PIN_CERT` | client commands, `mcp` | A certificate file in PEM format. With it, the client trusts an HTTPS daemon only if the daemon gives exactly this certificate. The client does not examine the name in the certificate. |
+| `BOXFORK_URL` | client commands, `mcp` | The address of the daemon when `--url` is not given. |
+| `BOXFORK_API_KEY` | client commands, `mcp` | The API key when `--key` is not given. |
+| `BOXFORK_DATA_DIR` | client commands, `mcp`, `serve` | The data directory. The client reads the key file from it. For `serve`, it is the default of `--data-dir`. |
+| `BOXFORK_PIN_CERT` | client commands, `mcp` | A certificate file in PEM format. With it, the client trusts an HTTPS daemon only if the daemon gives exactly this certificate. The client does not examine the name in the certificate. |
 | `DOCKER_HOST` | `serve` | The address of the engine when `--docker-host` is not given. |
 
 ### How the client finds the API key
@@ -81,10 +81,10 @@ A list command prints a JSON array of the objects.
 The client uses the first of these that has a value:
 
 1. The `--key` flag.
-2. The `AGENTBOX_API_KEY` variable.
+2. The `BOXFORK_API_KEY` variable.
 3. The file `api-key` in the data directory. The client reads this file only when the host in the address is `localhost`, `127.0.0.1` or `::1`.
 
-The data directory is `AGENTBOX_DATA_DIR`. Without that variable, it is `/var/lib/agentbox` for the root user and `~/.agentbox` for other users.
+The data directory is `BOXFORK_DATA_DIR`. Without that variable, it is `/var/lib/boxfork` for the root user and `~/.boxfork` for other users.
 If the client finds no key, the command stops with an error.
 
 The client sends the key in the `Authorization` header. The client does not follow a redirect, thus the key goes only to the address that you gave.
@@ -94,29 +94,29 @@ The client sends the key in the `Authorization` header. The client does not foll
 | Status | Meaning |
 |---|---|
 | 0 | The command was successful. `-h` also gives 0. |
-| 1 | The command failed. The program prints `agentbox:` and the error on the standard error output. |
+| 1 | The command failed. The program prints `boxfork:` and the error on the standard error output. |
 | 2 | The command line is wrong: no command, an unknown command, or a flag error in a client command or in `mcp`. |
-| other | `agentbox exec` returns the exit status of the command in the sandbox. See [`agentbox exec`](#agentbox-exec). |
+| other | `boxfork exec` returns the exit status of the command in the sandbox. See [`boxfork exec`](#boxfork-exec). |
 
-A flag error in `agentbox serve` gives status 1, not 2.
+A flag error in `boxfork serve` gives status 1, not 2.
 An argument that a command does not accept gives status 1 and the syntax of the command.
 
 A client command stops when it gets the `SIGINT` signal or the `SIGTERM` signal.
 
-## `agentbox version` and `agentbox help`
+## `boxfork version` and `boxfork help`
 
-`agentbox version` prints the version of the program. `agentbox -v` and `agentbox --version` do the same.
+`boxfork version` prints the version of the program. `boxfork -v` and `boxfork --version` do the same.
 A build without a version prints `dev`.
 
-`agentbox help` prints the list of commands on the standard output. `agentbox -h` and `agentbox --help` do the same.
-`agentbox` without a command prints the same list on the standard error output and gives status 2.
+`boxfork help` prints the list of commands on the standard output. `boxfork -h` and `boxfork --help` do the same.
+`boxfork` without a command prints the same list on the standard error output and gives status 2.
 
 ## Sandboxes
 
-### `agentbox create`
+### `boxfork create`
 
 ```
-agentbox create [flags]
+boxfork create [flags]
 ```
 
 This command creates a sandbox and prints its identifier. It accepts no arguments.
@@ -138,19 +138,19 @@ The program sends `--timeout` and `--suspend-after` only if you give them.
 The program examines `--env` and `--volume` before it calls the daemon. A wrong value gives status 2.
 
 ```sh
-$ agentbox create --image python:3.12 --timeout 30m --env STAGE=test
+$ boxfork create --image python:3.12 --timeout 30m --env STAGE=test
 sbx_k3v7q2mzj5xw4n6a
 
-$ agentbox create --gpu 1 --memory-mb 16384 --suspend-after 10m --volume models:/models:ro
+$ boxfork create --gpu 1 --memory-mb 16384 --suspend-after 10m --volume models:/models:ro
 sbx_t2x7c4mq6va5k3zn
 ```
 
 With `--json`, the command prints the sandbox object.
 
-### `agentbox ls`
+### `boxfork ls`
 
 ```
-agentbox ls
+boxfork ls
 ```
 
 This command lists the sandboxes, the oldest first.
@@ -164,7 +164,7 @@ This command lists the sandboxes, the oldest first.
 | `EXPIRES` | The time that is left, for example `in 4m12s`. `never` for a sandbox without a timeout. `paused` for a paused sandbox. `now` when the time is at its end. |
 
 ```sh
-$ agentbox ls
+$ boxfork ls
 ID                    IMAGE         STATE    GPUS  EXPIRES
 sbx_k3v7q2mzj5xw4n6a  python:3.12   running  -     in 28m41s
 sbx_a6r3n5wq2zk7m4xc  ubuntu:24.04  paused   -     paused
@@ -172,10 +172,10 @@ sbx_a6r3n5wq2zk7m4xc  ubuntu:24.04  paused   -     paused
 
 The list does not show the waiting sandboxes of a pool.
 
-### `agentbox kill`
+### `boxfork kill`
 
 ```
-agentbox kill <sandbox>...
+boxfork kill <sandbox>...
 ```
 
 This command kills one or more sandboxes. The daemon removes each container and all files in it.
@@ -184,16 +184,16 @@ The command prints the identifier of each sandbox that it killed.
 If one sandbox fails, the command continues with the others. Then it prints the errors and gives status 1.
 
 ```sh
-$ agentbox kill sbx_k3v7q2mzj5xw4n6a sbx_a6r3n5wq2zk7m4xc
+$ boxfork kill sbx_k3v7q2mzj5xw4n6a sbx_a6r3n5wq2zk7m4xc
 sbx_k3v7q2mzj5xw4n6a
 sbx_a6r3n5wq2zk7m4xc
 ```
 
-### `agentbox pause` and `agentbox resume`
+### `boxfork pause` and `boxfork resume`
 
 ```
-agentbox pause <sandbox>
-agentbox resume <sandbox>
+boxfork pause <sandbox>
+boxfork resume <sandbox>
 ```
 
 `pause` stops all processes of a sandbox. The memory stays, and the timeout clock stops.
@@ -202,19 +202,19 @@ agentbox resume <sandbox>
 Each command prints the identifier and the new state. With `--json`, it prints the sandbox object.
 
 ```sh
-$ agentbox pause sbx_k3v7q2mzj5xw4n6a
+$ boxfork pause sbx_k3v7q2mzj5xw4n6a
 sbx_k3v7q2mzj5xw4n6a paused
 
-$ agentbox resume sbx_k3v7q2mzj5xw4n6a
+$ boxfork resume sbx_k3v7q2mzj5xw4n6a
 sbx_k3v7q2mzj5xw4n6a running
 ```
 
 ## Commands and files
 
-### `agentbox exec`
+### `boxfork exec`
 
 ```
-agentbox exec [flags] <sandbox> <command> [args...]
+boxfork exec [flags] <sandbox> <command> [args...]
 ```
 
 This command runs a command in a sandbox. It streams the output while the command runs.
@@ -238,33 +238,33 @@ Rules:
 - With `--stdin`, the program reads all of its standard input before it sends the command.
 
 ```sh
-$ agentbox exec sbx_k3v7q2mzj5xw4n6a python3 -c 'print(6 * 7)'
+$ boxfork exec sbx_k3v7q2mzj5xw4n6a python3 -c 'print(6 * 7)'
 42
 
-$ agentbox exec sbx_k3v7q2mzj5xw4n6a 'ls /etc | wc -l'
+$ boxfork exec sbx_k3v7q2mzj5xw4n6a 'ls /etc | wc -l'
 94
 
-$ agentbox exec --cwd /work --timeout 5m --env STAGE=test sbx_k3v7q2mzj5xw4n6a -- make test
+$ boxfork exec --cwd /work --timeout 5m --env STAGE=test sbx_k3v7q2mzj5xw4n6a -- make test
 
-$ echo 'print("from stdin")' | agentbox exec --stdin sbx_k3v7q2mzj5xw4n6a python3 -
+$ echo 'print("from stdin")' | boxfork exec --stdin sbx_k3v7q2mzj5xw4n6a python3 -
 from stdin
 ```
 
-The exit status of `agentbox exec`:
+The exit status of `boxfork exec`:
 
 | Result of the command | Exit status | Message on the standard error output |
 |---|---|---|
 | Exit code 0 | 0 | none |
 | A different exit code | That exit code | none |
-| The time limit killed the command | 124 | `agentbox: the command was killed when its timeout ran out` |
-| A signal ended the command | 1 | `agentbox: the command was ended by signal` and the name of the signal |
-| The sandbox cannot start the command | 1 | `agentbox: the command could not be started:` and the reason |
-| The daemon refused the request, or the connection ended | 1 | `agentbox:` and the error |
+| The time limit killed the command | 124 | `boxfork: the command was killed when its timeout ran out` |
+| A signal ended the command | 1 | `boxfork: the command was ended by signal` and the name of the signal |
+| The sandbox cannot start the command | 1 | `boxfork: the command could not be started:` and the reason |
+| The daemon refused the request, or the connection ended | 1 | `boxfork:` and the error |
 
-### `agentbox cp`
+### `boxfork cp`
 
 ```
-agentbox cp <from> <to>
+boxfork cp <from> <to>
 ```
 
 This command copies one file. One side is a file on your machine. The other side is a file in a sandbox.
@@ -285,36 +285,36 @@ Out of a sandbox:
 - If the download stops before the end, the command leaves the target as it was and gives status 1.
 
 ```sh
-$ agentbox cp ./data.csv sbx_k3v7q2mzj5xw4n6a:/work/data.csv
-$ agentbox cp ./run.sh sbx_k3v7q2mzj5xw4n6a:/work/
-$ agentbox cp sbx_k3v7q2mzj5xw4n6a:/work/result.json ./out/
+$ boxfork cp ./data.csv sbx_k3v7q2mzj5xw4n6a:/work/data.csv
+$ boxfork cp ./run.sh sbx_k3v7q2mzj5xw4n6a:/work/
+$ boxfork cp sbx_k3v7q2mzj5xw4n6a:/work/result.json ./out/
 ```
 
 The command prints nothing when it is successful.
 
 ## Snapshots and forks
 
-### `agentbox snapshot`
+### `boxfork snapshot`
 
 ```
-agentbox snapshot <sandbox>
+boxfork snapshot <sandbox>
 ```
 
 This command saves the files of a sandbox as a snapshot and prints the identifier of the snapshot.
 With `--json`, it prints the snapshot object. The command has no flag for metadata.
 
 ```sh
-$ agentbox snapshot sbx_k3v7q2mzj5xw4n6a
+$ boxfork snapshot sbx_k3v7q2mzj5xw4n6a
 snap_p4c6w2yzr7mq3b5d
 
-$ agentbox create --snapshot snap_p4c6w2yzr7mq3b5d
+$ boxfork create --snapshot snap_p4c6w2yzr7mq3b5d
 sbx_m4q7z2xk5wa3n6rc
 ```
 
-### `agentbox snapshots`
+### `boxfork snapshots`
 
 ```
-agentbox snapshots
+boxfork snapshots
 ```
 
 This command lists the snapshots, the oldest first.
@@ -327,15 +327,15 @@ This command lists the snapshots, the oldest first.
 | `CREATED` | The time of creation, in the time zone of your machine. |
 
 ```sh
-$ agentbox snapshots
+$ boxfork snapshots
 ID                     FROM                  IMAGE        CREATED
 snap_p4c6w2yzr7mq3b5d  sbx_k3v7q2mzj5xw4n6a  python:3.12  2026-12-05 10:18
 ```
 
-### `agentbox rmsnapshot`
+### `boxfork rmsnapshot`
 
 ```
-agentbox rmsnapshot <snapshot>...
+boxfork rmsnapshot <snapshot>...
 ```
 
 This command deletes one or more snapshots and prints the identifier of each deleted snapshot.
@@ -343,14 +343,14 @@ The daemon refuses to delete a snapshot while a sandbox or a pool uses it.
 If one snapshot fails, the command continues with the others. Then it prints the errors and gives status 1.
 
 ```sh
-$ agentbox rmsnapshot snap_p4c6w2yzr7mq3b5d
+$ boxfork rmsnapshot snap_p4c6w2yzr7mq3b5d
 snap_p4c6w2yzr7mq3b5d
 ```
 
-### `agentbox fork`
+### `boxfork fork`
 
 ```
-agentbox fork [flags] <sandbox>
+boxfork fork [flags] <sandbox>
 ```
 
 This command makes new sandboxes with the files of a sandbox that runs. It prints one identifier on each line.
@@ -364,7 +364,7 @@ The forks have the files of the original sandbox. They have none of its processe
 | `--timeout <duration>` | The default timeout of the daemon | The life of each fork. |
 
 ```sh
-$ agentbox fork --count 3 sbx_k3v7q2mzj5xw4n6a
+$ boxfork fork --count 3 sbx_k3v7q2mzj5xw4n6a
 sbx_a6r3n5wq2zk7m4xc
 sbx_t2x7c4mq6va5k3zn
 sbx_w5z3k7nq2xm6c4ra
@@ -375,27 +375,27 @@ If the daemon cannot create all forks, it creates none.
 
 ## Volumes
 
-### `agentbox mkvolume`
+### `boxfork mkvolume`
 
 ```
-agentbox mkvolume <name>
+boxfork mkvolume <name>
 ```
 
 This command creates an empty volume and prints its name. With `--json`, it prints the volume object.
 A name has 1 to 63 characters: lower-case letters, digits, `.`, `_` and `-`. The first character is a letter or a digit.
 
 ```sh
-$ agentbox mkvolume data
+$ boxfork mkvolume data
 data
 
-$ agentbox create --volume data:/data
+$ boxfork create --volume data:/data
 sbx_k3v7q2mzj5xw4n6a
 ```
 
-### `agentbox volumes`
+### `boxfork volumes`
 
 ```
-agentbox volumes
+boxfork volumes
 ```
 
 This command lists the volumes in the sequence of their names.
@@ -407,16 +407,16 @@ This command lists the volumes in the sequence of their names.
 | `MOUNTED BY` | The sandboxes that mount the volume. `-` for none. For a default volume of the daemon, the text `every new sandbox, at` and the path. |
 
 ```sh
-$ agentbox volumes
+$ boxfork volumes
 NAME    CREATED           MOUNTED BY
 data    2026-12-05 10:40  sbx_k3v7q2mzj5xw4n6a
 models  2026-12-04 08:02  every new sandbox, at /models
 ```
 
-### `agentbox rmvolume`
+### `boxfork rmvolume`
 
 ```
-agentbox rmvolume <volume>...
+boxfork rmvolume <volume>...
 ```
 
 This command deletes one or more volumes and all their contents. It prints the name of each deleted volume.
@@ -424,16 +424,16 @@ The daemon refuses to delete a volume while a sandbox mounts it.
 If one volume fails, the command continues with the others. Then it prints the errors and gives status 1.
 
 ```sh
-$ agentbox rmvolume data
+$ boxfork rmvolume data
 data
 ```
 
 ## Pools
 
-### `agentbox pool`
+### `boxfork pool`
 
 ```
-agentbox pool [flags]
+boxfork pool [flags]
 ```
 
 This command creates a pool and prints its identifier. The daemon then keeps `--size` sandboxes started.
@@ -449,19 +449,19 @@ If a pool with the same image or snapshot, CPU cores, memory and network exists,
 | `--no-network` | off | Keep sandboxes without networking. |
 
 ```sh
-$ agentbox pool --image python:3.12 --size 8
+$ boxfork pool --image python:3.12 --size 8
 pool_h5n2x7tva3kq6m4c
 
-$ agentbox pool --image python:3.12 --size 4
+$ boxfork pool --image python:3.12 --size 4
 pool_h5n2x7tva3kq6m4c
 ```
 
 The second command changes the size of the same pool. With `--json`, the command prints the pool object.
 
-### `agentbox pools`
+### `boxfork pools`
 
 ```
-agentbox pools
+boxfork pools
 ```
 
 This command lists the pools, the oldest first.
@@ -477,15 +477,15 @@ This command lists the pools, the oldest first.
 | `PROBLEM` | The reason why the daemon did not start the last sandbox. `-` for none. |
 
 ```sh
-$ agentbox pools
+$ boxfork pools
 ID                     FROM         CPUS  MEMORY    NETWORK  READY  PROBLEM
 pool_h5n2x7tva3kq6m4c  python:3.12  2     1024 MiB  yes      8/8    -
 ```
 
-### `agentbox rmpool`
+### `boxfork rmpool`
 
 ```
-agentbox rmpool <pool>...
+boxfork rmpool <pool>...
 ```
 
 This command deletes one or more pools and their waiting sandboxes. It prints the identifier of each deleted pool.
@@ -493,16 +493,16 @@ Sandboxes that the daemon handed out from a pool stay.
 If one pool fails, the command continues with the others. Then it prints the errors and gives status 1.
 
 ```sh
-$ agentbox rmpool pool_h5n2x7tva3kq6m4c
+$ boxfork rmpool pool_h5n2x7tva3kq6m4c
 pool_h5n2x7tva3kq6m4c
 ```
 
 ## Host
 
-### `agentbox gpus`
+### `boxfork gpus`
 
 ```
-agentbox gpus
+boxfork gpus
 ```
 
 This command lists the GPUs of the host. On a host without a GPU, it prints `This host has no GPUs.`
@@ -520,20 +520,20 @@ This command lists the GPUs of the host. On a host without a GPU, it prints `Thi
 | a sandbox identifier | That sandbox holds the device. |
 | a sandbox identifier and `(not answering)` | That sandbox holds the device, and the driver does not list the device. |
 | `nobody: not answering` | No sandbox holds the device, and the driver does not list it. |
-| `another program` | A program that is not agentbox uses the device. |
+| `another program` | A program that is not boxfork uses the device. |
 | `- (the last sandbox given it could not use it)` | The device is free, and the last sandbox that got it failed the GPU check. |
 
 ```sh
-$ agentbox gpus
+$ boxfork gpus
 INDEX  MODEL                  MEMORY     USED BY
 0      NVIDIA A100-SXM4-40GB  40960 MiB  sbx_k3v7q2mzj5xw4n6a
 1      NVIDIA A100-SXM4-40GB  40960 MiB  -
 ```
 
-### `agentbox info`
+### `boxfork info`
 
 ```
-agentbox info
+boxfork info
 ```
 
 This command shows the properties of the daemon. With `--json`, it prints the object of `GET /v1/info`.
@@ -550,7 +550,7 @@ This command shows the properties of the daemon. With `--json`, it prints the ob
 | `sandboxes` | The number of sandboxes. |
 
 ```sh
-$ agentbox info
+$ boxfork info
 
 daemon                                          http://127.0.0.1:7070 (version 0.1.0)
 engine                                          docker 29.1.0
@@ -562,10 +562,10 @@ GPUs                                            0
 sandboxes                                       2
 ```
 
-## `agentbox mcp`
+## `boxfork mcp`
 
 ```
-agentbox mcp [flags]
+boxfork mcp [flags]
 ```
 
 This command is an MCP server on its standard input and standard output. It calls the daemon through the HTTP API.
@@ -574,8 +574,8 @@ It accepts flags only. A word that is not a flag stops the command with exit sta
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--url <address>` | `AGENTBOX_URL`, then `http://127.0.0.1:7070` | The address of the daemon. |
-| `--key <key>` | `AGENTBOX_API_KEY`, then the key file of a local daemon | The API key. |
+| `--url <address>` | `BOXFORK_URL`, then `http://127.0.0.1:7070` | The address of the daemon. |
+| `--key <key>` | `BOXFORK_API_KEY`, then the key file of a local daemon | The API key. |
 | `--image <image>` | The default image of the daemon | The image of the sandbox that the session creates for itself. |
 | `--gpu <n>` | 0 | The number of GPUs of that sandbox. A negative number is an error. |
 | `--idle-timeout <duration>` | `30m` | Kill a sandbox of the session after this time without use. The value must be more than zero. |
@@ -585,13 +585,13 @@ It accepts flags only. A word that is not a flag stops the command with exit sta
 The command writes its log on the standard error output. The standard output has only the protocol.
 
 ```sh
-agentbox mcp --image python:3.12 --idle-timeout 1h
+boxfork mcp --image python:3.12 --idle-timeout 1h
 ```
 
-## `agentbox serve`
+## `boxfork serve`
 
 ```
-agentbox serve [flags]
+boxfork serve [flags]
 ```
 
 This command starts the daemon. It accepts flags only.

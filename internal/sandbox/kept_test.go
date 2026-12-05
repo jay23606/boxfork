@@ -18,8 +18,8 @@ import (
 	"testing"
 	"time"
 
-	"agentbox/internal/engine"
-	"agentbox/internal/guest"
+	"boxfork/internal/engine"
+	"boxfork/internal/guest"
 )
 
 func isServe(spec engine.ExecSpec) bool {

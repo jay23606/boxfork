@@ -12,9 +12,9 @@ import (
 	"sync"
 	"time"
 
-	"agentbox/internal/engine"
-	"agentbox/internal/gpu"
-	"agentbox/internal/guest"
+	"boxfork/internal/engine"
+	"boxfork/internal/gpu"
+	"boxfork/internal/guest"
 )
 
 // Snapshot is the saved files of a sandbox at one moment. Running processes
@@ -65,7 +65,7 @@ type UnsupportedError struct{ Msg string }
 func (e *UnsupportedError) Error() string { return e.Msg }
 
 const (
-	snapshotRepo = "agentbox-snapshot"
+	snapshotRepo = "boxfork-snapshot"
 	// MaxFork is the most copies one fork call makes.
 	MaxFork = 64
 	// forkParallel is how many of a fork's sandboxes are created at once.
@@ -77,7 +77,7 @@ const (
 
 // snapshotCheckDir is where CheckSnapshots leaves its mark: a directory of the
 // container's own filesystem. Not /tmp, which a runtime may keep in memory.
-var snapshotCheckDir = "/.agentbox"
+var snapshotCheckDir = "/.boxfork"
 
 // snapshotRef is the name of the local image that holds a snapshot's files.
 func snapshotRef(id string) string { return snapshotRepo + ":" + strings.TrimPrefix(id, "snap_") }
@@ -482,7 +482,7 @@ func (m *Manager) checkSnapshots(ctx context.Context) string {
 
 	start := func(image string) (string, error) {
 		cid, err := eng.Create(ctx, engine.CreateSpec{
-			Name:       "agentbox-check-" + randID(""),
+			Name:       "boxfork-check-" + randID(""),
 			Image:      image,
 			Entrypoint: []string{guest.Path, "init"},
 			Env:        map[string]string{gpuEnv: "void"},

@@ -11,22 +11,22 @@ import (
 	"strings"
 	"time"
 
-	"agentbox/internal/engine"
-	"agentbox/internal/guest"
+	"boxfork/internal/engine"
+	"boxfork/internal/guest"
 )
 
 // A volume is storage that outlives sandboxes: a sandbox mounts it at a
 // path, and what is written there is still there for the next sandbox that
-// mounts it. The engine keeps the volumes; agentbox keeps no list of its
+// mounts it. The engine keeps the volumes; boxfork keeps no list of its
 // own, so a lost state file loses no volume.
 
-// LabelVolume marks an engine volume as an agentbox volume and carries the
+// LabelVolume marks an engine volume as an boxfork volume and carries the
 // name it goes by.
-const LabelVolume = "agentbox.volume"
+const LabelVolume = "boxfork.volume"
 
 // volumePrefix is put before a volume's name to make the engine's name for
-// it, which keeps agentbox's volumes apart from any others on the machine.
-const volumePrefix = "agentbox-vol-"
+// it, which keeps boxfork's volumes apart from any others on the machine.
+const volumePrefix = "boxfork-vol-"
 
 // MaxMounts is the most volumes one sandbox can mount.
 const MaxMounts = 16
@@ -109,7 +109,7 @@ func (m *Manager) withDefaults(mounts []Mount) []Mount {
 }
 
 // engineVolume returns the engine's volume of that name if it is one of
-// agentbox's, and ErrVolumeNotFound otherwise: a volume somebody else made
+// boxfork's, and ErrVolumeNotFound otherwise: a volume somebody else made
 // on this machine is not one a sandbox can reach.
 func (m *Manager) engineVolume(ctx context.Context, name string) (engine.Volume, error) {
 	v, err := m.cfg.Engine.Volume(ctx, volumePrefix+name)
@@ -122,7 +122,7 @@ func (m *Manager) engineVolume(ctx context.Context, name string) (engine.Volume,
 	return v, nil
 }
 
-// ownVolumes returns the engine's volumes that are agentbox's, by the same
+// ownVolumes returns the engine's volumes that are boxfork's, by the same
 // test engineVolume applies: the engine's own filtering is not relied on.
 func (m *Manager) ownVolumes(ctx context.Context) ([]engine.Volume, error) {
 	all, err := m.cfg.Engine.Volumes(ctx, LabelManaged+"=true")
@@ -215,8 +215,8 @@ func (m *Manager) createVolume(ctx context.Context, name string) (Volume, error)
 	v, err := eng.CreateVolume(ctx, volumePrefix+name, map[string]string{LabelManaged: "true", LabelVolume: name})
 	if errors.Is(err, engine.ErrExists) {
 		if _, mine := m.engineVolume(ctx, name); mine != nil {
-			// The engine's name is taken by a volume that is not agentbox's.
-			return Volume{}, &ExistsError{fmt.Sprintf("the container engine already has a volume named %s%s that agentbox did not make; choose another name", volumePrefix, name)}
+			// The engine's name is taken by a volume that is not boxfork's.
+			return Volume{}, &ExistsError{fmt.Sprintf("the container engine already has a volume named %s%s that boxfork did not make; choose another name", volumePrefix, name)}
 		}
 		return Volume{}, &ExistsError{fmt.Sprintf("a volume named %s already exists", name)}
 	}
@@ -361,7 +361,7 @@ func (m *Manager) engineMounts(ctx context.Context, mounts []Mount) ([]engine.Mo
 
 // unsaved returns the paths of an image's own volumes that no mount covers:
 // what is written there is in no snapshot and goes with the container. A
-// path with one of agentbox's volumes mounted on it is kept by that volume.
+// path with one of boxfork's volumes mounted on it is kept by that volume.
 func unsaved(imageVolumes []string, mounts []Mount) []string {
 	var out []string
 	for _, p := range imageVolumes {

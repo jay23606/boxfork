@@ -15,14 +15,14 @@ import (
 	"testing"
 	"time"
 
-	"agentbox/internal/apitest"
-	"agentbox/internal/sandbox"
+	"boxfork/internal/apitest"
+	"boxfork/internal/sandbox"
 )
 
-// The tests run this test binary as the agentbox command itself, so that
+// The tests run this test binary as the boxfork command itself, so that
 // exit statuses and the two output streams are the real ones.
 func TestMain(m *testing.M) {
-	if os.Getenv("AGENTBOX_RUN_AS_CLI") == "1" {
+	if os.Getenv("BOXFORK_RUN_AS_CLI") == "1" {
 		main()
 		os.Exit(0)
 	}
@@ -46,8 +46,8 @@ func newCLI(t *testing.T) *cli {
 	ts := httptest.NewServer(d.Server.Handler())
 	t.Cleanup(ts.Close)
 	return &cli{t: t, d: d, dir: dir, env: []string{
-		"AGENTBOX_RUN_AS_CLI=1", "AGENTBOX_URL=" + ts.URL, "AGENTBOX_API_KEY=" + apitest.Key,
-		"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "AGENTBOX_DATA_DIR=" + dir,
+		"BOXFORK_RUN_AS_CLI=1", "BOXFORK_URL=" + ts.URL, "BOXFORK_API_KEY=" + apitest.Key,
+		"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "BOXFORK_DATA_DIR=" + dir,
 	}}
 }
 
@@ -78,7 +78,7 @@ func (c *cli) ok(args ...string) string {
 	c.t.Helper()
 	o := c.run(args...)
 	if o.status != 0 {
-		c.t.Fatalf("agentbox %s: status %d\n%s", strings.Join(args, " "), o.status, o.stderr)
+		c.t.Fatalf("boxfork %s: status %d\n%s", strings.Join(args, " "), o.status, o.stderr)
 	}
 	return strings.TrimSpace(o.stdout)
 }
@@ -169,7 +169,7 @@ func TestCLIWalkthrough(t *testing.T) {
 	if _, err := os.Stat(missing); err == nil {
 		t.Fatal("a failed copy left a file")
 	}
-	if left, _ := filepath.Glob(filepath.Join(c.dir, ".agentbox-cp-*")); len(left) != 0 {
+	if left, _ := filepath.Glob(filepath.Join(c.dir, ".boxfork-cp-*")); len(left) != 0 {
 		t.Fatalf("a failed copy left %v", left)
 	}
 
@@ -254,7 +254,7 @@ func TestCLIMistakes(t *testing.T) {
 		{[]string{"exec", "sbx_x"}, 1, "missing the sandbox id and a command"},
 		{[]string{"exec", "sbx_nope", "true"}, 1, "no sandbox with that id"},
 		{[]string{"kill"}, 1, "missing a sandbox id"},
-		{[]string{"ls", "extra"}, 1, `unexpected argument "extra"; usage: agentbox ls`},
+		{[]string{"ls", "extra"}, 1, `unexpected argument "extra"; usage: boxfork ls`},
 		{[]string{"fork", "sbx_a", "sbx_b"}, 1, `unexpected argument "sbx_b"`},
 		{[]string{"fork", "sbx_a", "--copies", "2"}, 2, "flag provided but not defined"},
 		{[]string{"snapshot", "sbx_a", "--", "--json"}, 1, `unexpected argument "--json"`},
@@ -276,11 +276,11 @@ func TestCLIMistakes(t *testing.T) {
 	} {
 		o := c.run(tc.args...)
 		if o.status != tc.status || !strings.Contains(o.stderr, tc.say) || o.stdout != "" {
-			t.Errorf("agentbox %v\n  gave status %d, stdout %q, stderr %q\n  want status %d and stderr containing %q", tc.args, o.status, o.stdout, o.stderr, tc.status, tc.say)
+			t.Errorf("boxfork %v\n  gave status %d, stdout %q, stderr %q\n  want status %d and stderr containing %q", tc.args, o.status, o.stdout, o.stderr, tc.status, tc.say)
 		}
 	}
 	// Help is not a mistake.
-	if o := c.run("help"); o.status != 0 || !strings.Contains(o.stdout, "agentbox fork") {
+	if o := c.run("help"); o.status != 0 || !strings.Contains(o.stdout, "boxfork fork") {
 		t.Fatalf("help gave %+v", o)
 	}
 	if o := c.run("fork", "-h"); o.status != 0 || !strings.Contains(o.stderr, "how many copies") {
@@ -346,7 +346,7 @@ func TestMCPCommandEndToEnd(t *testing.T) {
 		t.Fatalf("mcp --gpu -1 gave %+v", o)
 	}
 	// No key at all is said before any protocol is spoken.
-	bare := &cli{t: t, env: []string{"AGENTBOX_RUN_AS_CLI=1", "HOME=" + t.TempDir(), "AGENTBOX_DATA_DIR=" + t.TempDir()}}
+	bare := &cli{t: t, env: []string{"BOXFORK_RUN_AS_CLI=1", "HOME=" + t.TempDir(), "BOXFORK_DATA_DIR=" + t.TempDir()}}
 	if o = bare.run("mcp"); o.status != 1 || !strings.Contains(o.stderr, "API key") || o.stdout != "" {
 		t.Fatalf("mcp with no key gave %+v", o)
 	}

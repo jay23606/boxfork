@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"agentbox/internal/engine"
-	"agentbox/internal/engine/enginetest"
-	"agentbox/internal/guest"
+	"boxfork/internal/engine"
+	"boxfork/internal/engine/enginetest"
+	"boxfork/internal/guest"
 )
 
 func mustVolume(t *testing.T, m *Manager, name string) Volume {
@@ -54,10 +54,10 @@ func TestAVolumeOutlivesItsSandboxes(t *testing.T) {
 		t.Fatalf("a new volume: %+v", v)
 	}
 	// On the engine it has a name of its own and says whose it is.
-	if got := e.eng.VolumeNames(); !reflect.DeepEqual(got, []string{"agentbox-vol-data"}) {
+	if got := e.eng.VolumeNames(); !reflect.DeepEqual(got, []string{"boxfork-vol-data"}) {
 		t.Fatalf("engine volumes: %v", got)
 	}
-	ev, _ := e.eng.Volume(ctx, "agentbox-vol-data")
+	ev, _ := e.eng.Volume(ctx, "boxfork-vol-data")
 	if ev.Labels[LabelManaged] != "true" || ev.Labels[LabelVolume] != "data" {
 		t.Fatalf("labels: %v", ev.Labels)
 	}
@@ -66,7 +66,7 @@ func TestAVolumeOutlivesItsSandboxes(t *testing.T) {
 	if !reflect.DeepEqual(a.Volumes, []Mount{{Name: "data", Path: "/data"}}) {
 		t.Fatalf("the sandbox's volumes: %+v", a.Volumes)
 	}
-	want := []engine.Mount{{Volume: "agentbox-vol-data", Path: "/data"}}
+	want := []engine.Mount{{Volume: "boxfork-vol-data", Path: "/data"}}
 	if got := mountsOf(t, e, a.ID); !reflect.DeepEqual(got, want) {
 		t.Fatalf("mounted: %+v", got)
 	}
@@ -83,7 +83,7 @@ func TestAVolumeOutlivesItsSandboxes(t *testing.T) {
 		t.Fatalf("after its sandbox was killed: %v", got)
 	}
 	b := mustCreate(t, e.m, CreateRequest{Volumes: []Mount{{Name: "data", Path: "/mnt/in", ReadOnly: true}}})
-	want = []engine.Mount{{Volume: "agentbox-vol-data", Path: "/mnt/in", ReadOnly: true}}
+	want = []engine.Mount{{Volume: "boxfork-vol-data", Path: "/mnt/in", ReadOnly: true}}
 	if got := mountsOf(t, e, b.ID); !reflect.DeepEqual(got, want) {
 		t.Fatalf("mounted read-only: %+v", got)
 	}
@@ -105,7 +105,7 @@ func TestVolumeNamesAndMountPathsAreChecked(t *testing.T) {
 	ctx := context.Background()
 	e := setup(t, 0, nil)
 	var inv *InvalidError
-	for _, name := range []string{"", "Data", "-data", ".data", "a/b", "a:b", "../x", "a b", strings.Repeat("a", 64), "agentbox-vol-x/../y"} {
+	for _, name := range []string{"", "Data", "-data", ".data", "a/b", "a:b", "../x", "a b", strings.Repeat("a", 64), "boxfork-vol-x/../y"} {
 		if _, err := e.m.CreateVolume(ctx, name); !errors.As(err, &inv) {
 			t.Errorf("volume name %q: %v", name, err)
 		}
@@ -117,14 +117,14 @@ func TestVolumeNamesAndMountPathsAreChecked(t *testing.T) {
 		t.Fatalf("volumes made: %d", got)
 	}
 
-	for _, p := range []string{"", "data", "./data", "/", "/data/", "/a/../b", "/a//b", "/a/./b", "/proc", "/proc/x", "/sys/fs", "/dev", "/dev/shm", "/.agentbox", "/.agentbox/guest", "/a:b", "/a,b", "/a\nb", "/a\x00b"} {
+	for _, p := range []string{"", "data", "./data", "/", "/data/", "/a/../b", "/a//b", "/a/./b", "/proc", "/proc/x", "/sys/fs", "/dev", "/dev/shm", "/.boxfork", "/.boxfork/guest", "/a:b", "/a,b", "/a\nb", "/a\x00b"} {
 		_, err := e.m.Create(ctx, CreateRequest{Volumes: []Mount{{Name: "a", Path: p}}})
 		if !errors.As(err, &inv) {
 			t.Errorf("mount path %q: %v", p, err)
 		}
 	}
 	// A name is checked on the way in too: it must never reach the engine as
-	// anything but one of agentbox's own volumes.
+	// anything but one of boxfork's own volumes.
 	for _, name := range []string{"", "A", "../a", "/var/run/docker.sock", "a/b"} {
 		_, err := e.m.Create(ctx, CreateRequest{Volumes: []Mount{{Name: name, Path: "/x"}}})
 		if !errors.As(err, &inv) {
@@ -158,20 +158,20 @@ func TestVolumeNamesAndMountPathsAreChecked(t *testing.T) {
 	}
 }
 
-func TestOnlyAgentboxsOwnVolumesCanBeMounted(t *testing.T) {
+func TestOnlyBoxforksOwnVolumesCanBeMounted(t *testing.T) {
 	ctx := context.Background()
 	e := setup(t, 0, nil)
 	// Volumes somebody else keeps on this machine: one that happens to have
-	// the name agentbox would use, one labelled as another volume, and one
+	// the name boxfork would use, one labelled as another volume, and one
 	// with no relation at all.
-	e.eng.AddVolume("agentbox-vol-theirs", nil)
-	e.eng.AddVolume("agentbox-vol-mislabelled", map[string]string{LabelManaged: "true", LabelVolume: "other"})
-	e.eng.AddVolume("agentbox-vol-half", map[string]string{LabelVolume: "half"})
+	e.eng.AddVolume("boxfork-vol-theirs", nil)
+	e.eng.AddVolume("boxfork-vol-mislabelled", map[string]string{LabelManaged: "true", LabelVolume: "other"})
+	e.eng.AddVolume("boxfork-vol-half", map[string]string{LabelVolume: "half"})
 	e.eng.AddVolume("pgdata", map[string]string{"app": "db"})
-	// And two that carry agentbox's mark without being volumes it would
+	// And two that carry boxfork's mark without being volumes it would
 	// have made: one with no name, one whose name is not a volume name.
-	e.eng.AddVolume("agentbox-vol-", map[string]string{LabelManaged: "true"})
-	e.eng.AddVolume("agentbox-vol-UPPER", map[string]string{LabelManaged: "true", LabelVolume: "UPPER"})
+	e.eng.AddVolume("boxfork-vol-", map[string]string{LabelManaged: "true"})
+	e.eng.AddVolume("boxfork-vol-UPPER", map[string]string{LabelManaged: "true", LabelVolume: "UPPER"})
 	if err := e.m.DeleteVolume(ctx, "UPPER"); !errors.Is(err, ErrVolumeNotFound) {
 		t.Errorf("deleting a volume whose name is no volume name: %v", err)
 	}
@@ -197,7 +197,7 @@ func TestOnlyAgentboxsOwnVolumesCanBeMounted(t *testing.T) {
 		t.Fatalf("listed: %+v", got)
 	}
 	var exists *ExistsError
-	if _, err := e.m.CreateVolume(ctx, "theirs"); !errors.As(err, &exists) || !strings.Contains(err.Error(), "agentbox did not make") {
+	if _, err := e.m.CreateVolume(ctx, "theirs"); !errors.As(err, &exists) || !strings.Contains(err.Error(), "boxfork did not make") {
 		t.Fatalf("a name the engine has taken: %v", err)
 	}
 	mustVolume(t, e.m, "mine")
@@ -212,8 +212,8 @@ func TestOnlyAgentboxsOwnVolumesCanBeMounted(t *testing.T) {
 	}
 	// Nor do they count towards the limit on volumes.
 	e2 := setup(t, 0, func(c *Config) { c.MaxVolumes = 1 })
-	e2.eng.AddVolume("agentbox-vol-", map[string]string{LabelManaged: "true"})
-	e2.eng.AddVolume("agentbox-vol-UPPER", map[string]string{LabelManaged: "true", LabelVolume: "UPPER"})
+	e2.eng.AddVolume("boxfork-vol-", map[string]string{LabelManaged: "true"})
+	e2.eng.AddVolume("boxfork-vol-UPPER", map[string]string{LabelManaged: "true", LabelVolume: "UPPER"})
 	mustVolume(t, e2.m, "first")
 }
 
@@ -274,7 +274,7 @@ func TestASuspendedSandboxKeepsItsVolume(t *testing.T) {
 		t.Fatalf("containers while suspended: %d", n)
 	}
 	// It has no container, so the engine would let the volume go. It is
-	// agentbox that remembers the sandbox will want it back.
+	// boxfork that remembers the sandbox will want it back.
 	var inUse *InUseError
 	if err := e.m.DeleteVolume(ctx, "data"); !errors.As(err, &inUse) || !strings.Contains(err.Error(), sb.ID) {
 		t.Fatalf("deleting the volume of a suspended sandbox: %v", err)
@@ -282,7 +282,7 @@ func TestASuspendedSandboxKeepsItsVolume(t *testing.T) {
 	if got := say(t, e.m, sb.ID, "echo back"); got != "back" {
 		t.Fatalf("woken: %q", got)
 	}
-	want := []engine.Mount{{Volume: "agentbox-vol-data", Path: "/data", ReadOnly: true}}
+	want := []engine.Mount{{Volume: "boxfork-vol-data", Path: "/data", ReadOnly: true}}
 	if got := mountsOf(t, e, sb.ID); !reflect.DeepEqual(got, want) {
 		t.Fatalf("mounted after waking: %+v", got)
 	}
@@ -299,7 +299,7 @@ func TestAVolumeThatVanishedIsNotQuietlyReplaced(t *testing.T) {
 	}
 	// Someone deletes the volume with the engine's own tools. A real engine
 	// asked to mount it would make an empty one and say nothing.
-	e.eng.DropVolume("agentbox-vol-data")
+	e.eng.DropVolume("boxfork-vol-data")
 	_, err := e.m.Run(ctx, sb.ID, guest.RunSpec{Cmd: "true"}, nil, 1024)
 	// Said as a sandbox that cannot come back, not as "not found": the
 	// sandbox is there, and what was asked of it was not about a volume.
@@ -334,7 +334,7 @@ func TestCopiesAndSnapshotsWithVolumes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []engine.Mount{{Volume: "agentbox-vol-data", Path: "/data"}}
+	want := []engine.Mount{{Volume: "boxfork-vol-data", Path: "/data"}}
 	for _, c := range fork.Sandboxes {
 		if !reflect.DeepEqual(c.Volumes, orig.Volumes) || !reflect.DeepEqual(mountsOf(t, e, c.ID), want) {
 			t.Fatalf("a copy's volumes: %+v, mounted %+v", c.Volumes, mountsOf(t, e, c.ID))
@@ -418,11 +418,11 @@ func TestDefaultVolumes(t *testing.T) {
 	shared := []Mount{{Name: "models", Path: "/models", ReadOnly: true}, {Name: "cache", Path: "/cache"}}
 	e := setup(t, 0, func(c *Config) { c.DefaultVolumes = shared })
 	// Made at startup.
-	if got := e.eng.VolumeNames(); !reflect.DeepEqual(got, []string{"agentbox-vol-cache", "agentbox-vol-models"}) {
+	if got := e.eng.VolumeNames(); !reflect.DeepEqual(got, []string{"boxfork-vol-cache", "boxfork-vol-models"}) {
 		t.Fatalf("volumes at startup: %v", got)
 	}
 	plain := mustCreate(t, e.m, CreateRequest{})
-	want := []engine.Mount{{Volume: "agentbox-vol-cache", Path: "/cache"}, {Volume: "agentbox-vol-models", Path: "/models", ReadOnly: true}}
+	want := []engine.Mount{{Volume: "boxfork-vol-cache", Path: "/cache"}, {Volume: "boxfork-vol-models", Path: "/models", ReadOnly: true}}
 	if got := mountsOf(t, e, plain.ID); !reflect.DeepEqual(got, want) {
 		t.Fatalf("a plain sandbox mounts: %+v", got)
 	}
@@ -434,9 +434,9 @@ func TestDefaultVolumes(t *testing.T) {
 	mustVolume(t, e.m, "own")
 	writer := mustCreate(t, e.m, CreateRequest{Volumes: []Mount{{Name: "models", Path: "/models"}, {Name: "own", Path: "/own"}}})
 	want = []engine.Mount{
-		{Volume: "agentbox-vol-cache", Path: "/cache"},
-		{Volume: "agentbox-vol-models", Path: "/models"},
-		{Volume: "agentbox-vol-own", Path: "/own"},
+		{Volume: "boxfork-vol-cache", Path: "/cache"},
+		{Volume: "boxfork-vol-models", Path: "/models"},
+		{Volume: "boxfork-vol-own", Path: "/own"},
 	}
 	if got := mountsOf(t, e, writer.ID); !reflect.DeepEqual(got, want) {
 		t.Fatalf("a sandbox with its own mount at a default's path: %+v", got)
@@ -458,11 +458,11 @@ func TestDefaultVolumes(t *testing.T) {
 	}
 	// A second start finds them there and what is in them is not touched:
 	// the same volumes, not new ones.
-	before, _ := e.eng.Volume(ctx, "agentbox-vol-models")
+	before, _ := e.eng.Volume(ctx, "boxfork-vol-models")
 	if _, err := New(ctx, e.cfg); err != nil {
 		t.Fatal(err)
 	}
-	after, _ := e.eng.Volume(ctx, "agentbox-vol-models")
+	after, _ := e.eng.Volume(ctx, "boxfork-vol-models")
 	if !after.CreatedAt.Equal(before.CreatedAt) || len(e.eng.VolumeNames()) != 3 {
 		t.Fatalf("after a second start: created %v then %v, volumes %v", before.CreatedAt, after.CreatedAt, e.eng.VolumeNames())
 	}
@@ -478,10 +478,10 @@ func TestDefaultVolumes(t *testing.T) {
 		}
 	}
 	// Nor one whose name the engine has taken for a volume that is not ours.
-	e.eng.AddVolume("agentbox-vol-taken", nil)
+	e.eng.AddVolume("boxfork-vol-taken", nil)
 	cfg := e.cfg
 	cfg.DefaultVolumes = []Mount{{Name: "taken", Path: "/t"}}
-	if _, err := New(ctx, cfg); err == nil || !strings.Contains(err.Error(), "agentbox did not make") {
+	if _, err := New(ctx, cfg); err == nil || !strings.Contains(err.Error(), "boxfork did not make") {
 		t.Fatalf("a default whose name is taken: %v", err)
 	}
 }
@@ -624,7 +624,7 @@ func TestALeftoverContainerHoldingAVolume(t *testing.T) {
 	mustVolume(t, e.m, "data")
 	// A container no sandbox stands for still has the volume mounted: one
 	// that is on its way out, or that was started by hand.
-	if _, err := e.eng.Create(ctx, engine.CreateSpec{Name: "leftover", Image: "ubuntu:24.04", Mounts: []engine.Mount{{Volume: "agentbox-vol-data", Path: "/d"}}}); err != nil {
+	if _, err := e.eng.Create(ctx, engine.CreateSpec{Name: "leftover", Image: "ubuntu:24.04", Mounts: []engine.Mount{{Volume: "boxfork-vol-data", Path: "/d"}}}); err != nil {
 		t.Fatal(err)
 	}
 	var inUse *InUseError
@@ -713,7 +713,7 @@ func TestWhatAListOfVolumesSays(t *testing.T) {
 	// Mounts reach the engine and the caller ordered by path, a mount
 	// inside another after it, however they were given.
 	sb := mustCreate(t, e.m, CreateRequest{Volumes: []Mount{{Name: "c", Path: "/z"}, {Name: "a", Path: "/a/b"}, {Name: "a", Path: "/a"}}})
-	want := []engine.Mount{{Volume: "agentbox-vol-a", Path: "/a"}, {Volume: "agentbox-vol-a", Path: "/a/b"}, {Volume: "agentbox-vol-c", Path: "/z"}}
+	want := []engine.Mount{{Volume: "boxfork-vol-a", Path: "/a"}, {Volume: "boxfork-vol-a", Path: "/a/b"}, {Volume: "boxfork-vol-c", Path: "/z"}}
 	if got := mountsOf(t, e, sb.ID); !reflect.DeepEqual(got, want) {
 		t.Fatalf("mounted as %+v", got)
 	}

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"agentbox/internal/engine/enginetest"
-	"agentbox/internal/sandbox"
+	"boxfork/internal/engine/enginetest"
+	"boxfork/internal/sandbox"
 )
 
 func TestAPoolIsDeletedInFullForACallerThatHangsUp(t *testing.T) {

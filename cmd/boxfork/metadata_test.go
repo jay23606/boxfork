@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"agentbox/internal/hostfw"
+	"boxfork/internal/hostfw"
 )
 
 // firewall stands in for iptables: it records what was run and can refuse.

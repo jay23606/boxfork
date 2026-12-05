@@ -1,14 +1,14 @@
-# agentbox for Python
+# boxfork for Python
 
-This is the Python SDK for [agentbox](../../README.md), which gives isolated CPU and GPU sandboxes on your own machines.
+This is the Python SDK for [boxfork](../../README.md), which gives isolated CPU and GPU sandboxes on your own machines.
 The SDK uses only the standard library and needs Python 3.9 or later.
 
 ```sh
 pip install ./sdk/python
 ```
 
-The SDK finds the daemon at `AGENTBOX_URL` (default `http://127.0.0.1:7070`).
-It takes the API key from `AGENTBOX_API_KEY`.
+The SDK finds the daemon at `BOXFORK_URL` (default `http://127.0.0.1:7070`).
+It takes the API key from `BOXFORK_API_KEY`.
 On the machine of the daemon, the SDK reads the key file itself, so you do not need to set anything.
 
 The SDK connects directly to a daemon on this machine and ignores any proxy that the environment gives.
@@ -18,7 +18,7 @@ Thus the API key goes to the daemon and to no other place.
 ## Sandboxes
 
 ```python
-from agentbox import Sandbox
+from boxfork import Sandbox
 
 with Sandbox.create("python:3.12", timeout=600) as sbx:   # removed at the end
     sbx.files.write("/work/hello.py", "print('hello')")
@@ -76,7 +76,7 @@ The result keeps the first 4 MiB of each stream and sets `truncated` if there wa
 ## Tools for a model
 
 ```python
-from agentbox import Toolkit
+from boxfork import Toolkit
 
 with Toolkit(image="python:3.12") as kit:
     tools = kit.tools("openai")     # or "openai-responses", "anthropic", "gemini"

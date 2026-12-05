@@ -1,5 +1,5 @@
 // Package guestbin carries the sandbox helper inside the daemon binary, so
-// installing agentbox is copying one file.
+// installing boxfork is copying one file.
 package guestbin
 
 import (
@@ -29,7 +29,7 @@ func For(arch string) ([]byte, error) {
 	if a == "" {
 		return nil, fmt.Errorf("no sandbox helper for architecture %q", arch)
 	}
-	b, err := files.ReadFile("bin/agentbox-guest-linux-" + a)
+	b, err := files.ReadFile("bin/boxfork-guest-linux-" + a)
 	if err != nil {
 		return nil, fmt.Errorf("the sandbox helper for linux/%s is not built into this binary: run `make guest` and rebuild", a)
 	}

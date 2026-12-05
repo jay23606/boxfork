@@ -177,7 +177,7 @@ func (e *ErrUnavailable) Error() string { return e.Reason }
 type Status struct {
 	Device
 	SandboxID string `json:"sandbox_id,omitempty"`
-	// Busy is true when something outside agentbox is using the device.
+	// Busy is true when something outside boxfork is using the device.
 	Busy bool `json:"busy,omitempty"`
 	// Missing is true when the driver no longer lists the device. It is not
 	// handed out while that lasts.
@@ -285,7 +285,7 @@ func (a *Allocator) Allocate(ctx context.Context, sandboxID string, req Request)
 	if len(picked) < req.Count {
 		reason := fmt.Sprintf("requested %d GPU(s) but only %d free: %d held by other sandboxes", req.Count, len(picked), taken)
 		if busy > 0 {
-			reason += fmt.Sprintf(", %d in use by programs outside agentbox", busy)
+			reason += fmt.Sprintf(", %d in use by programs outside boxfork", busy)
 		}
 		if missing > 0 {
 			reason += fmt.Sprintf(", %d no longer answering (see the host's nvidia-smi)", missing)

@@ -15,10 +15,10 @@ import (
 	"testing"
 	"time"
 
-	"agentbox/internal/engine"
-	"agentbox/internal/engine/enginetest"
-	"agentbox/internal/gpu"
-	"agentbox/internal/guest"
+	"boxfork/internal/engine"
+	"boxfork/internal/engine/enginetest"
+	"boxfork/internal/gpu"
+	"boxfork/internal/guest"
 )
 
 type clock struct {
@@ -691,7 +691,7 @@ func TestFiles(t *testing.T) {
 	time.Sleep(100 * time.Millisecond) // the helper cleans up after the stream closes
 	left, _ := os.ReadDir(dir)
 	for _, de := range left {
-		if strings.Contains(de.Name(), "upload") || strings.Contains(de.Name(), "agentbox-write") {
+		if strings.Contains(de.Name(), "upload") || strings.Contains(de.Name(), "boxfork-write") {
 			t.Errorf("a broken upload left %s behind", de.Name())
 		}
 	}
@@ -714,9 +714,9 @@ func TestRestartRecovery(t *testing.T) {
 	// While the daemon is down: one container dies, and a container appears
 	// that carries the label but that no record knows.
 	e.eng.Stop(containerOf[died.ID])
-	stray, _ := e.eng.Create(ctx, engine.CreateSpec{Name: "agentbox-sbx_stray", Labels: map[string]string{LabelManaged: "true", LabelID: "sbx_stray"}})
+	stray, _ := e.eng.Create(ctx, engine.CreateSpec{Name: "boxfork-sbx_stray", Labels: map[string]string{LabelManaged: "true", LabelID: "sbx_stray"}})
 	e.eng.Start(ctx, stray)
-	// And one that is not agentbox's at all.
+	// And one that is not boxfork's at all.
 	other, _ := e.eng.Create(ctx, engine.CreateSpec{Labels: map[string]string{"app": "db"}})
 	e.eng.Start(ctx, other)
 
@@ -753,10 +753,10 @@ func TestRestartRecovery(t *testing.T) {
 		ids[c.ID] = true
 	}
 	if ids[stray] {
-		t.Error("the stray agentbox container was not removed")
+		t.Error("the stray boxfork container was not removed")
 	}
 	if !ids[other] {
-		t.Error("a container that is not agentbox's was removed")
+		t.Error("a container that is not boxfork's was removed")
 	}
 
 	// The survivor still owns its GPU; the dead one's is free.
@@ -812,14 +812,14 @@ func TestOnlyOwnContainersAreEverRemoved(t *testing.T) {
 	}
 	for _, id := range theirs {
 		if !left[id] {
-			t.Errorf("container %s, which is not agentbox's, was removed", id)
+			t.Errorf("container %s, which is not boxfork's, was removed", id)
 		}
 	}
 	if _, err := m2.Get(mine.ID); !errors.Is(err, ErrNotFound) {
 		t.Errorf("the expired sandbox was not swept: %v", err)
 	}
 	if len(left) != len(theirs) {
-		t.Errorf("%d containers left, want the %d that are not agentbox's", len(left), len(theirs))
+		t.Errorf("%d containers left, want the %d that are not boxfork's", len(left), len(theirs))
 	}
 }
 

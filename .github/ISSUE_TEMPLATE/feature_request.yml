@@ -4,9 +4,9 @@ body:
   - type: markdown
     attributes:
       value: |
-        Read [ROADMAP.md](https://github.com/mvplab-ai/agentbox/blob/main/ROADMAP.md) first. Each item on it has an issue. If your feature is an item, write a comment on that issue.
+        Read [ROADMAP.md](https://github.com/mvplab-ai/boxfork/blob/main/ROADMAP.md) first. Each item on it has an issue. If your feature is an item, write a comment on that issue.
 
-        A change to the HTTP API, to the protocol of the helper or to the state file needs an issue before the code. [CONTRIBUTING.md](https://github.com/mvplab-ai/agentbox/blob/main/CONTRIBUTING.md) gives the rules.
+        A change to the HTTP API, to the protocol of the helper or to the state file needs an issue before the code. [CONTRIBUTING.md](https://github.com/mvplab-ai/boxfork/blob/main/CONTRIBUTING.md) gives the rules.
   - type: checkboxes
     id: roadmap
     attributes:
@@ -25,7 +25,7 @@ body:
     id: proposal
     attributes:
       label: Proposal
-      description: The change that you propose. Give the part of agentbox that it changes, and the new commands, flags or fields.
+      description: The change that you propose. Give the part of boxfork that it changes, and the new commands, flags or fields.
     validations:
       required: true
   - type: textarea

@@ -14,12 +14,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"agentbox/internal/api"
-	"agentbox/internal/engine"
-	"agentbox/internal/engine/enginetest"
-	"agentbox/internal/gpu"
-	"agentbox/internal/sandbox"
-	"agentbox/internal/tools"
+	"boxfork/internal/api"
+	"boxfork/internal/engine"
+	"boxfork/internal/engine/enginetest"
+	"boxfork/internal/gpu"
+	"boxfork/internal/sandbox"
+	"boxfork/internal/tools"
 )
 
 // Key is the API key of every test daemon.

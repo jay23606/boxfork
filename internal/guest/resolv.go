@@ -112,7 +112,7 @@ func fixResolv(path string, servers []string) string {
 		return DNSNone
 	}
 	var b strings.Builder
-	b.WriteString("# Written by agentbox. This sandbox cannot reach the container engine's own\n# resolver (" + EngineResolver + "), so it asks these name servers itself.\n")
+	b.WriteString("# Written by boxfork. This sandbox cannot reach the container engine's own\n# resolver (" + EngineResolver + "), so it asks these name servers itself.\n")
 	for _, s := range servers {
 		b.WriteString("nameserver " + s + "\n")
 	}

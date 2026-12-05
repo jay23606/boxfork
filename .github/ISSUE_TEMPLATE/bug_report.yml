@@ -4,22 +4,22 @@ body:
   - type: markdown
     attributes:
       value: |
-        Do not report a security problem here. Use the private form in the Security tab. [SECURITY.md](https://github.com/mvplab-ai/agentbox/blob/main/SECURITY.md) gives the procedure.
+        Do not report a security problem here. Use the private form in the Security tab. [SECURITY.md](https://github.com/mvplab-ai/boxfork/blob/main/SECURITY.md) gives the procedure.
 
-        Read [docs/troubleshooting.md](https://github.com/mvplab-ai/agentbox/blob/main/docs/troubleshooting.md) first. It gives the solution of the common problems.
+        Read [docs/troubleshooting.md](https://github.com/mvplab-ai/boxfork/blob/main/docs/troubleshooting.md) first. It gives the solution of the common problems.
   - type: input
     id: version
     attributes:
       label: Version
-      description: The output of `agentbox version`. For a build from source, also give the commit.
+      description: The output of `boxfork version`. For a build from source, also give the commit.
       placeholder: "0.1.0"
     validations:
       required: true
   - type: textarea
     id: info
     attributes:
-      label: Output of agentbox info
-      description: The output of `agentbox info`. It gives the engine, the isolation and the GPUs.
+      label: Output of boxfork info
+      description: The output of `boxfork info`. It gives the engine, the isolation and the GPUs.
       render: text
     validations:
       required: true
@@ -36,8 +36,8 @@ body:
       label: Steps
       description: The commands or the code that show the problem. Give one step in each line.
       placeholder: |
-        1. agentbox create --image python:3.12
-        2. agentbox exec <sandbox> python3 -V
+        1. boxfork create --image python:3.12
+        2. boxfork exec <sandbox> python3 -V
     validations:
       required: true
   - type: textarea
@@ -58,7 +58,7 @@ body:
     id: logs
     attributes:
       label: Log of the daemon
-      description: The lines of the log from the time of the problem. For the service of the installer, run `journalctl -u agentbox`. Remove API keys and other secrets from the text.
+      description: The lines of the log from the time of the problem. For the service of the installer, run `journalctl -u boxfork`. Remove API keys and other secrets from the text.
       render: text
     validations:
       required: false

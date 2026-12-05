@@ -20,25 +20,25 @@ import (
 	"sync"
 	"time"
 
-	"agentbox/internal/engine"
-	"agentbox/internal/gpu"
-	"agentbox/internal/guest"
+	"boxfork/internal/engine"
+	"boxfork/internal/gpu"
+	"boxfork/internal/guest"
 )
 
 const (
-	// LabelManaged marks every container agentbox created.
-	LabelManaged = "agentbox.managed"
+	// LabelManaged marks every container boxfork created.
+	LabelManaged = "boxfork.managed"
 	// LabelID carries the sandbox id on its container.
-	LabelID = "agentbox.id"
+	LabelID = "boxfork.id"
 	// LabelGPUs carries the UUIDs of the GPUs a sandbox's container was
 	// given, so they are known even when the record of the sandbox is lost.
-	LabelGPUs = "agentbox.gpus"
+	LabelGPUs = "boxfork.gpus"
 	// NetworkName is the bridge sandboxes share without reaching each other.
-	NetworkName = "agentbox"
+	NetworkName = "boxfork"
 
 	// gpuEnv is the variable the NVIDIA runtime reads to decide which GPUs a
 	// container sees. On a host where that runtime is the default, a
-	// container that sets it to "all" gets every GPU, so agentbox always
+	// container that sets it to "all" gets every GPU, so boxfork always
 	// sets it itself and callers may not.
 	gpuEnv = "NVIDIA_VISIBLE_DEVICES"
 )
@@ -407,7 +407,7 @@ func tryRuntime(ctx context.Context, eng engine.Engine, runtime, image string, h
 	// It carries the sandbox label, so a daemon that dies half-way through
 	// has it cleaned up as a leftover on the next start.
 	id, err := eng.Create(ctx, engine.CreateSpec{
-		Name:       "agentbox-probe-" + newID(),
+		Name:       "boxfork-probe-" + newID(),
 		Image:      image,
 		Entrypoint: []string{guest.Path, "init"},
 		Labels:     map[string]string{LabelManaged: "true", LabelID: "probe"},
@@ -568,8 +568,8 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 		}
 		// A snapshot's image carries the labels of the sandbox it was taken
 		// from, so a container someone starts from it by hand has them too.
-		// Only containers agentbox named are its own.
-		if !strings.HasPrefix(c.Name, "agentbox-") {
+		// Only containers boxfork named are its own.
+		if !strings.HasPrefix(c.Name, "boxfork-") {
 			continue
 		}
 		live[c.ID] = c
@@ -763,7 +763,7 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (Sandbox, error
 			return Sandbox{}, invalid("invalid environment variable name %q", k)
 		}
 		if k == gpuEnv {
-			return Sandbox{}, invalid("%s is set by agentbox; ask for GPUs with the gpu option", k)
+			return Sandbox{}, invalid("%s is set by boxfork; ask for GPUs with the gpu option", k)
 		}
 	}
 	if req.Image != "" && (!imageRef.MatchString(req.Image) || strings.Contains(req.Image, "..")) {
@@ -1047,7 +1047,7 @@ func (m *Manager) boot(ctx context.Context, rec *record, source string, saved bo
 	// No GPUs, whatever the image's own environment asks for.
 	env[gpuEnv] = "void"
 	spec := engine.CreateSpec{
-		Name:       "agentbox-" + rec.ID,
+		Name:       "boxfork-" + rec.ID,
 		Image:      source,
 		Entrypoint: []string{guest.Path, "init"},
 		Env:        env,

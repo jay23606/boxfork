@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"agentbox/internal/gpu"
-	"agentbox/internal/guest"
+	"boxfork/internal/gpu"
+	"boxfork/internal/guest"
 )
 
 func say(t *testing.T, m *Manager, id, cmd string) string {

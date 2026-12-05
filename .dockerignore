@@ -3,4 +3,4 @@
 !cmd
 !internal
 !LICENSE
-internal/guestbin/bin/agentbox-guest-*
+internal/guestbin/bin/boxfork-guest-*

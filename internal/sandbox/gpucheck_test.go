@@ -7,8 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"agentbox/internal/engine"
-	"agentbox/internal/gpu"
+	"boxfork/internal/engine"
+	"boxfork/internal/gpu"
 )
 
 func TestAGPUSandboxIsAskedWhatItSees(t *testing.T) {

@@ -1,16 +1,16 @@
 # MCP server and tools reference
 
-This page describes the MCP server `agentbox mcp` and the nine tools that it gives to an agent.
+This page describes the MCP server `boxfork mcp` and the nine tools that it gives to an agent.
 It also describes the HTTP routes and the tool kit of the Python SDK. They give the same tools to a model that makes tool calls.
-The page is for a person who connects an agent or a model to agentbox, and for a contributor who changes this code.
+The page is for a person who connects an agent or a model to boxfork, and for a contributor who changes this code.
 
 Terms on this page:
 
 | Term | Meaning |
 |---|---|
-| agent | The program that starts `agentbox mcp` and sends MCP messages to it. In the MCP specification, this program is the client. |
+| agent | The program that starts `boxfork mcp` and sends MCP messages to it. In the MCP specification, this program is the client. |
 | model | The AI model that selects the tool calls. |
-| session | One run of `agentbox mcp`, or one `Toolkit` object of the Python SDK. |
+| session | One run of `boxfork mcp`, or one `Toolkit` object of the Python SDK. |
 | session sandbox | The sandbox that a session creates for itself. The session uses it for each call that has no `sandbox_id`. |
 | sandboxes of the session | The session sandbox, and each sandbox and fork that the agent created through the session. |
 | managed sandbox | A sandbox of the session whose timeout the session controls. |
@@ -21,9 +21,9 @@ Source:
 - [internal/tools/tools.go](../../internal/tools/tools.go) has the definitions of the tools and the code that does a tool call.
 - [internal/mcp/server.go](../../internal/mcp/server.go) has the protocol.
 - [internal/mcp/session.go](../../internal/mcp/session.go) has the rules of a session.
-- [cmd/agentbox/cli.go](../../cmd/agentbox/cli.go) has the command `agentbox mcp`, in the function `runMCP`.
+- [cmd/boxfork/cli.go](../../cmd/boxfork/cli.go) has the command `boxfork mcp`, in the function `runMCP`.
 - [internal/api/server.go](../../internal/api/server.go) has the routes `GET /v1/tools` and `POST /v1/tools/{name}`.
-- [sdk/python/src/agentbox/toolkit.py](../../sdk/python/src/agentbox/toolkit.py) has the tool kit of the Python SDK.
+- [sdk/python/src/boxfork/toolkit.py](../../sdk/python/src/boxfork/toolkit.py) has the tool kit of the Python SDK.
 
 ## How the parts connect
 
@@ -33,7 +33,7 @@ The daemon contains no code for a model and calls no model. See decision 10 in [
 
 ```mermaid
 flowchart LR
-    AGENT["Agent"] -->|"MCP on stdin and stdout"| MCP["agentbox mcp: session rules"]
+    AGENT["Agent"] -->|"MCP on stdin and stdout"| MCP["boxfork mcp: session rules"]
     PROG["Your program with a model"] -->|"Python calls"| KIT["Toolkit: session rules"]
     CODE["Your code"] -->|"HTTP, no session"| API
     MCP -->|"POST /v1/tools/name"| API["Daemon: tools.Kit"]
@@ -51,7 +51,7 @@ The tool kit gets the list from `GET /v1/tools` of the daemon.
 ### Command
 
 ```
-agentbox mcp [flags]
+boxfork mcp [flags]
 ```
 
 The command reads MCP messages on its standard input and writes the answers on its standard output.
@@ -60,8 +60,8 @@ The command calls the daemon through the HTTP API. It does not start a daemon.
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--url <address>` | `AGENTBOX_URL`, then `http://127.0.0.1:7070` | The address of the daemon. |
-| `--key <key>` | `AGENTBOX_API_KEY`, then the key file of a local daemon | The API key. |
+| `--url <address>` | `BOXFORK_URL`, then `http://127.0.0.1:7070` | The address of the daemon. |
+| `--key <key>` | `BOXFORK_API_KEY`, then the key file of a local daemon | The API key. |
 | `--image <image>` | The default image of the daemon | The image of the session sandbox. |
 | `--gpu <n>` | `0` | The number of GPUs of the session sandbox. |
 | `--idle-timeout <duration>` | `30m` | The time that a managed sandbox lives without use. The value must be more than zero. |
@@ -70,38 +70,38 @@ The command calls the daemon through the HTTP API. It does not start a daemon.
 
 Rules:
 
-- Put only flags after `agentbox mcp`. The command stops at the first argument that is not a flag. It ignores that argument and all arguments after it.
+- Put only flags after `boxfork mcp`. The command stops at the first argument that is not a flag. It ignores that argument and all arguments after it.
 - `-h` prints the flags and gives status 0. A flag error gives status 2.
 - An `--idle-timeout` of zero or less gives status 1.
 - If the command finds no API key, it stops with status 1 before it reads a message.
 - The command does not connect to the daemon when it starts. If the daemon does not answer, each tool call gives an error result. `tools/list` still works.
-- A wrong API key shows at the first tool call. The result text then starts with `The agentbox daemon refused the call:`.
+- A wrong API key shows at the first tool call. The result text then starts with `The boxfork daemon refused the call:`.
 
 ### Environment variables
 
 | Variable | Meaning |
 |---|---|
-| `AGENTBOX_URL` | The address of the daemon when you do not give `--url`. |
-| `AGENTBOX_API_KEY` | The API key when you do not give `--key`. |
-| `AGENTBOX_DATA_DIR` | The data directory in which the command looks for the file `api-key`. |
-| `AGENTBOX_PIN_CERT` | A certificate file in PEM format. The command then trusts an HTTPS daemon only if it gives exactly this certificate. |
+| `BOXFORK_URL` | The address of the daemon when you do not give `--url`. |
+| `BOXFORK_API_KEY` | The API key when you do not give `--key`. |
+| `BOXFORK_DATA_DIR` | The data directory in which the command looks for the file `api-key`. |
+| `BOXFORK_PIN_CERT` | A certificate file in PEM format. The command then trusts an HTTPS daemon only if it gives exactly this certificate. |
 
 The command reads the file `api-key` only when the host in the address is `localhost`, `127.0.0.1` or `::1`.
 The page [cli.md](cli.md#how-the-client-finds-the-api-key) gives the full sequence in which the command looks for the key.
 
 ### Connect an agent
 
-The agent starts `agentbox mcp` as a child process. It sends the messages on the standard input of the process.
+The agent starts `boxfork mcp` as a child process. It sends the messages on the standard input of the process.
 
 1. Start the daemon. See [install.md](../install.md).
-2. Find the API key. A daemon that the installer set up keeps it in `/var/lib/agentbox/api-key`.
-   A daemon that runs as your user keeps it in `~/.agentbox/api-key` by default.
+2. Find the API key. A daemon that the installer set up keeps it in `/var/lib/boxfork/api-key`.
+   A daemon that runs as your user keeps it in `~/.boxfork/api-key` by default.
 
 **Caution:** Do not put the API key in a file that other persons can read. A person with the key can see and kill all sandboxes of the daemon.
 
-3. If the daemon is on a different machine, put the key in `AGENTBOX_API_KEY`.
-4. If `agentbox mcp` cannot read the key file of the daemon, put the key in `AGENTBOX_API_KEY`.
-5. Add `agentbox mcp` to the configuration of the agent.
+3. If the daemon is on a different machine, put the key in `BOXFORK_API_KEY`.
+4. If `boxfork mcp` cannot read the key file of the daemon, put the key in `BOXFORK_API_KEY`.
+5. Add `boxfork mcp` to the configuration of the agent.
 6. Start the agent. Make sure that its list of tools has the nine tools of this page.
 
 A daemon that the installer set up runs as root, and only root can read its key file.
@@ -110,7 +110,7 @@ Thus an agent that runs as a different user needs step 4.
 For Claude Code, this command does step 5:
 
 ```sh
-claude mcp add agentbox -- agentbox mcp
+claude mcp add boxfork -- boxfork mcp
 ```
 
 Many agents read a JSON file with an object `mcpServers`. The name of the file and its exact form come from the agent. Read the documentation of your agent.
@@ -119,12 +119,12 @@ This example gives a fixed image, a longer idle time and the key:
 ```json
 {
   "mcpServers": {
-    "agentbox": {
-      "command": "agentbox",
+    "boxfork": {
+      "command": "boxfork",
       "args": ["mcp", "--image", "python:3.12", "--idle-timeout", "1h"],
       "env": {
-        "AGENTBOX_URL": "http://127.0.0.1:7070",
-        "AGENTBOX_API_KEY": "abx_<48 hexadecimal characters>"
+        "BOXFORK_URL": "http://127.0.0.1:7070",
+        "BOXFORK_API_KEY": "abx_<48 hexadecimal characters>"
       }
     }
   }
@@ -134,7 +134,7 @@ This example gives a fixed image, a longer idle time and the key:
 You can do a check of the server without an agent:
 
 ```sh
-echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | agentbox mcp
+echo '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | boxfork mcp
 ```
 
 The command writes one line with the list of tools. Then its input ends, and the command stops.
@@ -197,13 +197,13 @@ The answers to `server/discover`, `tools/list` and `tools/call` also have these 
 | `resultType` | `"complete"` |
 | `_meta` | `{"io.modelcontextprotocol/serverInfo": <serverInfo>}` |
 
-`serverInfo` is `{"name": "agentbox", "title": "agentbox sandboxes", "version": <version>}`.
-The version is the version of the `agentbox` program. A build without a version gives `dev`.
+`serverInfo` is `{"name": "boxfork", "title": "boxfork sandboxes", "version": <version>}`.
+The version is the version of the `boxfork` program. A build without a version gives `dev`.
 
 The `instructions` field has this text for the agent:
 
 ```text
-agentbox runs code in isolated Linux sandboxes on the user's own machine or server. sandbox_exec, sandbox_read_file, sandbox_write_file, sandbox_snapshot and sandbox_fork work with no sandbox_id: this session gets a sandbox of its own on first use. Files stay between calls; shell state such as cd or exported variables does not. Sandboxes started in this session are removed when it ends or after they go unused for a while, so save what matters outside them.
+boxfork runs code in isolated Linux sandboxes on the user's own machine or server. sandbox_exec, sandbox_read_file, sandbox_write_file, sandbox_snapshot and sandbox_fork work with no sandbox_id: this session gets a sandbox of its own on first use. Files stay between calls; shell state such as cd or exported variables does not. Sandboxes started in this session are removed when it ends or after they go unused for a while, so save what matters outside them.
 ```
 
 An example of a first `tools/call` in the protocol without handshake:
@@ -217,7 +217,7 @@ An example of a first `tools/call` in the protocol without handshake:
   "id": 7,
   "jsonrpc": "2.0",
   "result": {
-    "_meta": {"io.modelcontextprotocol/serverInfo": {"name": "agentbox", "title": "agentbox sandboxes", "version": "0.1.0"}},
+    "_meta": {"io.modelcontextprotocol/serverInfo": {"name": "boxfork", "title": "boxfork sandboxes", "version": "0.1.0"}},
     "content": [
       {"type": "text", "text": "Sandbox sbx_k3v7q2mzj5xw4n6a was started for this session and is used whenever sandbox_id is left out.\n\nexit code: 0\nstdout:\nhello"}
     ],
@@ -256,7 +256,7 @@ The answer is then a result with `isError: true`. Thus the model can read the re
 
 ## Session rules
 
-`agentbox mcp` and `Toolkit` apply the same rules. The Go code is in [internal/mcp/session.go](../../internal/mcp/session.go). The Python code is in [sdk/python/src/agentbox/toolkit.py](../../sdk/python/src/agentbox/toolkit.py).
+`boxfork mcp` and `Toolkit` apply the same rules. The Go code is in [internal/mcp/session.go](../../internal/mcp/session.go). The Python code is in [sdk/python/src/boxfork/toolkit.py](../../sdk/python/src/boxfork/toolkit.py).
 This section uses the names of the MCP server. [python-sdk.md](python-sdk.md#toolkit) gives the names of the tool kit.
 
 ### The session sandbox
@@ -330,7 +330,7 @@ The first call of a session, `sandbox_exec` without `sandbox_id`, makes these re
 ```mermaid
 sequenceDiagram
     participant A as Agent
-    participant M as agentbox mcp
+    participant M as boxfork mcp
     participant D as Daemon
     A->>M: tools/call sandbox_exec without sandbox_id
     M->>D: POST /v1/tools/sandbox_create with timeout_seconds = idle time
@@ -368,11 +368,11 @@ The limit applies only to this session. The daemon has its own limits for all sa
 
 The session ends in one of these cases:
 
-- The standard input of `agentbox mcp` ends. For example, the agent stops.
-- `agentbox mcp` gets the signal `SIGINT`, `SIGTERM` or `SIGHUP`.
+- The standard input of `boxfork mcp` ends. For example, the agent stops.
+- `boxfork mcp` gets the signal `SIGINT`, `SIGTERM` or `SIGHUP`.
 - A write to the standard output fails, because the agent does not read any more.
 
-Then `agentbox mcp` does these steps:
+Then `boxfork mcp` does these steps:
 
 1. It reads no more messages.
 2. If the input ended, it gives the calls under way a maximum of 5 seconds. A call that finishes in this time sends its answer.
@@ -464,7 +464,7 @@ The tool kit gives `text`, `data`, `is_error` and `code` to your program.
 | `timed_out` | The time limit of `sandbox_exec` killed the command. |
 | `failed` | A different failure. For example, the sandbox cannot start the command. |
 | `unreachable` | Session only: the daemon does not answer. |
-| a code of the HTTP API | Session only: the daemon refused the HTTP request, for example with `unauthorized` or `too_large`. The text starts with `The agentbox daemon refused the call:`. |
+| a code of the HTTP API | Session only: the daemon refused the HTTP request, for example with `unauthorized` or `too_large`. The text starts with `The boxfork daemon refused the call:`. |
 
 The tool kit adds the codes `unknown_tool` and `closed`. It also gives `invalid_request` for arguments that are not valid JSON. See [python-sdk.md](python-sdk.md#tool-kit).
 
@@ -568,7 +568,7 @@ stdout:
 #### Background commands
 
 With `background: true`, the tool starts the command with `nohup` and returns at once.
-The output goes to a log file `/tmp/agentbox-bg-<12 hexadecimal characters>.log` in the sandbox.
+The output goes to a log file `/tmp/boxfork-bg-<12 hexadecimal characters>.log` in the sandbox.
 The standard input of the command is `/dev/null`. The start has a time limit of 30 seconds.
 
 | Field of `data` | Meaning |
@@ -584,7 +584,7 @@ Example arguments and result text:
 ```
 
 ```text
-Started in the background with process id 57. Its output goes to /tmp/agentbox-bg-3f9a1c0d7e2b.log in the sandbox: read it with sandbox_exec, for example "tail -n 50 /tmp/agentbox-bg-3f9a1c0d7e2b.log". Check whether it still runs with "kill -0 57".
+Started in the background with process id 57. Its output goes to /tmp/boxfork-bg-3f9a1c0d7e2b.log in the sandbox: read it with sandbox_exec, for example "tail -n 50 /tmp/boxfork-bg-3f9a1c0d7e2b.log". Check whether it still runs with "kill -0 57".
 ```
 
 If the command cannot start, the result is `failed` with the text `The command could not be started in the background:` and the reason.
@@ -791,7 +791,7 @@ The result:
 |---|---|
 | `free` | No sandbox holds the GPU. |
 | `in use by <sandbox>` | That sandbox holds the GPU. |
-| `in use by another program` | A program that is not agentbox uses the GPU. |
+| `in use by another program` | A program that is not boxfork uses the GPU. |
 | `held by <sandbox>, but it has stopped answering` | That sandbox holds the GPU, and the driver does not list the GPU. |
 | `not answering; it cannot be used` | No sandbox holds the GPU, and the driver does not list it. |
 | `free, but the last sandbox given it could not use it; it is handed out only when no other GPU will do` | The last sandbox that got the GPU failed the GPU check. |
@@ -822,7 +822,7 @@ GPU 1  NVIDIA A100-SXM4-40GB  40960 MiB  free
 | One MCP message | 9 MiB | `maxLine` in [server.go](../../internal/mcp/server.go) |
 | Arguments of one call through the daemon | 8 MiB | `maxJSONBody` in [internal/api/server.go](../../internal/api/server.go) |
 | Wait for calls under way after the input ends | 5 seconds | `grace` in [server.go](../../internal/mcp/server.go) |
-| Time to kill the sandboxes at the end | 30 seconds | `runMCP` in [cli.go](../../cmd/agentbox/cli.go) |
+| Time to kill the sandboxes at the end | 30 seconds | `runMCP` in [cli.go](../../cmd/boxfork/cli.go) |
 
 ### How the tool cuts long output
 
@@ -832,7 +832,7 @@ The tool examines the standard output and the standard error output separately.
 2. It also keeps a maximum of 6000 bytes of its end.
 3. Between the two parts, it puts the line `[... <n> characters left out here ...]`. The number `<n>` counts bytes.
 4. The tool does not cut a UTF-8 character.
-5. The tool writes all of the output that the daemon kept to the file `/tmp/agentbox-output-<12 hexadecimal characters>.txt` in the sandbox.
+5. The tool writes all of the output that the daemon kept to the file `/tmp/boxfork-output-<12 hexadecimal characters>.txt` in the sandbox.
 6. The file has the line `==== stdout ====`, the standard output, the line `==== stderr ====` and the standard error output.
 7. The text tells the model the path. The model can read parts of the file with `sandbox_exec`, for example with `grep`, `head` or `tail`.
 
@@ -864,10 +864,10 @@ Use these routes when you write your own loop and your own session rules.
 
 A `Toolkit` is one session with the rules of this page. [python-sdk.md](python-sdk.md#tool-kit) gives the full reference.
 
-| Parameter of `Toolkit` | Flag of `agentbox mcp` | Default |
+| Parameter of `Toolkit` | Flag of `boxfork mcp` | Default |
 |---|---|---|
-| `url` | `--url` | `AGENTBOX_URL`, then `http://127.0.0.1:7070` |
-| `api_key` | `--key` | `AGENTBOX_API_KEY`, then the key file of a local daemon |
+| `url` | `--url` | `BOXFORK_URL`, then `http://127.0.0.1:7070` |
+| `api_key` | `--key` | `BOXFORK_API_KEY`, then the key file of a local daemon |
 | `image` | `--image` | The default image of the daemon |
 | `gpu` | `--gpu` | `0` |
 | `idle_timeout` | `--idle-timeout` | `1800`, in seconds |
@@ -887,13 +887,13 @@ How the tool kit reports errors:
 
 - `run_tool` and `run_tool_call` do not raise an exception for a call that fails. The result has `is_error` set and a `code`. Send `text` to the model.
 - This is also true when the daemon refuses the call or does not answer.
-- `tools()` raises `AgentboxError` for an unknown format. It also raises an exception of the SDK when it cannot get the definitions from the daemon.
-- `close()` raises `AgentboxError` when it cannot kill a sandbox.
+- `tools()` raises `BoxforkError` for an unknown format. It also raises an exception of the SDK when it cannot get the definitions from the daemon.
+- `close()` raises `BoxforkError` when it cannot kill a sandbox.
 - After `close()`, each call returns a result with the code `closed`.
 
 Differences between the two sessions:
 
-| Item | `agentbox mcp` | `Toolkit` |
+| Item | `boxfork mcp` | `Toolkit` |
 |---|---|---|
 | Source of the tool definitions | Its own program | `GET /v1/tools` of the daemon |
 | What the caller gets | `text` and `isError` | `text`, `data`, `is_error`, `code` and `call_id` |
@@ -904,7 +904,7 @@ This example does one tool call in the form of the Messages API. It does not cal
 [python-sdk.md](python-sdk.md#example) has a loop with a client of the Chat Completions API.
 
 ```python
-from agentbox import Toolkit
+from boxfork import Toolkit
 
 with Toolkit(image="python:3.12", idle_timeout=600) as kit:
     definitions = kit.tools("anthropic")   # give these to the model API
@@ -937,10 +937,10 @@ stdout:
 - The session does not keep the agent in its own sandboxes. `sandbox_list` shows all sandboxes of the daemon.
 - The agent can run a command in each sandbox whose identifier it knows, and `sandbox_kill` can kill each sandbox. The daemon has one API key. See decision 9 in [decisions.md](../decisions.md#9-one-api-key-for-one-daemon).
 - The tools cannot create or mount a volume, pause or resume a sandbox, create or change a pool, or delete a snapshot.
-- The snapshots that an agent makes stay after the session. A person must delete them, for example with `agentbox rmsnapshot`.
+- The snapshots that an agent makes stay after the session. A person must delete them, for example with `boxfork rmsnapshot`.
 - The MCP server sends only text to the agent. It does not send `data` or `code`.
-- The MCP server gives the tools of its own program, and the daemon does the calls. Use the same version of agentbox for both.
-- If `agentbox mcp` gets `SIGKILL`, or the machine stops, the session cannot kill its sandboxes. They stay until their timeouts end.
+- The MCP server gives the tools of its own program, and the daemon does the calls. Use the same version of boxfork for both.
+- If `boxfork mcp` gets `SIGKILL`, or the machine stops, the session cannot kill its sandboxes. They stay until their timeouts end.
 - A sandbox that the agent created with `timeout_seconds: 0` has no timeout. If the session cannot kill it, it stays until a person kills it.
 - If `--max-timeout` of the daemon is smaller than the idle time, the daemon refuses the session sandbox. Then each call without `sandbox_id` fails.
 - In that case, the daemon also refuses each `sandbox_create` and `sandbox_fork` of the session without `timeout_seconds`.
@@ -949,8 +949,8 @@ stdout:
 
 ## Not proven
 
-- Nobody ran the tools with a live model yet. The tests send tool calls that a person wrote. See [issue #7](https://github.com/mvplab-ai/agentbox/issues/7).
+- Nobody ran the tools with a live model yet. The tests send tool calls that a person wrote. See [issue #7](https://github.com/mvplab-ai/boxfork/issues/7).
 - No test in the repository starts a real agent program. The tests of the MCP server use a stand-in agent, written in Go.
-- The tests of the MCP server and of the tool kit use the test engine. Their commands run as processes of the test machine. No proof script runs `agentbox mcp` or the tool kit against a real engine.
+- The tests of the MCP server and of the tool kit use the test engine. Their commands run as processes of the test machine. No proof script runs `boxfork mcp` or the tool kit against a real engine.
 - The GPU fields of the tools ran only against stand-ins, not against a real GPU.
 - The examples on this page show the correct field names and texts. A person wrote the values in them by hand.

@@ -18,10 +18,10 @@ import (
 	"strings"
 	"time"
 
-	"agentbox/internal/gpu"
-	"agentbox/internal/guest"
-	"agentbox/internal/sandbox"
-	"agentbox/internal/tools"
+	"boxfork/internal/gpu"
+	"boxfork/internal/guest"
+	"boxfork/internal/sandbox"
+	"boxfork/internal/tools"
 )
 
 // Info describes the daemon to its clients.
@@ -226,7 +226,7 @@ func (s *Server) auth(next http.HandlerFunc) http.Handler {
 		// length of what was sent.
 		got := sha256.Sum256([]byte(key))
 		if s.Key == "" || subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
-			w.Header().Set("WWW-Authenticate", `Bearer realm="agentbox"`)
+			w.Header().Set("WWW-Authenticate", `Bearer realm="boxfork"`)
 			writeError(w, http.StatusUnauthorized, "unauthorized", "send the API key as \"Authorization: Bearer <key>\"")
 			return
 		}
@@ -740,7 +740,7 @@ func entryOf(e guest.Entry) entry {
 }
 
 // ModeHeader carries a downloaded file's permission bits.
-const ModeHeader = "X-Agentbox-Mode"
+const ModeHeader = "X-Boxfork-Mode"
 
 func queryPath(r *http.Request) (string, error) {
 	p := r.URL.Query().Get("path")

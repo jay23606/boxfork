@@ -1,6 +1,6 @@
 # Python SDK reference
 
-This page gives each public class, function and exception of the Python SDK of agentbox.
+This page gives each public class, function and exception of the Python SDK of boxfork.
 The page is for a person who writes a Python program that uses sandboxes.
 
 The SDK is a client of the HTTP API of the daemon. It uses only the standard library of Python.
@@ -8,12 +8,12 @@ All calls are synchronous. The SDK has no `async` interface.
 
 Source:
 
-- [sdk/python/src/agentbox/sandbox.py](../../sdk/python/src/agentbox/sandbox.py) has the sandboxes, the files, the snapshots, the volumes and the pools.
-- [sdk/python/src/agentbox/toolkit.py](../../sdk/python/src/agentbox/toolkit.py) has the tool kit for a model.
-- [sdk/python/src/agentbox/errors.py](../../sdk/python/src/agentbox/errors.py) has the exceptions.
-- [sdk/python/src/agentbox/_http.py](../../sdk/python/src/agentbox/_http.py) has the connection to the daemon.
+- [sdk/python/src/boxfork/sandbox.py](../../sdk/python/src/boxfork/sandbox.py) has the sandboxes, the files, the snapshots, the volumes and the pools.
+- [sdk/python/src/boxfork/toolkit.py](../../sdk/python/src/boxfork/toolkit.py) has the tool kit for a model.
+- [sdk/python/src/boxfork/errors.py](../../sdk/python/src/boxfork/errors.py) has the exceptions.
+- [sdk/python/src/boxfork/_http.py](../../sdk/python/src/boxfork/_http.py) has the connection to the daemon.
 
-The repository also has a TypeScript SDK in `sdk/typescript`. This page does not describe it. It does not have the pool calls. Issue [#55](https://github.com/mvplab-ai/agentbox/issues/55) brings it level.
+The repository also has a TypeScript SDK in `sdk/typescript`. This page does not describe it. It does not have the pool calls. Issue [#55](https://github.com/mvplab-ai/boxfork/issues/55) brings it level.
 
 ## Installation
 
@@ -24,10 +24,10 @@ Install it from the root directory of the repository:
 pip install ./sdk/python
 ```
 
-The package name is `agentbox`. The version is `0.1.0`, also available as `agentbox.__version__`.
+The package name is `boxfork`. The version is `0.1.0`, also available as `boxfork.__version__`.
 
 ```python
-from agentbox import Sandbox
+from boxfork import Sandbox
 
 with Sandbox.create("python:3.12") as sbx:
     sbx.files.write("/work/hello.py", "print('hello')")
@@ -36,7 +36,7 @@ with Sandbox.create("python:3.12") as sbx:
 
 ## Public names
 
-`from agentbox import ...` gives these names:
+`from boxfork import ...` gives these names:
 
 | Name | Type | Function |
 |---|---|---|
@@ -53,7 +53,7 @@ with Sandbox.create("python:3.12") as sbx:
 | `host_info` | function | Describe the daemon. |
 | `Toolkit` | class | Give the sandbox tools to a model. |
 | `ToolResult` | data class | The result of a tool call. |
-| `AgentboxError` and five more | exceptions | See [Exceptions](#exceptions). |
+| `BoxforkError` and five more | exceptions | See [Exceptions](#exceptions). |
 
 All data classes are frozen: you cannot change their fields.
 
@@ -64,24 +64,24 @@ The objects that these functions return keep the connection, thus their methods 
 
 | Argument | Type | Default |
 |---|---|---|
-| `url` | `Optional[str]` | The `AGENTBOX_URL` variable, then `http://127.0.0.1:7070`. |
-| `api_key` | `Optional[str]` | The `AGENTBOX_API_KEY` variable, then the key file of a local daemon. |
+| `url` | `Optional[str]` | The `BOXFORK_URL` variable, then `http://127.0.0.1:7070`. |
+| `api_key` | `Optional[str]` | The `BOXFORK_API_KEY` variable, then the key file of a local daemon. |
 
 Rules:
 
 - An address without `http://` or `https://` gets `http://`.
 - The SDK reads the key file only when the host in the address is `localhost`, `127.0.0.1` or `::1`.
 - The key file is `api-key` in the data directory of the daemon.
-- The data directory is `AGENTBOX_DATA_DIR`. Without that variable, it is `/var/lib/agentbox` for the root user and `~/.agentbox` for other users.
-- If the SDK finds no key, it raises `AgentboxError`.
-- If the address is wrong, the SDK raises `AgentboxError`.
+- The data directory is `BOXFORK_DATA_DIR`. Without that variable, it is `/var/lib/boxfork` for the root user and `~/.boxfork` for other users.
+- If the SDK finds no key, it raises `BoxforkError`.
+- If the address is wrong, the SDK raises `BoxforkError`.
 - The SDK does not set a time limit on a request. The daemon controls the time limits of sandboxes and commands.
 - The SDK does not follow a redirect. It raises `APIError` with the code `http_error`.
 - For a local daemon, the SDK ignores a proxy that the environment names.
-- The SDK does not read the `AGENTBOX_PIN_CERT` variable.
+- The SDK does not read the `BOXFORK_PIN_CERT` variable.
 
 ```python
-from agentbox import Sandbox
+from boxfork import Sandbox
 
 sbx = Sandbox.create(url="https://sandbox.example.com:7070", api_key="abx_...")
 ```
@@ -135,7 +135,7 @@ Exceptions:
 | `TypeError` | An item of `volumes` is not a `Mount` or a string. |
 
 ```python
-from agentbox import Sandbox
+from boxfork import Sandbox
 
 sbx = Sandbox.create("python:3.12", timeout=600, env={"STAGE": "test"},
                      metadata={"job": "tests"}, network=False)
@@ -252,7 +252,7 @@ Exceptions:
 | Exception | Cause |
 |---|---|
 | `CommandError` | `check` is `True`, and the command ended with an exit code other than 0, a signal or a time limit. |
-| `AgentboxError` | The sandbox cannot start the command, or the stream ended before the command did. |
+| `BoxforkError` | The sandbox cannot start the command, or the stream ended before the command did. |
 | `NotFound` | The sandbox does not exist. |
 | `APIError` | The daemon refused the request. For a paused sandbox, `code` is `sandbox_paused`. |
 
@@ -304,7 +304,7 @@ Notes:
 - `upload` gives the file in the sandbox the permission bits of the local file.
 - `download` gives the local file the permission bits of the file in the sandbox, less your umask.
 - `download` writes a temporary file in the same directory and then renames it. If it fails, it leaves nothing at `local_path`.
-- `read_bytes` and `download` raise `AgentboxError` if the download stops before the end.
+- `read_bytes` and `download` raise `BoxforkError` if the download stops before the end.
 - `read` raises `UnicodeDecodeError` if the file is not valid UTF-8.
 - `exists` returns `False` only for the error code `not_found`. If the sandbox does not exist, it raises `NotFound`.
 - A path that does not exist raises `NotFound` with the code `not_found`.
@@ -380,7 +380,7 @@ if sbx.files.exists("/work/out/run.sh"):
 `delete()` raises `APIError` with the code `in_use` while a sandbox or a pool uses the snapshot.
 
 ```python
-from agentbox import Sandbox, Snapshot
+from boxfork import Sandbox, Snapshot
 
 for snap in Snapshot.list():
     print(snap.id, snap.sandbox_id, snap.created_at)
@@ -420,7 +420,7 @@ A volume is storage that stays when a sandbox goes. Sandboxes that mount the sam
 It raises `ValueError` for a string of a different form.
 
 ```python
-from agentbox import Sandbox, Volume
+from boxfork import Sandbox, Volume
 
 data = Volume.create("data")
 with Sandbox.create(volumes=[data.at("/data")]) as sbx:
@@ -481,13 +481,13 @@ The call raises `APIError` with the code `limit_reached` if the pools go above t
 | `delete()` | `None` | Delete the pool and its waiting sandboxes. Sandboxes that the daemon handed out stay. |
 
 `wait` asks the daemon again each 0.05 seconds.
-It raises `AgentboxError` when the daemon cannot start a sandbox of the pool. The message has the reason.
+It raises `BoxforkError` when the daemon cannot start a sandbox of the pool. The message has the reason.
 It raises the built-in `TimeoutError` after `timeout` seconds.
 
 A `Pool` object is frozen. `refresh`, `wait` and `resize` return a new object.
 
 ```python
-from agentbox import Pool, Sandbox
+from boxfork import Pool, Sandbox
 
 pool = Pool.create("python:3.12", size=8).wait()
 print(pool.ready, pool.size)
@@ -502,8 +502,8 @@ pool.delete()
 ## `gpus`, `host_info` and `GPU`
 
 ```python
-agentbox.gpus(*, url=None, api_key=None) -> List[GPU]
-agentbox.host_info(*, url=None, api_key=None) -> Dict[str, Any]
+boxfork.gpus(*, url=None, api_key=None) -> List[GPU]
+boxfork.host_info(*, url=None, api_key=None) -> Dict[str, Any]
 ```
 
 `gpus()` lists the GPUs of the host. On a host without a GPU, the list is empty.
@@ -516,25 +516,25 @@ agentbox.host_info(*, url=None, api_key=None) -> Dict[str, Any]
 | `name` | `str` | The model name. |
 | `memory_mb` | `int` | The memory of the device in MiB. |
 | `sandbox_id` | `str` | The sandbox that holds the device. `""` if the device is free. |
-| `busy` | `bool` | `True` if a program that is not agentbox uses the device. |
+| `busy` | `bool` | `True` if a program that is not boxfork uses the device. |
 | `missing` | `bool` | `True` if the driver does not list the device at this time. |
 | `suspect` | `bool` | `True` if the last sandbox that got the device failed the GPU check. |
 
 In `SandboxInfo.gpus`, only the first five fields have values from the daemon.
 
 ```python
-import agentbox
+import boxfork
 
-info = agentbox.host_info()
+info = boxfork.host_info()
 print(info["version"], info["isolation"], info["gpus"])
-for gpu in agentbox.gpus():
+for gpu in boxfork.gpus():
     print(gpu.index, gpu.name, gpu.sandbox_id or "free")
 ```
 
 ## Exceptions
 
 ```
-AgentboxError
+BoxforkError
 ├── DaemonUnreachable
 ├── APIError
 │   ├── NotFound
@@ -545,7 +545,7 @@ AgentboxError
 
 | Exception | Cause | Attributes |
 |---|---|---|
-| `AgentboxError` | The base class of all errors of the SDK. The SDK also raises it directly, for example for a missing API key. | none |
+| `BoxforkError` | The base class of all errors of the SDK. The SDK also raises it directly, for example for a missing API key. | none |
 | `DaemonUnreachable` | The daemon gave no answer. The daemon does not run, or the address is wrong. | none |
 | `APIError` | The daemon answered with an error. | `status` (`int`), `code` (`str`), `message` (`str`) |
 | `NotFound` | The status is 404. A sandbox, a snapshot, a volume, a pool or a file does not exist. | The same as `APIError`. |
@@ -567,7 +567,7 @@ The SDK also raises these built-in exceptions:
 | `OSError` | `files.upload` and `files.download` for an error with the local file. |
 
 ```python
-from agentbox import APIError, CommandError, GPUUnavailable, NotFound, Sandbox
+from boxfork import APIError, CommandError, GPUUnavailable, NotFound, Sandbox
 
 try:
     sbx = Sandbox.create("python:3.12", gpu=1)
@@ -640,7 +640,7 @@ The first call gets the definitions from the daemon. The tool kit keeps them for
 | `"gemini"` | `{"name", "description", "parameters"}`, for a `function_declarations` list. The schema has no `additionalProperties` key. |
 | `"raw"` | The definition from the daemon: `name`, `title`, `description`, `input_schema` and the flags. |
 
-A different value raises `AgentboxError`. `agentbox.toolkit.FORMATS` is the tuple of the five names.
+A different value raises `BoxforkError`. `boxfork.toolkit.FORMATS` is the tuple of the five names.
 
 ### `run_tool`
 
@@ -729,7 +729,7 @@ The method ignores a block with a different mark or with no mark. It returns `No
 `kit.sandboxes` is a property. It is the list of the identifiers of the sandboxes that the tool kit started and did not kill.
 
 `kit.close()` kills these sandboxes, unless `keep` is `True`. After `close()`, each tool call returns an error result with the code `closed`.
-If the tool kit cannot kill a sandbox, `close()` raises `AgentboxError` with the identifiers.
+If the tool kit cannot kill a sandbox, `close()` raises `BoxforkError` with the identifiers.
 Those sandboxes stay in `kit.sandboxes`, thus you can call `close()` again. Their timeout also ends them.
 
 If a call is in progress during `close()`, the tool kit kills the sandboxes of that call when the call returns.
@@ -739,7 +739,7 @@ If a call is in progress during `close()`, the tool kit kills the sandboxes of t
 The loop below uses a client of the Chat Completions API. The names `client`, `model` and `messages` come from your program.
 
 ```python
-from agentbox import Toolkit
+from boxfork import Toolkit
 
 with Toolkit(image="python:3.12") as kit:
     reply = client.chat.completions.create(model=model, messages=messages,
@@ -754,7 +754,7 @@ with Toolkit(image="python:3.12") as kit:
 A direct call, without a model:
 
 ```python
-from agentbox import Toolkit
+from boxfork import Toolkit
 
 with Toolkit() as kit:
     result = kit.run_tool("sandbox_exec", {"command": "python3 --version"})

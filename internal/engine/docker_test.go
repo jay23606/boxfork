@@ -164,21 +164,21 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(204)
 
 	case p == "/containers/c1/json":
-		io.WriteString(w, `{"Id":"c1","Name":"/agentbox-s1","Config":{"Labels":{"agentbox.id":"s1"}},"HostConfig":{"Runtime":"runsc"},"State":{"Running":true,"Paused":true,"OOMKilled":false,"ExitCode":0}}`)
+		io.WriteString(w, `{"Id":"c1","Name":"/boxfork-s1","Config":{"Labels":{"boxfork.id":"s1"}},"HostConfig":{"Runtime":"runsc"},"State":{"Running":true,"Paused":true,"OOMKilled":false,"ExitCode":0}}`)
 
 	case p == "/containers/json":
-		if got := r.URL.Query().Get("filters"); got != `{"label":["agentbox.managed=true"]}` {
+		if got := r.URL.Query().Get("filters"); got != `{"label":["boxfork.managed=true"]}` {
 			f.fail(w, 400, "unexpected filters "+got)
 			return
 		}
 		// The last three are what an engine that ignored the filter would
-		// also return: containers that are not agentbox's.
-		io.WriteString(w, `[{"Id":"c1","Names":["/agentbox-s1"],"Labels":{"agentbox.managed":"true","agentbox.id":"s1"},"State":"running"},
-			{"Id":"c2","Labels":{"agentbox.managed":"true","agentbox.id":"s2"},"State":"paused"},
-			{"Id":"c3","Labels":{"agentbox.managed":"true","agentbox.id":"s3"},"State":"exited"},
+		// also return: containers that are not boxfork's.
+		io.WriteString(w, `[{"Id":"c1","Names":["/boxfork-s1"],"Labels":{"boxfork.managed":"true","boxfork.id":"s1"},"State":"running"},
+			{"Id":"c2","Labels":{"boxfork.managed":"true","boxfork.id":"s2"},"State":"paused"},
+			{"Id":"c3","Labels":{"boxfork.managed":"true","boxfork.id":"s3"},"State":"exited"},
 			{"Id":"other1","Labels":{"app":"db"},"State":"running"},
 			{"Id":"other2","Labels":null,"State":"running"},
-			{"Id":"other3","Labels":{"agentbox.managed":"false"},"State":"running"}]`)
+			{"Id":"other3","Labels":{"boxfork.managed":"false"},"State":"running"}]`)
 
 	case strings.HasPrefix(p, "/containers/") && r.Method == "DELETE":
 		if p == "/containers/c1" {
@@ -247,29 +247,29 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			json.NewEncoder(w).Encode(map[string]any{"Name": name, "Labels": labels, "CreatedAt": "2026-12-05T10:00:00Z"})
 		}
 
-	case p == "/networks/agentbox":
+	case p == "/networks/boxfork":
 		f.mu.Lock()
 		opts, ok := f.network, f.network != nil
 		f.mu.Unlock()
 		if !ok {
-			f.fail(w, 404, "network agentbox not found")
+			f.fail(w, 404, "network boxfork not found")
 			return
 		}
-		json.NewEncoder(w).Encode(map[string]any{"Name": "agentbox", "Options": opts, "IPAM": map[string]any{"Config": f.ipam}})
+		json.NewEncoder(w).Encode(map[string]any{"Name": "boxfork", "Options": opts, "IPAM": map[string]any{"Config": f.ipam}})
 	case p == "/networks/create":
 		var body struct {
 			Name    string
 			Options map[string]string
 		}
 		json.NewDecoder(r.Body).Decode(&body)
-		if body.Name != "agentbox" || body.Options["com.docker.network.bridge.enable_icc"] != "false" {
+		if body.Name != "boxfork" || body.Options["com.docker.network.bridge.enable_icc"] != "false" {
 			f.fail(w, 400, "bad network request")
 			return
 		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		if f.network != nil {
-			f.fail(w, 409, "network with name agentbox already exists")
+			f.fail(w, 409, "network with name boxfork already exists")
 			return
 		}
 		f.network = map[string]string{}
@@ -418,23 +418,23 @@ func TestEnsureImageReportsAPullThatFailsMidStream(t *testing.T) {
 func TestCreateSendsLimitsHardeningAndGPUs(t *testing.T) {
 	f, d := startFakeAPI(t)
 	id, err := d.Create(context.Background(), CreateSpec{
-		Name: "agentbox-s1", Image: "ubuntu:24.04",
-		Entrypoint: []string{"/.agentbox/guest", "init"},
+		Name: "boxfork-s1", Image: "ubuntu:24.04",
+		Entrypoint: []string{"/.boxfork/guest", "init"},
 		Env:        map[string]string{"B": "2", "A": "1"},
-		Labels:     map[string]string{"agentbox.id": "s1"},
+		Labels:     map[string]string{"boxfork.id": "s1"},
 		CPUs:       1.5, MemoryMB: 2048, ShmMB: 512, PidsLimit: 4096,
-		Runtime: "runsc", Network: "agentbox",
+		Runtime: "runsc", Network: "boxfork",
 		GPU: &GPURequest{Driver: "nvidia", DeviceIDs: []string{"GPU-aaaa", "GPU-bbbb"}},
 	})
-	if err != nil || id != "c1" || f.createName != "agentbox-s1" {
+	if err != nil || id != "c1" || f.createName != "boxfork-s1" {
 		t.Fatalf("id=%q name=%q err=%v", id, f.createName, err)
 	}
 	want := map[string]any{
 		"Image":      "ubuntu:24.04",
-		"Entrypoint": []any{"/.agentbox/guest", "init"},
+		"Entrypoint": []any{"/.boxfork/guest", "init"},
 		"Cmd":        []any{},
 		"Env":        []any{"A=1", "B=2"},
-		"Labels":     map[string]any{"agentbox.id": "s1"},
+		"Labels":     map[string]any{"boxfork.id": "s1"},
 		"HostConfig": map[string]any{
 			"SecurityOpt": []any{"no-new-privileges"},
 			"CapDrop":     []any{"NET_RAW", "MKNOD", "AUDIT_WRITE"},
@@ -444,7 +444,7 @@ func TestCreateSendsLimitsHardeningAndGPUs(t *testing.T) {
 			"ShmSize":     float64(512 << 20),
 			"PidsLimit":   float64(4096),
 			"Runtime":     "runsc",
-			"NetworkMode": "agentbox",
+			"NetworkMode": "boxfork",
 			"DeviceRequests": []any{map[string]any{
 				"Driver":       "nvidia",
 				"DeviceIDs":    []any{"GPU-aaaa", "GPU-bbbb"},
@@ -483,8 +483,8 @@ func TestCreateWithCDIAndWithoutOptionalSettings(t *testing.T) {
 func TestCopyInBuildsATarWithParentDirectories(t *testing.T) {
 	f, d := startFakeAPI(t)
 	err := d.CopyIn(context.Background(), "c1", []File{
-		{Path: "/.agentbox/guest", Mode: 0o755, Data: []byte("binary")},
-		{Path: "/.agentbox/etc/conf", Mode: 0o600, Data: []byte("c")},
+		{Path: "/.boxfork/guest", Mode: 0o755, Data: []byte("binary")},
+		{Path: "/.boxfork/etc/conf", Mode: 0o600, Data: []byte("c")},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -508,10 +508,10 @@ func TestCopyInBuildsATarWithParentDirectories(t *testing.T) {
 		got = append(got, ent{h.Name, h.Mode, string(b)})
 	}
 	want := []ent{
-		{".agentbox/", 0o755, ""},
-		{".agentbox/guest", 0o755, "binary"},
-		{".agentbox/etc/", 0o755, ""},
-		{".agentbox/etc/conf", 0o600, "c"},
+		{".boxfork/", 0o755, ""},
+		{".boxfork/guest", 0o755, "binary"},
+		{".boxfork/etc/", 0o755, ""},
+		{".boxfork/etc/conf", 0o600, "c"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("tar = %+v", got)
@@ -521,7 +521,7 @@ func TestCopyInBuildsATarWithParentDirectories(t *testing.T) {
 func TestExecStreamsStdoutAndKeepsStderrAside(t *testing.T) {
 	f, d := startFakeAPI(t)
 	s, err := d.Exec(context.Background(), "c1", ExecSpec{
-		Argv: []string{"/.agentbox/guest", "run"}, Env: []string{"K=V"}, User: "1000", WorkingDir: "/work",
+		Argv: []string{"/.boxfork/guest", "run"}, Env: []string{"K=V"}, User: "1000", WorkingDir: "/work",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -529,7 +529,7 @@ func TestExecStreamsStdoutAndKeepsStderrAside(t *testing.T) {
 	defer s.Close()
 	wantBody := map[string]any{
 		"AttachStdin": true, "AttachStdout": true, "AttachStderr": true, "Tty": false,
-		"Cmd": []any{"/.agentbox/guest", "run"}, "Env": []any{"K=V"}, "User": "1000", "WorkingDir": "/work",
+		"Cmd": []any{"/.boxfork/guest", "run"}, "Env": []any{"K=V"}, "User": "1000", "WorkingDir": "/work",
 	}
 	if !reflect.DeepEqual(f.execBody, wantBody) {
 		t.Fatalf("exec body = %v", f.execBody)
@@ -579,7 +579,7 @@ func TestListInspectCommitAndNetwork(t *testing.T) {
 	f, d := startFakeAPI(t)
 	ctx := context.Background()
 
-	list, err := d.List(ctx, "agentbox.managed=true")
+	list, err := d.List(ctx, "boxfork.managed=true")
 	if err != nil || len(list) != 3 {
 		t.Fatalf("list = %+v, %v", list, err)
 	}
@@ -592,18 +592,18 @@ func TestListInspectCommitAndNetwork(t *testing.T) {
 		t.Fatalf("states = %+v", list)
 	}
 	c, err := d.Inspect(ctx, "c1")
-	if err != nil || !c.Running || !c.Paused || c.Labels["agentbox.id"] != "s1" || c.Runtime != "runsc" {
+	if err != nil || !c.Running || !c.Paused || c.Labels["boxfork.id"] != "s1" || c.Runtime != "runsc" {
 		t.Fatalf("inspect = %+v, %v", c, err)
 	}
-	if err := d.Commit(ctx, "c1", "agentbox-snapshot:abc"); err != nil {
+	if err := d.Commit(ctx, "c1", "boxfork-snapshot:abc"); err != nil {
 		t.Fatal(err)
 	}
-	if !f.images["agentbox-snapshot:abc"] {
+	if !f.images["boxfork-snapshot:abc"] {
 		t.Fatalf("commit did not create the image: %v", f.images)
 	}
 	// Created with the setting, and found with it the second time.
 	for i := 0; i < 2; i++ {
-		if isolated, err := d.EnsureNetwork(ctx, "agentbox"); err != nil || !isolated {
+		if isolated, err := d.EnsureNetwork(ctx, "boxfork"); err != nil || !isolated {
 			t.Fatalf("call %d: isolated=%v, %v", i, isolated, err)
 		}
 	}
@@ -619,7 +619,7 @@ func TestListInspectCommitAndNetwork(t *testing.T) {
 }
 
 func TestUnreachableEngineSaysSo(t *testing.T) {
-	d, _ := NewDocker("unix:///nonexistent/agentbox.sock")
+	d, _ := NewDocker("unix:///nonexistent/boxfork.sock")
 	_, err := d.Info(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "cannot reach the container engine") {
 		t.Fatalf("err = %v", err)
@@ -633,7 +633,7 @@ func TestANetworkThatDoesNotIsolateIsReported(t *testing.T) {
 	f, d := startFakeAPI(t)
 	f.dropsNetworkOptions = true
 	for i := 0; i < 2; i++ {
-		if isolated, err := d.EnsureNetwork(ctx, "agentbox"); err != nil || isolated {
+		if isolated, err := d.EnsureNetwork(ctx, "boxfork"); err != nil || isolated {
 			t.Fatalf("dropped setting, call %d: isolated=%v, %v", i, isolated, err)
 		}
 	}
@@ -641,7 +641,7 @@ func TestANetworkThatDoesNotIsolateIsReported(t *testing.T) {
 	// A network of that name that somebody else made, without the setting.
 	f, d = startFakeAPI(t)
 	f.network = map[string]string{"com.docker.network.bridge.enable_icc": "true"}
-	if isolated, err := d.EnsureNetwork(ctx, "agentbox"); err != nil || isolated {
+	if isolated, err := d.EnsureNetwork(ctx, "boxfork"); err != nil || isolated {
 		t.Fatalf("existing open network: isolated=%v, %v", isolated, err)
 	}
 }
@@ -655,7 +655,7 @@ func TestLocalImageNeverPulls(t *testing.T) {
 	if img, err := d.LocalImage(ctx, "ubuntu:24.04"); err != nil || img.Arch != "arm64" {
 		t.Fatalf("an image that is here: %+v, %v", img, err)
 	}
-	if _, err := d.LocalImage(ctx, "agentbox-snapshot:gone"); !errors.Is(err, ErrNotFound) {
+	if _, err := d.LocalImage(ctx, "boxfork-snapshot:gone"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("an image that is not here: %v", err)
 	}
 	if len(f.pulls) != 0 {
@@ -666,16 +666,16 @@ func TestLocalImageNeverPulls(t *testing.T) {
 func TestCreateSendsMountsAsVolumesNeverAsHostPaths(t *testing.T) {
 	f, d := startFakeAPI(t)
 	_, err := d.Create(context.Background(), CreateSpec{
-		Name: "agentbox-s1", Image: "ubuntu:24.04",
-		Mounts: []Mount{{Volume: "agentbox-vol-data", Path: "/data"}, {Volume: "agentbox-vol-models", Path: "/models", ReadOnly: true}},
+		Name: "boxfork-s1", Image: "ubuntu:24.04",
+		Mounts: []Mount{{Volume: "boxfork-vol-data", Path: "/data"}, {Volume: "boxfork-vol-models", Path: "/models", ReadOnly: true}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	host := f.created["HostConfig"].(map[string]any)
 	want := []any{
-		map[string]any{"Type": "volume", "Source": "agentbox-vol-data", "Target": "/data", "ReadOnly": false, "VolumeOptions": map[string]any{"NoCopy": true}},
-		map[string]any{"Type": "volume", "Source": "agentbox-vol-models", "Target": "/models", "ReadOnly": true, "VolumeOptions": map[string]any{"NoCopy": true}},
+		map[string]any{"Type": "volume", "Source": "boxfork-vol-data", "Target": "/data", "ReadOnly": false, "VolumeOptions": map[string]any{"NoCopy": true}},
+		map[string]any{"Type": "volume", "Source": "boxfork-vol-models", "Target": "/models", "ReadOnly": true, "VolumeOptions": map[string]any{"NoCopy": true}},
 	}
 	if !reflect.DeepEqual(host["Mounts"], want) {
 		got, _ := json.MarshalIndent(host["Mounts"], "", " ")
@@ -703,8 +703,8 @@ func TestVolumes(t *testing.T) {
 	if err := d.RemoveVolume(ctx, "v1"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("removing a volume that is not there: %v", err)
 	}
-	v, err := d.CreateVolume(ctx, "v1", map[string]string{"agentbox.managed": "true"})
-	if err != nil || v.Name != "v1" || v.Labels["agentbox.managed"] != "true" {
+	v, err := d.CreateVolume(ctx, "v1", map[string]string{"boxfork.managed": "true"})
+	if err != nil || v.Name != "v1" || v.Labels["boxfork.managed"] != "true" {
 		t.Fatalf("created: %+v, %v", v, err)
 	}
 	if want := time.Date(2026, 12, 5, 10, 0, 0, 123456789, time.UTC); !v.CreatedAt.Equal(want) {
@@ -715,27 +715,27 @@ func TestVolumes(t *testing.T) {
 	if _, err := d.CreateVolume(ctx, "v1", map[string]string{"other": "labels"}); !errors.Is(err, ErrExists) {
 		t.Fatalf("creating it twice: %v", err)
 	}
-	if got, err := d.Volume(ctx, "v1"); err != nil || got.Labels["agentbox.managed"] != "true" || got.Labels["other"] != "" || got.CreatedAt.IsZero() {
+	if got, err := d.Volume(ctx, "v1"); err != nil || got.Labels["boxfork.managed"] != "true" || got.Labels["other"] != "" || got.CreatedAt.IsZero() {
 		t.Fatalf("looked up: %+v, %v", got, err)
 	}
 
 	if _, err := d.CreateVolume(ctx, "theirs", map[string]string{"app": "db"}); err != nil {
 		t.Fatal(err)
 	}
-	list, err := d.Volumes(ctx, "agentbox.managed=true")
+	list, err := d.Volumes(ctx, "boxfork.managed=true")
 	if err != nil || len(list) != 1 || list[0].Name != "v1" {
 		t.Fatalf("listed: %+v, %v", list, err)
 	}
 	// The engine is asked for those only: on a machine with thousands of
 	// other volumes, the answer is not all of them.
 	asked := f.requests[len(f.requests)-1]
-	if q, _ := url.QueryUnescape(asked); !strings.HasPrefix(asked, "GET /volumes?filters=") || !strings.Contains(q, `{"label":["agentbox.managed=true"]}`) {
+	if q, _ := url.QueryUnescape(asked); !strings.HasPrefix(asked, "GET /volumes?filters=") || !strings.Contains(q, `{"label":["boxfork.managed=true"]}`) {
 		t.Fatalf("the list request: %s", asked)
 	}
 	// An engine that ignores the filter does not get its other volumes
 	// passed on.
 	f.ignoresFilters = true
-	if list, err = d.Volumes(ctx, "agentbox.managed=true"); err != nil || len(list) != 1 || list[0].Name != "v1" {
+	if list, err = d.Volumes(ctx, "boxfork.managed=true"); err != nil || len(list) != 1 || list[0].Name != "v1" {
 		t.Fatalf("listed with the filter ignored: %+v, %v", list, err)
 	}
 
@@ -767,21 +767,21 @@ func TestVolumes(t *testing.T) {
 func TestNetworkSubnets(t *testing.T) {
 	ctx := context.Background()
 	f, d := startFakeAPI(t)
-	if _, err := d.NetworkSubnets(ctx, "agentbox"); !errors.Is(err, ErrNotFound) {
+	if _, err := d.NetworkSubnets(ctx, "boxfork"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("a network that is not there: %v", err)
 	}
-	if _, err := d.EnsureNetwork(ctx, "agentbox"); err != nil {
+	if _, err := d.EnsureNetwork(ctx, "boxfork"); err != nil {
 		t.Fatal(err)
 	}
 	// As Docker reports them: one entry per address family, and an entry
 	// may come without a subnet.
 	f.ipam = []map[string]string{{"Subnet": "172.18.0.0/16", "Gateway": "172.18.0.1"}, {"Gateway": "fe80::1"}, {"Subnet": "fd00:abcd::/64"}}
-	got, err := d.NetworkSubnets(ctx, "agentbox")
+	got, err := d.NetworkSubnets(ctx, "boxfork")
 	if err != nil || !reflect.DeepEqual(got, []string{"172.18.0.0/16", "fd00:abcd::/64"}) {
 		t.Fatalf("subnets: %v, %v", got, err)
 	}
 	f.ipam = nil
-	if got, err = d.NetworkSubnets(ctx, "agentbox"); err != nil || len(got) != 0 {
+	if got, err = d.NetworkSubnets(ctx, "boxfork"); err != nil || len(got) != 0 {
 		t.Fatalf("a network with no address range: %v, %v", got, err)
 	}
 	// An engine reached over the network is on another machine.

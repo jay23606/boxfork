@@ -16,11 +16,11 @@ import (
 	"testing"
 	"time"
 
-	"agentbox/internal/engine"
-	"agentbox/internal/engine/enginetest"
-	"agentbox/internal/gpu"
-	"agentbox/internal/guest"
-	"agentbox/internal/sandbox"
+	"boxfork/internal/engine"
+	"boxfork/internal/engine/enginetest"
+	"boxfork/internal/gpu"
+	"boxfork/internal/guest"
+	"boxfork/internal/sandbox"
 )
 
 // caller is a request's context that says its caller has hung up from a

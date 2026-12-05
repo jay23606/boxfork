@@ -18,29 +18,29 @@ The design has three decisions:
   The cost: each list and each lookup is an engine call. The benefit: a lost state file loses no volume.
 - **A volume is never a path on the host.** The daemon gives the engine the name of a volume, never a directory of the host.
   A client cannot use a mount to reach a file of the host.
-- **Only volumes that agentbox made are visible.** The daemon does not list, mount or delete a volume that a different program made.
+- **Only volumes that boxfork made are visible.** The daemon does not list, mount or delete a volume that a different program made.
 
 A volume has no size limit. The engine stores it on the disk of the host.
 
 ## What a volume is on the engine
 
-One agentbox volume is one engine volume with a fixed name and two labels.
+One boxfork volume is one engine volume with a fixed name and two labels.
 
 | Property | Value | Constant |
 |---|---|---|
-| Engine name | `agentbox-vol-<name>` | `volumePrefix` |
-| Label | `agentbox.managed=true` | `LabelManaged` |
-| Label | `agentbox.volume=<name>` | `LabelVolume` |
+| Engine name | `boxfork-vol-<name>` | `volumePrefix` |
+| Label | `boxfork.managed=true` | `LabelManaged` |
+| Label | `boxfork.volume=<name>` | `LabelVolume` |
 
-The prefix keeps the volumes of agentbox apart from the other volumes on the machine.
-The labels prove that agentbox made the volume. The daemon examines all three properties each time.
+The prefix keeps the volumes of boxfork apart from the other volumes on the machine.
+The labels prove that boxfork made the volume. The daemon examines all three properties each time.
 
 Two functions do this check:
 
 - `engineVolume` looks up one volume by name. It returns `ErrVolumeNotFound` if the engine has no such volume.
-  It returns the same error if the label `agentbox.managed` is not `true` or the label `agentbox.volume` is not the name.
-- `ownVolumes` lists the volumes. It asks the engine for the volumes with the label `agentbox.managed=true`.
-  Then it does the check again for each volume: the label, a valid name in `agentbox.volume`, and the engine name `agentbox-vol-<name>`.
+  It returns the same error if the label `boxfork.managed` is not `true` or the label `boxfork.volume` is not the name.
+- `ownVolumes` lists the volumes. It asks the engine for the volumes with the label `boxfork.managed=true`.
+  Then it does the check again for each volume: the label, a valid name in `boxfork.volume`, and the engine name `boxfork-vol-<name>`.
 
 `ownVolumes` does not trust the filter of the engine. `Docker.Volumes` also examines the label of each volume that the engine returns.
 
@@ -80,7 +80,7 @@ The sort puts a mount in a directory after the mount of that directory. Each fai
 | The path is absolute and clean | It starts with `/`, and `path.Clean` does not change it. Thus no `..`, no `//` and no `/` at the end. |
 | The path does not contain `:`, `,`, a NUL byte or a new line | |
 | The path is not `/` | A volume cannot cover the full sandbox. |
-| The path is not at or below `/.agentbox`, `/proc`, `/sys` or `/dev` | `noMountUnder`. The helper lives in `/.agentbox`. The kernel owns the other three. |
+| The path is not at or below `/.boxfork`, `/proc`, `/sys` or `/dev` | `noMountUnder`. The helper lives in `/.boxfork`. The kernel owns the other three. |
 | No two mounts have the same path | |
 
 One sandbox can mount the same volume at two different paths.
@@ -102,7 +102,7 @@ A path that only starts with the same letters as a forbidden path, for example `
 6. It returns the `Volume` with the creation time of the engine and an empty list of sandboxes.
 
 Step 5 has two messages. `createVolume` calls `engineVolume` to find out whose volume has the name.
-If the volume is not one of agentbox, the message tells the client to select a different name.
+If the volume is not one of boxfork, the message tells the client to select a different name.
 
 `volMu` is necessary for two reasons. The limit is a count on the engine, and two creations at the same moment can both be below it.
 And the engine answers a second create of a name with the first volume, as if it made a new one.
@@ -128,7 +128,7 @@ It refuses while a sandbox mounts the volume. A sandbox that loses its volume ge
 
 1. A name that does not match `volumeName` returns `ErrVolumeNotFound`.
 2. It takes `volMu`.
-3. `engineVolume` makes sure that the volume exists and that agentbox made it.
+3. `engineVolume` makes sure that the volume exists and that boxfork made it.
 4. If the volume is a default mount of the host, it returns an `InUseError`.
 5. Under `m.mu`, it reads the users of the volume and `volPending` for the volume.
 6. If there is a user or a create in progress, it returns an `InUseError`.
@@ -167,7 +167,7 @@ flowchart TD
     C --> D[holdVolumes under m.mu]
     D -- a deletion is in progress --> X1[ErrVolumeNotFound]
     D --> E[boot: engineMounts looks up each volume]
-    E -- a volume is absent or not from agentbox --> X2[ErrVolumeNotFound]
+    E -- a volume is absent or not from boxfork --> X2[ErrVolumeNotFound]
     E --> F[Engine.Create with the mounts]
     F --> G[guest own for the writable mounts]
     G --> H[the record with Volumes is saved]
@@ -196,7 +196,7 @@ After step 6 the record itself protects the volume.
 The reason is the behavior of an engine. An engine that must mount a volume that it does not have makes an empty volume with that name.
 It reports no error. The sandbox then finds an empty directory where its data was.
 
-`engineMounts` returns one `engine.Mount` for each mount, with the engine name `agentbox-vol-<name>`.
+`engineMounts` returns one `engine.Mount` for each mount, with the engine name `boxfork-vol-<name>`.
 
 ### What the engine gets
 
@@ -205,7 +205,7 @@ It reports no error. The sandbox then finds an empty directory where its data wa
 | Key | Value | Reason |
 |---|---|---|
 | `Type` | `volume` | Never `bind`. The source is the name of a volume and cannot be a path of the host. |
-| `Source` | `agentbox-vol-<name>` | |
+| `Source` | `boxfork-vol-<name>` | |
 | `Target` | The path in the sandbox | |
 | `ReadOnly` | From `Mount.ReadOnly` | |
 | `VolumeOptions.NoCopy` | `true` | The engine does not copy the files of the image at that path into the volume. A volume contains only what a sandbox wrote. |
@@ -217,7 +217,7 @@ See [engine.md](engine.md) for the full `CreateSpec`.
 A new volume is an empty directory that belongs to root. An image whose commands run as a different user cannot write to it.
 After `boot` started the container and the helper answered, `giveVolumes` handles this.
 
-`giveVolumes` collects the paths of the mounts that are not read-only. It runs `/.agentbox/guest own <paths>` in the container as the user `0`.
+`giveVolumes` collects the paths of the mounts that are not read-only. It runs `/.boxfork/guest own <paths>` in the container as the user `0`.
 The helper code is in [internal/guest/own.go](../../internal/guest/own.go). See also [helper.md](helper.md).
 
 - The helper reads the owner of `/proc/1`. That is the user of the first process and of each command.
@@ -239,17 +239,17 @@ A commit does not contain those files, and they go with the container. `Docker.R
 `unsaved` compares the volume paths of the image with the mounts of the sandbox. A path of the image with no mount at exactly that path is an unsaved path.
 The record lists the unsaved paths in `UnsavedPaths`. A sandbox with an unsaved path is never suspended. See [suspend.md](suspend.md).
 
-A mount of an agentbox volume at exactly the path of an image volume covers it. The files there are then on the agentbox volume.
+A mount of an boxfork volume at exactly the path of an image volume covers it. The files there are then on the boxfork volume.
 `unsaved` compares with `path.Clean`, thus an image path with `/` at the end matches.
 A mount at a directory above the image volume does not cover it.
 
 ## Default volumes and the model cache
 
-`agentbox serve --volume name:/path[:ro]` gives a mount to each new sandbox. The flag can occur more than one time.
+`boxfork serve --volume name:/path[:ro]` gives a mount to each new sandbox. The flag can occur more than one time.
 The values go to `Config.DefaultVolumes`. The model cache is a default volume with `:ro`:
 
 ```sh
-agentbox serve --volume models:/models:ro
+boxfork serve --volume models:/models:ro
 ```
 
 Each sandbox then finds the same directory `/models`, read-only. Model files are on the host one time, not one time for each sandbox.
@@ -268,7 +268,7 @@ The daemon does not start in these cases:
 
 - A default mount has a wrong name or a wrong path.
 - The engine cannot tell if a default volume exists. A wrong guess of "not there" makes a new, empty volume.
-- The engine name of a default is in use by a volume that agentbox did not make.
+- The engine name of a default is in use by a volume that boxfork did not make.
 - `MaxVolumes` does not permit one more volume.
 
 ### In each create
@@ -377,7 +377,7 @@ One of the two always sees the other.
 ## Invariants that a change must keep
 
 1. The daemon gives the engine only the name of a volume, never a path of the host. The mount type is always `volume`.
-2. Each engine name of a volume starts with `agentbox-vol-` and comes from a name that matches `volumeName`.
+2. Each engine name of a volume starts with `boxfork-vol-` and comes from a name that matches `volumeName`.
 3. The daemon lists, mounts and deletes only a volume with the correct name and both labels.
 4. `boot` looks up each volume before `Engine.Create`. The engine never makes a volume silently.
 5. The daemon does not delete a volume while a record in `boxes` names it or `volPending` counts it.
@@ -406,7 +406,7 @@ One of the two always sees the other.
 
 1. Change `volumeName` or `checkMounts`.
 2. Make sure that each name stays safe in a URL of the engine API.
-3. Do not permit a path at or below `/.agentbox`. The helper is there.
+3. Do not permit a path at or below `/.boxfork`. The helper is there.
 4. Decide what happens to a volume or a record that the old rule permitted.
 5. Change the error message. It is the only documentation that a client sees at that moment.
 6. Add the new cases to `TestVolumeNamesAndMountPathsAreChecked`.
@@ -444,7 +444,7 @@ The test engine answers `guest own` itself. It does not change the owner of a re
 | [internal/guest/own_test.go](../../internal/guest/own_test.go) | The `own` command of the helper |
 | [internal/engine/docker_test.go](../../internal/engine/docker_test.go) | `TestCreateSendsMountsAsVolumesNeverAsHostPaths`, `TestVolumes` |
 | [internal/api/volume_test.go](../../internal/api/volume_test.go) | `TestVolumesOverTheAPI`: the routes and the status codes |
-| [cmd/agentbox/cli_test.go](../../cmd/agentbox/cli_test.go) | `TestCLIVolumes` and the error messages of the command line |
+| [cmd/boxfork/cli_test.go](../../cmd/boxfork/cli_test.go) | `TestCLIVolumes` and the error messages of the command line |
 | [sdk/python/tests/test_sdk.py](../../sdk/python/tests/test_sdk.py) | `test_volumes`, `test_an_image_that_keeps_files_in_a_volume` |
 
 The most important tests:
@@ -453,7 +453,7 @@ The most important tests:
 |---|---|
 | `TestAVolumeOutlivesItsSandboxes` | The engine name and labels, the files stay after a kill, the mounts stay after a restart. |
 | `TestVolumeNamesAndMountPathsAreChecked` | Each rule of `volumeName` and `checkMounts`. |
-| `TestOnlyAgentboxsOwnVolumesCanBeMounted` | `engineVolume` and `ownVolumes` refuse the volumes of other programs, also with an engine that ignores the filter. |
+| `TestOnlyBoxforksOwnVolumesCanBeMounted` | `engineVolume` and `ownVolumes` refuse the volumes of other programs, also with an engine that ignores the filter. |
 | `TestAVolumeInUseIsNotDeleted` | `DeleteVolume` refuses while a sandbox, also a paused one, mounts the volume. |
 | `TestASuspendedSandboxKeepsItsVolume` | A suspended sandbox is a user of its volume. |
 | `TestAVolumeThatVanishedIsNotQuietlyReplaced` | `engineMounts` and the `StuckError` at a wake. |

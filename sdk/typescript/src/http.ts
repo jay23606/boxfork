@@ -2,25 +2,25 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import { AgentboxError, DaemonUnreachable, fromResponse } from "./errors.js";
+import { BoxforkError, DaemonUnreachable, fromResponse } from "./errors.js";
 
 export const DEFAULT_URL = "http://127.0.0.1:7070";
 
 /** Where a daemon is and the key to it. */
 export interface ConnectionOptions {
-  /** The daemon's address. Left out: $AGENTBOX_URL, then a daemon on this machine. */
+  /** The daemon's address. Left out: $BOXFORK_URL, then a daemon on this machine. */
   url?: string;
   /**
-   * The API key. Left out: $AGENTBOX_API_KEY, then, for a daemon on this
+   * The API key. Left out: $BOXFORK_API_KEY, then, for a daemon on this
    * machine only, the key file that daemon wrote.
    */
   apiKey?: string;
 }
 
 function dataDir(): string {
-  if (process.env.AGENTBOX_DATA_DIR) return process.env.AGENTBOX_DATA_DIR;
-  if (process.geteuid?.() === 0) return "/var/lib/agentbox";
-  return join(homedir(), ".agentbox");
+  if (process.env.BOXFORK_DATA_DIR) return process.env.BOXFORK_DATA_DIR;
+  if (process.geteuid?.() === 0) return "/var/lib/boxfork";
+  return join(homedir(), ".boxfork");
 }
 
 const LOCAL = ["localhost", "127.0.0.1", "[::1]"];
@@ -83,19 +83,19 @@ export class Connection {
   }
 
   constructor(options: ConnectionOptions = {}) {
-    let url = options.url || process.env.AGENTBOX_URL || DEFAULT_URL;
+    let url = options.url || process.env.BOXFORK_URL || DEFAULT_URL;
     if (!url.includes("://")) url = "http://" + url;
     let parsed: URL;
     try {
       parsed = new URL(url);
     } catch {
-      throw new AgentboxError(`${JSON.stringify(url)} is not a daemon address; it should look like ${DEFAULT_URL}`);
+      throw new BoxforkError(`${JSON.stringify(url)} is not a daemon address; it should look like ${DEFAULT_URL}`);
     }
     if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.host) {
-      throw new AgentboxError(`${JSON.stringify(url)} is not a daemon address; it should look like ${DEFAULT_URL}`);
+      throw new BoxforkError(`${JSON.stringify(url)} is not a daemon address; it should look like ${DEFAULT_URL}`);
     }
     this.url = url.replace(/\/+$/, "");
-    let key = options.apiKey || process.env.AGENTBOX_API_KEY || "";
+    let key = options.apiKey || process.env.BOXFORK_API_KEY || "";
     this.#address = parsed;
     this.#local = LOCAL.includes(parsed.hostname);
     if (!key && this.#local) {
@@ -106,8 +106,8 @@ export class Connection {
       }
     }
     if (!key) {
-      throw new AgentboxError(
-        "no API key: pass apiKey, or set AGENTBOX_API_KEY " +
+      throw new BoxforkError(
+        "no API key: pass apiKey, or set BOXFORK_API_KEY " +
           "(the daemon keeps its key in the api-key file of its data directory)",
       );
     }
@@ -123,7 +123,7 @@ export class Connection {
       // business with the key of a daemon on this machine.
       const proxy = proxyFor(this.#address, atStart) || proxyFor(this.#address, proxySettings());
       if (proxy) {
-        throw new AgentboxError(
+        throw new BoxforkError(
           `${proxy} is set, and this runtime would send requests for the daemon at ${this.url}, with its API key, ` +
             `through that proxy. Nothing was sent. Start the program with the daemon's host in NO_PROXY, ` +
             `for example NO_PROXY=localhost,127.0.0.1,[::1]`,
@@ -150,14 +150,14 @@ export class Connection {
       const cause = (e as { cause?: { code?: string; message?: string } }).cause;
       const reason = cause?.code || cause?.message || (e as Error).message;
       throw new DaemonUnreachable(
-        `the agentbox daemon at ${this.url} could not be reached (${reason}); is "agentbox serve" running?`,
+        `the boxfork daemon at ${this.url} could not be reached (${reason}); is "boxfork serve" running?`,
       );
     }
     if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) {
       const to = res.headers.get("Location");
       await res.body?.cancel().catch(() => {});
       throw fromResponse(res.status, "http_error",
-        `${this.#address.origin} answered with a redirect${to ? ` to ${JSON.stringify(to)}` : ""}, which the agentbox daemon ` +
+        `${this.#address.origin} answered with a redirect${to ? ` to ${JSON.stringify(to)}` : ""}, which the boxfork daemon ` +
           `never does; it was not followed, so that the API key goes nowhere else. Check the address.`);
     }
     if (res.status >= 400) {

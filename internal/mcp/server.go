@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"agentbox/internal/tools"
+	"boxfork/internal/tools"
 )
 
 // The protocol comes in two eras. From 2026-07-28 it is stateless: there is
@@ -46,7 +46,7 @@ const (
 	grace = 5 * time.Second
 )
 
-const instructions = "agentbox runs code in isolated Linux sandboxes on the user's own machine or server. " +
+const instructions = "boxfork runs code in isolated Linux sandboxes on the user's own machine or server. " +
 	"sandbox_exec, sandbox_read_file, sandbox_write_file, sandbox_snapshot and sandbox_fork work with no sandbox_id: this session gets a sandbox of its own on first use. " +
 	"Files stay between calls; shell state such as cd or exported variables does not. " +
 	"Sandboxes started in this session are removed when it ends or after they go unused for a while, so save what matters outside them."
@@ -126,7 +126,7 @@ func (s *Server) direct(msg map[string]any) {
 }
 
 func (s *Server) serverInfo() map[string]any {
-	return map[string]any{"name": "agentbox", "title": "agentbox sandboxes", "version": s.Version}
+	return map[string]any{"name": "boxfork", "title": "boxfork sandboxes", "version": s.Version}
 }
 
 // result adds what every result carries in the stateless protocol. Older

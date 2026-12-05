@@ -1,7 +1,7 @@
 {
-  "name": "agentbox",
+  "name": "boxfork",
   "version": "0.1.0",
-  "description": "TypeScript SDK for agentbox: isolated CPU and GPU sandboxes for AI agents, on your own machines",
+  "description": "TypeScript SDK for boxfork: isolated CPU and GPU sandboxes for AI agents, on your own machines",
   "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/index.js",

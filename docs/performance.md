@@ -88,18 +88,18 @@ They need a Linux machine on which the installer put the daemon, and they need r
 **Caution:** Run the scripts only on a test machine. They restart the daemon and they change its settings for a short time.
 
 1. Install the daemon with [`scripts/install.sh`](../scripts/install.sh). See [install.md](install.md).
-2. Make sure that no sandbox of agentbox runs: `agentbox ls`.
+2. Make sure that no sandbox of boxfork runs: `boxfork ls`.
 3. Copy `scripts/proof/pool.sh` and `scripts/proof/conn.sh` to the machine.
 4. Run the pool script as root:
 
    ```sh
-   KEY="$(cat /var/lib/agentbox/api-key)" N=20 sh pool.sh
+   KEY="$(cat /var/lib/boxfork/api-key)" N=20 sh pool.sh
    ```
 
 5. Run the connection script as root:
 
    ```sh
-   KEY="$(cat /var/lib/agentbox/api-key)" N=30 sh conn.sh
+   KEY="$(cat /var/lib/boxfork/api-key)" N=30 sh conn.sh
    ```
 
 6. Read the last lines. Each script prints `== done, 0 failed` when all checks pass.

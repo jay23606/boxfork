@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"agentbox/internal/engine/enginetest"
-	"agentbox/internal/guest"
+	"boxfork/internal/engine/enginetest"
+	"boxfork/internal/guest"
 )
 
 // logging is a host whose warnings a test can read.

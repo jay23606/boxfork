@@ -13,11 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"agentbox/internal/apitest"
-	"agentbox/internal/client"
-	"agentbox/internal/mcp"
-	"agentbox/internal/sandbox"
-	"agentbox/internal/tools"
+	"boxfork/internal/apitest"
+	"boxfork/internal/client"
+	"boxfork/internal/mcp"
+	"boxfork/internal/sandbox"
+	"boxfork/internal/tools"
 )
 
 // call sends a tools/call under the given id without waiting for its answer.
@@ -278,9 +278,9 @@ func TestARefusalKeepsTheDaemonsCode(t *testing.T) {
 	if err != nil || !res.IsError || res.Code != "too_large" || !strings.Contains(res.Text, "refused the call: the request body is too large") {
 		t.Fatalf("a refusal: %+v, %v", res, err)
 	}
-	s = &mcp.Session{Backend: backend{err: errors.New("the agentbox daemon at http://127.0.0.1:1 could not be reached")}}
+	s = &mcp.Session{Backend: backend{err: errors.New("the boxfork daemon at http://127.0.0.1:1 could not be reached")}}
 	res, err = s.Call(ctx, "sandbox_list", nil)
-	if err != nil || !res.IsError || res.Code != "unreachable" || !strings.HasPrefix(res.Text, "the agentbox daemon at") {
+	if err != nil || !res.IsError || res.Code != "unreachable" || !strings.HasPrefix(res.Text, "the boxfork daemon at") {
 		t.Fatalf("no daemon: %+v, %v", res, err)
 	}
 }

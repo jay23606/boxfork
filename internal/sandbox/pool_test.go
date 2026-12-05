@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"agentbox/internal/engine"
-	"agentbox/internal/engine/enginetest"
-	"agentbox/internal/gpu"
-	"agentbox/internal/guest"
+	"boxfork/internal/engine"
+	"boxfork/internal/engine/enginetest"
+	"boxfork/internal/gpu"
+	"boxfork/internal/guest"
 )
 
 func mustPool(t *testing.T, e *env, req PoolRequest) Pool {
@@ -205,7 +205,7 @@ func TestPoolValidation(t *testing.T) {
 		"negative memory":    {Size: 1, MemoryMB: -1},
 		"image and snapshot": {Size: 1, Image: "ubuntu:24.04", Snapshot: "snap_x"},
 		"not an image":       {Size: 1, Image: "a b"},
-		"a snapshot's image": {Size: 1, Image: "agentbox-snapshot:abc"},
+		"a snapshot's image": {Size: 1, Image: "boxfork-snapshot:abc"},
 	} {
 		var inv *InvalidError
 		if _, _, err := e.m.SetPool(ctx, req); !errors.As(err, &inv) {

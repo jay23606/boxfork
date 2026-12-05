@@ -1,6 +1,6 @@
 # Design decisions
 
-This page is the record of the decisions that shape agentbox.
+This page is the record of the decisions that shape boxfork.
 Each record gives the context, the decision, the reason and the cost.
 Read a record before you change the part that it controls.
 
@@ -24,13 +24,14 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 13 | One kept connection for the commands of a sandbox | Accepted |
 | 14 | Version 1 and version 2, with a proof between them | Accepted |
 | 15 | Documentation in Simplified Technical English, in the repository | Accepted |
+| 16 | The name is boxfork | Accepted on 5 December 2026 |
 
 ## 1. Sandboxes for agents first, open source, on your own machine
 
 **Context.** Hosted sandbox services are closed, or they have no GPU, or you cannot run them on your own machine.
 The open-source projects that have a GPU are large platforms with many components.
 
-**Decision.** agentbox is an open-source project with the Apache-2.0 licence.
+**Decision.** boxfork is an open-source project with the Apache-2.0 licence.
 The first stage is self-hosted: the user runs one binary on a machine that the user owns or rents.
 A hosted service can come later. It will run the same open code.
 Work for CI/CD is not in the plan now. The design leaves space for it.
@@ -70,7 +71,7 @@ The engine is behind an interface, so that a microVM backend can come later with
 
 **Context.** The aim is a tool that one person can install with one command and understand in one day.
 
-**Decision.** The daemon, the CLI and the MCP server are one Go binary, `agentbox`.
+**Decision.** The daemon, the CLI and the MCP server are one Go binary, `boxfork`.
 The helper is a second small Go binary. The build embeds it in the first.
 The repository has no Go dependency outside the standard library.
 
@@ -139,7 +140,7 @@ A snapshot that keeps the memory needs the microVM backend.
 **Decision.** The daemon keeps its records in one JSON file in its data directory. It writes the file again after each change.
 
 **Reason.** The number of records on one machine is small. A file needs no database server, and a person can read it.
-The engine is the second source of truth: each container and each image of agentbox has labels.
+The engine is the second source of truth: each container and each image of boxfork has labels.
 When the daemon starts, it compares the file with the engine and corrects the differences.
 
 **Cost.** Each change writes the full file. This does not scale to many thousands of records.
@@ -167,10 +168,10 @@ The project has no account, no licence key and no telemetry, and it works on a n
 ## 11. Python gets new features first, and TypeScript follows
 
 **Decision.** New features go into the Python SDK first.
-The TypeScript SDK in `sdk/typescript` gets them after that. Issue [#55](https://github.com/mvplab-ai/agentbox/issues/55) brings it level, in the stage "Version 2: reach".
+The TypeScript SDK in `sdk/typescript` gets them after that. Issue [#55](https://github.com/mvplab-ai/boxfork/issues/55) brings it level, in the stage "Version 2: reach".
 On 5 December 2026 it had all calls except the pool calls.
 
-The first form of this decision was "Python is the only SDK that gets new work". The owner changed it on 5 December 2026 ([#31](https://github.com/mvplab-ai/agentbox/issues/31)).
+The first form of this decision was "Python is the only SDK that gets new work". The owner changed it on 5 December 2026 ([#31](https://github.com/mvplab-ai/boxfork/issues/31)).
 
 **Reason.** The users of version 2 (reinforcement learning, evaluation) work in Python, so Python gets the features first.
 TypeScript is the language of many agent applications, so its SDK stays and follows.
@@ -225,3 +226,34 @@ The work on version 2 started before the proof was complete. [ROADMAP.md](../ROA
 A page in the repository changes in the same pull request as the code, and a reviewer sees both.
 
 **Cost.** A page takes longer to write. The checker finds only the mechanical errors.
+
+## 16. The name is boxfork
+
+**Context.** The first name of the project was `agentbox`, as a temporary name.
+On 5 December 2026 we checked 89 names on GitHub, PyPI and npm.
+We also checked the monthly Google searches for the names and for the words of this field.
+
+- Three active projects in the same field have the name `agentbox`. The most popular has 591 stars. The names `agentbox` on PyPI and on npm belong to other projects.
+- Google gets about 5,400 searches each month for `agentbox`. These searches go to the other projects.
+- `agent-sandbox` is the name of a Kubernetes project with 4,833 stars. The words "agent sandbox" get about 3,600 searches each month, and that project holds them.
+- The words with the most searches in this field are "ai sandbox" (about 4,400 each month), "agent sandbox" (about 3,600) and "code interpreter" (about 3,600).
+
+**Decision.** The name is `boxfork`: a box, which is the sandbox, and fork, which is its main feature.
+The binary, the CLI, the Go module and the packages of the two SDKs use this name.
+The variables `BOXFORK_*`, the labels, the paths and the repository also use it.
+
+**Reason.** On 5 December 2026, no repository on GitHub had this name.
+The name was free on PyPI and npm, and as a GitHub account.
+The domains `boxfork.dev`, `boxfork.ai` and `boxfork.io` were free.
+
+Nobody searched for the word, and the web pages with the word were not about software.
+Thus a search for `boxfork` can find this project first.
+A name that is also a common phrase cannot do this, because older pages hold that phrase.
+
+The README, the description of the repository and its topics contain the words with the most searches: "AI sandbox", "agent sandbox" and "code interpreter".
+That text, not the name, brings the searches for these words.
+
+**Cost.** The change touched 118 files before the first release.
+`boxfork.com` belongs to somebody else.
+We did not do a trademark search.
+

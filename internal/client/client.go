@@ -1,4 +1,4 @@
-// Package client talks to an agentbox daemon over its HTTP API. The CLI and
+// Package client talks to an boxfork daemon over its HTTP API. The CLI and
 // the MCP server are built on it.
 package client
 
@@ -21,10 +21,10 @@ import (
 	"strings"
 	"time"
 
-	"agentbox/internal/api"
-	"agentbox/internal/gpu"
-	"agentbox/internal/sandbox"
-	"agentbox/internal/tools"
+	"boxfork/internal/api"
+	"boxfork/internal/gpu"
+	"boxfork/internal/sandbox"
+	"boxfork/internal/tools"
 )
 
 // DefaultURL is where a daemon started with no flags listens.
@@ -60,17 +60,17 @@ func IsNotFound(err error) bool {
 
 // DefaultDataDir is where a daemon run by this user keeps its key.
 func DefaultDataDir() string {
-	if d := os.Getenv("AGENTBOX_DATA_DIR"); d != "" {
+	if d := os.Getenv("BOXFORK_DATA_DIR"); d != "" {
 		return d
 	}
 	if os.Geteuid() == 0 {
-		return "/var/lib/agentbox"
+		return "/var/lib/boxfork"
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return ".agentbox"
+		return ".boxfork"
 	}
-	return filepath.Join(home, ".agentbox")
+	return filepath.Join(home, ".boxfork")
 }
 
 func isLocal(raw string) bool {
@@ -82,12 +82,12 @@ func isLocal(raw string) bool {
 	return h == "localhost" || h == "127.0.0.1" || h == "::1"
 }
 
-// New makes a client. An empty address falls back to $AGENTBOX_URL and then
-// to a daemon on this machine; an empty key to $AGENTBOX_API_KEY and then,
+// New makes a client. An empty address falls back to $BOXFORK_URL and then
+// to a daemon on this machine; an empty key to $BOXFORK_API_KEY and then,
 // for a daemon on this machine, to the key file that daemon wrote.
 func New(addr, key string) (*Client, error) {
 	if addr == "" {
-		addr = os.Getenv("AGENTBOX_URL")
+		addr = os.Getenv("BOXFORK_URL")
 	}
 	if addr == "" {
 		addr = DefaultURL
@@ -101,7 +101,7 @@ func New(addr, key string) (*Client, error) {
 	}
 	addr = strings.TrimRight(addr, "/")
 	if key == "" {
-		key = os.Getenv("AGENTBOX_API_KEY")
+		key = os.Getenv("BOXFORK_API_KEY")
 	}
 	if key == "" && isLocal(addr) {
 		path := filepath.Join(DefaultDataDir(), "api-key")
@@ -114,7 +114,7 @@ func New(addr, key string) (*Client, error) {
 		}
 	}
 	if key == "" {
-		return nil, errors.New("no API key: set AGENTBOX_API_KEY, or pass --key (the daemon keeps its key in the api-key file of its data directory)")
+		return nil, errors.New("no API key: set BOXFORK_API_KEY, or pass --key (the daemon keeps its key in the api-key file of its data directory)")
 	}
 	hc := &http.Client{CheckRedirect: noRedirect}
 	if pin := os.Getenv(PinEnv); pin != "" {
@@ -135,7 +135,7 @@ func New(addr, key string) (*Client, error) {
 // own machine, at 127.0.0.1, although its certificate is for its public
 // name: the installer does that to see the service really answers over
 // HTTPS.
-const PinEnv = "AGENTBOX_PIN_CERT"
+const PinEnv = "BOXFORK_PIN_CERT"
 
 func pinned(file string) (*tls.Config, error) {
 	raw, err := os.ReadFile(file)
@@ -190,12 +190,12 @@ func (c *Client) request(ctx context.Context, method, path string, query url.Val
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, fmt.Errorf("the agentbox daemon at %s could not be reached (%w); is \"agentbox serve\" running?", c.URL, unwrapURL(err))
+		return nil, fmt.Errorf("the boxfork daemon at %s could not be reached (%w); is \"boxfork serve\" running?", c.URL, unwrapURL(err))
 	}
 	if res.StatusCode >= 300 && res.StatusCode < 400 {
 		res.Body.Close()
 		return nil, &Error{Status: res.StatusCode, Code: "http_error", Message: fmt.Sprintf(
-			"%s answered with a redirect to %q, which the agentbox daemon never does; it was not followed, so that the API key goes nowhere else. Check the address.",
+			"%s answered with a redirect to %q, which the boxfork daemon never does; it was not followed, so that the API key goes nowhere else. Check the address.",
 			c.URL, res.Header.Get("Location"))}
 	}
 	if res.StatusCode >= 400 {

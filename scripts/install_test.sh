@@ -112,11 +112,11 @@ case "$*" in
 "reload docker")
 	[ ! -f "$M/reload-fails" ] || exit 1
 	[ ! -f "$M/slow-after-reload" ] || cat "$M/slow-after-reload" >"$M/docker-slow" ;;
-"restart agentbox.service")
+"restart boxfork.service")
 	# The daemon writes its key when it first starts.
-	mkdir -p "$M/root/var/lib/agentbox"
-	echo abx_test_key >"$M/root/var/lib/agentbox/api-key" ;;
-"is-active --quiet agentbox.service") [ ! -f "$M/service-down" ] || exit 3 ;;
+	mkdir -p "$M/root/var/lib/boxfork"
+	echo abx_test_key >"$M/root/var/lib/boxfork/api-key" ;;
+"is-active --quiet boxfork.service") [ ! -f "$M/service-down" ] || exit 3 ;;
 esac
 exit 0'
 }
@@ -181,32 +181,32 @@ exit 0'
 	serve_text https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list "deb https://nvidia.github.io/libnvidia-container/stable/deb/\$(ARCH) /"
 }
 
-# An agentbox build: a program that answers as the real one does where the
-# installer looks. $M/agentbox-exec-says is what a command in a sandbox
-# prints, $M/agentbox-info-says what "info" prints.
+# An boxfork build: a program that answers as the real one does where the
+# installer looks. $M/boxfork-exec-says is what a command in a sandbox
+# prints, $M/boxfork-info-says what "info" prints.
 #
 # As with the real one, everything but "version" is a question to the
 # daemon, and the daemon answers only a caller that sends its key, which the
 # real CLI finds by itself only for an address that is plainly this machine.
 # Over HTTPS the daemon's certificate is for its public name, so at a local
 # address it is trusted only when the caller was told which one to expect.
-make_agentbox() {
+make_boxfork() {
 	cat >"$1" <<EOF
 #!/bin/sh
-echo "agentbox \$* [\${AGENTBOX_URL:-}]" >>"$M/calls"
-[ -z "\${AGENTBOX_PIN_CERT:-}" ] || echo "agentbox-pin \$AGENTBOX_PIN_CERT" >>"$M/calls"
+echo "boxfork \$* [\${BOXFORK_URL:-}]" >>"$M/calls"
+[ -z "\${BOXFORK_PIN_CERT:-}" ] || echo "boxfork-pin \$BOXFORK_PIN_CERT" >>"$M/calls"
 if [ "\$1" = version ]; then echo "${2:-0.1.0}"; exit 0; fi
 [ ! -f "$M/daemon-down" ] || { echo "cannot reach the daemon" >&2; exit 1; }
-key="\${AGENTBOX_API_KEY:-}"
-case "\${AGENTBOX_URL:-}" in
-https://*) [ -n "\${AGENTBOX_PIN_CERT:-}" ] || { echo "the certificate is not valid for this address" >&2; exit 1; } ;;
-http://127.0.0.1:* | http://localhost:*) [ -n "\$key" ] || key="\$(cat "$M/root/var/lib/agentbox/api-key" 2>/dev/null)" ;;
+key="\${BOXFORK_API_KEY:-}"
+case "\${BOXFORK_URL:-}" in
+https://*) [ -n "\${BOXFORK_PIN_CERT:-}" ] || { echo "the certificate is not valid for this address" >&2; exit 1; } ;;
+http://127.0.0.1:* | http://localhost:*) [ -n "\$key" ] || key="\$(cat "$M/root/var/lib/boxfork/api-key" 2>/dev/null)" ;;
 esac
-[ -n "\$key" ] && [ "\$key" = "\$(cat "$M/root/var/lib/agentbox/api-key" 2>/dev/null)" ] || { echo "unauthorized: missing or wrong API key" >&2; exit 1; }
+[ -n "\$key" ] && [ "\$key" = "\$(cat "$M/root/var/lib/boxfork/api-key" 2>/dev/null)" ] || { echo "unauthorized: missing or wrong API key" >&2; exit 1; }
 case "\$1" in
-info) cat "$M/agentbox-info-says" 2>/dev/null || echo "isolation                                       gvisor" ;;
+info) cat "$M/boxfork-info-says" 2>/dev/null || echo "isolation                                       gvisor" ;;
 create) [ ! -f "$M/create-fails" ] || { echo "no image" >&2; exit 1; }; echo sbx_test ;;
-exec) cat "$M/agentbox-exec-says" 2>/dev/null || echo sandbox-ok ;;
+exec) cat "$M/boxfork-exec-says" 2>/dev/null || echo sandbox-ok ;;
 kill) echo sbx_test ;;
 esac
 EOF
@@ -219,7 +219,7 @@ install() {
 	(
 		cd "$M" || exit 99
 		umask "${UMASK:-022}"
-		env -i PATH="$M/bin:$M/tools" HOME="$M" AGENTBOX_INSTALL_ROOT="$M/root" \
+		env -i PATH="$M/bin:$M/tools" HOME="$M" BOXFORK_INSTALL_ROOT="$M/root" \
 			STUB_OS="${STUB_OS:-Linux}" STUB_ARCH="${STUB_ARCH:-x86_64}" STUB_KERNEL="${STUB_KERNEL:-6.8.0-45-generic}" \
 			${EXTRA_ENV:-} "$SH" "$SCRIPT" "$@"
 	) >"$M/out" 2>&1
@@ -230,7 +230,7 @@ install() {
 startup() {
 	(
 		cd "$M" || exit 99
-		env -i PATH="$M/bin:$M/tools" HOME="$M" AGENTBOX_INSTALL_ROOT="$M/root" \
+		env -i PATH="$M/bin:$M/tools" HOME="$M" BOXFORK_INSTALL_ROOT="$M/root" \
 			STUB_OS="${STUB_OS:-Linux}" STUB_ARCH="${STUB_ARCH:-x86_64}" STUB_KERNEL="${STUB_KERNEL:-6.8.0-45-generic}" \
 			"$@" "$SH" "$STARTUP"
 	) >"$M/out" 2>&1
@@ -239,10 +239,10 @@ startup() {
 
 # a_release: the network serves a whole release at https://releases.example.com/v1.
 a_release() {
-	make_agentbox "$M/agentbox"
-	(cd "$M" && tar -czf a.tar.gz agentbox)
-	serve https://releases.example.com/v1/agentbox-linux-amd64.tar.gz "$M/a.tar.gz"
-	serve_text https://releases.example.com/v1/agentbox-linux-amd64.tar.gz.sha256 "$(sum256 "$M/a.tar.gz")  agentbox-linux-amd64.tar.gz"
+	make_boxfork "$M/boxfork"
+	(cd "$M" && tar -czf a.tar.gz boxfork)
+	serve https://releases.example.com/v1/boxfork-linux-amd64.tar.gz "$M/a.tar.gz"
+	serve_text https://releases.example.com/v1/boxfork-linux-amd64.tar.gz.sha256 "$(sum256 "$M/a.tar.gz")  boxfork-linux-amd64.tar.gz"
 	serve https://releases.example.com/v1/install.sh "$SCRIPT"
 }
 
@@ -292,31 +292,31 @@ with_cert() {
 }
 
 # A machine as most are: Docker and systemd running, gVisor installed, no
-# GPU, and an agentbox build at $M/agentbox.
+# GPU, and an boxfork build at $M/boxfork.
 usual() {
 	with_docker
 	with_systemd
 	with_runsc
-	make_agentbox "$M/agentbox"
+	make_boxfork "$M/boxfork"
 }
 
 # ------------------------------------------------------------------ refusals
 
 t "only Linux"
 usual
-STUB_OS=Darwin install --from "$M/agentbox"
-refused; says "runs sandboxes on Linux"; absent /usr/local/bin/agentbox
+STUB_OS=Darwin install --from "$M/boxfork"
+refused; says "runs sandboxes on Linux"; absent /usr/local/bin/boxfork
 done_t
 
 t "an unknown chip type"
 usual
-STUB_ARCH=riscv64 install --from "$M/agentbox"
+STUB_ARCH=riscv64 install --from "$M/boxfork"
 refused; says "unsupported chip type riscv64"
 done_t
 
 t "an unknown option"
 usual
-install --frm "$M/agentbox"
+install --frm "$M/boxfork"
 refused; says "unknown option --frm"
 done_t
 
@@ -328,21 +328,21 @@ done_t
 
 t "an isolation that does not exist"
 usual
-install --from "$M/agentbox" --isolation strong
-refused; says 'must be auto, gvisor or container'; absent /usr/local/bin/agentbox
+install --from "$M/boxfork" --isolation strong
+refused; says 'must be auto, gvisor or container'; absent /usr/local/bin/boxfork
 done_t
 
 t "a listen address without a port"
 usual
-install --from "$M/agentbox" --listen 0.0.0.0
+install --from "$M/boxfork" --listen 0.0.0.0
 refused; says "must be host:port"
 done_t
 
 t "a line break in a setting"
 usual
-install --from "$M/agentbox" --extra-args "--max-sandboxes 4
+install --from "$M/boxfork" --extra-args "--max-sandboxes 4
 ExecStartPre=/bin/evil"
-refused; says "cannot contain a line break"; absent /etc/agentbox/agentbox.env
+refused; says "cannot contain a line break"; absent /etc/boxfork/boxfork.env
 done_t
 
 # Without the scratch folder the installer would write to this computer, so
@@ -351,7 +351,7 @@ if [ "$(id -u)" != 0 ]; then
 	t "not root"
 	usual
 	(
-		cd "$M" && env -i PATH="$M/bin:$M/tools" "$SH" "$SCRIPT" --from "$M/agentbox"
+		cd "$M" && env -i PATH="$M/bin:$M/tools" "$SH" "$SCRIPT" --from "$M/boxfork"
 	) >"$M/out" 2>&1
 	STATUS=$?
 	refused; says "run this as root"; not_called "docker"
@@ -361,13 +361,13 @@ fi
 # -------------------------------------------------------------------- Docker
 
 t "no Docker, and told not to install it"
-with_systemd; with_runsc; make_agentbox "$M/agentbox"
-install --from "$M/agentbox" --no-docker
+with_systemd; with_runsc; make_boxfork "$M/boxfork"
+install --from "$M/boxfork" --no-docker
 refused; says "Docker is not installed and --no-docker was given"; not_called "curl https://get.docker.com"
 done_t
 
 t "no Docker: it is installed with Docker's script"
-with_systemd; with_runsc; make_agentbox "$M/agentbox"
+with_systemd; with_runsc; make_boxfork "$M/boxfork"
 cat >"$M/get-docker.sh" <<EOF
 echo "get-docker ran" >>"$M/calls"
 cat >"$M/bin/docker" <<'EOD'
@@ -377,7 +377,7 @@ EOD
 chmod +x "$M/bin/docker"
 EOF
 serve https://get.docker.com "$M/get-docker.sh"
-install --from "$M/agentbox"
+install --from "$M/boxfork"
 status 0; called "get-docker ran"; called "systemctl enable --now docker"; says "Docker is running: 27.3.1"
 ran 1 "get-docker ran"; not_called "sleep 20"
 done_t
@@ -401,37 +401,37 @@ EOF
 }
 
 t "no Docker: Docker's script is given another go when it fails"
-with_systemd; with_runsc; make_agentbox "$M/agentbox"
+with_systemd; with_runsc; make_boxfork "$M/boxfork"
 flaky_docker_script 2
-install --from "$M/agentbox"
-status 0; ran 3 "get-docker ran"; ran 2 "sleep 20"; says "trying again shortly"; says "Docker is running: 27.3.1"; exists /usr/local/bin/agentbox
+install --from "$M/boxfork"
+status 0; ran 3 "get-docker ran"; ran 2 "sleep 20"; says "trying again shortly"; says "Docker is running: 27.3.1"; exists /usr/local/bin/boxfork
 done_t
 
 t "no Docker: Docker's script that keeps failing is given up on"
-with_systemd; with_runsc; make_agentbox "$M/agentbox"
+with_systemd; with_runsc; make_boxfork "$M/boxfork"
 flaky_docker_script 9
-install --from "$M/agentbox"
-refused; ran 3 "get-docker ran"; ran 2 "sleep 20"; says "Docker's install script failed 3 times"; absent /usr/local/bin/agentbox
+install --from "$M/boxfork"
+refused; ran 3 "get-docker ran"; ran 2 "sleep 20"; says "Docker's install script failed 3 times"; absent /usr/local/bin/boxfork
 done_t
 
 t "Docker's script that leaves no service of that name is not taken for a working Docker"
-with_systemd; with_runsc; make_agentbox "$M/agentbox"
+with_systemd; with_runsc; make_boxfork "$M/boxfork"
 flaky_docker_script 0
 printf '%s\n' ": >'$M/no-docker-unit'" >>"$M/get-docker.sh"
 serve https://get.docker.com "$M/get-docker.sh"
-install --from "$M/agentbox"
-refused; says "not run by a systemd service named docker.service"; not_called "runsc install"; absent /usr/local/bin/agentbox
+install --from "$M/boxfork"
+refused; says "not run by a systemd service named docker.service"; not_called "runsc install"; absent /usr/local/bin/boxfork
 done_t
 
 t "Docker's command without its engine, from an install that was cut short: the install is finished"
 usual
 rm -f "$M/bin/dockerd"; : >"$M/no-docker-unit"; : >"$M/docker-down"
 flaky_docker_script 0
-install --from "$M/agentbox"
-status 0; says "an install that was cut short"; ran 1 "get-docker ran"; says_not "not run by a systemd service"; exists /usr/local/bin/agentbox
+install --from "$M/boxfork"
+status 0; says "an install that was cut short"; ran 1 "get-docker ran"; says_not "not run by a systemd service"; exists /usr/local/bin/boxfork
 # Not when told to leave Docker alone.
 : >"$M/no-docker-unit"; : >"$M/docker-down"; with_docker; rm -f "$M/bin/dockerd"; : >"$M/calls"
-install --from "$M/agentbox" --no-docker
+install --from "$M/boxfork" --no-docker
 refused; says "its service is not, and --no-docker was given"; not_called "get-docker ran"
 done_t
 
@@ -440,18 +440,18 @@ usual
 rm -f "$M/bin/dockerd"; : >"$M/no-docker-unit"; : >"$M/docker-down"
 flaky_docker_script 0
 mkdir -p "$M/root/opt/docker-desktop"
-install --from "$M/agentbox"
+install --from "$M/boxfork"
 refused; says "not run by a systemd service named docker.service"; not_called "get-docker ran"
 rm -rf "$M/root/opt/docker-desktop"
 stub docker 'case "$1" in --version) echo "podman version 5.2.2" ;; info) exit 1 ;; esac'
-install --from "$M/agentbox"
+install --from "$M/boxfork"
 refused; says "not run by a systemd service named docker.service"; not_called "get-docker ran"
 done_t
 
 t "Docker installed but stopped: it is started"
 usual
 : >"$M/docker-down"
-install --from "$M/agentbox"
+install --from "$M/boxfork"
 status 0; called "systemctl enable --now docker"; says "starting it"
 done_t
 
@@ -459,8 +459,8 @@ t "Docker installed and will not start"
 usual
 : >"$M/docker-down"
 stub systemctl 'echo "systemctl $*" >>"$M/calls"; exit 0'
-install --from "$M/agentbox"
-refused; says '"docker info" fails'; absent /usr/local/bin/agentbox
+install --from "$M/boxfork"
+refused; says '"docker info" fails'; absent /usr/local/bin/boxfork
 # It stops there: a Docker that is installed is not installed again over.
 says_not "Installing it with Docker's own script"; not_called "get.docker.com"
 done_t
@@ -468,81 +468,81 @@ done_t
 t "Docker that is not a systemd service of that name: refused before anything is changed"
 usual
 : >"$M/no-docker-unit"
-install --from "$M/agentbox"
+install --from "$M/boxfork"
 refused; says "not run by a systemd service named docker.service"; says "Nothing was changed"
-not_called "runsc install"; not_called "systemctl reload docker"; absent /usr/local/bin/agentbox; absent /etc/systemd/system/agentbox.service
+not_called "runsc install"; not_called "systemctl reload docker"; absent /usr/local/bin/boxfork; absent /etc/systemd/system/boxfork.service
 done_t
 
 t "Docker without that service, stopped: not started by guesswork either"
 usual
 : >"$M/no-docker-unit"; : >"$M/docker-down"
-install --from "$M/agentbox"
+install --from "$M/boxfork"
 refused; says "not run by a systemd service named docker.service"; not_called "systemctl enable --now docker"
 done_t
 
 t "Docker that will not reload its settings is not restarted under running containers"
 usual
 : >"$M/reload-fails"; echo "3f2a9c1d0b7e" >"$M/docker-ps"
-install --from "$M/agentbox"
-refused; says "restarting it would stop the containers that are running"; not_called "systemctl restart docker"; absent /usr/local/bin/agentbox
+install --from "$M/boxfork"
+refused; says "restarting it would stop the containers that are running"; not_called "systemctl restart docker"; absent /usr/local/bin/boxfork
 done_t
 
 t "Docker that will not reload its settings and will not say what runs is not restarted"
 usual
 : >"$M/reload-fails"; : >"$M/docker-ps-fails"
-install --from "$M/agentbox"
-refused; says "would not say whether any are"; not_called "systemctl restart docker"; absent /usr/local/bin/agentbox
+install --from "$M/boxfork"
+refused; says "would not say whether any are"; not_called "systemctl restart docker"; absent /usr/local/bin/boxfork
 done_t
 
 t "Docker that will not reload its settings is restarted when nothing runs in it"
 usual
 : >"$M/reload-fails"
-install --from "$M/agentbox"
-status 0; called "systemctl restart docker"; exists /usr/local/bin/agentbox
+install --from "$M/boxfork"
+status 0; called "systemctl restart docker"; exists /usr/local/bin/boxfork
 done_t
 
 t "Docker is given a moment after a reload, in whole seconds"
 usual
 echo 2 >"$M/slow-after-reload"
-install --from "$M/agentbox"
-status 0; ran 2 "sleep 1"; called "agentbox create"
+install --from "$M/boxfork"
+status 0; ran 2 "sleep 1"; called "boxfork create"
 done_t
 
 t "an upgrade does not restart Docker"
 usual
-install --from "$M/agentbox"
-make_agentbox "$M/agentbox2" 0.2.0
-install --from "$M/agentbox2"
+install --from "$M/boxfork"
+make_boxfork "$M/boxfork2" 0.2.0
+install --from "$M/boxfork2"
 status 0; says "version 0.2.0"; not_called "systemctl restart docker"; not_called "systemctl stop docker"
 done_t
 
 t "without systemd Docker is told to read its settings again by signal"
-with_docker; with_runsc; make_agentbox "$M/agentbox"
+with_docker; with_runsc; make_boxfork "$M/boxfork"
 stub pkill 'echo "pkill $*" >>"$M/calls"'
-install --from "$M/agentbox"
+install --from "$M/boxfork"
 status 0; called "pkill -HUP -x dockerd"; not_called "systemctl"; says_not "restart Docker yourself"
 done_t
 
 t "without systemd and without pkill the person is told to restart Docker"
-with_docker; with_runsc; make_agentbox "$M/agentbox"
-install --from "$M/agentbox"
+with_docker; with_runsc; make_boxfork "$M/boxfork"
+install --from "$M/boxfork"
 status 0; says "restart Docker yourself for the change to count"; says "Warnings from this run"
 done_t
 
-t "only the engine: Docker and gVisor are set up and nothing of agentbox is installed"
+t "only the engine: Docker and gVisor are set up and nothing of boxfork is installed"
 usual
 install --engine-only
 status 0; called "runsc install -- --overlay2=none"; called "systemctl reload docker"
-says "Nothing of agentbox was installed"; says "Docker and gVisor are set up"; says_not "Warnings from this run"
-absent /usr/local/bin/agentbox; absent /etc/systemd/system/agentbox.service; absent /etc/agentbox/agentbox.env; not_called "systemctl restart agentbox"
-EXTRA_ENV="AGENTBOX_ENGINE_ONLY=yes" install
-status 0; absent /usr/local/bin/agentbox
+says "Nothing of boxfork was installed"; says "Docker and gVisor are set up"; says_not "Warnings from this run"
+absent /usr/local/bin/boxfork; absent /etc/systemd/system/boxfork.service; absent /etc/boxfork/boxfork.env; not_called "systemctl restart boxfork"
+EXTRA_ENV="BOXFORK_ENGINE_ONLY=yes" install
+status 0; absent /usr/local/bin/boxfork
 done_t
 
 t "only the engine: what went wrong is repeated at the end there too"
 with_docker; with_systemd
 install --engine-only --no-gvisor
-status 0; says "Nothing of agentbox was installed"; says "Warnings from this run"
+status 0; says "Nothing of boxfork was installed"; says "Warnings from this run"
 said 2 "sandboxes will share this machine's kernel"
 [ "$(sed -n '/^Warnings from this run:/,$p' "$M/out" | grep -c "sandboxes will share this machine's kernel")" = 1 ] || fail "the warning is not repeated under the heading at the end"
 done_t
@@ -551,7 +551,7 @@ done_t
 
 t "gVisor present: Docker is given the runtime with file changes on disk"
 usual
-install --from "$M/agentbox"
+install --from "$M/boxfork"
 status 0; called "runsc install -- --overlay2=none"; not_called "nvproxy=true"; called "systemctl reload docker"
 not_called "apt-get"; says 'Docker now has the "runsc" runtime'; says_not "Warnings from this run"
 done_t
@@ -559,7 +559,7 @@ done_t
 t "Docker that does not list the runtime after gVisor was set up is called out"
 usual
 : >"$M/no-runsc-runtime"
-install --from "$M/agentbox"
+install --from "$M/boxfork"
 status 0; says 'Docker does not list the "runsc" runtime'; says_not 'Docker now has the "runsc" runtime'; says "Warnings from this run"
 install --engine-only
 status 0; says "gVisor is not in use yet"; says_not "Docker and gVisor are set up"; says "Warnings from this run"
@@ -567,24 +567,24 @@ done_t
 
 t "gVisor set up, and the daemon says sandboxes do not run under it: called out"
 usual
-printf '%s\n' 'isolation                                       container (trusted code only)' 'why not gvisor                                  the runsc runtime did not start a container' >"$M/agentbox-info-says"
-install --from "$M/agentbox"
+printf '%s\n' 'isolation                                       container (trusted code only)' 'why not gvisor                                  the runsc runtime did not start a container' >"$M/boxfork-info-says"
+install --from "$M/boxfork"
 status 0; says "the daemon says sandboxes do not run under it"; says "Warnings from this run"
 # Asked for, it is no surprise.
-install --from "$M/agentbox" --isolation container
+install --from "$M/boxfork" --isolation container
 status 0; says_not "the daemon says sandboxes do not run under it"
 done_t
 
 t "the daemon saying sandboxes run under gVisor is taken at its word"
 usual
-printf '%s\n' 'isolation                                       gvisor' 'gVisor version                                  release-20261117.0' >"$M/agentbox-info-says"
-install --from "$M/agentbox"
+printf '%s\n' 'isolation                                       gvisor' 'gVisor version                                  release-20261117.0' >"$M/boxfork-info-says"
+install --from "$M/boxfork"
 status 0; says_not "do not run under it"; says_not "Warnings from this run"
 done_t
 
 t "no gVisor, apt: installed from gVisor's repository"
-with_docker; with_systemd; with_apt; make_agentbox "$M/agentbox"
-install --from "$M/agentbox"
+with_docker; with_systemd; with_apt; make_boxfork "$M/boxfork"
+install --from "$M/boxfork"
 status 0; called "apt-get -o DPkg::Lock::Timeout=300 install -y -qq runsc"; called "runsc install -- --overlay2=none"
 file_has /etc/apt/sources.list.d/gvisor.list "https://storage.googleapis.com/gvisor/releases release main"
 file_has /etc/apt/sources.list.d/gvisor.list "signed-by=/usr/share/keyrings/gvisor-archive-keyring.gpg"
@@ -608,155 +608,155 @@ gvisor_archive() {
 }
 
 t "no gVisor, no apt: installed from the release archive, checksum checked"
-with_docker; with_systemd; make_agentbox "$M/agentbox"
+with_docker; with_systemd; make_boxfork "$M/boxfork"
 gvisor_archive "" x86_64
-install --from "$M/agentbox"
+install --from "$M/boxfork"
 status 0; exists /usr/local/bin/runsc; exists /usr/local/bin/gvisor-bin/sentry; called "runsc install -- --overlay2=none"
 done_t
 
 t "the gVisor archive's owners and modes do not reach the folder Docker runs programs from"
-with_docker; with_systemd; make_agentbox "$M/agentbox"
+with_docker; with_systemd; make_boxfork "$M/boxfork"
 gvisor_archive "" x86_64
 chmod 4777 "$M/gv/gvisor-bin/sentry"; chmod 777 "$M/gv/gvisor-bin"
 (cd "$M/gv" && tar -cjf "$M/gvisor.tar.bz2" runsc gvisor-bin)
 echo "$(sum512 "$M/gvisor.tar.bz2")  gvisor.tar.bz2" >"$M/gvisor.tar.bz2.sha512"
 serve https://storage.googleapis.com/gvisor/releases/release/latest/x86_64/gvisor.tar.bz2 "$M/gvisor.tar.bz2"
 serve https://storage.googleapis.com/gvisor/releases/release/latest/x86_64/gvisor.tar.bz2.sha512 "$M/gvisor.tar.bz2.sha512"
-install --from "$M/agentbox"
+install --from "$M/boxfork"
 status 0; mode /usr/local/bin/gvisor-bin/sentry "-rwxr-xr-x"; mode /usr/local/bin/runsc "-rwxr-xr-x"
 [ "$(ls -ld "$M/root/usr/local/bin/gvisor-bin" | cut -c1-10)" = "drwxr-xr-x" ] || fail "gvisor-bin is $(ls -ld "$M/root/usr/local/bin/gvisor-bin" | cut -c1-10)"
 done_t
 
 t "a gVisor archive without runsc in it, or with a link in its place, is not installed"
-with_docker; with_systemd; make_agentbox "$M/agentbox"
+with_docker; with_systemd; make_boxfork "$M/boxfork"
 mkdir -p "$M/gv/gvisor-bin"; echo sidecar >"$M/gv/gvisor-bin/sentry"
 (cd "$M/gv" && tar -cjf "$M/gvisor.tar.bz2" gvisor-bin)
 echo "$(sum512 "$M/gvisor.tar.bz2")  gvisor.tar.bz2" >"$M/gvisor.tar.bz2.sha512"
 serve https://storage.googleapis.com/gvisor/releases/release/latest/x86_64/gvisor.tar.bz2 "$M/gvisor.tar.bz2"
 serve https://storage.googleapis.com/gvisor/releases/release/latest/x86_64/gvisor.tar.bz2.sha512 "$M/gvisor.tar.bz2.sha512"
-install --from "$M/agentbox"
-refused; says 'holds no "runsc" program'; absent /usr/local/bin/gvisor-bin; absent /usr/local/bin/agentbox
+install --from "$M/boxfork"
+refused; says 'holds no "runsc" program'; absent /usr/local/bin/gvisor-bin; absent /usr/local/bin/boxfork
 ln -s /bin/sh "$M/gv/runsc"
 (cd "$M/gv" && tar -cjf "$M/gvisor.tar.bz2" runsc gvisor-bin)
 echo "$(sum512 "$M/gvisor.tar.bz2")  gvisor.tar.bz2" >"$M/gvisor.tar.bz2.sha512"
 serve https://storage.googleapis.com/gvisor/releases/release/latest/x86_64/gvisor.tar.bz2 "$M/gvisor.tar.bz2"
 serve https://storage.googleapis.com/gvisor/releases/release/latest/x86_64/gvisor.tar.bz2.sha512 "$M/gvisor.tar.bz2.sha512"
-install --from "$M/agentbox"
+install --from "$M/boxfork"
 refused; says 'holds no "runsc" program'; absent /usr/local/bin/runsc; absent /usr/local/bin/gvisor-bin
 done_t
 
 t "the archive for the machine's chip type is the one fetched"
-with_docker; with_systemd; make_agentbox "$M/agentbox"
+with_docker; with_systemd; make_boxfork "$M/boxfork"
 gvisor_archive "" aarch64
-STUB_ARCH=aarch64 install --from "$M/agentbox"
+STUB_ARCH=aarch64 install --from "$M/boxfork"
 status 0; called "releases/release/latest/aarch64/gvisor.tar.bz2"; exists /usr/local/bin/runsc
 done_t
 
 t "a gVisor archive that fails its checksum is not installed"
-with_docker; with_systemd; make_agentbox "$M/agentbox"
+with_docker; with_systemd; make_boxfork "$M/boxfork"
 echo other >"$M/other"
 gvisor_archive "$(sum512 "$M/other")" x86_64
-install --from "$M/agentbox"
-refused; says "did not match its checksum"; absent /usr/local/bin/runsc; absent /usr/local/bin/agentbox
+install --from "$M/boxfork"
+refused; says "did not match its checksum"; absent /usr/local/bin/runsc; absent /usr/local/bin/boxfork
 done_t
 
 t "a gVisor checksum file that holds no checksum does not pass for one"
-with_docker; with_systemd; make_agentbox "$M/agentbox"
+with_docker; with_systemd; make_boxfork "$M/boxfork"
 gvisor_archive "<html>not found</html>" x86_64
-install --from "$M/agentbox"
-refused; says "is not a SHA-512"; says_not "did not match its checksum"; absent /usr/local/bin/runsc; absent /usr/local/bin/agentbox
+install --from "$M/boxfork"
+refused; says "is not a SHA-512"; says_not "did not match its checksum"; absent /usr/local/bin/runsc; absent /usr/local/bin/boxfork
 done_t
 
 t "a gVisor checksum in capitals is the same checksum"
-with_docker; with_systemd; make_agentbox "$M/agentbox"
+with_docker; with_systemd; make_boxfork "$M/boxfork"
 gvisor_archive "" x86_64
 tr 'a-f' 'A-F' <"$M/gvisor.tar.bz2.sha512" | sed 's/GVISOR.TAR.BZ2/gvisor.tar.bz2/' >"$M/upper"
 serve https://storage.googleapis.com/gvisor/releases/release/latest/x86_64/gvisor.tar.bz2.sha512 "$M/upper"
-install --from "$M/agentbox"
+install --from "$M/boxfork"
 status 0; exists /usr/local/bin/runsc
 done_t
 
 t "gVisor from an earlier run is found though root's PATH leaves its folder out"
-with_docker; with_systemd; make_agentbox "$M/agentbox"
+with_docker; with_systemd; make_boxfork "$M/boxfork"
 (with_runsc; mkdir -p "$M/root/usr/local/bin"; mv "$M/bin/runsc" "$M/root/usr/local/bin/runsc")
-install --from "$M/agentbox"
+install --from "$M/boxfork"
 status 0; called "runsc install -- --overlay2=none"; not_called "curl https://storage.googleapis.com/gvisor"; not_called "apt-get"
 done_t
 
 t "no gVisor, no apt, and nothing to unpack its archive with"
-with_docker; with_systemd; make_agentbox "$M/agentbox"
+with_docker; with_systemd; make_boxfork "$M/boxfork"
 rm -f "$M/tools/bzip2"
 gvisor_archive "" x86_64
-install --from "$M/agentbox"
-refused; says "no bzip2 to unpack it"; absent /usr/local/bin/runsc; absent /usr/local/bin/agentbox
+install --from "$M/boxfork"
+refused; says "no bzip2 to unpack it"; absent /usr/local/bin/runsc; absent /usr/local/bin/boxfork
 # Said before anything is unpacked, not after tar has failed at it.
 absent /usr/local/bin; says_not "Cannot exec"; says_not "tar:"
 done_t
 
 t "package lists that are busy are waited for"
-with_docker; with_systemd; with_apt; make_agentbox "$M/agentbox"
+with_docker; with_systemd; with_apt; make_boxfork "$M/boxfork"
 echo 2 >"$M/apt-busy"
-install --from "$M/agentbox"
+install --from "$M/boxfork"
 status 0; ran 2 "sleep 6"; says "trying again shortly"; called "apt-get -o DPkg::Lock::Timeout=300 install -y -qq runsc"; called "runsc install"
 done_t
 
 t "package lists that never come are given up on"
-with_docker; with_systemd; with_apt; make_agentbox "$M/agentbox"
+with_docker; with_systemd; with_apt; make_boxfork "$M/boxfork"
 echo 1000 >"$M/apt-busy"
-install --from "$M/agentbox"
-refused; says '"apt-get update" keeps failing'; ran 19 "sleep 6"; absent /usr/local/bin/agentbox
+install --from "$M/boxfork"
+refused; says '"apt-get update" keeps failing'; ran 19 "sleep 6"; absent /usr/local/bin/boxfork
 done_t
 
 t "files are written for everyone to read, whatever root's umask"
-with_docker; with_systemd; with_apt; make_agentbox "$M/agentbox"
+with_docker; with_systemd; with_apt; make_boxfork "$M/boxfork"
 # A settings file half-written by a run that was cut short, readable by
 # root alone, does not pass that on.
-mkdir -p "$M/root/etc/agentbox"; : >"$M/root/etc/agentbox/agentbox.env.new"; chmod 600 "$M/root/etc/agentbox/agentbox.env.new"
-UMASK=077 install --from "$M/agentbox"
-status 0; absent /etc/agentbox/agentbox.env.new
+mkdir -p "$M/root/etc/boxfork"; : >"$M/root/etc/boxfork/boxfork.env.new"; chmod 600 "$M/root/etc/boxfork/boxfork.env.new"
+UMASK=077 install --from "$M/boxfork"
+status 0; absent /etc/boxfork/boxfork.env.new
 mode /usr/share/keyrings/gvisor-archive-keyring.gpg "-rw-r--r--"; mode /etc/apt/sources.list.d/gvisor.list "-rw-r--r--"
-mode /etc/agentbox/agentbox.env "-rw-r--r--"; mode /usr/local/bin/agentbox "-rwxr-xr-x"
+mode /etc/boxfork/boxfork.env "-rw-r--r--"; mode /usr/local/bin/boxfork "-rwxr-xr-x"
 done_t
 
 t "no gVisor, told not to install it: a warning, and the install goes on"
-with_docker; with_systemd; make_agentbox "$M/agentbox"
-install --from "$M/agentbox" --no-gvisor
-status 0; says "Warnings from this run"; exists /usr/local/bin/agentbox
+with_docker; with_systemd; make_boxfork "$M/boxfork"
+install --from "$M/boxfork" --no-gvisor
+status 0; says "Warnings from this run"; exists /usr/local/bin/boxfork
 # Said where it happens, and again at the end where it is not scrolled past.
 said 2 "sandboxes will share this machine's kernel"
 [ "$(sed -n '/^Warnings from this run:/,$p' "$M/out" | grep -c "sandboxes will share this machine's kernel")" = 1 ] || fail "the warning is not repeated under the heading at the end"
 done_t
 
 t "no gVisor, told not to install it, and gVisor required"
-with_docker; with_systemd; make_agentbox "$M/agentbox"
-install --from "$M/agentbox" --no-gvisor --isolation gvisor
-refused; says "--isolation gvisor requires it"; absent /usr/local/bin/agentbox
+with_docker; with_systemd; make_boxfork "$M/boxfork"
+install --from "$M/boxfork" --no-gvisor --isolation gvisor
+refused; says "--isolation gvisor requires it"; absent /usr/local/bin/boxfork
 done_t
 
 t "isolation container: gVisor is left alone"
 usual
-install --from "$M/agentbox" --isolation container
-status 0; not_called "runsc install"; says "run only code you trust"; file_has /etc/agentbox/agentbox.env "AGENTBOX_ISOLATION=container"
+install --from "$M/boxfork" --isolation container
+status 0; not_called "runsc install"; says "run only code you trust"; file_has /etc/boxfork/boxfork.env "BOXFORK_ISOLATION=container"
 done_t
 
 t "an old kernel is called out"
-with_docker; with_systemd; with_apt; make_agentbox "$M/agentbox"
-STUB_KERNEL=5.4.0-200-generic install --from "$M/agentbox"
+with_docker; with_systemd; with_apt; make_boxfork "$M/boxfork"
+STUB_KERNEL=5.4.0-200-generic install --from "$M/boxfork"
 status 0; says "gVisor needs Linux 5.6 or newer and this kernel is 5.4.0-200-generic"
 done_t
 
 t "a new enough kernel is not"
-with_docker; with_systemd; with_apt; make_agentbox "$M/agentbox"
-STUB_KERNEL=5.6.0 install --from "$M/agentbox"
+with_docker; with_systemd; with_apt; make_boxfork "$M/boxfork"
+STUB_KERNEL=5.6.0 install --from "$M/boxfork"
 status 0; says_not "gVisor needs Linux 5.6"
 done_t
 
 # ---------------------------------------------------------------------- GPUs
 
 t "a GPU machine: toolkit installed, Docker told, gVisor given the GPU switch"
-with_docker; with_systemd; RUNSC_DRIVERS="550.54.15 560.35.03" with_apt; make_agentbox "$M/agentbox"
+with_docker; with_systemd; RUNSC_DRIVERS="550.54.15 560.35.03" with_apt; make_boxfork "$M/boxfork"
 with_gpus 2 560.35.03
-install --from "$M/agentbox"
+install --from "$M/boxfork"
 status 0; says "Found 2 NVIDIA GPU(s), driver 560.35.03"
 called "apt-get -o DPkg::Lock::Timeout=300 install -y -qq nvidia-container-toolkit"; called "nvidia-ctk runtime configure --runtime=docker"
 called "runsc install -- --overlay2=none --nvproxy=true"
@@ -769,7 +769,7 @@ usual
 with_runsc 550.54.15 560.35.03
 stub nvidia-ctk 'echo "nvidia-ctk $*" >>"$M/calls"'
 with_gpus 1 570.86.10
-install --from "$M/agentbox"
+install --from "$M/boxfork"
 status 0; says "NVIDIA driver 570.86.10 is not one this gVisor supports"; says "Supported: 550.54.15 560.35.03"; says "Warnings from this run"
 done_t
 
@@ -778,25 +778,25 @@ usual
 with_runsc 550.54.150
 stub nvidia-ctk 'echo "nvidia-ctk $*" >>"$M/calls"'
 with_gpus 1 550.54.15
-install --from "$M/agentbox"
+install --from "$M/boxfork"
 status 0; says "550.54.15 is not one this gVisor supports"
 done_t
 
 t "a GPU machine without apt: the toolkit comes from NVIDIA's rpm repository"
-with_docker; with_systemd; with_runsc 550.90.07; with_gpus 1 550.90.07; make_agentbox "$M/agentbox"
+with_docker; with_systemd; with_runsc 550.90.07; with_gpus 1 550.90.07; make_boxfork "$M/boxfork"
 serve_text https://nvidia.github.io/libnvidia-container/stable/rpm/nvidia-container-toolkit.repo "[nvidia-container-toolkit]"
 stub nvidia-ctk 'echo "nvidia-ctk $*" >>"$M/calls"'; mv "$M/bin/nvidia-ctk" "$M/ctk"
 stub dnf 'echo "dnf $*" >>"$M/calls"; case "$*" in *nvidia-container-toolkit*) cp "$M/ctk" "$M/bin/nvidia-ctk" ;; esac'
-install --from "$M/agentbox"
+install --from "$M/boxfork"
 status 0; called "dnf install -y nvidia-container-toolkit"; file_has /etc/yum.repos.d/nvidia-container-toolkit.repo "[nvidia-container-toolkit]"
 called "nvidia-ctk runtime configure --runtime=docker"; called "runsc install -- --overlay2=none --nvproxy=true"; not_called "apt-get"
 done_t
 
 t "a GPU machine with yum only"
-with_docker; with_systemd; with_runsc 550.90.07; with_gpus 1 550.90.07; make_agentbox "$M/agentbox"
+with_docker; with_systemd; with_runsc 550.90.07; with_gpus 1 550.90.07; make_boxfork "$M/boxfork"
 serve_text https://nvidia.github.io/libnvidia-container/stable/rpm/nvidia-container-toolkit.repo "[nvidia-container-toolkit]"
 stub yum 'echo "yum $*" >>"$M/calls"'
-install --from "$M/agentbox"
+install --from "$M/boxfork"
 status 0; called "yum install -y nvidia-container-toolkit"; not_called "dnf"
 # The package left no nvidia-ctk here, so Docker was not told: said, not passed over.
 says "Docker was not told about the NVIDIA runtime"; says "Warnings from this run"; not_called "nvidia-ctk runtime configure"
@@ -806,43 +806,43 @@ t "the toolkit already there is not installed again"
 usual
 stub nvidia-ctk 'echo "nvidia-ctk $*" >>"$M/calls"'
 with_gpus 1 560.35.03
-install --from "$M/agentbox"
+install --from "$M/boxfork"
 status 0; not_called "apt-get"; called "nvidia-ctk runtime configure --runtime=docker"
 done_t
 
 t "a GPU machine, told not to install the toolkit"
 usual
 with_gpus 1 560.35.03
-install --from "$M/agentbox" --no-nvidia-toolkit
+install --from "$M/boxfork" --no-nvidia-toolkit
 status 0; says "GPU sandboxes will fail to start until it is installed"; not_called "nvidia-ctk"
 done_t
 
 t "no GPU: nothing of NVIDIA's is touched"
 usual
-install --from "$M/agentbox"
+install --from "$M/boxfork"
 status 0; not_called "nvidia"; says_not "NVIDIA"
 done_t
 
 t "nvidia-smi that does not answer"
 usual
 with_gpus 0 none
-install --from "$M/agentbox"
+install --from "$M/boxfork"
 status 0; says "nvidia-smi is installed but does not answer, and the daemon does not start until it does"; not_called "nvproxy=true"
 done_t
 
 t "an NVIDIA device without a driver"
 usual
 stub lspci 'echo "00:1e.0 3D controller: NVIDIA Corporation Tesla T4 (rev a1)"'
-install --from "$M/agentbox"
+install --from "$M/boxfork"
 status 0; says "has an NVIDIA device but no NVIDIA driver"
 done_t
 
-# ----------------------------------------------------------------- agentbox
+# ----------------------------------------------------------------- boxfork
 
-t "nowhere to take agentbox from"
+t "nowhere to take boxfork from"
 usual
 install
-refused; says "say where to take agentbox from"; says_not "is not https"; says_not "Downloading"; absent /usr/local/bin/agentbox
+refused; says "say where to take boxfork from"; says_not "is not https"; says_not "Downloading"; absent /usr/local/bin/boxfork
 done_t
 
 t "a file that is not there"
@@ -853,38 +853,38 @@ done_t
 
 t "the binary itself"
 usual
-install --from "$M/agentbox"
-status 0; exists /usr/local/bin/agentbox; says "version 0.1.0"; absent /usr/local/bin/agentbox.new
+install --from "$M/boxfork"
+status 0; exists /usr/local/bin/boxfork; says "version 0.1.0"; absent /usr/local/bin/boxfork.new
 done_t
 
 t "a release archive"
 usual
-(cd "$M" && tar -czf agentbox-linux-amd64.tar.gz agentbox)
-install --from "$M/agentbox-linux-amd64.tar.gz"
-status 0; exists /usr/local/bin/agentbox; says "version 0.1.0"
+(cd "$M" && tar -czf boxfork-linux-amd64.tar.gz boxfork)
+install --from "$M/boxfork-linux-amd64.tar.gz"
+status 0; exists /usr/local/bin/boxfork; says "version 0.1.0"
 done_t
 
-t "an archive with no agentbox in it"
+t "an archive with no boxfork in it"
 usual
 echo hello >"$M/README"
 (cd "$M" && tar -czf other.tar.gz README)
 install --from "$M/other.tar.gz"
-refused; says 'without an "agentbox" file'; absent /usr/local/bin/agentbox
-says_not "No such file"; absent /usr/local/bin/agentbox.new; absent /usr/local/bin
+refused; says 'without an "boxfork" file'; absent /usr/local/bin/boxfork
+says_not "No such file"; absent /usr/local/bin/boxfork.new; absent /usr/local/bin
 done_t
 
 t "a download without a checksum is refused"
 usual
-serve https://example.com/agentbox.tar.gz "$M/agentbox"
-install --from https://example.com/agentbox.tar.gz
-refused; says "only installed with a checksum"; not_called "curl https://example.com/agentbox.tar.gz"
+serve https://example.com/boxfork.tar.gz "$M/boxfork"
+install --from https://example.com/boxfork.tar.gz
+refused; says "only installed with a checksum"; not_called "curl https://example.com/boxfork.tar.gz"
 done_t
 
 t "a download whose checksum matches"
 usual
-serve https://example.com/agentbox "$M/agentbox"
-install --from https://example.com/agentbox --sha256 "$(sum256 "$M/agentbox")"
-status 0; says "Checksum matches"; exists /usr/local/bin/agentbox
+serve https://example.com/boxfork "$M/boxfork"
+install --from https://example.com/boxfork --sha256 "$(sum256 "$M/boxfork")"
+status 0; says "Checksum matches"; exists /usr/local/bin/boxfork
 done_t
 
 t "a machine with wget and no curl"
@@ -904,68 +904,68 @@ echo "wget $tries $url" >>"$M/calls"
 f="$M/urls/$(printf %s "$url" | tr "/:" "__")"
 [ -f "$f" ] || exit 8
 cp "$f" "$out"'
-serve https://dl.example.com/agentbox "$M/agentbox"
-install --from https://dl.example.com/agentbox --sha256 "$(sum256 "$M/agentbox")"
-status 0; called "wget --tries=3 https://dl.example.com/agentbox"; exists /usr/local/bin/agentbox
+serve https://dl.example.com/boxfork "$M/boxfork"
+install --from https://dl.example.com/boxfork --sha256 "$(sum256 "$M/boxfork")"
+status 0; called "wget --tries=3 https://dl.example.com/boxfork"; exists /usr/local/bin/boxfork
 done_t
 
 t "a download whose checksum does not match"
 usual
-serve https://example.com/agentbox "$M/agentbox"
-install --from https://example.com/agentbox --sha256 0000000000000000000000000000000000000000000000000000000000000000
-refused; says "checksum mismatch"; absent /usr/local/bin/agentbox
+serve https://example.com/boxfork "$M/boxfork"
+install --from https://example.com/boxfork --sha256 0000000000000000000000000000000000000000000000000000000000000000
+refused; says "checksum mismatch"; absent /usr/local/bin/boxfork
 done_t
 
 t "a local file is checked too when a checksum is given"
 usual
 echo other >"$M/other"
-install --from "$M/agentbox" --sha256 "$(sum256 "$M/other")"
-refused; says "checksum mismatch"; absent /usr/local/bin/agentbox
+install --from "$M/boxfork" --sha256 "$(sum256 "$M/other")"
+refused; says "checksum mismatch"; absent /usr/local/bin/boxfork
 done_t
 
 t "a checksum that is not one is refused, not skipped"
 usual
-install --from "$M/agentbox" --sha256 abc
-refused; says "is not a SHA-256"; says_not "expected abc"; absent /usr/local/bin/agentbox
+install --from "$M/boxfork" --sha256 abc
+refused; says "is not a SHA-256"; says_not "expected abc"; absent /usr/local/bin/boxfork
 # The right length, and not a checksum all the same.
-install --from "$M/agentbox" --sha256 zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz
-refused; says "is not a SHA-256"; says_not "expected zzzz"; absent /usr/local/bin/agentbox
+install --from "$M/boxfork" --sha256 zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz
+refused; says "is not a SHA-256"; says_not "expected zzzz"; absent /usr/local/bin/boxfork
 done_t
 
 t "an empty checksum file at the release address"
 usual
-(cd "$M" && tar -czf a.tar.gz agentbox)
-serve https://releases.example.com/v1/agentbox-linux-amd64.tar.gz "$M/a.tar.gz"
+(cd "$M" && tar -czf a.tar.gz boxfork)
+serve https://releases.example.com/v1/boxfork-linux-amd64.tar.gz "$M/a.tar.gz"
 : >"$M/empty"
-serve https://releases.example.com/v1/agentbox-linux-amd64.tar.gz.sha256 "$M/empty"
-EXTRA_ENV="AGENTBOX_RELEASE_URL=https://releases.example.com/v1" install
-refused; says "is empty"; says_not "only installed with a checksum"; says_not "Downloading"; absent /usr/local/bin/agentbox
+serve https://releases.example.com/v1/boxfork-linux-amd64.tar.gz.sha256 "$M/empty"
+EXTRA_ENV="BOXFORK_RELEASE_URL=https://releases.example.com/v1" install
+refused; says "is empty"; says_not "only installed with a checksum"; says_not "Downloading"; absent /usr/local/bin/boxfork
 done_t
 
 t "a release address: the archive for this chip type and its checksum"
 usual
-(cd "$M" && tar -czf a.tar.gz agentbox)
-serve https://releases.example.com/v1/agentbox-linux-arm64.tar.gz "$M/a.tar.gz"
-serve_text https://releases.example.com/v1/agentbox-linux-arm64.tar.gz.sha256 "$(sum256 "$M/a.tar.gz")  agentbox-linux-arm64.tar.gz"
-STUB_ARCH=aarch64 EXTRA_ENV="AGENTBOX_RELEASE_URL=https://releases.example.com/v1" install
-status 0; called "curl https://releases.example.com/v1/agentbox-linux-arm64.tar.gz.sha256"; says "Checksum matches"; exists /usr/local/bin/agentbox
+(cd "$M" && tar -czf a.tar.gz boxfork)
+serve https://releases.example.com/v1/boxfork-linux-arm64.tar.gz "$M/a.tar.gz"
+serve_text https://releases.example.com/v1/boxfork-linux-arm64.tar.gz.sha256 "$(sum256 "$M/a.tar.gz")  boxfork-linux-arm64.tar.gz"
+STUB_ARCH=aarch64 EXTRA_ENV="BOXFORK_RELEASE_URL=https://releases.example.com/v1" install
+status 0; called "curl https://releases.example.com/v1/boxfork-linux-arm64.tar.gz.sha256"; says "Checksum matches"; exists /usr/local/bin/boxfork
 done_t
 
 t "a build for another machine leaves the old one in place"
 usual
-install --from "$M/agentbox"
+install --from "$M/boxfork"
 printf '#!/bin/sh\nexit 126\n' >"$M/wrong"; chmod +x "$M/wrong"
 install --from "$M/wrong"
-refused; says "does not run on this machine"; absent /usr/local/bin/agentbox.new
-[ "$("$M/root/usr/local/bin/agentbox" version)" = 0.1.0 ] || fail "the working binary was replaced"
+refused; says "does not run on this machine"; absent /usr/local/bin/boxfork.new
+[ "$("$M/root/usr/local/bin/boxfork" version)" = 0.1.0 ] || fail "the working binary was replaced"
 [ "$(ls "$M/root/usr/local/bin" | grep -c .)" = 1 ] || fail "something was left beside the binary: $(ls "$M/root/usr/local/bin" | tr '\n' ' ')"
 done_t
 
 t "another run's half-written binary is not written into"
 usual
-mkdir -p "$M/root/usr/local/bin"; echo "another run's" >"$M/root/usr/local/bin/agentbox.new"
-install --from "$M/agentbox"
-status 0; exists /usr/local/bin/agentbox; file_line /usr/local/bin/agentbox.new "another run's"
+mkdir -p "$M/root/usr/local/bin"; echo "another run's" >"$M/root/usr/local/bin/boxfork.new"
+install --from "$M/boxfork"
+status 0; exists /usr/local/bin/boxfork; file_line /usr/local/bin/boxfork.new "another run's"
 [ "$(ls "$M/root/usr/local/bin" | grep -c .)" = 2 ] || fail "this run left a file of its own: $(ls "$M/root/usr/local/bin" | tr '\n' ' ')"
 done_t
 
@@ -973,145 +973,145 @@ done_t
 
 t "the service: settings, unit, enabled and started"
 usual
-install --from "$M/agentbox" --listen 10.0.0.5:8443 --isolation gvisor --extra-args "--max-sandboxes 8 --gpu-idle-suspend 15m"
+install --from "$M/boxfork" --listen 10.0.0.5:8443 --isolation gvisor --extra-args "--max-sandboxes 8 --gpu-idle-suspend 15m"
 status 0
-file_has /etc/agentbox/agentbox.env "AGENTBOX_LISTEN=10.0.0.5:8443"
-file_has /etc/agentbox/agentbox.env "AGENTBOX_ISOLATION=gvisor"
-file_has /etc/agentbox/agentbox.env "AGENTBOX_EXTRA_ARGS=--max-sandboxes 8 --gpu-idle-suspend 15m"
-file_line /etc/agentbox/agentbox.env "AGENTBOX_TLS_CERT="; file_line /etc/agentbox/agentbox.env "AGENTBOX_TLS_KEY="
-file_has /etc/systemd/system/agentbox.service 'ExecStart=/usr/local/bin/agentbox serve --listen ${AGENTBOX_LISTEN} --isolation ${AGENTBOX_ISOLATION} --data-dir /var/lib/agentbox --tls-cert ${AGENTBOX_TLS_CERT} --tls-key ${AGENTBOX_TLS_KEY} $AGENTBOX_EXTRA_ARGS'
+file_has /etc/boxfork/boxfork.env "BOXFORK_LISTEN=10.0.0.5:8443"
+file_has /etc/boxfork/boxfork.env "BOXFORK_ISOLATION=gvisor"
+file_has /etc/boxfork/boxfork.env "BOXFORK_EXTRA_ARGS=--max-sandboxes 8 --gpu-idle-suspend 15m"
+file_line /etc/boxfork/boxfork.env "BOXFORK_TLS_CERT="; file_line /etc/boxfork/boxfork.env "BOXFORK_TLS_KEY="
+file_has /etc/systemd/system/boxfork.service 'ExecStart=/usr/local/bin/boxfork serve --listen ${BOXFORK_LISTEN} --isolation ${BOXFORK_ISOLATION} --data-dir /var/lib/boxfork --tls-cert ${BOXFORK_TLS_CERT} --tls-key ${BOXFORK_TLS_KEY} $BOXFORK_EXTRA_ARGS'
 # Docker is wanted, not required: stopping Docker must not stop the daemon
 # for good.
-file_has /etc/systemd/system/agentbox.service "Wants=docker.service"
-file_has /etc/systemd/system/agentbox.service "After=docker.service"
-file_lacks /etc/systemd/system/agentbox.service "Requires="
-called "systemctl daemon-reload"; called "systemctl enable agentbox.service"; called "systemctl restart agentbox.service"
+file_has /etc/systemd/system/boxfork.service "Wants=docker.service"
+file_has /etc/systemd/system/boxfork.service "After=docker.service"
+file_lacks /etc/systemd/system/boxfork.service "Requires="
+called "systemctl daemon-reload"; called "systemctl enable boxfork.service"; called "systemctl restart boxfork.service"
 says "plain HTTP"; says_not "ssh -N -L"; says_not "HTTPS"
 # The daemon is asked at its private address too, which takes its key.
-called "agentbox info [http://10.0.0.5:8443]"; called "agentbox create --timeout 2m [http://10.0.0.5:8443]"; says "A sandbox was created"
-mode /usr/local/bin/agentbox "-rwxr-xr-x"; mode /etc/agentbox/agentbox.env "-rw-r--r--"; mode /etc/systemd/system/agentbox.service "-rw-r--r--"
+called "boxfork info [http://10.0.0.5:8443]"; called "boxfork create --timeout 2m [http://10.0.0.5:8443]"; says "A sandbox was created"
+mode /usr/local/bin/boxfork "-rwxr-xr-x"; mode /etc/boxfork/boxfork.env "-rw-r--r--"; mode /etc/systemd/system/boxfork.service "-rw-r--r--"
 done_t
 
 t "by default the API is for this machine only, and the tunnel is shown"
 usual
-install --from "$M/agentbox"
-status 0; file_has /etc/agentbox/agentbox.env "AGENTBOX_LISTEN=127.0.0.1:7070"; file_has /etc/agentbox/agentbox.env "AGENTBOX_ISOLATION=auto"
+install --from "$M/boxfork"
+status 0; file_has /etc/boxfork/boxfork.env "BOXFORK_LISTEN=127.0.0.1:7070"; file_has /etc/boxfork/boxfork.env "BOXFORK_ISOLATION=auto"
 says "ssh -N -L 7070:127.0.0.1:7070"; says_not "plain HTTP"
 done_t
 
 t "the test sandbox: created, used, removed"
 usual
-install --from "$M/agentbox"
-status 0; called "agentbox create --timeout 2m"; called "agentbox exec sbx_test echo sandbox-ok"; called "agentbox kill sbx_test"
+install --from "$M/boxfork"
+status 0; called "boxfork create --timeout 2m"; called "boxfork exec sbx_test echo sandbox-ok"; called "boxfork kill sbx_test"
 says "A sandbox was created, ran a command and was removed."
 done_t
 
 t "a test sandbox that answers wrongly is called out, and still removed"
 usual
-echo "exec format error" >"$M/agentbox-exec-says"
-install --from "$M/agentbox"
-status 0; says "did not answer as expected: exec format error"; called "agentbox kill sbx_test"; says "Warnings from this run"
+echo "exec format error" >"$M/boxfork-exec-says"
+install --from "$M/boxfork"
+status 0; says "did not answer as expected: exec format error"; called "boxfork kill sbx_test"; says "Warnings from this run"
 done_t
 
 t "a test sandbox that cannot be created is called out"
 usual
 : >"$M/create-fails"
-install --from "$M/agentbox"
+install --from "$M/boxfork"
 status 0; says "Warnings from this run"; said 2 "a test sandbox could not be created: no image"
 done_t
 
 t "no test sandbox when told so"
 usual
-install --from "$M/agentbox" --no-self-test
-status 0; not_called "agentbox create"
+install --from "$M/boxfork" --no-self-test
+status 0; not_called "boxfork create"
 done_t
 
 t "a daemon that never answers is called out"
 usual
 : >"$M/daemon-down"
-install --from "$M/agentbox"
-status 0; says "journalctl -u agentbox"; not_called "agentbox create"
+install --from "$M/boxfork"
+status 0; says "journalctl -u boxfork"; not_called "boxfork create"
 says "Warnings from this run"; said 2 "the daemon did not answer within a minute"
 done_t
 
 t "a daemon that never answers fails the install for a caller that asks for that"
 usual
 : >"$M/daemon-down"
-install --from "$M/agentbox" --require-daemon
-refused; says "the daemon does not answer (--require-daemon)"; says "Warnings from this run"; exists /usr/local/bin/agentbox
-EXTRA_ENV="AGENTBOX_REQUIRE_DAEMON=yes" install --from "$M/agentbox"
+install --from "$M/boxfork" --require-daemon
+refused; says "the daemon does not answer (--require-daemon)"; says "Warnings from this run"; exists /usr/local/bin/boxfork
+EXTRA_ENV="BOXFORK_REQUIRE_DAEMON=yes" install --from "$M/boxfork"
 refused; says "the daemon does not answer (--require-daemon)"
 rm -f "$M/daemon-down"
-install --from "$M/agentbox" --require-daemon
+install --from "$M/boxfork" --require-daemon
 status 0; says_not "--require-daemon"
 # Where nothing was to start the daemon there is nothing to hold against it.
 : >"$M/daemon-down"
-install --from "$M/agentbox" --require-daemon --no-service
+install --from "$M/boxfork" --require-daemon --no-service
 status 0
 done_t
 
 t "the daemon is asked at the address it listens on"
 usual
-install --from "$M/agentbox" --listen 0.0.0.0:9000
-status 0; called "agentbox info [http://127.0.0.1:9000]"; called "agentbox kill sbx_test [http://127.0.0.1:9000]"
+install --from "$M/boxfork" --listen 0.0.0.0:9000
+status 0; called "boxfork info [http://127.0.0.1:9000]"; called "boxfork kill sbx_test [http://127.0.0.1:9000]"
 done_t
 
 t "no service when told so: what is said at the end is true of that"
 usual; with_cert
-install --from "$M/agentbox" --no-service --listen 0.0.0.0:8443 --isolation gvisor --tls-cert "$M/box.pem" --tls-key "$M/box.key" --extra-args "--max-sandboxes 4"
-status 0; exists /usr/local/bin/agentbox; absent /etc/systemd/system/agentbox.service; not_called "systemctl restart agentbox"
+install --from "$M/boxfork" --no-service --listen 0.0.0.0:8443 --isolation gvisor --tls-cert "$M/box.pem" --tls-key "$M/box.key" --extra-args "--max-sandboxes 4"
+status 0; exists /usr/local/bin/boxfork; absent /etc/systemd/system/boxfork.service; not_called "systemctl restart boxfork"
 says "No service runs the daemon on this machine"
-says "    agentbox serve --listen 0.0.0.0:8443 --isolation gvisor --data-dir /var/lib/agentbox --tls-cert $M/box.pem --tls-key $M/box.key --max-sandboxes 4"
+says "    boxfork serve --listen 0.0.0.0:8443 --isolation gvisor --data-dir /var/lib/boxfork --tls-cert $M/box.pem --tls-key $M/box.key --max-sandboxes 4"
 # Nothing is served yet, and no settings file was written.
-says_not "The API is served over HTTPS"; says_not "journalctl"; says_not "agentbox.env"; says_not "API address"
-absent /etc/agentbox/agentbox.env
+says_not "The API is served over HTTPS"; says_not "journalctl"; says_not "boxfork.env"; says_not "API address"
+absent /etc/boxfork/boxfork.env
 done_t
 
 t "without systemd the files are written and the person is told how to start the daemon as it was set"
-with_docker; with_runsc; make_agentbox "$M/agentbox"; with_cert
+with_docker; with_runsc; make_boxfork "$M/boxfork"; with_cert
 stub pkill 'exit 0'
-install --from "$M/agentbox" --listen 0.0.0.0:8443 --tls-cert "$M/box.pem" --tls-key "$M/box.key" --extra-args "--max-sandboxes 4"
-status 0; exists /etc/systemd/system/agentbox.service; says "systemd is not running here"; not_called "agentbox create"
-said 3 "agentbox serve --listen 0.0.0.0:8443 --isolation auto --data-dir /var/lib/agentbox --tls-cert $M/box.pem --tls-key $M/box.key --max-sandboxes 4"
-says_not "The API is served over HTTPS"; says_not "journalctl"; says "once systemd runs it: /etc/agentbox/agentbox.env"
+install --from "$M/boxfork" --listen 0.0.0.0:8443 --tls-cert "$M/box.pem" --tls-key "$M/box.key" --extra-args "--max-sandboxes 4"
+status 0; exists /etc/systemd/system/boxfork.service; says "systemd is not running here"; not_called "boxfork create"
+said 3 "boxfork serve --listen 0.0.0.0:8443 --isolation auto --data-dir /var/lib/boxfork --tls-cert $M/box.pem --tls-key $M/box.key --max-sandboxes 4"
+says_not "The API is served over HTTPS"; says_not "journalctl"; says "once systemd runs it: /etc/boxfork/boxfork.env"
 done_t
 
 t "plain settings, no service: the command to run has no HTTPS in it"
 usual
-install --from "$M/agentbox" --no-service
-status 0; says "    agentbox serve --listen 127.0.0.1:7070 --isolation auto --data-dir /var/lib/agentbox"; says_not "--tls-cert"
+install --from "$M/boxfork" --no-service
+status 0; says "    boxfork serve --listen 127.0.0.1:7070 --isolation auto --data-dir /var/lib/boxfork"; says_not "--tls-cert"
 done_t
 
 # ------------------------------------------------------- again, and removal
 
 t "a second run upgrades and keeps the settings it was not given"
 usual
-install --from "$M/agentbox" --listen 10.0.0.5:8443 --isolation gvisor --extra-args "--max-sandboxes 8"
-make_agentbox "$M/agentbox2" 0.2.0
-install --from "$M/agentbox2"
+install --from "$M/boxfork" --listen 10.0.0.5:8443 --isolation gvisor --extra-args "--max-sandboxes 8"
+make_boxfork "$M/boxfork2" 0.2.0
+install --from "$M/boxfork2"
 status 0; says "version 0.2.0"
-file_has /etc/agentbox/agentbox.env "AGENTBOX_LISTEN=10.0.0.5:8443"
-file_has /etc/agentbox/agentbox.env "AGENTBOX_ISOLATION=gvisor"
-file_has /etc/agentbox/agentbox.env "AGENTBOX_EXTRA_ARGS=--max-sandboxes 8"
-[ "$(grep -c 'systemctl restart agentbox.service' "$M/calls")" = 2 ] || fail "the service was not restarted for the new binary"
+file_has /etc/boxfork/boxfork.env "BOXFORK_LISTEN=10.0.0.5:8443"
+file_has /etc/boxfork/boxfork.env "BOXFORK_ISOLATION=gvisor"
+file_has /etc/boxfork/boxfork.env "BOXFORK_EXTRA_ARGS=--max-sandboxes 8"
+[ "$(grep -c 'systemctl restart boxfork.service' "$M/calls")" = 2 ] || fail "the service was not restarted for the new binary"
 done_t
 
 t "a second run changes the settings it is given"
 usual
-install --from "$M/agentbox" --listen 10.0.0.5:8443 --extra-args "--max-sandboxes 8"
-install --from "$M/agentbox" --listen 127.0.0.1:7070 --extra-args ""
+install --from "$M/boxfork" --listen 10.0.0.5:8443 --extra-args "--max-sandboxes 8"
+install --from "$M/boxfork" --listen 127.0.0.1:7070 --extra-args ""
 status 0
-file_has /etc/agentbox/agentbox.env "AGENTBOX_LISTEN=127.0.0.1:7070"
-! grep -q "max-sandboxes" "$M/root/etc/agentbox/agentbox.env" || fail "the extra flags were kept though they were set to nothing"
+file_has /etc/boxfork/boxfork.env "BOXFORK_LISTEN=127.0.0.1:7070"
+! grep -q "max-sandboxes" "$M/root/etc/boxfork/boxfork.env" || fail "the extra flags were kept though they were set to nothing"
 done_t
 
 t "HTTPS: the daemon is asked over HTTPS, trusting the certificate it was given"
 usual; with_cert
-install --from "$M/agentbox" --listen 0.0.0.0:443 --tls-cert "$M/box.pem" --tls-key "$M/box.key"
+install --from "$M/boxfork" --listen 0.0.0.0:443 --tls-cert "$M/box.pem" --tls-key "$M/box.key"
 status 0
-file_has /etc/agentbox/agentbox.env "AGENTBOX_TLS_CERT=$M/box.pem"
-file_has /etc/agentbox/agentbox.env "AGENTBOX_TLS_KEY=$M/box.key"
-called "agentbox info [https://127.0.0.1:443]"; called "agentbox-pin $M/box.pem"; called "agentbox create --timeout 2m [https://127.0.0.1:443]"
+file_has /etc/boxfork/boxfork.env "BOXFORK_TLS_CERT=$M/box.pem"
+file_has /etc/boxfork/boxfork.env "BOXFORK_TLS_KEY=$M/box.key"
+called "boxfork info [https://127.0.0.1:443]"; called "boxfork-pin $M/box.pem"; called "boxfork create --timeout 2m [https://127.0.0.1:443]"
 says "The daemon answers over HTTPS"; says "A sandbox was created"
 says "The API is served over HTTPS"; says "https://<the name the certificate is for>:443"; says_not "plain HTTP"; says_not "ssh -N -L"
 done_t
@@ -1119,261 +1119,261 @@ done_t
 t "HTTPS: a daemon that does not answer over it is called out"
 usual; with_cert
 : >"$M/daemon-down"
-install --from "$M/agentbox" --listen 0.0.0.0:443 --tls-cert "$M/box.pem" --tls-key "$M/box.key"
-status 0; says "the daemon did not answer within a minute"; says_not "The daemon answers over HTTPS"; not_called "agentbox create"
+install --from "$M/boxfork" --listen 0.0.0.0:443 --tls-cert "$M/box.pem" --tls-key "$M/box.key"
+status 0; says "the daemon did not answer within a minute"; says_not "The daemon answers over HTTPS"; not_called "boxfork create"
 done_t
 
 t "HTTPS: a certificate without its key"
 usual; with_cert
-install --from "$M/agentbox" --tls-cert "$M/box.pem"
-refused; says "--tls-cert and --tls-key go together"; absent /etc/agentbox/agentbox.env; absent /usr/local/bin/agentbox
+install --from "$M/boxfork" --tls-cert "$M/box.pem"
+refused; says "--tls-cert and --tls-key go together"; absent /etc/boxfork/boxfork.env; absent /usr/local/bin/boxfork
 # That is the whole complaint: the missing one is not also called a bad path.
 says_not "as a full path"; says_not "is not a file"
-install --from "$M/agentbox" --tls-key "$M/box.key"
+install --from "$M/boxfork" --tls-key "$M/box.key"
 refused; says "--tls-cert and --tls-key go together"; says_not "as a full path"; says_not "is not a file"
 done_t
 
 t "HTTPS: a certificate that is not there, or not given by its full path"
 usual; with_cert
-install --from "$M/agentbox" --tls-cert "$M/nowhere.pem" --tls-key "$M/box.key"
-refused; says "nowhere.pem is not a file"; absent /usr/local/bin/agentbox
-install --from "$M/agentbox" --tls-cert "$M/box.pem" --tls-key "$M/nowhere.key"
+install --from "$M/boxfork" --tls-cert "$M/nowhere.pem" --tls-key "$M/box.key"
+refused; says "nowhere.pem is not a file"; absent /usr/local/bin/boxfork
+install --from "$M/boxfork" --tls-cert "$M/box.pem" --tls-key "$M/nowhere.key"
 refused; says "nowhere.key is not a file"
-install --from "$M/agentbox" --tls-cert box.pem --tls-key box.key
-refused; says "give box.pem as a full path"; absent /etc/agentbox/agentbox.env
+install --from "$M/boxfork" --tls-cert box.pem --tls-key box.key
+refused; says "give box.pem as a full path"; absent /etc/boxfork/boxfork.env
 done_t
 
 t "HTTPS: the certificate is not taken among the extra flags, where it would be lost later"
 usual; with_cert
-install --from "$M/agentbox" --extra-args "--max-sandboxes 4 --tls-cert $M/box.pem --tls-key $M/box.key"
-refused; says "with --tls-cert and --tls-key, not inside --extra-args"; absent /etc/agentbox/agentbox.env; absent /usr/local/bin/agentbox
-install --from "$M/agentbox" --extra-args "-tls-cert $M/box.pem -tls-key $M/box.key"
+install --from "$M/boxfork" --extra-args "--max-sandboxes 4 --tls-cert $M/box.pem --tls-key $M/box.key"
+refused; says "with --tls-cert and --tls-key, not inside --extra-args"; absent /etc/boxfork/boxfork.env; absent /usr/local/bin/boxfork
+install --from "$M/boxfork" --extra-args "-tls-cert $M/box.pem -tls-key $M/box.key"
 refused; says "not inside --extra-args"
 done_t
 
 t "HTTPS: other settings given later leave it on"
 usual; with_cert
-install --from "$M/agentbox" --listen 0.0.0.0:443 --tls-cert "$M/box.pem" --tls-key "$M/box.key"
-install --from "$M/agentbox" --extra-args "--max-sandboxes 50"
+install --from "$M/boxfork" --listen 0.0.0.0:443 --tls-cert "$M/box.pem" --tls-key "$M/box.key"
+install --from "$M/boxfork" --extra-args "--max-sandboxes 50"
 status 0
-file_has /etc/agentbox/agentbox.env "AGENTBOX_TLS_CERT=$M/box.pem"
-file_has /etc/agentbox/agentbox.env "AGENTBOX_TLS_KEY=$M/box.key"
-file_has /etc/agentbox/agentbox.env "AGENTBOX_EXTRA_ARGS=--max-sandboxes 50"
-file_has /etc/agentbox/agentbox.env "AGENTBOX_LISTEN=0.0.0.0:443"
+file_has /etc/boxfork/boxfork.env "BOXFORK_TLS_CERT=$M/box.pem"
+file_has /etc/boxfork/boxfork.env "BOXFORK_TLS_KEY=$M/box.key"
+file_has /etc/boxfork/boxfork.env "BOXFORK_EXTRA_ARGS=--max-sandboxes 50"
+file_has /etc/boxfork/boxfork.env "BOXFORK_LISTEN=0.0.0.0:443"
 says "The API is served over HTTPS"; says_not "plain HTTP"
 done_t
 
 t "HTTPS: turned off only when asked"
 usual; with_cert
-install --from "$M/agentbox" --listen 0.0.0.0:443 --tls-cert "$M/box.pem" --tls-key "$M/box.key"
-install --from "$M/agentbox" --no-tls --listen 127.0.0.1:7070
+install --from "$M/boxfork" --listen 0.0.0.0:443 --tls-cert "$M/box.pem" --tls-key "$M/box.key"
+install --from "$M/boxfork" --no-tls --listen 127.0.0.1:7070
 status 0
-file_lacks /etc/agentbox/agentbox.env "box.pem"; file_lacks /etc/agentbox/agentbox.env "box.key"
-says_not "The API is served over HTTPS"; called "agentbox info [http://127.0.0.1:7070]"
+file_lacks /etc/boxfork/boxfork.env "box.pem"; file_lacks /etc/boxfork/boxfork.env "box.key"
+says_not "The API is served over HTTPS"; called "boxfork info [http://127.0.0.1:7070]"
 done_t
 
 t "HTTPS: empty certificate settings in the environment say nothing, and do not turn it off"
 usual; with_cert
-install --from "$M/agentbox" --listen 0.0.0.0:443 --tls-cert "$M/box.pem" --tls-key "$M/box.key"
-EXTRA_ENV="AGENTBOX_TLS_CERT= AGENTBOX_TLS_KEY=" install --from "$M/agentbox"
+install --from "$M/boxfork" --listen 0.0.0.0:443 --tls-cert "$M/box.pem" --tls-key "$M/box.key"
+EXTRA_ENV="BOXFORK_TLS_CERT= BOXFORK_TLS_KEY=" install --from "$M/boxfork"
 status 0
-file_line /etc/agentbox/agentbox.env "AGENTBOX_TLS_CERT=$M/box.pem"; file_line /etc/agentbox/agentbox.env "AGENTBOX_TLS_KEY=$M/box.key"
+file_line /etc/boxfork/boxfork.env "BOXFORK_TLS_CERT=$M/box.pem"; file_line /etc/boxfork/boxfork.env "BOXFORK_TLS_KEY=$M/box.key"
 says "The API is served over HTTPS"
 # The environment's way to turn it off is a switch of its own.
-EXTRA_ENV="AGENTBOX_NO_TLS=yes" install --from "$M/agentbox" --listen 127.0.0.1:7070
+EXTRA_ENV="BOXFORK_NO_TLS=yes" install --from "$M/boxfork" --listen 127.0.0.1:7070
 status 0
-file_line /etc/agentbox/agentbox.env "AGENTBOX_TLS_CERT="; file_line /etc/agentbox/agentbox.env "AGENTBOX_TLS_KEY="
-says_not "The API is served over HTTPS"; called "agentbox info [http://127.0.0.1:7070]"
+file_line /etc/boxfork/boxfork.env "BOXFORK_TLS_CERT="; file_line /etc/boxfork/boxfork.env "BOXFORK_TLS_KEY="
+says_not "The API is served over HTTPS"; called "boxfork info [http://127.0.0.1:7070]"
 # A certificate given beside the switch wins: it was asked for by name.
-EXTRA_ENV="AGENTBOX_NO_TLS=yes" install --from "$M/agentbox" --listen 0.0.0.0:443 --tls-cert "$M/box.pem" --tls-key "$M/box.key"
-status 0; file_line /etc/agentbox/agentbox.env "AGENTBOX_TLS_CERT=$M/box.pem"
+EXTRA_ENV="BOXFORK_NO_TLS=yes" install --from "$M/boxfork" --listen 0.0.0.0:443 --tls-cert "$M/box.pem" --tls-key "$M/box.key"
+status 0; file_line /etc/boxfork/boxfork.env "BOXFORK_TLS_CERT=$M/box.pem"
 done_t
 
 t "plain HTTP beyond this machine is called out"
 usual
-install --from "$M/agentbox" --listen 0.0.0.0:7070
-status 0; says "over plain HTTP"; says_not "The API is served over HTTPS"; called "agentbox info"
+install --from "$M/boxfork" --listen 0.0.0.0:7070
+status 0; says "over plain HTTP"; says_not "The API is served over HTTPS"; called "boxfork info"
 done_t
 
 t "settings given through the environment"
 usual
-EXTRA_ENV="AGENTBOX_FROM=$M/agentbox AGENTBOX_LISTEN=0.0.0.0:7070 AGENTBOX_SELF_TEST=no AGENTBOX_INSTALL_GVISOR=no" install
-status 0; file_has /etc/agentbox/agentbox.env "AGENTBOX_LISTEN=0.0.0.0:7070"; not_called "agentbox create"
+EXTRA_ENV="BOXFORK_FROM=$M/boxfork BOXFORK_LISTEN=0.0.0.0:7070 BOXFORK_SELF_TEST=no BOXFORK_INSTALL_GVISOR=no" install
+status 0; file_has /etc/boxfork/boxfork.env "BOXFORK_LISTEN=0.0.0.0:7070"; not_called "boxfork create"
 done_t
 
 t "a switch in the environment that is neither yes nor no is refused, not guessed at"
 usual
-for sw in AGENTBOX_INSTALL_GVISOR AGENTBOX_INSTALL_DOCKER AGENTBOX_INSTALL_NVIDIA_TOOLKIT AGENTBOX_SERVICE AGENTBOX_SELF_TEST AGENTBOX_ENGINE_ONLY AGENTBOX_NO_TLS AGENTBOX_REQUIRE_DAEMON; do
-	EXTRA_ENV="$sw=true" install --from "$M/agentbox"
+for sw in BOXFORK_INSTALL_GVISOR BOXFORK_INSTALL_DOCKER BOXFORK_INSTALL_NVIDIA_TOOLKIT BOXFORK_SERVICE BOXFORK_SELF_TEST BOXFORK_ENGINE_ONLY BOXFORK_NO_TLS BOXFORK_REQUIRE_DAEMON; do
+	EXTRA_ENV="$sw=true" install --from "$M/boxfork"
 	refused; says "$sw must be yes or no, not \"true\""
 done
-EXTRA_ENV="AGENTBOX_INSTALL_GVISOR=No" install --from "$M/agentbox"
-refused; says "AGENTBOX_INSTALL_GVISOR must be yes or no"
-not_called "docker"; absent /usr/local/bin/agentbox; absent /etc/agentbox/agentbox.env
+EXTRA_ENV="BOXFORK_INSTALL_GVISOR=No" install --from "$M/boxfork"
+refused; says "BOXFORK_INSTALL_GVISOR must be yes or no"
+not_called "docker"; absent /usr/local/bin/boxfork; absent /etc/boxfork/boxfork.env
 done_t
 
 t "uninstall removes the service and the binary and keeps the rest"
 usual
-install --from "$M/agentbox"
+install --from "$M/boxfork"
 install --uninstall
-status 0; absent /usr/local/bin/agentbox; absent /etc/systemd/system/agentbox.service; exists /etc/agentbox/agentbox.env
-called "systemctl disable --now agentbox.service"; says "Kept:"
+status 0; absent /usr/local/bin/boxfork; absent /etc/systemd/system/boxfork.service; exists /etc/boxfork/boxfork.env
+called "systemctl disable --now boxfork.service"; says "Kept:"
 # Left for a cloud that runs its startup script at every boot, whether or
 # not that script has run here before.
-file_line /etc/agentbox/installed-by-startup "removed=yes"
+file_line /etc/boxfork/installed-by-startup "removed=yes"
 done_t
 
 t "uninstall on a machine that has no settings folder left"
 usual
 install --uninstall
-status 0; file_line /etc/agentbox/installed-by-startup "removed=yes"
+status 0; file_line /etc/boxfork/installed-by-startup "removed=yes"
 done_t
 
 t "uninstall works whatever is in the settings file"
 usual
-install --from "$M/agentbox"
-printf '%s\n' 'AGENTBOX_LISTEN=nonsense' 'AGENTBOX_ISOLATION=strongest' 'AGENTBOX_EXTRA_ARGS=--tls-cert /gone.pem \' '  --more' >"$M/root/etc/agentbox/agentbox.env"
+install --from "$M/boxfork"
+printf '%s\n' 'BOXFORK_LISTEN=nonsense' 'BOXFORK_ISOLATION=strongest' 'BOXFORK_EXTRA_ARGS=--tls-cert /gone.pem \' '  --more' >"$M/root/etc/boxfork/boxfork.env"
 install --uninstall
-status 0; absent /usr/local/bin/agentbox; absent /etc/systemd/system/agentbox.service
+status 0; absent /usr/local/bin/boxfork; absent /etc/systemd/system/boxfork.service
 done_t
 
 t "settings a person added to the file are kept, and the installer's own are not doubled"
 usual
-install --from "$M/agentbox" --listen 10.0.0.5:8443
-printf '%s\n' '# ours: the proxy the daemon pulls images through' 'HTTPS_PROXY=http://proxy.internal:3128' >>"$M/root/etc/agentbox/agentbox.env"
-install --from "$M/agentbox" --extra-args "--max-sandboxes 8"
-install --from "$M/agentbox"
+install --from "$M/boxfork" --listen 10.0.0.5:8443
+printf '%s\n' '# ours: the proxy the daemon pulls images through' 'HTTPS_PROXY=http://proxy.internal:3128' >>"$M/root/etc/boxfork/boxfork.env"
+install --from "$M/boxfork" --extra-args "--max-sandboxes 8"
+install --from "$M/boxfork"
 status 0
-file_has /etc/agentbox/agentbox.env "HTTPS_PROXY=http://proxy.internal:3128"
-file_has /etc/agentbox/agentbox.env "# ours: the proxy the daemon pulls images through"
-file_has /etc/agentbox/agentbox.env "AGENTBOX_LISTEN=10.0.0.5:8443"
-file_has /etc/agentbox/agentbox.env "AGENTBOX_EXTRA_ARGS=--max-sandboxes 8"
-for line in '^AGENTBOX_LISTEN=' '^AGENTBOX_ISOLATION=' '^AGENTBOX_TLS_CERT=' '^AGENTBOX_TLS_KEY=' '^AGENTBOX_EXTRA_ARGS=' '^HTTPS_PROXY=' 'Settings for the agentbox service'; do
-	[ "$(grep -c -- "$line" "$M/root/etc/agentbox/agentbox.env")" = 1 ] || fail "the settings file has $(grep -c -- "$line" "$M/root/etc/agentbox/agentbox.env") lines matching $line"
+file_has /etc/boxfork/boxfork.env "HTTPS_PROXY=http://proxy.internal:3128"
+file_has /etc/boxfork/boxfork.env "# ours: the proxy the daemon pulls images through"
+file_has /etc/boxfork/boxfork.env "BOXFORK_LISTEN=10.0.0.5:8443"
+file_has /etc/boxfork/boxfork.env "BOXFORK_EXTRA_ARGS=--max-sandboxes 8"
+for line in '^BOXFORK_LISTEN=' '^BOXFORK_ISOLATION=' '^BOXFORK_TLS_CERT=' '^BOXFORK_TLS_KEY=' '^BOXFORK_EXTRA_ARGS=' '^HTTPS_PROXY=' 'Settings for the boxfork service'; do
+	[ "$(grep -c -- "$line" "$M/root/etc/boxfork/boxfork.env")" = 1 ] || fail "the settings file has $(grep -c -- "$line" "$M/root/etc/boxfork/boxfork.env") lines matching $line"
 done
 done_t
 
 t "a settings file written by an earlier installer is taken over as it is"
 usual
-mkdir -p "$M/root/etc/agentbox"
-printf '%s\n' '# Settings for the agentbox service. After a change: systemctl restart agentbox' '# Sandboxes keep running across a restart.' 'AGENTBOX_LISTEN=10.0.0.5:8443' 'AGENTBOX_ISOLATION=gvisor' '# More flags for "agentbox serve", as on a command line. See: agentbox serve --help' 'AGENTBOX_EXTRA_ARGS=--max-sandboxes 8' >"$M/root/etc/agentbox/agentbox.env"
-install --from "$M/agentbox"
+mkdir -p "$M/root/etc/boxfork"
+printf '%s\n' '# Settings for the boxfork service. After a change: systemctl restart boxfork' '# Sandboxes keep running across a restart.' 'BOXFORK_LISTEN=10.0.0.5:8443' 'BOXFORK_ISOLATION=gvisor' '# More flags for "boxfork serve", as on a command line. See: boxfork serve --help' 'BOXFORK_EXTRA_ARGS=--max-sandboxes 8' >"$M/root/etc/boxfork/boxfork.env"
+install --from "$M/boxfork"
 status 0
-file_has /etc/agentbox/agentbox.env "AGENTBOX_LISTEN=10.0.0.5:8443"; file_has /etc/agentbox/agentbox.env "AGENTBOX_ISOLATION=gvisor"; file_has /etc/agentbox/agentbox.env "AGENTBOX_EXTRA_ARGS=--max-sandboxes 8"
-[ "$(grep -c 'Settings for the agentbox service' "$M/root/etc/agentbox/agentbox.env")" = 1 ] || fail "the old heading was kept beside the new one"
-[ "$(grep -c 'More flags for' "$M/root/etc/agentbox/agentbox.env")" = 1 ] || fail "the old note on extra flags was kept beside the new one"
+file_has /etc/boxfork/boxfork.env "BOXFORK_LISTEN=10.0.0.5:8443"; file_has /etc/boxfork/boxfork.env "BOXFORK_ISOLATION=gvisor"; file_has /etc/boxfork/boxfork.env "BOXFORK_EXTRA_ARGS=--max-sandboxes 8"
+[ "$(grep -c 'Settings for the boxfork service' "$M/root/etc/boxfork/boxfork.env")" = 1 ] || fail "the old heading was kept beside the new one"
+[ "$(grep -c 'More flags for' "$M/root/etc/boxfork/boxfork.env")" = 1 ] || fail "the old note on extra flags was kept beside the new one"
 done_t
 
 t "a value a person put in quotes is read without them"
 usual
-install --from "$M/agentbox"
-printf '%s\n' 'AGENTBOX_LISTEN="10.0.0.5:8443"' 'AGENTBOX_ISOLATION="container"' 'AGENTBOX_EXTRA_ARGS="--max-sandboxes 8"' >"$M/root/etc/agentbox/agentbox.env"
-install --from "$M/agentbox"
+install --from "$M/boxfork"
+printf '%s\n' 'BOXFORK_LISTEN="10.0.0.5:8443"' 'BOXFORK_ISOLATION="container"' 'BOXFORK_EXTRA_ARGS="--max-sandboxes 8"' >"$M/root/etc/boxfork/boxfork.env"
+install --from "$M/boxfork"
 status 0
-file_has /etc/agentbox/agentbox.env "AGENTBOX_LISTEN=10.0.0.5:8443"; file_has /etc/agentbox/agentbox.env "AGENTBOX_ISOLATION=container"; file_has /etc/agentbox/agentbox.env "AGENTBOX_EXTRA_ARGS=--max-sandboxes 8"
-called "agentbox info [http://10.0.0.5:8443]"
+file_has /etc/boxfork/boxfork.env "BOXFORK_LISTEN=10.0.0.5:8443"; file_has /etc/boxfork/boxfork.env "BOXFORK_ISOLATION=container"; file_has /etc/boxfork/boxfork.env "BOXFORK_EXTRA_ARGS=--max-sandboxes 8"
+called "boxfork info [http://10.0.0.5:8443]"
 done_t
 
 t "a value in single quotes, or with blanks after it, is read as systemd reads it"
 usual
-install --from "$M/agentbox"
-printf '%s\n' "AGENTBOX_LISTEN='10.0.0.5:8443'  " "AGENTBOX_ISOLATION=container	" "AGENTBOX_EXTRA_ARGS='--max-sandboxes 8'" >"$M/root/etc/agentbox/agentbox.env"
-install --from "$M/agentbox"
+install --from "$M/boxfork"
+printf '%s\n' "BOXFORK_LISTEN='10.0.0.5:8443'  " "BOXFORK_ISOLATION=container	" "BOXFORK_EXTRA_ARGS='--max-sandboxes 8'" >"$M/root/etc/boxfork/boxfork.env"
+install --from "$M/boxfork"
 status 0
-file_line /etc/agentbox/agentbox.env "AGENTBOX_LISTEN=10.0.0.5:8443"; file_line /etc/agentbox/agentbox.env "AGENTBOX_ISOLATION=container"; file_line /etc/agentbox/agentbox.env "AGENTBOX_EXTRA_ARGS=--max-sandboxes 8"
-called "agentbox info [http://10.0.0.5:8443]"
+file_line /etc/boxfork/boxfork.env "BOXFORK_LISTEN=10.0.0.5:8443"; file_line /etc/boxfork/boxfork.env "BOXFORK_ISOLATION=container"; file_line /etc/boxfork/boxfork.env "BOXFORK_EXTRA_ARGS=--max-sandboxes 8"
+called "boxfork info [http://10.0.0.5:8443]"
 done_t
 
 t "quotes inside the extra flags are kept, as systemd honours them"
 usual
-install --from "$M/agentbox" --extra-args '--volume "team models:/models:ro" --max-sandboxes 8'
-install --from "$M/agentbox"
-status 0; file_line /etc/agentbox/agentbox.env 'AGENTBOX_EXTRA_ARGS=--volume "team models:/models:ro" --max-sandboxes 8'
+install --from "$M/boxfork" --extra-args '--volume "team models:/models:ro" --max-sandboxes 8'
+install --from "$M/boxfork"
+status 0; file_line /etc/boxfork/boxfork.env 'BOXFORK_EXTRA_ARGS=--volume "team models:/models:ro" --max-sandboxes 8'
 done_t
 
 t "a setting a person set again further down is the one in force, and ends up on one line"
 usual
-install --from "$M/agentbox" --listen 10.0.0.5:8443 --extra-args "--max-sandboxes 8"
+install --from "$M/boxfork" --listen 10.0.0.5:8443 --extra-args "--max-sandboxes 8"
 # As systemd reads the file: blanks before a name and around its "=" do not
 # count, and the last line for a name wins.
-printf '%s\n' '  AGENTBOX_LISTEN = 10.0.0.9:9000' 'AGENTBOX_EXTRA_ARGS=--max-sandboxes 3' 'AGENTBOX_EXTRA_ARGS = --max-sandboxes 5' '	AGENTBOX_ISOLATION	= container' 'HTTPS_PROXY=http://proxy.internal:3128' >>"$M/root/etc/agentbox/agentbox.env"
+printf '%s\n' '  BOXFORK_LISTEN = 10.0.0.9:9000' 'BOXFORK_EXTRA_ARGS=--max-sandboxes 3' 'BOXFORK_EXTRA_ARGS = --max-sandboxes 5' '	BOXFORK_ISOLATION	= container' 'HTTPS_PROXY=http://proxy.internal:3128' >>"$M/root/etc/boxfork/boxfork.env"
 : >"$M/calls"
-install --from "$M/agentbox"
+install --from "$M/boxfork"
 status 0
-file_line /etc/agentbox/agentbox.env "AGENTBOX_LISTEN=10.0.0.9:9000"; file_line /etc/agentbox/agentbox.env "AGENTBOX_EXTRA_ARGS=--max-sandboxes 5"
-file_line /etc/agentbox/agentbox.env "AGENTBOX_ISOLATION=container"
-file_line /etc/agentbox/agentbox.env "HTTPS_PROXY=http://proxy.internal:3128"
-lines 1 /etc/agentbox/agentbox.env 'AGENTBOX_LISTEN'; lines 1 /etc/agentbox/agentbox.env 'AGENTBOX_EXTRA_ARGS[[:space:]]*='; lines 1 /etc/agentbox/agentbox.env 'AGENTBOX_ISOLATION'
+file_line /etc/boxfork/boxfork.env "BOXFORK_LISTEN=10.0.0.9:9000"; file_line /etc/boxfork/boxfork.env "BOXFORK_EXTRA_ARGS=--max-sandboxes 5"
+file_line /etc/boxfork/boxfork.env "BOXFORK_ISOLATION=container"
+file_line /etc/boxfork/boxfork.env "HTTPS_PROXY=http://proxy.internal:3128"
+lines 1 /etc/boxfork/boxfork.env 'BOXFORK_LISTEN'; lines 1 /etc/boxfork/boxfork.env 'BOXFORK_EXTRA_ARGS[[:space:]]*='; lines 1 /etc/boxfork/boxfork.env 'BOXFORK_ISOLATION'
 # And the daemon is asked where it now listens.
-called "agentbox info [http://10.0.0.9:9000]"; not_called "agentbox info [http://10.0.0.5:8443]"
+called "boxfork info [http://10.0.0.9:9000]"; not_called "boxfork info [http://10.0.0.5:8443]"
 # A setting given now still wins over all of them.
-printf '%s\n' ' AGENTBOX_LISTEN=10.0.0.7:7000' >>"$M/root/etc/agentbox/agentbox.env"
-install --from "$M/agentbox" --listen 127.0.0.1:7070
-status 0; file_line /etc/agentbox/agentbox.env "AGENTBOX_LISTEN=127.0.0.1:7070"; lines 1 /etc/agentbox/agentbox.env 'AGENTBOX_LISTEN'
+printf '%s\n' ' BOXFORK_LISTEN=10.0.0.7:7000' >>"$M/root/etc/boxfork/boxfork.env"
+install --from "$M/boxfork" --listen 127.0.0.1:7070
+status 0; file_line /etc/boxfork/boxfork.env "BOXFORK_LISTEN=127.0.0.1:7070"; lines 1 /etc/boxfork/boxfork.env 'BOXFORK_LISTEN'
 done_t
 
 t "a setting that goes on in the next line is not rewritten: the installer stops"
 usual
-install --from "$M/agentbox"
-printf '%s\n' 'AGENTBOX_LISTEN=127.0.0.1:7070' 'AGENTBOX_ISOLATION=auto' 'AGENTBOX_EXTRA_ARGS=--max-sandboxes 8 \' '  --gpu-idle-suspend 15m' >"$M/root/etc/agentbox/agentbox.env"
-cp "$M/root/etc/agentbox/agentbox.env" "$M/env-before"; : >"$M/calls"
-install --from "$M/agentbox"
+install --from "$M/boxfork"
+printf '%s\n' 'BOXFORK_LISTEN=127.0.0.1:7070' 'BOXFORK_ISOLATION=auto' 'BOXFORK_EXTRA_ARGS=--max-sandboxes 8 \' '  --gpu-idle-suspend 15m' >"$M/root/etc/boxfork/boxfork.env"
+cp "$M/root/etc/boxfork/boxfork.env" "$M/env-before"; : >"$M/calls"
+install --from "$M/boxfork"
 refused; says "goes on in the next line"; says "Nothing was changed"; not_called "docker"; not_called "systemctl"
-cmp -s "$M/env-before" "$M/root/etc/agentbox/agentbox.env" || fail "the settings file was changed"
+cmp -s "$M/env-before" "$M/root/etc/boxfork/boxfork.env" || fail "the settings file was changed"
 # A line of the person's own that does so is theirs, and is left alone.
-printf '%s\n' 'AGENTBOX_LISTEN=127.0.0.1:7070' 'NO_PROXY=10.0.0.0/8,\' '  localhost' >"$M/root/etc/agentbox/agentbox.env"
-install --from "$M/agentbox"
-status 0; file_line /etc/agentbox/agentbox.env 'NO_PROXY=10.0.0.0/8,\'; file_line /etc/agentbox/agentbox.env '  localhost'
+printf '%s\n' 'BOXFORK_LISTEN=127.0.0.1:7070' 'NO_PROXY=10.0.0.0/8,\' '  localhost' >"$M/root/etc/boxfork/boxfork.env"
+install --from "$M/boxfork"
+status 0; file_line /etc/boxfork/boxfork.env 'NO_PROXY=10.0.0.0/8,\'; file_line /etc/boxfork/boxfork.env '  localhost'
 done_t
 
 t "a backslash in a setting, which systemd would take out, is refused"
 usual
-install --from "$M/agentbox" --extra-args '--volume team\ models:/models'
-refused; says "cannot contain a backslash"; absent /etc/agentbox/agentbox.env; absent /usr/local/bin/agentbox
+install --from "$M/boxfork" --extra-args '--volume team\ models:/models'
+refused; says "cannot contain a backslash"; absent /etc/boxfork/boxfork.env; absent /usr/local/bin/boxfork
 done_t
 
 t "options written as --name=value"
 usual; with_cert
-install "--from=$M/agentbox" "--sha256=$(sum256 "$M/agentbox")" --listen=0.0.0.0:8443 --isolation=gvisor "--tls-cert=$M/box.pem" "--tls-key=$M/box.key" "--extra-args=--max-sandboxes 8"
+install "--from=$M/boxfork" "--sha256=$(sum256 "$M/boxfork")" --listen=0.0.0.0:8443 --isolation=gvisor "--tls-cert=$M/box.pem" "--tls-key=$M/box.key" "--extra-args=--max-sandboxes 8"
 status 0
-file_has /etc/agentbox/agentbox.env "AGENTBOX_LISTEN=0.0.0.0:8443"; file_has /etc/agentbox/agentbox.env "AGENTBOX_ISOLATION=gvisor"
-file_has /etc/agentbox/agentbox.env "AGENTBOX_TLS_CERT=$M/box.pem"; file_has /etc/agentbox/agentbox.env "AGENTBOX_TLS_KEY=$M/box.key"
-file_has /etc/agentbox/agentbox.env "AGENTBOX_EXTRA_ARGS=--max-sandboxes 8"
-install "--from=$M/agentbox" "--sha256=$(sum256 "$M/box.pem")"
+file_has /etc/boxfork/boxfork.env "BOXFORK_LISTEN=0.0.0.0:8443"; file_has /etc/boxfork/boxfork.env "BOXFORK_ISOLATION=gvisor"
+file_has /etc/boxfork/boxfork.env "BOXFORK_TLS_CERT=$M/box.pem"; file_has /etc/boxfork/boxfork.env "BOXFORK_TLS_KEY=$M/box.key"
+file_has /etc/boxfork/boxfork.env "BOXFORK_EXTRA_ARGS=--max-sandboxes 8"
+install "--from=$M/boxfork" "--sha256=$(sum256 "$M/box.pem")"
 refused; says "checksum"
 done_t
 
 t "the daemon saying sandboxes can reach the cloud's metadata service is passed on"
 usual
-printf '%s\n' 'isolation                                       gvisor' 'sandboxes kept from the cloud metadata service  no' >"$M/agentbox-info-says"
-install --from "$M/agentbox"
+printf '%s\n' 'isolation                                       gvisor' 'sandboxes kept from the cloud metadata service  no' >"$M/boxfork-info-says"
+install --from "$M/boxfork"
 status 0; says "can reach the cloud's metadata service"; says "Warnings from this run"
-printf '%s\n' 'isolation                                       gvisor' 'sandboxes kept from the cloud metadata service  yes' 'snapshot and fork                               no' >"$M/agentbox-info-says"
-install --from "$M/agentbox"
+printf '%s\n' 'isolation                                       gvisor' 'sandboxes kept from the cloud metadata service  yes' 'snapshot and fork                               no' >"$M/boxfork-info-says"
+install --from "$M/boxfork"
 status 0; says_not "can reach the cloud's metadata service"; says_not "Warnings from this run"
 done_t
 
 t "help changes nothing"
 usual
 install --help
-status 0; says "--from <file or URL>"; absent /usr/local/bin/agentbox; not_called "docker"
+status 0; says "--from <file or URL>"; absent /usr/local/bin/boxfork; not_called "docker"
 done_t
 
 t "a release address that is not https is refused without a checksum of your own"
 usual
-(cd "$M" && tar -czf a.tar.gz agentbox)
-serve http://releases.example.com/v1/agentbox-linux-amd64.tar.gz "$M/a.tar.gz"
-serve_text http://releases.example.com/v1/agentbox-linux-amd64.tar.gz.sha256 "$(sum256 "$M/a.tar.gz")"
-EXTRA_ENV="AGENTBOX_RELEASE_URL=http://releases.example.com/v1" install
-refused; says "is not https"; absent /usr/local/bin/agentbox; not_called "curl http://releases.example.com/v1/agentbox-linux-amd64.tar.gz.sha256"
-EXTRA_ENV="AGENTBOX_RELEASE_URL=http://releases.example.com/v1" install --sha256 "$(sum256 "$M/a.tar.gz")"
-status 0; exists /usr/local/bin/agentbox
+(cd "$M" && tar -czf a.tar.gz boxfork)
+serve http://releases.example.com/v1/boxfork-linux-amd64.tar.gz "$M/a.tar.gz"
+serve_text http://releases.example.com/v1/boxfork-linux-amd64.tar.gz.sha256 "$(sum256 "$M/a.tar.gz")"
+EXTRA_ENV="BOXFORK_RELEASE_URL=http://releases.example.com/v1" install
+refused; says "is not https"; absent /usr/local/bin/boxfork; not_called "curl http://releases.example.com/v1/boxfork-linux-amd64.tar.gz.sha256"
+EXTRA_ENV="BOXFORK_RELEASE_URL=http://releases.example.com/v1" install --sha256 "$(sum256 "$M/a.tar.gz")"
+status 0; exists /usr/local/bin/boxfork
 done_t
 
 t "a release address with a slash at its end"
 usual; a_release
-EXTRA_ENV="AGENTBOX_RELEASE_URL=https://releases.example.com/v1/" install
-status 0; called "curl https://releases.example.com/v1/agentbox-linux-amd64.tar.gz"
+EXTRA_ENV="BOXFORK_RELEASE_URL=https://releases.example.com/v1/" install
+status 0; called "curl https://releases.example.com/v1/boxfork-linux-amd64.tar.gz"
 done_t
 
 # ------------------------------------------------- the cloud first-boot script
@@ -1381,50 +1381,50 @@ done_t
 t "first boot: the release address was not filled in"
 usual; a_release
 startup
-refused; says "RELEASE was not set"; not_called "curl"; absent /usr/local/bin/agentbox
-file_has /var/log/agentbox-install.log "RELEASE was not set"
+refused; says "RELEASE was not set"; not_called "curl"; absent /usr/local/bin/boxfork
+file_has /var/log/boxfork-install.log "RELEASE was not set"
 done_t
 
 t "first boot: a release address that is not https"
 usual; a_release
 startup RELEASE=http://releases.example.com/v1
-refused; says "must be an https address"; not_called "curl"; absent /usr/local/bin/agentbox
+refused; says "must be an https address"; not_called "curl"; absent /usr/local/bin/boxfork
 done_t
 
-t "first boot: agentbox is installed from the release, for this machine only"
+t "first boot: boxfork is installed from the release, for this machine only"
 usual; a_release
 startup RELEASE=https://releases.example.com/v1/
-status 0; exists /usr/local/bin/agentbox; exists /etc/systemd/system/agentbox.service
-file_has /etc/agentbox/agentbox.env "AGENTBOX_LISTEN=127.0.0.1:7070"
-file_has /etc/agentbox/agentbox.env "AGENTBOX_ISOLATION=auto"
-file_has /var/log/agentbox-install.log "A sandbox was created, ran a command and was removed."
-says "installed; the API key is in /var/lib/agentbox/api-key"; says_not "with warnings"
+status 0; exists /usr/local/bin/boxfork; exists /etc/systemd/system/boxfork.service
+file_has /etc/boxfork/boxfork.env "BOXFORK_LISTEN=127.0.0.1:7070"
+file_has /etc/boxfork/boxfork.env "BOXFORK_ISOLATION=auto"
+file_has /var/log/boxfork-install.log "A sandbox was created, ran a command and was removed."
+says "installed; the API key is in /var/lib/boxfork/api-key"; says_not "with warnings"
 called "curl https://releases.example.com/v1/install.sh"
 # The installer is kept, for a later boot that has to run it again.
-cmp -s "$SCRIPT" "$M/root/etc/agentbox/install.sh" || fail "the installer was not kept in /etc/agentbox/install.sh"
-absent /run/agentbox-startup.lock
+cmp -s "$SCRIPT" "$M/root/etc/boxfork/install.sh" || fail "the installer was not kept in /etc/boxfork/install.sh"
+absent /run/boxfork-startup.lock
 done_t
 
 t "first boot: warnings of the installer are pointed at"
 usual; a_release
 : >"$M/no-runsc-runtime"
 startup RELEASE=https://releases.example.com/v1
-status 0; says "installed, with warnings: see"; file_has /var/log/agentbox-install.log 'Docker does not list the "runsc" runtime'
+status 0; says "installed, with warnings: see"; file_has /var/log/boxfork-install.log 'Docker does not list the "runsc" runtime'
 done_t
 
 t "first boot: settings given in the script reach the service"
 usual; a_release
-startup RELEASE=https://releases.example.com/v1 AGENTBOX_LISTEN=10.0.0.5:7070 AGENTBOX_ISOLATION=gvisor "AGENTBOX_EXTRA_ARGS=--gpu-idle-suspend 15m"
+startup RELEASE=https://releases.example.com/v1 BOXFORK_LISTEN=10.0.0.5:7070 BOXFORK_ISOLATION=gvisor "BOXFORK_EXTRA_ARGS=--gpu-idle-suspend 15m"
 status 0
-file_has /etc/agentbox/agentbox.env "AGENTBOX_LISTEN=10.0.0.5:7070"
-file_has /etc/agentbox/agentbox.env "AGENTBOX_ISOLATION=gvisor"
-file_has /etc/agentbox/agentbox.env "AGENTBOX_EXTRA_ARGS=--gpu-idle-suspend 15m"
+file_has /etc/boxfork/boxfork.env "BOXFORK_LISTEN=10.0.0.5:7070"
+file_has /etc/boxfork/boxfork.env "BOXFORK_ISOLATION=gvisor"
+file_has /etc/boxfork/boxfork.env "BOXFORK_EXTRA_ARGS=--gpu-idle-suspend 15m"
 done_t
 
 t "a later boot: nothing is downloaded or changed"
 usual; a_release
 startup RELEASE=https://releases.example.com/v1
-status 0; file_has /etc/agentbox/installed-by-startup "gpus=0"
+status 0; file_has /etc/boxfork/installed-by-startup "gpus=0"
 : >"$M/calls"
 startup RELEASE=https://releases.example.com/v1
 status 0; not_called "curl"; not_called "systemctl"; not_called "docker"
@@ -1434,10 +1434,10 @@ t "first boot: a service that did not come up is not called installed, and the n
 usual; a_release
 : >"$M/service-down"
 startup RELEASE=https://releases.example.com/v1
-refused; says "its service is not running"; says "journalctl -u agentbox"; absent /etc/agentbox/installed-by-startup
+refused; says "its service is not running"; says "journalctl -u boxfork"; absent /etc/boxfork/installed-by-startup
 rm -f "$M/service-down"; : >"$M/calls"
 startup RELEASE=https://releases.example.com/v1
-status 0; called "curl https://releases.example.com/v1/install.sh"; called "systemctl restart agentbox.service"; exists /etc/agentbox/installed-by-startup
+status 0; called "curl https://releases.example.com/v1/install.sh"; called "systemctl restart boxfork.service"; exists /etc/boxfork/installed-by-startup
 done_t
 
 t "first boot: a daemon that does not answer is not called installed either"
@@ -1445,74 +1445,74 @@ usual; a_release
 : >"$M/daemon-down"
 startup RELEASE=https://releases.example.com/v1
 # systemd holds the service up, and that alone is not enough.
-refused; says "the installer failed 3 times"; absent /etc/agentbox/installed-by-startup
-file_has /var/log/agentbox-install.log "the daemon does not answer (--require-daemon)"
+refused; says "the installer failed 3 times"; absent /etc/boxfork/installed-by-startup
+file_has /var/log/boxfork-install.log "the daemon does not answer (--require-daemon)"
 rm -f "$M/daemon-down"
 startup RELEASE=https://releases.example.com/v1
-status 0; file_line /etc/agentbox/installed-by-startup "gpus=0"
+status 0; file_line /etc/boxfork/installed-by-startup "gpus=0"
 done_t
 
 t "a boot on a machine set up by hand, which has no mark: its settings and its build are kept"
 usual; a_release; with_cert
-make_agentbox "$M/agentbox9" 0.9.0
-install --from "$M/agentbox9" --listen 0.0.0.0:443 --isolation gvisor --tls-cert "$M/box.pem" --tls-key "$M/box.key" --extra-args "--max-sandboxes 8"
+make_boxfork "$M/boxfork9" 0.9.0
+install --from "$M/boxfork9" --listen 0.0.0.0:443 --isolation gvisor --tls-cert "$M/box.pem" --tls-key "$M/box.key" --extra-args "--max-sandboxes 8"
 status 0; : >"$M/calls"
 # The script's own settings and its release's checksums are for a first
 # install: none of them is held against what is here.
-startup RELEASE=https://releases.example.com/v1 AGENTBOX_LISTEN=127.0.0.1:7070 AGENTBOX_ISOLATION=auto "AGENTBOX_EXTRA_ARGS=--max-sandboxes 2" AGENTBOX_TLS_CERT= AGENTBOX_TLS_KEY= ARCHIVE_SHA256_AMD64="$(sum256 "$M/a.tar.gz")"
-status 0; says "agentbox is on this machine already"; says_not "installing from"
-file_line /etc/agentbox/agentbox.env "AGENTBOX_LISTEN=0.0.0.0:443"; file_line /etc/agentbox/agentbox.env "AGENTBOX_ISOLATION=gvisor"
-file_line /etc/agentbox/agentbox.env "AGENTBOX_EXTRA_ARGS=--max-sandboxes 8"
-file_line /etc/agentbox/agentbox.env "AGENTBOX_TLS_CERT=$M/box.pem"; file_line /etc/agentbox/agentbox.env "AGENTBOX_TLS_KEY=$M/box.key"
-[ "$("$M/root/usr/local/bin/agentbox" version)" = 0.9.0 ] || fail "the build was replaced by the release's: $("$M/root/usr/local/bin/agentbox" version)"
-not_called "curl https://releases.example.com/v1/agentbox-linux-amd64.tar.gz"
-file_line /etc/agentbox/installed-by-startup "gpus=0"
+startup RELEASE=https://releases.example.com/v1 BOXFORK_LISTEN=127.0.0.1:7070 BOXFORK_ISOLATION=auto "BOXFORK_EXTRA_ARGS=--max-sandboxes 2" BOXFORK_TLS_CERT= BOXFORK_TLS_KEY= ARCHIVE_SHA256_AMD64="$(sum256 "$M/a.tar.gz")"
+status 0; says "boxfork is on this machine already"; says_not "installing from"
+file_line /etc/boxfork/boxfork.env "BOXFORK_LISTEN=0.0.0.0:443"; file_line /etc/boxfork/boxfork.env "BOXFORK_ISOLATION=gvisor"
+file_line /etc/boxfork/boxfork.env "BOXFORK_EXTRA_ARGS=--max-sandboxes 8"
+file_line /etc/boxfork/boxfork.env "BOXFORK_TLS_CERT=$M/box.pem"; file_line /etc/boxfork/boxfork.env "BOXFORK_TLS_KEY=$M/box.key"
+[ "$("$M/root/usr/local/bin/boxfork" version)" = 0.9.0 ] || fail "the build was replaced by the release's: $("$M/root/usr/local/bin/boxfork" version)"
+not_called "curl https://releases.example.com/v1/boxfork-linux-amd64.tar.gz"
+file_line /etc/boxfork/installed-by-startup "gpus=0"
 # And with the mark there, the next boot does nothing.
 : >"$M/calls"
 startup RELEASE=https://releases.example.com/v1
 status 0; not_called "curl"; not_called "systemctl"
 done_t
 
-t "a boot after agentbox was set up by hand and removed by hand: it stays removed"
+t "a boot after boxfork was set up by hand and removed by hand: it stays removed"
 usual; a_release
-install --from "$M/agentbox"
+install --from "$M/boxfork"
 install --uninstall
 : >"$M/calls"
 startup RELEASE=https://releases.example.com/v1
-status 0; not_called "curl"; absent /usr/local/bin/agentbox; not_called "systemctl"
+status 0; not_called "curl"; absent /usr/local/bin/boxfork; not_called "systemctl"
 done_t
 
 t "two runs of the first-boot script at once: the second leaves the install to the first"
 usual; a_release
-mkdir -p "$M/root/run/agentbox-startup.lock"; echo "$$" >"$M/root/run/agentbox-startup.lock/pid"
+mkdir -p "$M/root/run/boxfork-startup.lock"; echo "$$" >"$M/root/run/boxfork-startup.lock/pid"
 startup RELEASE=https://releases.example.com/v1
-status 0; says "another run of this script is at work (process $$)"; not_called "curl"; absent /usr/local/bin/agentbox
-exists /run/agentbox-startup.lock/pid
-# On a machine that has agentbox it does not claim to be running the installer.
-install --from "$M/agentbox"; : >"$M/calls"
+status 0; says "another run of this script is at work (process $$)"; not_called "curl"; absent /usr/local/bin/boxfork
+exists /run/boxfork-startup.lock/pid
+# On a machine that has boxfork it does not claim to be running the installer.
+install --from "$M/boxfork"; : >"$M/calls"
 startup RELEASE=https://releases.example.com/v1
 status 0; says "another run of this script is at work"; says_not "running the installer"; not_called "curl"; not_called "systemctl"
-absent /etc/agentbox/installed-by-startup
+absent /etc/boxfork/installed-by-startup
 done_t
 
 t "a lock left by a run that was killed is taken over"
 usual; a_release
 gone="$(sh -c 'echo $$')"
-mkdir -p "$M/root/run/agentbox-startup.lock"; echo "$gone" >"$M/root/run/agentbox-startup.lock/pid"
+mkdir -p "$M/root/run/boxfork-startup.lock"; echo "$gone" >"$M/root/run/boxfork-startup.lock/pid"
 startup RELEASE=https://releases.example.com/v1
-status 0; exists /usr/local/bin/agentbox; absent /run/agentbox-startup.lock
+status 0; exists /usr/local/bin/boxfork; absent /run/boxfork-startup.lock
 # One with nothing in it, too.
-install --uninstall; rm -f "$M/root/etc/agentbox/installed-by-startup" "$M/root/etc/agentbox/agentbox.env"
-mkdir -p "$M/root/run/agentbox-startup.lock"
+install --uninstall; rm -f "$M/root/etc/boxfork/installed-by-startup" "$M/root/etc/boxfork/boxfork.env"
+mkdir -p "$M/root/run/boxfork-startup.lock"
 startup RELEASE=https://releases.example.com/v1
-status 0; exists /usr/local/bin/agentbox; absent /run/agentbox-startup.lock
+status 0; exists /usr/local/bin/boxfork; absent /run/boxfork-startup.lock
 done_t
 
 t "first boot: a log that cannot be written does not stop the install"
 usual; a_release
-mkdir -p "$M/root/var/log/agentbox-install.log"
+mkdir -p "$M/root/var/log/boxfork-install.log"
 startup RELEASE=https://releases.example.com/v1
-status 0; exists /usr/local/bin/agentbox; says "installed; the API key is in"; file_line /etc/agentbox/installed-by-startup "gpus=0"
+status 0; exists /usr/local/bin/boxfork; says "installed; the API key is in"; file_line /etc/boxfork/installed-by-startup "gpus=0"
 done_t
 
 t "first boot: an installer that fails once is run again"
@@ -1523,43 +1523,43 @@ usual; a_release
 } >"$M/flaky.sh"
 serve https://releases.example.com/v1/install.sh "$M/flaky.sh"
 startup RELEASE=https://releases.example.com/v1
-status 0; ran 1 "sleep 60"; says "trying again in a minute"; exists /usr/local/bin/agentbox; exists /etc/agentbox/installed-by-startup
-file_has /var/log/agentbox-install.log "mirror out of reach"
+status 0; ran 1 "sleep 60"; says "trying again in a minute"; exists /usr/local/bin/boxfork; exists /etc/boxfork/installed-by-startup
+file_has /var/log/boxfork-install.log "mirror out of reach"
 done_t
 
-t "a later boot after agentbox was removed on purpose: it stays removed"
+t "a later boot after boxfork was removed on purpose: it stays removed"
 usual; a_release
 startup RELEASE=https://releases.example.com/v1
 install --uninstall
-status 0; file_has /etc/agentbox/installed-by-startup "removed=yes"
+status 0; file_has /etc/boxfork/installed-by-startup "removed=yes"
 : >"$M/calls"
 startup RELEASE=https://releases.example.com/v1
-status 0; not_called "curl"; absent /usr/local/bin/agentbox
+status 0; not_called "curl"; absent /usr/local/bin/boxfork
 # Even when a GPU has turned up since.
 with_gpus 1 550.90.07
 startup RELEASE=https://releases.example.com/v1
-status 0; not_called "curl"; absent /usr/local/bin/agentbox
+status 0; not_called "curl"; absent /usr/local/bin/boxfork
 done_t
 
 t "a later boot with a GPU that was not there at the install: it is set up, and settings and a build changed since are kept"
 with_docker; with_systemd; with_runsc 550.90.07; a_release; with_cert
 stub nvidia-ctk 'echo "nvidia-ctk $*" >>"$M/calls"'
 startup RELEASE=https://releases.example.com/v1
-status 0; file_has /etc/agentbox/installed-by-startup "gpus=0"; not_called "nvproxy"
+status 0; file_has /etc/boxfork/installed-by-startup "gpus=0"; not_called "nvproxy"
 # Since then: other settings, HTTPS, a newer build, and the release is gone
 # from its address.
-make_agentbox "$M/agentbox2" 0.2.0
-install --listen 10.0.0.5:7070 --extra-args "--max-sandboxes 8" --tls-cert "$M/box.pem" --tls-key "$M/box.key" --from "$M/agentbox2"
+make_boxfork "$M/boxfork2" 0.2.0
+install --listen 10.0.0.5:7070 --extra-args "--max-sandboxes 8" --tls-cert "$M/box.pem" --tls-key "$M/box.key" --from "$M/boxfork2"
 rm -f "$M/urls/"*
 with_gpus 2 550.90.07
 : >"$M/calls"
-startup RELEASE=https://releases.example.com/v1 AGENTBOX_TLS_CERT= AGENTBOX_TLS_KEY=
+startup RELEASE=https://releases.example.com/v1 BOXFORK_TLS_CERT= BOXFORK_TLS_KEY=
 status 0; says "has an NVIDIA GPU now"; called "runsc install -- --overlay2=none --nvproxy=true"
 not_called "curl"
-[ "$("$M/root/usr/local/bin/agentbox" version)" = 0.2.0 ] || fail "the newer build was replaced: $("$M/root/usr/local/bin/agentbox" version)"
-file_has /etc/agentbox/installed-by-startup "gpus=2"
-file_has /etc/agentbox/agentbox.env "AGENTBOX_LISTEN=10.0.0.5:7070"; file_has /etc/agentbox/agentbox.env "AGENTBOX_EXTRA_ARGS=--max-sandboxes 8"
-file_line /etc/agentbox/agentbox.env "AGENTBOX_TLS_CERT=$M/box.pem"
+[ "$("$M/root/usr/local/bin/boxfork" version)" = 0.2.0 ] || fail "the newer build was replaced: $("$M/root/usr/local/bin/boxfork" version)"
+file_has /etc/boxfork/installed-by-startup "gpus=2"
+file_has /etc/boxfork/boxfork.env "BOXFORK_LISTEN=10.0.0.5:7070"; file_has /etc/boxfork/boxfork.env "BOXFORK_EXTRA_ARGS=--max-sandboxes 8"
+file_line /etc/boxfork/boxfork.env "BOXFORK_TLS_CERT=$M/box.pem"
 # And then it is done with.
 : >"$M/calls"
 startup RELEASE=https://releases.example.com/v1
@@ -1577,88 +1577,88 @@ echo 550.90.07 >"$M/runsc-drivers"
 } >"$M/late-gpu.sh"
 serve https://releases.example.com/v1/install.sh "$M/late-gpu.sh"
 startup RELEASE=https://releases.example.com/v1
-status 0; not_called "nvproxy=true"; file_line /etc/agentbox/installed-by-startup "gpus=0"
+status 0; not_called "nvproxy=true"; file_line /etc/boxfork/installed-by-startup "gpus=0"
 # So the next boot sets it up.
 startup RELEASE=https://releases.example.com/v1
-status 0; says "has an NVIDIA GPU now"; called "runsc install -- --overlay2=none --nvproxy=true"; file_line /etc/agentbox/installed-by-startup "gpus=1"
+status 0; says "has an NVIDIA GPU now"; called "runsc install -- --overlay2=none --nvproxy=true"; file_line /etc/boxfork/installed-by-startup "gpus=1"
 done_t
 
 t "first boot: a checksum with a blank before it is still the checksum"
 usual; a_release
 echo other >"$M/other"
 startup RELEASE=https://releases.example.com/v1 "INSTALL_SHA256= $(sum256 "$M/other")"
-refused; says "is not the one expected"; absent /usr/local/bin/agentbox
-startup RELEASE=https://releases.example.com/v1 "ARCHIVE_SHA256_AMD64=  $(sum256 "$M/other")  agentbox-linux-amd64.tar.gz"
-refused; file_has /var/log/agentbox-install.log "checksum mismatch"; absent /usr/local/bin/agentbox
+refused; says "is not the one expected"; absent /usr/local/bin/boxfork
+startup RELEASE=https://releases.example.com/v1 "ARCHIVE_SHA256_AMD64=  $(sum256 "$M/other")  boxfork-linux-amd64.tar.gz"
+refused; file_has /var/log/boxfork-install.log "checksum mismatch"; absent /usr/local/bin/boxfork
 startup RELEASE=https://releases.example.com/v1 "INSTALL_SHA256=	$(sum256 "$SCRIPT")" "ARCHIVE_SHA256_AMD64= $(sum256 "$M/a.tar.gz")"
-status 0; exists /usr/local/bin/agentbox
+status 0; exists /usr/local/bin/boxfork
 done_t
 
 t "first boot: a checksum that is not one is refused, not passed over"
 usual; a_release
 startup RELEASE=https://releases.example.com/v1 INSTALL_SHA256=see-the-release-page
-refused; says "INSTALL_SHA256 in the startup script is not a SHA-256"; not_called "curl"; absent /usr/local/bin/agentbox
+refused; says "INSTALL_SHA256 in the startup script is not a SHA-256"; not_called "curl"; absent /usr/local/bin/boxfork
 startup RELEASE=https://releases.example.com/v1 INSTALL_SHA256="$(sum256 "$SCRIPT" | cut -c1-40)"
 refused; says "INSTALL_SHA256 in the startup script is not a SHA-256"; not_called "curl"
 startup RELEASE=https://releases.example.com/v1 INSTALL_SHA256="$(sum256 "$SCRIPT" | cut -c1-63)z"
 refused; says "INSTALL_SHA256 in the startup script is not a SHA-256"; not_called "curl"
 startup RELEASE=https://releases.example.com/v1 ARCHIVE_SHA256_AMD64=abc123
-refused; says "ARCHIVE_SHA256_AMD64 in the startup script is not a SHA-256"; absent /usr/local/bin/agentbox
+refused; says "ARCHIVE_SHA256_AMD64 in the startup script is not a SHA-256"; absent /usr/local/bin/boxfork
 # The other chip type's is not this machine's to judge.
 startup RELEASE=https://releases.example.com/v1 ARCHIVE_SHA256_ARM64=abc123
-status 0; exists /usr/local/bin/agentbox
+status 0; exists /usr/local/bin/boxfork
 done_t
 
 t "first boot: the archive is the one expected for this machine's chip type"
 usual; a_release
 echo other >"$M/other"
 startup RELEASE=https://releases.example.com/v1 ARCHIVE_SHA256_AMD64="$(sum256 "$M/a.tar.gz")" ARCHIVE_SHA256_ARM64="$(sum256 "$M/other")"
-status 0; exists /usr/local/bin/agentbox
-not_called "curl https://releases.example.com/v1/agentbox-linux-amd64.tar.gz.sha256"
+status 0; exists /usr/local/bin/boxfork
+not_called "curl https://releases.example.com/v1/boxfork-linux-amd64.tar.gz.sha256"
 done_t
 
 t "first boot: an archive that is not the one expected is not installed"
 usual; a_release
 echo other >"$M/other"
 startup RELEASE=https://releases.example.com/v1 ARCHIVE_SHA256_AMD64="$(sum256 "$M/other")" ARCHIVE_SHA256_ARM64="$(sum256 "$M/a.tar.gz")"
-refused; says "the installer failed 3 times"; absent /usr/local/bin/agentbox; absent /etc/agentbox/installed-by-startup
-file_has /var/log/agentbox-install.log "checksum mismatch"
+refused; says "the installer failed 3 times"; absent /usr/local/bin/boxfork; absent /etc/boxfork/installed-by-startup
+file_has /var/log/boxfork-install.log "checksum mismatch"
 done_t
 
 t "first boot: on arm64 the arm64 archive's checksum is the one used"
 usual
-make_agentbox "$M/agentbox"
-(cd "$M" && tar -czf a.tar.gz agentbox)
-serve https://releases.example.com/v1/agentbox-linux-arm64.tar.gz "$M/a.tar.gz"
+make_boxfork "$M/boxfork"
+(cd "$M" && tar -czf a.tar.gz boxfork)
+serve https://releases.example.com/v1/boxfork-linux-arm64.tar.gz "$M/a.tar.gz"
 serve https://releases.example.com/v1/install.sh "$SCRIPT"
 echo other >"$M/other"
 STUB_ARCH=aarch64 startup RELEASE=https://releases.example.com/v1 ARCHIVE_SHA256_ARM64="$(sum256 "$M/a.tar.gz")" ARCHIVE_SHA256_AMD64="$(sum256 "$M/other")"
-status 0; exists /usr/local/bin/agentbox; called "curl https://releases.example.com/v1/agentbox-linux-arm64.tar.gz"
+status 0; exists /usr/local/bin/boxfork; called "curl https://releases.example.com/v1/boxfork-linux-arm64.tar.gz"
 done_t
 
 t "first boot: a checksum pasted as the whole line of its file"
 usual; a_release
-startup RELEASE=https://releases.example.com/v1 "INSTALL_SHA256=$(sum256 "$SCRIPT")  install.sh" "ARCHIVE_SHA256_AMD64=$(sum256 "$M/a.tar.gz")  agentbox-linux-amd64.tar.gz"
-status 0; exists /usr/local/bin/agentbox
+startup RELEASE=https://releases.example.com/v1 "INSTALL_SHA256=$(sum256 "$SCRIPT")  install.sh" "ARCHIVE_SHA256_AMD64=$(sum256 "$M/a.tar.gz")  boxfork-linux-amd64.tar.gz"
+status 0; exists /usr/local/bin/boxfork
 done_t
 
 t "first boot: the installer is the one expected"
 usual; a_release
 startup RELEASE=https://releases.example.com/v1 INSTALL_SHA256="$(sum256 "$SCRIPT" | tr 'a-f' 'A-F')"
-status 0; exists /usr/local/bin/agentbox
+status 0; exists /usr/local/bin/boxfork
 done_t
 
 t "first boot: an installer that is not the one expected is not run"
 usual; a_release
 echo other >"$M/other"
 startup RELEASE=https://releases.example.com/v1 INSTALL_SHA256="$(sum256 "$M/other")"
-refused; says "is not the one expected"; absent /usr/local/bin/agentbox; not_called "docker"
+refused; says "is not the one expected"; absent /usr/local/bin/boxfork; not_called "docker"
 done_t
 
 t "first boot: no installer at the address"
 usual
 startup RELEASE=https://releases.example.com/v1
-refused; says "could not download https://releases.example.com/v1/install.sh"; absent /usr/local/bin/agentbox
+refused; says "could not download https://releases.example.com/v1/install.sh"; absent /usr/local/bin/boxfork
 # And nothing is run in its place.
 says_not "the installer failed"; says_not "installing from"; not_called "sleep"
 done_t
@@ -1668,8 +1668,8 @@ usual; a_release
 printf '%s\n' 'echo "broken on purpose"; exit 7' >"$M/bad.sh"
 serve https://releases.example.com/v1/install.sh "$M/bad.sh"
 startup RELEASE=https://releases.example.com/v1
-refused; says "the installer failed 3 times; see"; file_has /var/log/agentbox-install.log "broken on purpose"
-ran 2 "sleep 60"; absent /etc/agentbox/installed-by-startup
+refused; says "the installer failed 3 times; see"; file_has /var/log/boxfork-install.log "broken on purpose"
+ran 2 "sleep 60"; absent /etc/boxfork/installed-by-startup
 done_t
 
 echo

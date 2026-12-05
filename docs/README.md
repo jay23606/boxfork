@@ -1,4 +1,4 @@
-# Documentation of agentbox
+# Documentation of boxfork
 
 This page is the index of all documentation. Find your aim in the first table, then read the pages in the order that the table gives.
 
@@ -8,7 +8,7 @@ All pages follow the writing rules in [STYLE.md](STYLE.md).
 
 | Your aim | Read these pages, in this order |
 |---|---|
-| Install agentbox and use it | [../README.md](../README.md), [install.md](install.md), [guide.md](guide.md), [reference/cli.md](reference/cli.md) |
+| Install boxfork and use it | [../README.md](../README.md), [install.md](install.md), [guide.md](guide.md), [reference/cli.md](reference/cli.md) |
 | Install it on a cloud machine | [aws.md](aws.md) or [gcp.md](gcp.md), then [install.md](install.md) |
 | Use it from Python | [reference/python-sdk.md](reference/python-sdk.md) |
 | Give a sandbox to a model or to an agent | [reference/mcp-and-tools.md](reference/mcp-and-tools.md) |
@@ -24,13 +24,13 @@ All pages follow the writing rules in [STYLE.md](STYLE.md).
 
 | Page | Content |
 |---|---|
-| [../README.md](../README.md) | Why agentbox is important, what it gives, its status and a quick start |
+| [../README.md](../README.md) | Why boxfork is important, what it gives, its status and a quick start |
 | [guide.md](guide.md) | How to use pools, the kept connection, volumes, GPUs, agents and the network of a sandbox |
 | [install.md](install.md) | The installer: install, upgrade, HTTPS, the container image, removal |
 | [aws.md](aws.md) | A guide for a machine on AWS |
 | [gcp.md](gcp.md) | A guide for a machine on Google Cloud |
 | [troubleshooting.md](troubleshooting.md) | Problems and their solutions |
-| [security.md](security.md) | What agentbox protects and what it does not protect |
+| [security.md](security.md) | What boxfork protects and what it does not protect |
 
 ## Reference
 
@@ -39,8 +39,8 @@ A reference page lists each item of an interface. It does not explain the design
 | Page | Content |
 |---|---|
 | [reference/http-api.md](reference/http-api.md) | Each route of the HTTP API: the request, the response, the errors |
-| [reference/cli.md](reference/cli.md) | Each command and each flag of `agentbox` |
-| [reference/configuration.md](reference/configuration.md) | The flags of `agentbox serve`, the data directory, the service |
+| [reference/cli.md](reference/cli.md) | Each command and each flag of `boxfork` |
+| [reference/configuration.md](reference/configuration.md) | The flags of `boxfork serve`, the data directory, the service |
 | [reference/python-sdk.md](reference/python-sdk.md) | Each class and each method of the Python SDK, and the tool kit |
 | [reference/mcp-and-tools.md](reference/mcp-and-tools.md) | The MCP server and the tools that a model gets |
 
@@ -73,9 +73,9 @@ Read [architecture.md](architecture.md) first.
 | [internals/pools.md](internals/pools.md) | `internal/sandbox/pool.go` | Pools of started sandboxes and the hand-out |
 | [internals/suspend.md](internals/suspend.md) | `internal/sandbox/suspend.go` | Idle suspend and wake |
 | [internals/volumes.md](internals/volumes.md) | `internal/sandbox/volume.go` | Volumes and the model cache |
-| [internals/helper.md](internals/helper.md) | `internal/guest`, `cmd/agentbox-guest` | The helper in each sandbox and its protocol, byte by byte |
+| [internals/helper.md](internals/helper.md) | `internal/guest`, `cmd/boxfork-guest` | The helper in each sandbox and its protocol, byte by byte |
 | [internals/engine.md](internals/engine.md) | `internal/engine` | The engine interface, the Docker driver, the test engine, a new backend |
-| [internals/network.md](internals/network.md) | `internal/hostfw`, `cmd/agentbox/metadata.go` | What a sandbox can reach, and how the daemon enforces it |
+| [internals/network.md](internals/network.md) | `internal/hostfw`, `cmd/boxfork/metadata.go` | What a sandbox can reach, and how the daemon enforces it |
 | [internals/gpu.md](internals/gpu.md) | `internal/gpu` | GPU discovery, the GPU allocator, the checks |
 
 ## On GitHub
@@ -85,7 +85,7 @@ Read [architecture.md](architecture.md) first.
 | Issues | One issue for each open item of the roadmap. Each issue has a goal, a reason, the place in the code, a procedure and a condition for "done". |
 | Milestones | One milestone for each stage of the roadmap. |
 | Labels | `area:` gives the part of the code. `kind:` gives the type of work. `needs:` says what stops the work. `good first issue` marks a small item. |
-| Project board "agentbox roadmap" | All open items with their status. Group the board by the field "Stage". |
+| Project board "boxfork roadmap" | All open items with their status. Group the board by the field "Stage". |
 
 **Note:** The repository has no wiki. The pages in this directory are the one source of the documentation.
 

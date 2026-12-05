@@ -1,5 +1,5 @@
 /** Base class of every error this SDK throws. */
-export class AgentboxError extends Error {
+export class BoxforkError extends Error {
   constructor(message: string) {
     super(message);
     this.name = new.target.name;
@@ -7,10 +7,10 @@ export class AgentboxError extends Error {
 }
 
 /** No answer came from the daemon: it is not running, or the address is wrong. */
-export class DaemonUnreachable extends AgentboxError {}
+export class DaemonUnreachable extends BoxforkError {}
 
 /** The daemon answered with an error. */
-export class APIError extends AgentboxError {
+export class APIError extends BoxforkError {
   constructor(
     readonly status: number,
     readonly code: string,

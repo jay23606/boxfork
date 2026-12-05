@@ -18,8 +18,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"agentbox/internal/engine"
-	"agentbox/internal/guest"
+	"boxfork/internal/engine"
+	"boxfork/internal/guest"
 )
 
 // Container is a fake container, readable by tests.
@@ -747,14 +747,14 @@ func (f *Fake) RemoveVolume(_ context.Context, name string) error {
 	return nil
 }
 
-// AddVolume puts a volume on the engine that agentbox did not make.
+// AddVolume puts a volume on the engine that boxfork did not make.
 func (f *Fake) AddVolume(name string, labels map[string]string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.volumes[name] = &FakeVolume{Volume: engine.Volume{Name: name, Labels: labels}, Files: map[string]string{}}
 }
 
-// DropVolume deletes a volume behind agentbox's back, mounted or not.
+// DropVolume deletes a volume behind boxfork's back, mounted or not.
 func (f *Fake) DropVolume(name string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

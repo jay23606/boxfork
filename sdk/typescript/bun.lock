@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "agentbox",
+      "name": "boxfork",
       "devDependencies": {
         "@types/bun": "^1.1.0",
         "@types/node": "^22.0.0",

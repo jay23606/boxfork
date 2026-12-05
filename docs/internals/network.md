@@ -8,9 +8,9 @@ The last sections say which rules we checked on which engine, and which rules ar
 
 | Destination | Result | Mechanism | Source |
 |---|---|---|---|
-| The internet | Permitted, if the sandbox has networking on | The bridge network `agentbox` of the engine | `Docker.EnsureNetwork` |
+| The internet | Permitted, if the sandbox has networking on | The bridge network `boxfork` of the engine | `Docker.EnsureNetwork` |
 | A different sandbox | Blocked on Docker. Permitted on Podman | The bridge option `com.docker.network.bridge.enable_icc=false` | `Docker.EnsureNetwork` |
-| The metadata service of a cloud | Blocked, where the daemon can set the host firewall | The chain `AGENTBOX-METADATA` in `iptables` | `hostfw.Block`, `metadataGuard` |
+| The metadata service of a cloud | Blocked, where the daemon can set the host firewall | The chain `BOXFORK-METADATA` in `iptables` | `hostfw.Block`, `metadataGuard` |
 | A name server | Permitted. The helper corrects the resolver file under gVisor | The mode `dns` of the helper | `Manager.setDNS`, `fixResolv` |
 | A service that listens on the host | Permitted. Not blocked | None | See "Limits" |
 | Anything, from a sandbox with networking off | No network | `NetworkMode` `none` | `Manager.boot` |
@@ -22,9 +22,9 @@ Thus a sandbox needs no open port, and `Docker.Create` publishes no port of a co
 ```mermaid
 flowchart LR
     S["Sandbox with networking on"] -->|"to a different sandbox"| I["Bridge option enable_icc=false"]
-    S -->|"to a blocked address"| M["Chain AGENTBOX-METADATA"]
+    S -->|"to a blocked address"| M["Chain BOXFORK-METADATA"]
     S -->|"to the internet"| O["The host forwards the packet"]
-    S -->|"to a service on the host"| H["No rule of agentbox"]
+    S -->|"to a service on the host"| H["No rule of boxfork"]
     I --> IB["Blocked on Docker"]
     M --> MB["REJECT, but port 53 passes"]
     N["Sandbox with networking off"] --> X["NetworkMode none: no network"]
@@ -37,20 +37,20 @@ flowchart LR
 | [internal/engine/docker.go](../../internal/engine/docker.go) | `EnsureNetwork`, `networkIsolated`, `NetworkSubnets`, `Remote`, the dropped capabilities in `Create`. |
 | [internal/sandbox/manager.go](../../internal/sandbox/manager.go) | `NetworkName`, `Manager.CheckNetwork`, the network part of `Manager.boot`, `Manager.setDNS`. |
 | [internal/hostfw/hostfw.go](../../internal/hostfw/hostfw.go) | `Block`, `Unblock`, `Blocked`, `Blocked6`, `Chain`. |
-| [cmd/agentbox/metadata.go](../../cmd/agentbox/metadata.go) | `metadataGuard` and `addrFlag`. |
+| [cmd/boxfork/metadata.go](../../cmd/boxfork/metadata.go) | `metadataGuard` and `addrFlag`. |
 | [internal/guest/resolv.go](../../internal/guest/resolv.go) | The mode `dns` of the helper: `fixResolv`, `readResolv`, `extServers`, `usable`. |
-| [cmd/agentbox/main.go](../../cmd/agentbox/main.go) | The flags `--listen`, `--tls-cert`, `--tls-key`, `--dns`, `--block-metadata`, and the functions `tlsConfig`, `serveOn`, `isLoopback`. |
+| [cmd/boxfork/main.go](../../cmd/boxfork/main.go) | The flags `--listen`, `--tls-cert`, `--tls-key`, `--dns`, `--block-metadata`, and the functions `tlsConfig`, `serveOn`, `isLoopback`. |
 
 ## The network that the daemon creates
 
 All sandboxes with networking on share one bridge network.
-Its name is the constant `NetworkName`, `agentbox`.
+Its name is the constant `NetworkName`, `boxfork`.
 
 `Docker.EnsureNetwork` does this work:
 
-1. It reads the network with `GET /networks/agentbox`.
+1. It reads the network with `GET /networks/boxfork`.
 2. If the network is not there, it creates a network with the driver `bridge`.
-3. It sets the option `com.docker.network.bridge.enable_icc` to `false` and the label `agentbox.managed=true`.
+3. It sets the option `com.docker.network.bridge.enable_icc` to `false` and the label `boxfork.managed=true`.
 4. It reads the network again and reports if the option is `false`.
 
 The daemon calls `EnsureNetwork` in two places.
@@ -58,7 +58,7 @@ The daemon calls `EnsureNetwork` in two places.
 `Manager.boot` calls it before each sandbox with networking on, because something can remove the network while the daemon runs.
 
 `Manager.boot` starts each container spec with `Network: "none"`.
-It changes the value to `agentbox` only when the record has `Network` true.
+It changes the value to `boxfork` only when the record has `Network` true.
 The field `network` of a create request is true by default.
 
 The order in `boot` for a sandbox with networking on is important:
@@ -69,10 +69,10 @@ sequenceDiagram
     participant E as Engine
     participant G as metadataGuard
     participant H as Helper
-    B->>E: EnsureNetwork("agentbox")
+    B->>E: EnsureNetwork("boxfork")
     B->>G: Config.NetworkReady, which is metadataGuard.ensure
     G-->>B: nil, or an error that refuses the sandbox
-    B->>E: Create with Network agentbox, CopyIn, Start
+    B->>E: Create with Network boxfork, CopyIn, Start
     B->>H: version (Manager.probe)
     B->>H: dns, as user 0, if the runtime is runsc or --dns is set
 ```
@@ -89,12 +89,12 @@ The daemon does not trust that the engine keeps the option.
 `serve` uses the result in two ways:
 
 - If it is false, the daemon writes a warning. The warning tells the operator to create sandboxes with networking off where the block is important.
-- `GET /v1/info` gives the value as `network_isolated`, and `agentbox info` shows it.
+- `GET /v1/info` gives the value as `network_isolated`, and `boxfork info` shows it.
 
 The daemon starts and creates sandboxes in the two cases.
 The check is a report and not a gate.
 
-A network with the name `agentbox` can exist before the daemon creates it.
+A network with the name `boxfork` can exist before the daemon creates it.
 The daemon then uses it as it is, and `network_isolated` shows its real option.
 
 One more measure is in `Docker.Create`.
@@ -135,16 +135,16 @@ For each tool, the function `block` does these steps:
 
 1. It lists the chain `DOCKER-USER`. If that fails, it gives `ErrUnavailable`.
 2. It makes sure that the chain `FORWARD` sends traffic to `DOCKER-USER`. If not, it gives `ErrUnavailable`.
-3. It writes the chain `AGENTBOX-METADATA` with one call of `iptables-restore --noflush`.
-4. For each range, it puts the rule `-s <range> -j AGENTBOX-METADATA` first in `DOCKER-USER`.
-5. It removes the rules of agentbox that are not necessary: see `tidy`.
+3. It writes the chain `BOXFORK-METADATA` with one call of `iptables-restore --noflush`.
+4. For each range, it puts the rule `-s <range> -j BOXFORK-METADATA` first in `DOCKER-USER`.
+5. It removes the rules of boxfork that are not necessary: see `tidy`.
 
 The chain has three rules for each blocked address:
 
 ```
--A AGENTBOX-METADATA -d 169.254.0.0/16 -p udp --dport 53 -j RETURN
--A AGENTBOX-METADATA -d 169.254.0.0/16 -p tcp --dport 53 -j RETURN
--A AGENTBOX-METADATA -d 169.254.0.0/16 -j REJECT
+-A BOXFORK-METADATA -d 169.254.0.0/16 -p udp --dport 53 -j RETURN
+-A BOXFORK-METADATA -d 169.254.0.0/16 -p tcp --dport 53 -j RETURN
+-A BOXFORK-METADATA -d 169.254.0.0/16 -j REJECT
 ```
 
 These are the reasons for the details:
@@ -152,13 +152,13 @@ These are the reasons for the details:
 - **Port 53 passes.** On some clouds the name server of the machine is at the same address as the metadata service.
 - **`REJECT` first, `DROP` second.** With `REJECT` the sender gets an answer immediately. If the kernel cannot do `REJECT`, `block` writes the chain again with `DROP`.
 - **One call of `iptables-restore`.** The command replaces the chain in one step, thus there is no moment with an empty chain.
-- **`--noflush`.** The command changes only the chain of agentbox and keeps all other rules.
-- **First in `DOCKER-USER`.** A rule before the rule of agentbox can accept the traffic first.
+- **`--noflush`.** The command changes only the chain of boxfork and keeps all other rules.
+- **First in `DOCKER-USER`.** A rule before the rule of boxfork can accept the traffic first.
 - **`DOCKER-USER`.** Docker does not change this chain and examines it before its own rules.
 
 `Block` is safe to call again at any time.
-The function `ours` identifies a rule of agentbox: it has exactly the four words `-s <range> -j AGENTBOX-METADATA`.
-A rule for a range is in place when only rules of agentbox come before it.
+The function `ours` identifies a rule of boxfork: it has exactly the four words `-s <range> -j BOXFORK-METADATA`.
+A rule for a range is in place when only rules of boxfork come before it.
 If a different rule comes before it, `block` inserts a new copy at the top.
 
 `tidy` then removes two types of rules:
@@ -176,7 +176,7 @@ This order is necessary: traffic that a rule sends to an empty chain passes.
 
 ### When the daemon sets the rules
 
-The type `metadataGuard` in [cmd/agentbox/metadata.go](../../cmd/agentbox/metadata.go) decides when to call `hostfw.Block`.
+The type `metadataGuard` in [cmd/boxfork/metadata.go](../../cmd/boxfork/metadata.go) decides when to call `hostfw.Block`.
 The flag `--block-metadata` gives its mode.
 
 | Mode | Constant | When the rules cannot be set |
@@ -323,7 +323,7 @@ It is here because a sandbox can reach a daemon that listens on more than the lo
 | `--listen` | `127.0.0.1:7070` | The address of the API. |
 | `--tls-cert`, `--tls-key` | empty | With the two files, the daemon serves HTTPS. With none, it serves plain HTTP. |
 
-`serve` in [cmd/agentbox/main.go](../../cmd/agentbox/main.go) applies these rules:
+`serve` in [cmd/boxfork/main.go](../../cmd/boxfork/main.go) applies these rules:
 
 - `tlsConfig` reads the certificate before the daemon starts anything. A wrong path stops the daemon. It does not start on plain HTTP.
 - One file with no second file is an error.
@@ -339,7 +339,7 @@ Each request needs the API key, also a request from a sandbox.
 A change must keep these rules.
 
 - The daemon does not connect to a sandbox through the network.
-- A container gets the network `agentbox` only when its record has `Network` true. The default in `boot` is `none`.
+- A container gets the network `boxfork` only when its record has `Network` true. The default in `boot` is `none`.
 - `Config.NetworkReady` runs after `EnsureNetwork` and before `Create`.
 - The report `network_isolated` comes from a read of the engine, not from the create request.
 - `hostfw.Block` is safe to call again. It leaves one rule for each range, first in `DOCKER-USER`.
@@ -385,8 +385,8 @@ The next pass of the guard replaces the full chain.
 2. Keep the three properties: one call, `--noflush`, and the port 53 rules before the block rule.
 3. Change the stand-in `fw` in [hostfw_test.go](../../internal/hostfw/hostfw_test.go) if it does not know the new rule text.
 4. Make sure that `ours` still identifies the rule in `DOCKER-USER`, or old rules stay after an upgrade.
-5. Run the tests of `internal/hostfw` and of `cmd/agentbox`.
-6. Run the daemon as root on a Linux machine with Docker, and read the chain with `iptables -S AGENTBOX-METADATA`.
+5. Run the tests of `internal/hostfw` and of `cmd/boxfork`.
+6. Run the daemon as root on a Linux machine with Docker, and read the chain with `iptables -S BOXFORK-METADATA`.
 
 ### Change the name server logic
 
@@ -400,7 +400,7 @@ The next pass of the guard replaces the full chain.
 
 1. Decide where the rule lives: in the engine (`CreateSpec`), in the host firewall (`hostfw`), or in the helper.
 2. For the engine, add a field to `CreateSpec` and set it in `Docker.Create` and in `Fake`.
-3. For the host firewall, add the rule to the chain of agentbox. Do not add a second chain without a removal path in `Unblock`.
+3. For the host firewall, add the rule to the chain of boxfork. Do not add a second chain without a removal path in `Unblock`.
 4. Report the result in `api.Info` if the rule can fail, as `network_isolated` and `metadata_blocked` do.
 5. Add the rule to the table "Summary" on this page.
 6. Check the rule on a real engine, and write what you checked in the section "What we checked".
@@ -410,8 +410,8 @@ The next pass of the guard replaces the full chain.
 | File | What it tests |
 |---|---|
 | [internal/hostfw/hostfw_test.go](../../internal/hostfw/hostfw_test.go) | `Block` and `Unblock` against `fw`, a stand-in for `iptables` in memory: the rule order, a rule put back in front, an old range, IPv6, a kernel with no `REJECT`, failures. |
-| [cmd/agentbox/metadata_test.go](../../cmd/agentbox/metadata_test.go) | `TestMetadataGuard`: the three modes, the watch, the step before a sandbox, a remote engine, one pass at a time. `TestNameServerFlag`. |
-| [cmd/agentbox/main_test.go](../../cmd/agentbox/main_test.go) | `TestIsLoopback`, `TestTLSConfig`, `TestServeOnWithoutACertificate`, `TestServeRefusesAWordThatIsNotAFlag`. |
+| [cmd/boxfork/metadata_test.go](../../cmd/boxfork/metadata_test.go) | `TestMetadataGuard`: the three modes, the watch, the step before a sandbox, a remote engine, one pass at a time. `TestNameServerFlag`. |
+| [cmd/boxfork/main_test.go](../../cmd/boxfork/main_test.go) | `TestIsLoopback`, `TestTLSConfig`, `TestServeOnWithoutACertificate`, `TestServeRefusesAWordThatIsNotAFlag`. |
 | [internal/engine/docker_test.go](../../internal/engine/docker_test.go) | `TestANetworkThatDoesNotIsolateIsReported`, `TestNetworkSubnets`, `TestListInspectCommitAndNetwork`, and the dropped capabilities in `TestCreateSendsLimitsHardeningAndGPUs`. |
 | [internal/guest/resolv_test.go](../../internal/guest/resolv_test.go) | `fixResolv`, `usable` and `readResolv` on files that the test makes. |
 | [internal/sandbox/dns_test.go](../../internal/sandbox/dns_test.go) | When the daemon calls the mode `dns`, and what it does with each answer. |
@@ -425,8 +425,8 @@ No unit test runs `iptables`, creates a network, or sends a packet.
 
 | Environment | What the records say |
 |---|---|
-| Docker with gVisor on Ubuntu 24.04, arm64, in a nested virtual machine | agentbox ran here. The proof script [conn.sh](../../scripts/proof/conn.sh) checks one network item: a sandbox with networking off runs commands. |
-| Podman | agentbox ran here. The README says that Podman does not support the sandbox-to-sandbox block and that the daemon cannot set the metadata rule there. |
+| Docker with gVisor on Ubuntu 24.04, arm64, in a nested virtual machine | boxfork ran here. The proof script [conn.sh](../../scripts/proof/conn.sh) checks one network item: a sandbox with networking off runs commands. |
+| Podman | boxfork ran here. The README says that Podman does not support the sandbox-to-sandbox block and that the daemon cannot set the metadata rule there. |
 
 The tree has no proof script for the sandbox-to-sandbox block, the metadata-service block or the name servers.
 The roadmap lists the metadata-service block as not proven for Docker with nftables.

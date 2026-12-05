@@ -170,11 +170,11 @@ func TestRunArgvIsNotShellInterpreted(t *testing.T) {
 
 func TestRunAppliesCwdAndEnv(t *testing.T) {
 	dir, _ := filepath.EvalSymlinks(t.TempDir())
-	t.Setenv("AGENTBOX_BASE", "base")
+	t.Setenv("BOXFORK_BASE", "base")
 	res := startRun(t, RunSpec{
-		Cmd: `pwd; echo "$GREETING $AGENTBOX_BASE"`,
+		Cmd: `pwd; echo "$GREETING $BOXFORK_BASE"`,
 		Cwd: dir,
-		Env: map[string]string{"GREETING": "hi", "AGENTBOX_BASE": "override"},
+		Env: map[string]string{"GREETING": "hi", "BOXFORK_BASE": "override"},
 	}).wait(10 * time.Second)
 	if want := dir + "\nhi override\n"; res.stdout != want {
 		t.Fatalf("stdout=%q want %q", res.stdout, want)

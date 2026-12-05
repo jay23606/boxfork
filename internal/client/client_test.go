@@ -20,8 +20,8 @@ import (
 	"testing"
 	"time"
 
-	"agentbox/internal/apitest"
-	"agentbox/internal/client"
+	"boxfork/internal/apitest"
+	"boxfork/internal/client"
 )
 
 func start(t *testing.T, gpus int) (*client.Client, string) {
@@ -219,7 +219,7 @@ func TestErrorsSayWhatHappened(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = down.List(ctx)
-	if err == nil || !strings.Contains(err.Error(), "http://127.0.0.1:1 could not be reached") || !strings.Contains(err.Error(), "agentbox serve") {
+	if err == nil || !strings.Contains(err.Error(), "http://127.0.0.1:1 could not be reached") || !strings.Contains(err.Error(), "boxfork serve") {
 		t.Fatalf("no daemon gave %v", err)
 	}
 	if errors.As(err, &apiErr) && apiErr.Status == 0 {
@@ -251,12 +251,12 @@ func TestToolsOverTheAPI(t *testing.T) {
 
 func TestWhereTheClientLooks(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("AGENTBOX_DATA_DIR", home)
-	t.Setenv("AGENTBOX_URL", "")
-	t.Setenv("AGENTBOX_API_KEY", "")
+	t.Setenv("BOXFORK_DATA_DIR", home)
+	t.Setenv("BOXFORK_URL", "")
+	t.Setenv("BOXFORK_API_KEY", "")
 
 	// Nothing given, no key file: a clear refusal, not a request with no key.
-	if _, err := client.New("", ""); err == nil || !strings.Contains(err.Error(), "AGENTBOX_API_KEY") {
+	if _, err := client.New("", ""); err == nil || !strings.Contains(err.Error(), "BOXFORK_API_KEY") {
 		t.Fatalf("no key anywhere gave %v", err)
 	}
 	// A local daemon's key file is found on its own.
@@ -272,8 +272,8 @@ func TestWhereTheClientLooks(t *testing.T) {
 		t.Fatal("the local key file was used for a remote daemon")
 	}
 	// The environment is used when nothing is passed, and what is passed wins.
-	t.Setenv("AGENTBOX_URL", "https://sandboxes.example.com/")
-	t.Setenv("AGENTBOX_API_KEY", "abx_from_the_environment_0")
+	t.Setenv("BOXFORK_URL", "https://sandboxes.example.com/")
+	t.Setenv("BOXFORK_API_KEY", "abx_from_the_environment_0")
 	if c, err = client.New("", ""); err != nil || c.URL != "https://sandboxes.example.com" || c.Key != "abx_from_the_environment_0" {
 		t.Fatalf("the environment gave %+v %v", c, err)
 	}

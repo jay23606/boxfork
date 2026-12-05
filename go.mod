@@ -1,3 +1,3 @@
-module agentbox
+module boxfork
 
 go 1.26

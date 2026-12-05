@@ -5,7 +5,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
-import { AgentboxError, NotFound } from "./errors.js";
+import { BoxforkError, NotFound } from "./errors.js";
 import { Connection, type ConnectionOptions, sandboxPath } from "./http.js";
 
 /** A GPU of the host. */
@@ -16,7 +16,7 @@ export interface GPU {
   memoryMb: number;
   /** The sandbox that has it, or "" if it is free. */
   sandboxId: string;
-  /** True when a program outside agentbox is using it. */
+  /** True when a program outside boxfork is using it. */
   busy: boolean;
   /** True when the driver no longer lists it. It is not handed out. */
   missing: boolean;
@@ -87,7 +87,7 @@ export interface CommandResult {
 }
 
 /** A command run with `check` ended with a non-zero exit code, a signal or a timeout. */
-export class CommandError extends AgentboxError {
+export class CommandError extends BoxforkError {
   constructor(readonly result: CommandResult) {
     const why = result.timedOut
       ? "timed out"
@@ -200,7 +200,7 @@ export class Commands {
     let result: CommandResult;
     if (!options.onStdout && !options.onStderr) {
       const d = await this.sandbox.connection.call<RawResult>("POST", path, undefined, body);
-      if (d.error) throw new AgentboxError("the command could not be started: " + d.error);
+      if (d.error) throw new BoxforkError("the command could not be started: " + d.error);
       result = resultOf({
         stdout: d.stdout, stderr: d.stderr, exitCode: d.exit_code, signal: d.signal ?? "",
         timedOut: d.timed_out ?? false, truncated: d.truncated ?? false,
@@ -249,13 +249,13 @@ export class Commands {
             const callback = ev.type === "stdout" ? options.onStdout : options.onStderr;
             if (callback && piece) callback(piece);
           } else if (ev.type === "exit") {
-            if (ev.error) throw new AgentboxError("the command could not be started: " + ev.error);
+            if (ev.error) throw new BoxforkError("the command could not be started: " + ev.error);
             return resultOf({
               stdout: new TextDecoder().decode(Buffer.concat(kept.stdout)), stderr: new TextDecoder().decode(Buffer.concat(kept.stderr)),
               exitCode: ev.exit_code ?? -1, signal: ev.signal ?? "", timedOut: ev.timed_out ?? false, truncated,
             });
           } else if (ev.type === "error") {
-            throw new AgentboxError(ev.message || "the command failed");
+            throw new BoxforkError(ev.message || "the command failed");
           }
         }
         if (done) break;
@@ -263,7 +263,7 @@ export class Commands {
     } finally {
       reader.cancel().catch(() => {});
     }
-    throw new AgentboxError("the connection ended before the command did; whether it finished is not known");
+    throw new BoxforkError("the connection ended before the command did; whether it finished is not known");
   }
 }
 
@@ -289,10 +289,10 @@ export class Files {
     try {
       data = new Uint8Array(await res.arrayBuffer());
     } catch {
-      throw new AgentboxError(`the download of ${path} was cut short`);
+      throw new BoxforkError(`the download of ${path} was cut short`);
     }
     if (want !== null && data.length !== Number(want)) {
-      throw new AgentboxError(`the download of ${path} was cut short: ${data.length} of ${want} bytes arrived`);
+      throw new BoxforkError(`the download of ${path} was cut short: ${data.length} of ${want} bytes arrived`);
     }
     return data;
   }
@@ -329,20 +329,20 @@ export class Files {
   async download(path: string, localPath: string): Promise<number> {
     const res = await this.sandbox.connection.open("GET", this.path(), { path });
     const want = res.headers.get("Content-Length");
-    const mode = parseInt(res.headers.get("X-Agentbox-Mode") ?? "", 8) & 0o777;
+    const mode = parseInt(res.headers.get("X-Boxfork-Mode") ?? "", 8) & 0o777;
     // Written beside the destination and moved into place.
-    const folder = await mkdtemp(join(dirname(resolve(localPath)), ".agentbox-download-"));
+    const folder = await mkdtemp(join(dirname(resolve(localPath)), ".boxfork-download-"));
     const tmp = join(folder, basename(localPath));
     try {
       try {
         // Created with the mode it is to have: the system takes the umask off.
         await pipeline(Readable.fromWeb(res.body as never), createWriteStream(tmp, { mode: mode || 0o666 }));
       } catch (e) {
-        throw new AgentboxError(`the download of ${path} was cut short (${(e as Error).message})`);
+        throw new BoxforkError(`the download of ${path} was cut short (${(e as Error).message})`);
       }
       const size = (await statLocal(tmp)).size;
       if (want !== null && size !== Number(want)) {
-        throw new AgentboxError(`the download of ${path} was cut short: ${size} of ${want} bytes arrived`);
+        throw new BoxforkError(`the download of ${path} was cut short: ${size} of ${want} bytes arrived`);
       }
       await rename(tmp, localPath);
       return size;
@@ -521,7 +521,7 @@ export interface ForkOptions {
 }
 
 /**
- * An isolated Linux machine on an agentbox host.
+ * An isolated Linux machine on an boxfork host.
  *
  *     const sbx = await Sandbox.create({ image: "python:3.12", gpu: 1 });
  *     console.log((await sbx.run("nvidia-smi")).stdout);

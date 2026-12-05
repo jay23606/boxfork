@@ -20,7 +20,7 @@ import (
 // Chain holds the rules. Docker's own DOCKER-USER chain, which Docker
 // leaves alone and consults before its own rules, sends sandbox traffic
 // through it.
-const Chain = "AGENTBOX-METADATA"
+const Chain = "BOXFORK-METADATA"
 
 const dockerUser = "DOCKER-USER"
 

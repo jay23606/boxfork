@@ -1,5 +1,5 @@
 blank_issues_enabled: true
 contact_links:
   - name: Report a security vulnerability
-    url: https://github.com/mvplab-ai/agentbox/security/advisories/new
+    url: https://github.com/mvplab-ai/boxfork/security/advisories/new
     about: Do not open a public issue for a vulnerability. Use this private form. SECURITY.md gives the procedure.

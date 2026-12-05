@@ -11,7 +11,7 @@ import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 
 import {
-  AgentboxError, APIError, CommandError, DaemonUnreachable, GPUUnavailable, gpus, hostInfo, NotFound, parseMount,
+  BoxforkError, APIError, CommandError, DaemonUnreachable, GPUUnavailable, gpus, hostInfo, NotFound, parseMount,
   Sandbox, Snapshot, Toolkit, Unauthorized, Volume,
 } from "../src/index.ts";
 
@@ -22,12 +22,12 @@ const now = () => Date.now() / 1000;
 const near = (a: number, b: number, delta = 10) => expect(Math.abs(a - b)).toBeLessThan(delta);
 
 beforeAll(async () => {
-  const binary = process.env.AGENTBOX_TESTSERVER || join(import.meta.dir, "..", "..", "..", "bin", "agentbox-testserver");
+  const binary = process.env.BOXFORK_TESTSERVER || join(import.meta.dir, "..", "..", "..", "bin", "boxfork-testserver");
   server = spawn(binary, ["--gpus", "1"]);
   const first = await new Promise<string>((ok) => createInterface(server.stdout).once("line", ok));
   const hello = JSON.parse(first) as { url: string; key: string; dir: string };
-  process.env.AGENTBOX_URL = hello.url;
-  process.env.AGENTBOX_API_KEY = hello.key;
+  process.env.BOXFORK_URL = hello.url;
+  process.env.BOXFORK_API_KEY = hello.key;
   DIR = hello.dir;
 });
 
@@ -98,7 +98,7 @@ describe("commands", () => {
     expect(err.result.exitCode).toBe(2);
     err = await rejects(sbx.run("sleep 30", { timeout: 0.3, check: true }), CommandError);
     expect(err.message).toContain("timed out");
-    const failed = await rejects(sbx.run("true", { cwd: p("no-such-directory") }), AgentboxError);
+    const failed = await rejects(sbx.run("true", { cwd: p("no-such-directory") }), BoxforkError);
     expect(failed.message).toContain("could not be started");
   });
 
@@ -203,10 +203,10 @@ describe("files", () => {
       const real = await Sandbox.create();
       const { Connection } = await import("../src/http.ts");
       const broken = new Sandbox(await real.info(), new Connection({ url: `http://127.0.0.1:${port}`, apiKey: "abx_some_key_0000000000000" }));
-      expect((await rejects(broken.files.readBytes("/any"), AgentboxError)).message).toContain("cut short");
+      expect((await rejects(broken.files.readBytes("/any"), BoxforkError)).message).toContain("cut short");
       const target = p("cut-short");
       mkdirSync(target);
-      expect((await rejects(broken.files.download("/any", join(target, "file")), AgentboxError)).message).toContain("cut short");
+      expect((await rejects(broken.files.download("/any", join(target, "file")), BoxforkError)).message).toContain("cut short");
       // Neither the file nor a partial copy of it is left.
       expect(readdirSync(target)).toEqual([]);
     } finally {
@@ -365,33 +365,33 @@ describe("lifecycle", () => {
   test("connection errors", async () => {
     await rejects(Sandbox.list({ apiKey: "abx_not_the_key_0000000000" }), Unauthorized);
     const down = await rejects(Sandbox.list({ url: "http://127.0.0.1:1" }), DaemonUnreachable);
-    expect(down.message).toContain("agentbox serve");
-    await rejects(Sandbox.list({ url: "ftp://example.com" }), AgentboxError);
+    expect(down.message).toContain("boxfork serve");
+    await rejects(Sandbox.list({ url: "ftp://example.com" }), BoxforkError);
   });
 
   test("where the key comes from", async () => {
     const { Connection, DEFAULT_URL } = await import("../src/http.ts");
-    const saved = { url: process.env.AGENTBOX_URL, key: process.env.AGENTBOX_API_KEY };
+    const saved = { url: process.env.BOXFORK_URL, key: process.env.BOXFORK_API_KEY };
     const home = p("keyhome");
     mkdirSync(home, { recursive: true });
-    delete process.env.AGENTBOX_URL;
-    delete process.env.AGENTBOX_API_KEY;
-    process.env.AGENTBOX_DATA_DIR = home;
+    delete process.env.BOXFORK_URL;
+    delete process.env.BOXFORK_API_KEY;
+    process.env.BOXFORK_DATA_DIR = home;
     try {
-      expect(() => new Connection()).toThrow("AGENTBOX_API_KEY");
+      expect(() => new Connection()).toThrow("BOXFORK_API_KEY");
       writeFileSync(join(home, "api-key"), "abx_from_the_file_00000000\n");
       let conn = new Connection();
       expect([conn.url, conn.apiKey]).toEqual([DEFAULT_URL, "abx_from_the_file_00000000"]);
       // The local daemon's key is never sent to another machine.
-      expect(() => new Connection({ url: "https://sandboxes.example.com" })).toThrow(AgentboxError);
-      process.env.AGENTBOX_API_KEY = "abx_from_the_environment_0";
+      expect(() => new Connection({ url: "https://sandboxes.example.com" })).toThrow(BoxforkError);
+      process.env.BOXFORK_API_KEY = "abx_from_the_environment_0";
       conn = new Connection({ url: "sandboxes.example.com:7070/" });
       expect([conn.url, conn.apiKey]).toEqual(["http://sandboxes.example.com:7070", "abx_from_the_environment_0"]);
       expect(new Connection({ apiKey: "abx_passed_in_000000000000" }).apiKey).toBe("abx_passed_in_000000000000");
     } finally {
-      delete process.env.AGENTBOX_DATA_DIR;
-      process.env.AGENTBOX_URL = saved.url;
-      process.env.AGENTBOX_API_KEY = saved.key;
+      delete process.env.BOXFORK_DATA_DIR;
+      process.env.BOXFORK_URL = saved.url;
+      process.env.BOXFORK_API_KEY = saved.key;
     }
   });
 });
@@ -434,7 +434,7 @@ describe("toolkit", () => {
     expect((gemini[1]!.parameters as { properties: unknown }).properties).toEqual(schema.properties);
     // The daemon's own copy is not changed by handing out a variant.
     expect(JSON.stringify((await k.tools("raw"))[1])).toContain("additionalProperties");
-    await rejects(k.tools("cobol" as never), AgentboxError);
+    await rejects(k.tools("cobol" as never), BoxforkError);
     // Asking for definitions starts nothing.
     expect(await Sandbox.list()).toEqual([]);
   });
@@ -505,7 +505,7 @@ describe("toolkit", () => {
     const k = new Toolkit({ url: "http://127.0.0.1:1", apiKey: "abx_some_key_0000000000000" });
     const r = await k.runTool("sandbox_exec", { command: "true" });
     expect([r.isError, r.code]).toEqual([true, "unreachable"]);
-    expect(r.text).toContain("agentbox serve");
+    expect(r.text).toContain("boxfork serve");
     await k.close(); // nothing to remove, nothing thrown
   });
 
@@ -592,7 +592,7 @@ describe("toolkit", () => {
     const inner = k as unknown as { connection: InstanceType<typeof Connection> };
     const real = inner.connection;
     inner.connection = new Connection({ url: "http://127.0.0.1:1", apiKey: "abx_some_key_0000000000000" });
-    const err = await rejects(k.close(), AgentboxError);
+    const err = await rejects(k.close(), BoxforkError);
     for (const id of ids) expect(err.message).toContain(id);
     expect(err.message).toContain("left to expire");
     // They are still known, so closing again once the daemon is back removes them.
@@ -680,7 +680,7 @@ describe("the key goes nowhere else", () => {
   // proxy settings when they start.
   const program = `
     const sdk = await import(process.argv[2]);
-    if (process.env.AGENTBOX_TEST_UNSETS) for (const name of ["http_proxy", "HTTP_PROXY"]) delete process.env[name];
+    if (process.env.BOXFORK_TEST_UNSETS) for (const name of ["http_proxy", "HTTP_PROXY"]) delete process.env[name];
     try {
       const sbx = await sdk.Sandbox.create();
       const r = await sbx.run("echo direct", { onStdout() {} });
@@ -722,7 +722,7 @@ describe("the key goes nowhere else", () => {
       // Bun follows a proxy named in the environment and offers no way
       // around it for one request, so the SDK sends nothing and says what to set.
       let r = await inItsOwnProgram("bun", set);
-      expect(r.kind).toBe("AgentboxError");
+      expect(r.kind).toBe("BoxforkError");
       expect(r.error).toContain("NO_PROXY");
       expect(r.error).toContain("Nothing was sent");
       // With the daemon's host exempt, Bun goes there directly, and so does the SDK.
@@ -733,14 +733,14 @@ describe("the key goes nowhere else", () => {
       expect(r.error).toContain("NO_PROXY");
       // A program that drops the proxy from its own environment once it is
       // running has not changed what the runtime read when it started.
-      r = await inItsOwnProgram("bun", { ...set, AGENTBOX_TEST_UNSETS: "1" });
+      r = await inItsOwnProgram("bun", { ...set, BOXFORK_TEST_UNSETS: "1" });
       expect(r.error).toContain("NO_PROXY");
       // Plain Node pays a proxy in the environment no attention: nothing to refuse.
       expect(await inItsOwnProgram("node", set)).toEqual({ ok: "direct\n" });
       // Told to follow it, Node is as Bun.
       for (const told of [{ NODE_USE_ENV_PROXY: "1" }, { NODE_OPTIONS: "--use-env-proxy" }] as Record<string, string>[]) {
         r = await inItsOwnProgram("node", { ...set, ...told });
-        expect([told, r.kind]).toEqual([told, "AgentboxError"]);
+        expect([told, r.kind]).toEqual([told, "BoxforkError"]);
         expect(r.error).toContain("NO_PROXY");
         expect(await inItsOwnProgram("node", { ...set, ...told, no_proxy: "127.0.0.1" })).toEqual({ ok: "direct\n" });
       }
@@ -757,7 +757,7 @@ describe("the key goes nowhere else", () => {
     // SDK does not rely on that: it goes by what the environment says now too.
     const proxy = await listener();
     const saved = Object.fromEntries(PROXY_NAMES.map((name) => [name, process.env[name]]));
-    const port = new URL(process.env.AGENTBOX_URL!).port;
+    const port = new URL(process.env.BOXFORK_URL!).port;
     try {
       for (const [env, url, works] of [
         [{}, "", false],
@@ -776,7 +776,7 @@ describe("the key goes nowhere else", () => {
         Object.assign(process.env, { http_proxy: proxy.url }, env);
         const listing = Sandbox.list(url ? { url } : {});
         if (works) expect([env, await listing]).toEqual([env, []]);
-        else expect([env, (await rejects(listing, AgentboxError)).message.includes("NO_PROXY")]).toEqual([env, true]);
+        else expect([env, (await rejects(listing, BoxforkError)).message.includes("NO_PROXY")]).toEqual([env, true]);
       }
       expect(proxy.heard).toEqual([]);
       // A daemon elsewhere is reached as the environment says: only the local case is special.
@@ -826,7 +826,7 @@ describe("the key goes nowhere else", () => {
   test("the key is not shown when things are printed", async () => {
     const { Connection } = await import("../src/http.ts");
     const { inspect } = await import("node:util");
-    const key = process.env.AGENTBOX_API_KEY!;
+    const key = process.env.BOXFORK_API_KEY!;
     const sbx = await Sandbox.create();
     const snap = await sbx.snapshot();
     const kit = new Toolkit();
@@ -895,7 +895,7 @@ describe("bytes and modes", () => {
       // Over a file that is there, the copy has the source's mode too.
       await sbx.files.download(join(folder, "in-private"), join(folder, "out-run.sh"));
       expect((statSync(join(folder, "out-run.sh")).mode & 0o777).toString(8)).toBe("600");
-      expect(readdirSync(folder).filter((n) => n.startsWith(".agentbox-download-"))).toEqual([]);
+      expect(readdirSync(folder).filter((n) => n.startsWith(".boxfork-download-"))).toEqual([]);
     } finally {
       process.umask(old);
     }

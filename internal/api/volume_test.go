@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"agentbox/internal/sandbox"
+	"boxfork/internal/sandbox"
 )
 
 func TestVolumesOverTheAPI(t *testing.T) {

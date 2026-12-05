@@ -1,6 +1,6 @@
 # Security model
 
-This page gives the threat model of agentbox: what the daemon trusts, what it does not trust and what it does not protect.
+This page gives the threat model of boxfork: what the daemon trusts, what it does not trust and what it does not protect.
 It is for an operator who decides where to run the daemon, and for a person who changes the code.
 
 To report a security problem, read [../SECURITY.md](../SECURITY.md). Do not open a public issue.
@@ -27,7 +27,7 @@ To report a security problem, read [../SECURITY.md](../SECURITY.md). Do not open
 | Each process in a sandbox | No | It runs the code of the agent. |
 | The helper in a sandbox | No | Code in the sandbox can stop it, replace its file or write to its output. |
 
-The helper is the file `/.agentbox/guest` in the sandbox.
+The helper is the file `/.boxfork/guest` in the sandbox.
 The daemon copies it there, but after the start the file belongs to the sandbox.
 Thus the daemon reads each byte from a helper as data from the sandbox.
 
@@ -58,7 +58,7 @@ Thus the daemon does not rely on the list.
 - At each create, `boot` inspects the new container again. If the runtime is not the expected one, the daemon removes the container and the create fails.
 
 Each path that starts a container uses `boot`: a create, a fork, the start of a waiting sandbox and a wake.
-`agentbox info` and the HTTP route `/v1/info` report the isolation that is in use.
+`boxfork info` and the HTTP route `/v1/info` report the isolation that is in use.
 
 ### Limits on each container
 
@@ -87,7 +87,7 @@ Each route but `/v1/health` needs the API key. `auth` in [internal/api/server.go
   Thus the time of the comparison does not show the key or its length.
 - If the daemon has an empty key, it refuses each request.
 
-`loadKey` in [cmd/agentbox/main.go](../cmd/agentbox/main.go) makes and reads the key:
+`loadKey` in [cmd/boxfork/main.go](../cmd/boxfork/main.go) makes and reads the key:
 
 - The key is `abx_` and 24 random bytes from the system, as 48 hex characters.
 - The file is `api-key` in the data directory. The directory has mode 0700 and the file has mode 0600.
@@ -103,7 +103,7 @@ Each route but `/v1/health` needs the API key. `auth` in [internal/api/server.go
 - If the address is not a loopback address and TLS is off, the daemon starts and writes a warning.
   On that connection, a person on the network can read the key and all data.
 - The Go client and the Python SDK do not follow an HTTP redirect. Thus the API key does not go to a different server.
-- `AGENTBOX_PIN_CERT` makes a client accept only one certificate. `PinEnv` in [internal/client/client.go](../internal/client/client.go) has the details.
+- `BOXFORK_PIN_CERT` makes a client accept only one certificate. `PinEnv` in [internal/client/client.go](../internal/client/client.go) has the details.
 
 ### Requests
 
@@ -141,10 +141,10 @@ Other rules for this boundary:
 
 ## Boundary 4: the network
 
-`CheckNetwork` in [internal/sandbox/manager.go](../internal/sandbox/manager.go) makes the network `agentbox` at the start.
+`CheckNetwork` in [internal/sandbox/manager.go](../internal/sandbox/manager.go) makes the network `boxfork` at the start.
 
 - **Between sandboxes.** The daemon makes the bridge with the option `com.docker.network.bridge.enable_icc=false`.
-  It then reads the network back. If the option is not there, it writes a warning, and `agentbox info` reports it.
+  It then reads the network back. If the option is not there, it writes a warning, and `boxfork info` reports it.
   Docker supports the option. Podman drops it.
 - **No raw sockets.** Without `NET_RAW`, a sandbox cannot make packets with a false address on the bridge.
 - **No network.** A sandbox that a client creates with `network: false` gets the network mode `none`.
@@ -174,8 +174,8 @@ The GPU allocator in [internal/gpu/gpu.go](../internal/gpu/gpu.go) gives full GP
   If the list is not the list that the daemon gave, the daemon removes the container. `--gpu-check` controls this check.
 - The daemon releases a GPU only when the engine confirms that the container is gone.
   If the removal fails, the GPU stays with the container, and the daemon tries again later.
-- The daemon does not hand out a GPU on which a program outside agentbox uses more memory than `--gpu-busy-mb`.
-- After a restart, the daemon reads the label `agentbox.gpus` of the containers that it cannot remove, and keeps their GPUs out of use.
+- The daemon does not hand out a GPU on which a program outside boxfork uses more memory than `--gpu-busy-mb`.
+- After a restart, the daemon reads the label `boxfork.gpus` of the containers that it cannot remove, and keeps their GPUs out of use.
 
 The check that asks the helper is a check of the configuration of the engine.
 It finds an engine that gives the incorrect devices. It is not a defense against a sandbox, because the helper is in the sandbox.
@@ -184,9 +184,9 @@ It finds an engine that gives the incorrect devices. It is not a defense against
 
 [internal/sandbox/volume.go](../internal/sandbox/volume.go) has the rules.
 
-- A volume name must match `^[a-z0-9][a-z0-9_.-]{0,62}$`. The name on the engine is `agentbox-vol-<name>`.
+- A volume name must match `^[a-z0-9][a-z0-9_.-]{0,62}$`. The name on the engine is `boxfork-vol-<name>`.
 - The daemon uses and deletes only volumes that have its labels and the correct name. It does not touch other volumes of the engine.
-- A mount path must be absolute and clean. It cannot be `/`, and it cannot be at or below `/.agentbox`, `/proc`, `/sys` or `/dev`.
+- A mount path must be absolute and clean. It cannot be `/`, and it cannot be at or below `/.boxfork`, `/proc`, `/sys` or `/dev`.
 - A sandbox mounts a maximum of 16 volumes.
 - The helper gives an empty volume to the user of the sandbox with `Lstat` and `Lchown`. It does not follow a symbolic link.
 
@@ -213,7 +213,7 @@ There the path is the one that the user gave. A sandbox does not select it.
 
 ## What the daemon does at its start
 
-- It removes each container that has the label `agentbox.managed=true`, a name that starts with `agentbox-` and no record in the state file.
+- It removes each container that has the label `boxfork.managed=true`, a name that starts with `boxfork-` and no record in the state file.
   It does not remove a container that has only the label or only the name.
 - It filters the list of containers itself. It does not rely on the label filter of the engine.
 - It does not start with a state file that it cannot read. It does not replace the file with an empty one.

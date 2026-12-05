@@ -43,11 +43,11 @@ wait_ready() {
 	done
 	return 1
 }
-boxes() { docker ps -q --filter label=agentbox.managed=true | wc -l | tr -d ' '; }
+boxes() { docker ps -q --filter label=boxfork.managed=true | wc -l | tr -d ' '; }
 listed() { call GET /v1/sandboxes | tr ',' '\n' | grep -c '"id":"sbx_'; }
 
 echo "== $(call GET /v1/info | sed -n 's/.*"version":"\([^"]*\)".*/version \1/p'), $(cat "$T/body" | sed -n 's/.*"isolation":"\([^"]*\)".*/isolation \1/p'), image $IMAGE, $N rounds"
-check "nothing of agentbox runs at the start" [ "$(boxes)" = 0 ]
+check "nothing of boxfork runs at the start" [ "$(boxes)" = 0 ]
 
 # The image is pulled before anything is timed.
 id="$(call POST /v1/sandboxes "{\"image\":\"$IMAGE\",\"timeout_seconds\":300}" | field id)"
@@ -73,18 +73,18 @@ check "the pool is made" [ -n "$pool" ]
 check "it fills" wait_ready "$pool" 4
 check "four containers wait" [ "$(boxes)" = 4 ]
 check "and none of them is listed as a sandbox" [ "$(listed)" = 0 ]
-docker ps -q --no-trunc --filter label=agentbox.managed=true | sort >"$T/waiting"
+docker ps -q --no-trunc --filter label=boxfork.managed=true | sort >"$T/waiting"
 : >"$T/pooled"; : >"$T/pooled-exec"; : >"$T/refill"
 i=0
 served=0
 while [ "$i" -lt "$N" ]; do
 	i=$((i + 1))
-	docker ps -q --no-trunc --filter label=agentbox.managed=true | sort >"$T/before"
+	docker ps -q --no-trunc --filter label=boxfork.managed=true | sort >"$T/before"
 	id="$(call POST /v1/sandboxes "{\"image\":\"$IMAGE\",\"timeout_seconds\":300,\"metadata\":{\"round\":\"$i\"}}" | field id)"
 	cat "$T/time" >>"$T/pooled"
 	# The container of the sandbox handed out was running before the request.
-	cid="$(docker ps -q --no-trunc --filter "label=agentbox.id=$id")"
-	[ -n "$cid" ] || cid="$(docker ps -q --no-trunc --filter "name=agentbox-$id")"
+	cid="$(docker ps -q --no-trunc --filter "label=boxfork.id=$id")"
+	[ -n "$cid" ] || cid="$(docker ps -q --no-trunc --filter "name=boxfork-$id")"
 	if [ -n "$cid" ] && grep -qx "$cid" "$T/before"; then served=$((served + 1)); fi
 	call POST "/v1/sandboxes/$id/exec" '{"cmd":"true"}' >/dev/null
 	cat "$T/time" >>"$T/pooled-exec"
@@ -164,24 +164,24 @@ call DELETE "/v1/snapshots/$snap" >/dev/null
 case "$(cat "$T/body")" in *in_use*"$spool"*) pass "the snapshot cannot be deleted under its pool" ;; *) bad "deleting the snapshot under its pool: $(cat "$T/body")" ;; esac
 
 echo "== 6. the daemon restarts"
-docker ps -q --no-trunc --filter label=agentbox.managed=true | sort >"$T/before"
-systemctl restart agentbox
+docker ps -q --no-trunc --filter label=boxfork.managed=true | sort >"$T/before"
+systemctl restart boxfork
 k=0
 while [ "$k" -lt 100 ] && ! call GET /v1/info 2>/dev/null | grep -q version; do sleep 0.2; k=$((k + 1)); done
 check "the pools are still there, full" sh -c "[ \"\$(curl -sS -H 'Authorization: Bearer $KEY' $URL/v1/pools/$pool | sed -n 's/.*\"ready\":\\([0-9]*\\).*/\\1/p')\" = 4 ] && [ \"\$(curl -sS -H 'Authorization: Bearer $KEY' $URL/v1/pools/$spool | sed -n 's/.*\"ready\":\\([0-9]*\\).*/\\1/p')\" = 4 ]"
-docker ps -q --no-trunc --filter label=agentbox.managed=true | sort >"$T/after"
+docker ps -q --no-trunc --filter label=boxfork.managed=true | sort >"$T/after"
 check "with the same eight containers as before" cmp -s "$T/before" "$T/after"
 id="$(call POST /v1/sandboxes "{\"image\":\"$IMAGE\",\"timeout_seconds\":300}" | field id)"
 echo "first create after the restart: $(awk '{ printf "%.1f ms", $1 * 1000 }' "$T/time")"
-cid="$(docker ps -q --no-trunc --filter "label=agentbox.id=$id")"
-[ -n "$cid" ] || cid="$(docker ps -q --no-trunc --filter "name=agentbox-$id")"
+cid="$(docker ps -q --no-trunc --filter "label=boxfork.id=$id")"
+[ -n "$cid" ] || cid="$(docker ps -q --no-trunc --filter "name=boxfork-$id")"
 check "it is one of them" grep -qx "$cid" "$T/before"
 call DELETE "/v1/sandboxes/$id" >/dev/null
 
 echo "== 6b. waiting sandboxes killed behind the daemon's back"
 wait_ready "$pool" 4
 # The four of the image's pool: those not built on the snapshot.
-docker ps --no-trunc --filter label=agentbox.managed=true --format '{{.ID}} {{.Image}}' | awk -v image="$IMAGE" '$2 == image { print $1 }' | sort >"$T/image-pool"
+docker ps --no-trunc --filter label=boxfork.managed=true --format '{{.ID}} {{.Image}}' | awk -v image="$IMAGE" '$2 == image { print $1 }' | sort >"$T/image-pool"
 check "the image's pool has four containers" [ "$(wc -l <"$T/image-pool" | tr -d ' ')" = 4 ]
 head -n 3 "$T/image-pool" | while read -r c; do docker kill "$c" >/dev/null; done
 dead=0; ids=""
@@ -198,8 +198,8 @@ check "none of four requests was given a dead sandbox" [ "$dead" = 0 ]
 for id in $ids; do call DELETE "/v1/sandboxes/$id" >/dev/null; done
 check "the pool is full again, of sandboxes that run" wait_ready "$pool" 4
 k=0
-while [ "$k" -lt 100 ] && [ "$(docker ps -aq --filter label=agentbox.managed=true | wc -l | tr -d ' ')" != 8 ]; do sleep 0.1; k=$((k + 1)); done
-check "and the dead containers are gone" [ "$(docker ps -aq --filter label=agentbox.managed=true | wc -l | tr -d ' ')" = 8 ]
+while [ "$k" -lt 100 ] && [ "$(docker ps -aq --filter label=boxfork.managed=true | wc -l | tr -d ' ')" != 8 ]; do sleep 0.1; k=$((k + 1)); done
+check "and the dead containers are gone" [ "$(docker ps -aq --filter label=boxfork.managed=true | wc -l | tr -d ' ')" = 8 ]
 
 echo "== 6c. the host's limit, and a size changed by the pool's id"
 call POST /v1/pools "{\"image\":\"$IMAGE\",\"size\":61,\"memory_mb\":512}" >/dev/null
@@ -216,24 +216,24 @@ call PATCH "/v1/pools/$pool" '{"size":4}' >/dev/null
 wait_ready "$pool" 4
 
 echo "== 6d. the daemon comes back with other name servers"
-docker ps -q --no-trunc --filter label=agentbox.managed=true | sort >"$T/before"
-cp /etc/agentbox/agentbox.env "$T/env"
-sed -i 's/^AGENTBOX_EXTRA_ARGS=\(.*\)$/AGENTBOX_EXTRA_ARGS=\1 --dns 9.9.9.9/' /etc/agentbox/agentbox.env
-systemctl restart agentbox
+docker ps -q --no-trunc --filter label=boxfork.managed=true | sort >"$T/before"
+cp /etc/boxfork/boxfork.env "$T/env"
+sed -i 's/^BOXFORK_EXTRA_ARGS=\(.*\)$/BOXFORK_EXTRA_ARGS=\1 --dns 9.9.9.9/' /etc/boxfork/boxfork.env
+systemctl restart boxfork
 k=0
 while [ "$k" -lt 100 ] && ! call GET /v1/info 2>/dev/null | grep -q version; do sleep 0.2; k=$((k + 1)); done
 id="$(call POST /v1/sandboxes "{\"image\":\"$IMAGE\",\"timeout_seconds\":300}" | field id)"
-cid="$(docker ps -q --no-trunc --filter "label=agentbox.id=$id")"
+cid="$(docker ps -q --no-trunc --filter "label=boxfork.id=$id")"
 check "a request right after is not given a sandbox set up with the old ones" sh -c "! grep -qx '$cid' '$T/before'"
 out="$(call POST "/v1/sandboxes/$id/exec" '{"cmd":"cat /etc/resolv.conf"}')"
 case "$out" in *9.9.9.9*) pass "and its name server is the new one" ;; *) bad "resolv.conf of the new sandbox: $out" ;; esac
 call DELETE "/v1/sandboxes/$id" >/dev/null
 check "the image's pool fills again" wait_ready "$pool" 4
 check "and the snapshot's" wait_ready "$spool" 4
-docker ps -q --no-trunc --filter label=agentbox.managed=true | sort >"$T/after"
+docker ps -q --no-trunc --filter label=boxfork.managed=true | sort >"$T/after"
 check "with eight containers, none of them from before" sh -c "[ \"\$(wc -l <'$T/after' | tr -d ' ')\" = 8 ] && [ -z \"\$(comm -12 '$T/before' '$T/after')\" ]"
-cp "$T/env" /etc/agentbox/agentbox.env
-systemctl restart agentbox
+cp "$T/env" /etc/boxfork/boxfork.env
+systemctl restart boxfork
 k=0
 while [ "$k" -lt 100 ] && ! call GET /v1/info 2>/dev/null | grep -q version; do sleep 0.2; k=$((k + 1)); done
 
@@ -245,7 +245,7 @@ while [ "$k" -lt 300 ] && [ "$(boxes)" != 5 ]; do sleep 0.1; k=$((k + 1)); done
 check "a pool made smaller removes what is too many" [ "$(boxes)" = 5 ]
 call DELETE "/v1/pools/$pool" >/dev/null
 call DELETE "/v1/pools/$spool" >/dev/null
-check "nothing of agentbox runs once the pools are deleted" [ "$(boxes)" = 0 ]
+check "nothing of boxfork runs once the pools are deleted" [ "$(boxes)" = 0 ]
 call DELETE "/v1/snapshots/$snap" >/dev/null
 check "and the snapshot can be deleted" sh -c "! curl -sS -H 'Authorization: Bearer $KEY' $URL/v1/snapshots | grep -q $snap"
 check "no pools are left" sh -c "curl -sS -H 'Authorization: Bearer $KEY' $URL/v1/pools | grep -q '\"pools\":\\[\\]'"

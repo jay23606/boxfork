@@ -1,6 +1,6 @@
 /bin/
 /dist/
-internal/guestbin/bin/agentbox-guest-*
+internal/guestbin/bin/boxfork-guest-*
 *.test
 .DS_Store
 node_modules/

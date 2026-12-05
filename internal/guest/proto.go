@@ -24,7 +24,7 @@ import (
 )
 
 // Path is where the daemon installs the helper inside a sandbox.
-const Path = "/.agentbox/guest"
+const Path = "/.boxfork/guest"
 
 // Frame types. Daemon to guest frames are below 0x10, guest to daemon above.
 const (

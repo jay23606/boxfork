@@ -19,9 +19,9 @@ import (
 	"testing"
 	"time"
 
-	"agentbox/internal/engine/enginetest"
-	"agentbox/internal/gpu"
-	"agentbox/internal/sandbox"
+	"boxfork/internal/engine/enginetest"
+	"boxfork/internal/gpu"
+	"boxfork/internal/sandbox"
 )
 
 const testKey = "abx_test_key_0123456789abcdef"

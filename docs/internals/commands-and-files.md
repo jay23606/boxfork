@@ -56,7 +56,7 @@ sequenceDiagram
     participant P as Command
     C->>M: Run or Exec (spec)
     M->>M: use(id): inUse + 1
-    M->>E: Exec [/.agentbox/guest, run]
+    M->>E: Exec [/.boxfork/guest, run]
     E->>H: start the helper in the container
     M->>H: FrameSpec (JSON spec)
     H->>P: start in a new session
@@ -74,7 +74,7 @@ The steps in the code are these:
 
 1. `Manager.Exec` does a check of the spec.
 2. `Manager.use` finds the container and adds one to `inUse`. See "The use counter" below.
-3. The engine starts `/.agentbox/guest run` in the container and returns an `engine.ExecStream`.
+3. The engine starts `/.boxfork/guest run` in the container and returns an `engine.ExecStream`.
 4. `released` changes the `Closer` of the stream. A close of the stream now also ends the use.
 5. `Exec` writes the spec as one `FrameSpec` frame.
 6. `Process.Next` reads one frame and returns one `Event`: `started`, `stdout`, `stderr` or `exit`.
@@ -199,7 +199,7 @@ The state file does not contain them. After a restart of the daemon, each sandbo
 
 ## Files
 
-Each file operation is one engine exec of `/.agentbox/guest fs <spec>`.
+Each file operation is one engine exec of `/.boxfork/guest fs <spec>`.
 `Manager.fsOp` starts it. The helper code is `runFS` in [internal/guest/fs.go](../../internal/guest/fs.go).
 
 The spec is a `guest.FSSpec` with the fields `op`, `path`, `to` and `mode`.
@@ -229,12 +229,12 @@ sequenceDiagram
     participant H as Helper (fs mode)
     C->>M: GET files?path=/work/a.txt
     M->>M: use(id): inUse + 1
-    M->>E: Exec [/.agentbox/guest, fs, spec]
+    M->>E: Exec [/.boxfork/guest, fs, spec]
     E->>H: start the helper
     H->>H: stat, then open without block
     H-->>M: {"ok":true,"size":n,"mode":m} and a new line
     H-->>M: n bytes of the file
-    M-->>C: 200, Content-Length n, X-Agentbox-Mode
+    M-->>C: 200, Content-Length n, X-Boxfork-Mode
     C->>M: read the body to the end
     M->>E: close the stream: inUse - 1
 ```
@@ -262,7 +262,7 @@ sequenceDiagram
     participant H as Helper (fs mode)
     C->>M: PUT files?path=/work/a.txt (body)
     M->>M: use(id): inUse + 1
-    M->>E: Exec [/.agentbox/guest, fs, spec]
+    M->>E: Exec [/.boxfork/guest, fs, spec]
     E->>H: start the helper
     H->>H: make the parent directories and a temporary file
     loop for each part of the body, maximum 256 KiB
@@ -276,7 +276,7 @@ sequenceDiagram
     M-->>C: 200 {"path": ..., "size": n}
 ```
 
-The helper writes to a temporary file with the name `.agentbox-write-*` in the directory of the target.
+The helper writes to a temporary file with the name `.boxfork-write-*` in the directory of the target.
 It renames the temporary file to the target only after the `FrameStdinEOF` frame.
 Thus a reader in the sandbox sees the old file or the new file, and never a part of the new file.
 
@@ -321,7 +321,7 @@ The commands of `Run` and `Exec` also run as that user, because the helper is th
 | A file that reports size zero | 16 MiB | `maxSizeless`, `internal/guest/fs.go` |
 | Standard error of the helper that the daemon keeps | 16 KiB | `maxStderr`, `internal/engine/docker.go` |
 
-`agentbox serve` has no flag for `MaxOutput` or `MaxUpload`. The values are the defaults in `Server.Handler`.
+`boxfork serve` has no flag for `MaxOutput` or `MaxUpload`. The values are the defaults in `Server.Handler`.
 
 ### Errors of file operations
 

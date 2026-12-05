@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, Iterator, List, Mapping, Optional, Set
 
 from ._http import Connection, sandbox_path
-from .errors import AgentboxError, APIError, NotFound
+from .errors import BoxforkError, APIError, NotFound
 
 #: The shapes tool definitions can be handed over in.
 FORMATS = ("openai", "openai-responses", "anthropic", "gemini", "raw")
@@ -92,9 +92,9 @@ class Toolkit:
                  image: Optional[str] = None, gpu: int = 0, idle_timeout: float = 1800,
                  max_sandboxes: int = 16, keep: bool = False):
         if idle_timeout <= 0:
-            raise AgentboxError("idle_timeout must be more than zero")
+            raise BoxforkError("idle_timeout must be more than zero")
         if gpu < 0:
-            raise AgentboxError("gpu cannot be negative")
+            raise BoxforkError("gpu cannot be negative")
         self._conn = Connection(url, api_key)
         self.image, self.gpu = image, gpu
         self.idle_timeout, self.max_sandboxes, self.keep = idle_timeout, max_sandboxes, keep
@@ -151,7 +151,7 @@ class Toolkit:
             # Its schema dialect is a subset that has no additionalProperties.
             return [{"name": d["name"], "description": d["description"],
                      "parameters": _strip(d["input_schema"], {"additionalProperties"})} for d in defs]
-        raise AgentboxError(f"unknown format {format!r}; use one of {', '.join(FORMATS)}")
+        raise BoxforkError(f"unknown format {format!r}; use one of {', '.join(FORMATS)}")
 
     # ---- session rules ----
 
@@ -201,7 +201,7 @@ class Toolkit:
                 self._conn.call("DELETE", sandbox_path(sid))
             except NotFound:
                 pass
-            except AgentboxError:
+            except BoxforkError:
                 with self._lock:
                     self._started[sid] = looked_after  # listed, so that close() can be called again
         return late
@@ -288,9 +288,9 @@ class Toolkit:
             res = self._run(name, arguments, call_id)
             return res if res.call_id == call_id else ToolResult(res.text, res.data, res.is_error, res.code, call_id)
         except APIError as e:
-            return ToolResult(text=f"The agentbox daemon refused the call: {e.message}",
+            return ToolResult(text=f"The boxfork daemon refused the call: {e.message}",
                               is_error=True, code=e.code, call_id=call_id)
-        except AgentboxError as e:
+        except BoxforkError as e:
             return ToolResult(text=str(e), is_error=True, code="unreachable", call_id=call_id)
 
     def _run(self, name: str, arguments: Any, call_id: str) -> ToolResult:
@@ -382,7 +382,7 @@ class Toolkit:
             try:
                 self._conn.call("POST", sandbox_path(sandbox_id, "/timeout"),
                                 json_body={"timeout_seconds": self.idle_timeout + (self._longest() if busy else 0)})
-            except AgentboxError:
+            except BoxforkError:
                 pass  # one that is gone is found out on its next use
 
     def run_tool_call(self, call: Any) -> ToolResult:
@@ -423,7 +423,7 @@ class Toolkit:
             runner = _RUNNERS.get(lang.lower())
             if not runner or not code.strip():
                 continue
-            path = f"{workdir.rstrip('/')}/agentbox-block-{n}-{runner[0]}"
+            path = f"{workdir.rstrip('/')}/boxfork-block-{n}-{runner[0]}"
             written = self.run_tool("sandbox_write_file", {"path": path, "content": code})
             if written.is_error:
                 outputs.append(f"[block {n}, {lang}] could not be run: {written.text}")
@@ -447,7 +447,7 @@ class Toolkit:
         still under way starts is removed as soon as that call returns.
 
         Every sandbox is tried. If some could not be removed, raises
-        AgentboxError naming them; they stay in ``sandboxes``, so ``close()``
+        BoxforkError naming them; they stay in ``sandboxes``, so ``close()``
         can be called again, and otherwise they expire on their own.
         """
         with self._lock:
@@ -460,12 +460,12 @@ class Toolkit:
                 self._conn.call("DELETE", sandbox_path(sid))
             except NotFound:
                 pass  # already gone, which is what was wanted
-            except AgentboxError as e:
+            except BoxforkError as e:
                 left.append(f"{sid} ({e})")
                 continue
             self._track([], [sid], False)
         if left:
-            raise AgentboxError("these sandboxes could not be removed and are left to expire: " + "; ".join(left))
+            raise BoxforkError("these sandboxes could not be removed and are left to expire: " + "; ".join(left))
 
     def __enter__(self) -> "Toolkit":
         return self
@@ -473,7 +473,7 @@ class Toolkit:
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         try:
             self.close()
-        except AgentboxError:
+        except BoxforkError:
             if exc_type is None:
                 raise
             # The error already on its way out of the block is the one to see.

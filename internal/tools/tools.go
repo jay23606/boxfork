@@ -21,9 +21,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"agentbox/internal/gpu"
-	"agentbox/internal/guest"
-	"agentbox/internal/sandbox"
+	"boxfork/internal/gpu"
+	"boxfork/internal/guest"
+	"boxfork/internal/sandbox"
 )
 
 // Tool describes one tool to a model.
@@ -514,7 +514,7 @@ func (k *Kit) exec(ctx context.Context, args json.RawMessage) Result {
 	}
 	if cutOut || cutErr || res.Truncated {
 		// The model got part of it; the rest must not be lost.
-		path := ScratchDir + "/agentbox-output-" + token() + ".txt"
+		path := ScratchDir + "/boxfork-output-" + token() + ".txt"
 		full := "==== stdout ====\n" + res.Stdout + "\n==== stderr ====\n" + res.Stderr
 		if _, err := k.Manager.WriteFile(ctx, a.SandboxID, path, 0o644, strings.NewReader(full)); err == nil {
 			fmt.Fprintf(&b, "The output was too long to show whole. All of it that was kept is in %s in the sandbox; read parts of it with sandbox_exec, for example with grep, head or tail.\n", path)
@@ -536,7 +536,7 @@ func (k *Kit) exec(ctx context.Context, args json.RawMessage) Result {
 // background starts a command that outlives the call. Its output goes to a
 // log file in the sandbox.
 func (k *Kit) background(ctx context.Context, id, command, cwd string) Result {
-	log := ScratchDir + "/agentbox-bg-" + token() + ".log"
+	log := ScratchDir + "/boxfork-bg-" + token() + ".log"
 	// $0 is the log and $1 the command, so neither needs quoting here.
 	script := `nohup sh -c "$1" > "$0" 2>&1 < /dev/null & echo $!`
 	res, err := k.Manager.Run(ctx, id, guest.RunSpec{Argv: []string{"sh", "-c", script, log, command}, Cwd: cwd, TimeoutMS: 30000}, nil, 4096)

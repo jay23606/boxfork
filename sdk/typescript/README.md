@@ -1,11 +1,11 @@
-# agentbox for TypeScript
+# boxfork for TypeScript
 
-The TypeScript SDK for [agentbox](../../README.md): isolated CPU and GPU
+The TypeScript SDK for [boxfork](../../README.md): isolated CPU and GPU
 sandboxes on your own machines. It has no dependencies and runs on Node 20 or
 later and on Bun.
 
-It finds the daemon at `AGENTBOX_URL` (default `http://127.0.0.1:7070`) and
-takes the key from `AGENTBOX_API_KEY`. On the daemon's own machine it reads the
+It finds the daemon at `BOXFORK_URL` (default `http://127.0.0.1:7070`) and
+takes the key from `BOXFORK_API_KEY`. On the daemon's own machine it reads the
 key file itself, so nothing needs to be set. A redirect is never followed, and
 the key does not show when a sandbox or toolkit is logged.
 
@@ -20,7 +20,7 @@ proxies and needs nothing.
 ## Sandboxes
 
 ```ts
-import { Sandbox } from "agentbox";
+import { Sandbox } from "boxfork";
 
 const sbx = await Sandbox.create({ image: "node:22", timeout: 600 });
 await sbx.files.write("/work/hello.js", "console.log('hello')");
@@ -66,7 +66,7 @@ end of the block.
 ## Tools for a model
 
 ```ts
-import { Toolkit } from "agentbox";
+import { Toolkit } from "boxfork";
 
 const kit = new Toolkit({ image: "python:3.12" });
 const tools = await kit.tools("openai"); // or "openai-responses", "anthropic", "gemini"

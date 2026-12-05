@@ -1,4 +1,4 @@
-// Package engine is the boundary between agentbox and whatever actually runs
+// Package engine is the boundary between boxfork and whatever actually runs
 // a sandbox. The rest of the daemon needs only what is here: make a container,
 // put a file in it, and run a process in it with its stdio attached.
 package engine

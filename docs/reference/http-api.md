@@ -52,8 +52,8 @@ Source:
 
 ## General rules
 
-The daemon listens on `127.0.0.1:7070` unless `agentbox serve --listen` gives a different address.
-The examples on this page use `http://127.0.0.1:7070` and the environment variable `AGENTBOX_API_KEY`.
+The daemon listens on `127.0.0.1:7070` unless `boxfork serve --listen` gives a different address.
+The examples on this page use `http://127.0.0.1:7070` and the environment variable `BOXFORK_API_KEY`.
 
 - A request body is JSON. An empty body is the same as `{}`.
 - The maximum size of a JSON body is 8 MiB.
@@ -91,7 +91,7 @@ If a request has an `Authorization` header with the `Bearer` scheme, the daemon 
 The daemon reads the word `Bearer` in upper case or in lower case.
 
 A request without the correct key gets status 401 and the error code `unauthorized`.
-The answer has the header `WWW-Authenticate: Bearer realm="agentbox"`.
+The answer has the header `WWW-Authenticate: Bearer realm="boxfork"`.
 
 ```sh
 curl -i http://127.0.0.1:7070/v1/info
@@ -100,7 +100,7 @@ curl -i http://127.0.0.1:7070/v1/info
 ```
 HTTP/1.1 401 Unauthorized
 Content-Type: application/json
-Www-Authenticate: Bearer realm="agentbox"
+Www-Authenticate: Bearer realm="boxfork"
 
 {"error":{"code":"unauthorized","message":"send the API key as \"Authorization: Bearer <key>\""}}
 ```
@@ -182,7 +182,7 @@ This route describes the daemon. Status: 200.
 | `sandboxes` | integer | The number of sandboxes that the list shows. |
 
 ```sh
-curl -H "Authorization: Bearer $AGENTBOX_API_KEY" http://127.0.0.1:7070/v1/info
+curl -H "Authorization: Bearer $BOXFORK_API_KEY" http://127.0.0.1:7070/v1/info
 ```
 
 ```json
@@ -256,7 +256,7 @@ Each item of `volumes` has these fields:
 | Field | Type | Default | Meaning and limits |
 |---|---|---|---|
 | `name` | string | necessary | The name of a volume that exists. |
-| `path` | string | necessary | The absolute path in the sandbox. No `..`, no slash at the end, no `:` and no `,`. Not `/`. Not at or below `/.agentbox`, `/proc`, `/sys` or `/dev`. |
+| `path` | string | necessary | The absolute path in the sandbox. No `..`, no slash at the end, no `:` and no `,`. Not `/`. Not at or below `/.boxfork`, `/proc`, `/sys` or `/dev`. |
 | `read_only` | boolean | `false` | `true` mounts the volume read-only. |
 
 More limits and rules:
@@ -265,7 +265,7 @@ More limits and rules:
 - Two volumes cannot have the same path.
 - A volume in the request at the path of a default volume replaces the default volume in this sandbox.
 - If `--max-timeout` is set, a `timeout_seconds` of 0 or a larger value than the maximum is an error.
-- An image that holds the files of a snapshot (`agentbox-snapshot:...`) is not permitted in `image`. Use `snapshot`.
+- An image that holds the files of a snapshot (`boxfork-snapshot:...`) is not permitted in `image`. Use `snapshot`.
 - The daemon refuses `suspend_after_seconds` larger than 0 if the image keeps a directory in its own volume.
 - The daemon does not write `env` to the state file.
 
@@ -283,7 +283,7 @@ Status codes:
 
 ```sh
 curl -X POST http://127.0.0.1:7070/v1/sandboxes \
-  -H "Authorization: Bearer $AGENTBOX_API_KEY" \
+  -H "Authorization: Bearer $BOXFORK_API_KEY" \
   -d '{"image": "python:3.12", "timeout_seconds": 600, "metadata": {"job": "tests"}}'
 ```
 
@@ -315,7 +315,7 @@ This route lists the sandboxes, the oldest first. Status: 200.
 The list does not show a waiting sandbox of a pool. It does not show a fork that is not complete.
 
 ```sh
-curl -H "Authorization: Bearer $AGENTBOX_API_KEY" http://127.0.0.1:7070/v1/sandboxes
+curl -H "Authorization: Bearer $BOXFORK_API_KEY" http://127.0.0.1:7070/v1/sandboxes
 ```
 
 ```json
@@ -341,7 +341,7 @@ curl -H "Authorization: Bearer $AGENTBOX_API_KEY" http://127.0.0.1:7070/v1/sandb
 This route returns one sandbox object. Status: 200, or 404 with `sandbox_not_found`.
 
 ```sh
-curl -H "Authorization: Bearer $AGENTBOX_API_KEY" \
+curl -H "Authorization: Bearer $BOXFORK_API_KEY" \
   http://127.0.0.1:7070/v1/sandboxes/sbx_k3v7q2mzj5xw4n6a
 ```
 
@@ -355,7 +355,7 @@ The daemon releases the GPUs of the sandbox after the engine removed the contain
 Status: 204 without a body, or 404 with `sandbox_not_found`.
 
 ```sh
-curl -i -X DELETE -H "Authorization: Bearer $AGENTBOX_API_KEY" \
+curl -i -X DELETE -H "Authorization: Bearer $BOXFORK_API_KEY" \
   http://127.0.0.1:7070/v1/sandboxes/sbx_k3v7q2mzj5xw4n6a
 ```
 
@@ -376,7 +376,7 @@ This route pauses a sandbox. The request has no body. Status: 200 with the sandb
 - A paused sandbox refuses commands and file operations with `sandbox_paused`.
 
 ```sh
-curl -X POST -H "Authorization: Bearer $AGENTBOX_API_KEY" \
+curl -X POST -H "Authorization: Bearer $BOXFORK_API_KEY" \
   http://127.0.0.1:7070/v1/sandboxes/sbx_k3v7q2mzj5xw4n6a/pause
 ```
 
@@ -402,7 +402,7 @@ This route resumes a paused sandbox. The request has no body. Status: 200 with t
 - If the sandbox is suspended, the daemon wakes it. Use this route to wake a sandbox before you need it.
 
 ```sh
-curl -X POST -H "Authorization: Bearer $AGENTBOX_API_KEY" \
+curl -X POST -H "Authorization: Bearer $BOXFORK_API_KEY" \
   http://127.0.0.1:7070/v1/sandboxes/sbx_k3v7q2mzj5xw4n6a/resume
 ```
 
@@ -422,7 +422,7 @@ For a paused sandbox, the daemon stores the value as the time that is left. The 
 
 ```sh
 curl -X POST http://127.0.0.1:7070/v1/sandboxes/sbx_k3v7q2mzj5xw4n6a/timeout \
-  -H "Authorization: Bearer $AGENTBOX_API_KEY" \
+  -H "Authorization: Bearer $BOXFORK_API_KEY" \
   -d '{"timeout_seconds": 1800}'
 ```
 
@@ -495,7 +495,7 @@ The daemon replaces bytes that are not valid UTF-8 with the replacement characte
 
 ```sh
 curl -X POST http://127.0.0.1:7070/v1/sandboxes/sbx_k3v7q2mzj5xw4n6a/exec \
-  -H "Authorization: Bearer $AGENTBOX_API_KEY" \
+  -H "Authorization: Bearer $BOXFORK_API_KEY" \
   -d '{"cmd": "python3 -c \"print(6 * 7)\"", "timeout_seconds": 30}'
 ```
 
@@ -539,7 +539,7 @@ Rules for the stream:
 
 ```sh
 curl -N -X POST http://127.0.0.1:7070/v1/sandboxes/sbx_k3v7q2mzj5xw4n6a/exec \
-  -H "Authorization: Bearer $AGENTBOX_API_KEY" \
+  -H "Authorization: Bearer $BOXFORK_API_KEY" \
   -d '{"argv": ["sh", "-c", "echo one; echo two >&2"], "stream": true}'
 ```
 
@@ -583,14 +583,14 @@ Status: 200. The body is the bytes of the file.
 |---|---|
 | `Content-Type` | `application/octet-stream` |
 | `Content-Length` | The size of the file in bytes. |
-| `X-Agentbox-Mode` | The permission bits as octal text, for example `0644`. |
+| `X-Boxfork-Mode` | The permission bits as octal text, for example `0644`. |
 
 - If the body is shorter than `Content-Length`, the download is not complete.
 - The path must be a regular file. A directory gives `is_directory`. A different type gives `invalid_argument`.
 - A file that reports a size of 0, for example in `/proc`, can have a maximum of 16 MiB of content.
 
 ```sh
-curl -H "Authorization: Bearer $AGENTBOX_API_KEY" -o hello.py \
+curl -H "Authorization: Bearer $BOXFORK_API_KEY" -o hello.py \
   "http://127.0.0.1:7070/v1/sandboxes/sbx_k3v7q2mzj5xw4n6a/files?path=/work/hello.py"
 ```
 
@@ -616,7 +616,7 @@ Status: 200.
 | `size` | integer | The number of bytes that the helper wrote. |
 
 ```sh
-curl -X PUT --data-binary @hello.py -H "Authorization: Bearer $AGENTBOX_API_KEY" \
+curl -X PUT --data-binary @hello.py -H "Authorization: Bearer $BOXFORK_API_KEY" \
   "http://127.0.0.1:7070/v1/sandboxes/sbx_k3v7q2mzj5xw4n6a/files?path=/work/hello.py&mode=644"
 ```
 
@@ -635,7 +635,7 @@ This route removes a file, or a directory and all its contents.
 Status: 204 without a body. A path that does not exist gives 404 with `not_found`.
 
 ```sh
-curl -i -X DELETE -H "Authorization: Bearer $AGENTBOX_API_KEY" \
+curl -i -X DELETE -H "Authorization: Bearer $BOXFORK_API_KEY" \
   "http://127.0.0.1:7070/v1/sandboxes/sbx_k3v7q2mzj5xw4n6a/files?path=/work/old"
 ```
 
@@ -654,7 +654,7 @@ This route describes one path. If the last part of the path is a symbolic link, 
 Status: 200 with one entry.
 
 ```sh
-curl -H "Authorization: Bearer $AGENTBOX_API_KEY" \
+curl -H "Authorization: Bearer $BOXFORK_API_KEY" \
   "http://127.0.0.1:7070/v1/sandboxes/sbx_k3v7q2mzj5xw4n6a/files/stat?path=/work/hello.py"
 ```
 
@@ -674,7 +674,7 @@ Status: 200. The body has one field, `entries`, an array of entries. An empty di
 If the answer of the helper is larger than 32 MiB, the status is 422 with `too_large`.
 
 ```sh
-curl -H "Authorization: Bearer $AGENTBOX_API_KEY" \
+curl -H "Authorization: Bearer $BOXFORK_API_KEY" \
   "http://127.0.0.1:7070/v1/sandboxes/sbx_k3v7q2mzj5xw4n6a/files/list?path=/work"
 ```
 
@@ -699,7 +699,7 @@ Status: 204 without a body. A directory that exists is not an error.
 
 ```sh
 curl -i -X POST http://127.0.0.1:7070/v1/sandboxes/sbx_k3v7q2mzj5xw4n6a/files/mkdir \
-  -H "Authorization: Bearer $AGENTBOX_API_KEY" \
+  -H "Authorization: Bearer $BOXFORK_API_KEY" \
   -d '{"path": "/work/data/raw"}'
 ```
 
@@ -720,7 +720,7 @@ Status: 204 without a body.
 
 ```sh
 curl -i -X POST http://127.0.0.1:7070/v1/sandboxes/sbx_k3v7q2mzj5xw4n6a/files/rename \
-  -H "Authorization: Bearer $AGENTBOX_API_KEY" \
+  -H "Authorization: Bearer $BOXFORK_API_KEY" \
   -d '{"from": "/work/hello.py", "to": "/work/src/main.py"}'
 ```
 
@@ -768,7 +768,7 @@ Status codes:
 
 ```sh
 curl -X POST http://127.0.0.1:7070/v1/sandboxes/sbx_k3v7q2mzj5xw4n6a/snapshot \
-  -H "Authorization: Bearer $AGENTBOX_API_KEY" \
+  -H "Authorization: Bearer $BOXFORK_API_KEY" \
   -d '{"metadata": {"step": "deps-installed"}}'
 ```
 
@@ -827,7 +827,7 @@ The answer has these fields:
 
 ```sh
 curl -X POST http://127.0.0.1:7070/v1/sandboxes/sbx_k3v7q2mzj5xw4n6a/fork \
-  -H "Authorization: Bearer $AGENTBOX_API_KEY" \
+  -H "Authorization: Bearer $BOXFORK_API_KEY" \
   -d '{"count": 2}'
 ```
 
@@ -868,7 +868,7 @@ curl -X POST http://127.0.0.1:7070/v1/sandboxes/sbx_k3v7q2mzj5xw4n6a/fork \
 This route lists the snapshots, the oldest first. The list includes temporary snapshots. Status: 200.
 
 ```sh
-curl -H "Authorization: Bearer $AGENTBOX_API_KEY" http://127.0.0.1:7070/v1/snapshots
+curl -H "Authorization: Bearer $BOXFORK_API_KEY" http://127.0.0.1:7070/v1/snapshots
 ```
 
 ```json
@@ -897,7 +897,7 @@ curl -H "Authorization: Bearer $AGENTBOX_API_KEY" http://127.0.0.1:7070/v1/snaps
 This route returns one snapshot object. Status: 200, or 404 with `snapshot_not_found`.
 
 ```sh
-curl -H "Authorization: Bearer $AGENTBOX_API_KEY" \
+curl -H "Authorization: Bearer $BOXFORK_API_KEY" \
   http://127.0.0.1:7070/v1/snapshots/snap_p4c6w2yzr7mq3b5d
 ```
 
@@ -914,7 +914,7 @@ This route deletes the files of a snapshot.
 | 409 | `in_use` | A sandbox from the snapshot exists, or a pool uses the snapshot. Kill the sandboxes or delete the pool first. |
 
 ```sh
-curl -i -X DELETE -H "Authorization: Bearer $AGENTBOX_API_KEY" \
+curl -i -X DELETE -H "Authorization: Bearer $BOXFORK_API_KEY" \
   http://127.0.0.1:7070/v1/snapshots/snap_p4c6w2yzr7mq3b5d
 ```
 
@@ -977,7 +977,7 @@ Status codes:
 
 ```sh
 curl -X POST http://127.0.0.1:7070/v1/pools \
-  -H "Authorization: Bearer $AGENTBOX_API_KEY" \
+  -H "Authorization: Bearer $BOXFORK_API_KEY" \
   -d '{"image": "python:3.12", "size": 8}'
 ```
 
@@ -1005,7 +1005,7 @@ Notes:
 This route lists the pools, the oldest first. Status: 200.
 
 ```sh
-curl -H "Authorization: Bearer $AGENTBOX_API_KEY" http://127.0.0.1:7070/v1/pools
+curl -H "Authorization: Bearer $BOXFORK_API_KEY" http://127.0.0.1:7070/v1/pools
 ```
 
 ```json
@@ -1030,7 +1030,7 @@ curl -H "Authorization: Bearer $AGENTBOX_API_KEY" http://127.0.0.1:7070/v1/pools
 This route returns one pool object. Status: 200, or 404 with `pool_not_found`.
 
 ```sh
-curl -H "Authorization: Bearer $AGENTBOX_API_KEY" \
+curl -H "Authorization: Bearer $BOXFORK_API_KEY" \
   http://127.0.0.1:7070/v1/pools/pool_h5n2x7tva3kq6m4c
 ```
 
@@ -1050,7 +1050,7 @@ The daemon does this after the answer, thus `ready` can be larger than `size` in
 
 ```sh
 curl -X PATCH http://127.0.0.1:7070/v1/pools/pool_h5n2x7tva3kq6m4c \
-  -H "Authorization: Bearer $AGENTBOX_API_KEY" \
+  -H "Authorization: Bearer $BOXFORK_API_KEY" \
   -d '{"size": 4}'
 ```
 
@@ -1075,7 +1075,7 @@ Status: 204 without a body, or 404 with `pool_not_found`.
 If the client closes the connection, the daemon continues for a maximum of 2 minutes.
 
 ```sh
-curl -i -X DELETE -H "Authorization: Bearer $AGENTBOX_API_KEY" \
+curl -i -X DELETE -H "Authorization: Bearer $BOXFORK_API_KEY" \
   http://127.0.0.1:7070/v1/pools/pool_h5n2x7tva3kq6m4c
 ```
 
@@ -1095,7 +1095,7 @@ A sandbox mounts a volume through the `volumes` field of `POST /v1/sandboxes`.
 | `name` | string | The name of the volume. |
 | `created_at` | time | The time of creation. |
 | `sandboxes` | array of strings | The identifiers of the sandboxes that mount the volume. |
-| `default_path` | string | The path at which each new sandbox mounts the volume. Present only for a volume that `agentbox serve --volume` names. |
+| `default_path` | string | The path at which each new sandbox mounts the volume. Present only for a volume that `boxfork serve --volume` names. |
 
 ### `POST /v1/volumes`
 
@@ -1116,7 +1116,7 @@ Status codes:
 
 ```sh
 curl -X POST http://127.0.0.1:7070/v1/volumes \
-  -H "Authorization: Bearer $AGENTBOX_API_KEY" \
+  -H "Authorization: Bearer $BOXFORK_API_KEY" \
   -d '{"name": "data"}'
 ```
 
@@ -1127,10 +1127,10 @@ curl -X POST http://127.0.0.1:7070/v1/volumes \
 ### `GET /v1/volumes`
 
 This route lists the volumes in the sequence of their names. Status: 200.
-The list shows only the volumes that agentbox made.
+The list shows only the volumes that boxfork made.
 
 ```sh
-curl -H "Authorization: Bearer $AGENTBOX_API_KEY" http://127.0.0.1:7070/v1/volumes
+curl -H "Authorization: Bearer $BOXFORK_API_KEY" http://127.0.0.1:7070/v1/volumes
 ```
 
 ```json
@@ -1153,7 +1153,7 @@ This route deletes a volume and all its contents.
 | 409 | `in_use` | A sandbox mounts the volume, or the volume is a default volume of the daemon. A suspended sandbox also counts. |
 
 ```sh
-curl -i -X DELETE -H "Authorization: Bearer $AGENTBOX_API_KEY" \
+curl -i -X DELETE -H "Authorization: Bearer $BOXFORK_API_KEY" \
   http://127.0.0.1:7070/v1/volumes/data
 ```
 
@@ -1175,14 +1175,14 @@ The body has one field, `gpus`. On a host without a GPU, the array is empty.
 | `name` | string | The model name. |
 | `memory_mb` | integer | The memory of the device in MiB. |
 | `sandbox_id` | string | The sandbox that holds the device. Absent when no sandbox holds it. |
-| `busy` | boolean | `true` if a program that is not agentbox uses the device. Absent when `false`. |
+| `busy` | boolean | `true` if a program that is not boxfork uses the device. Absent when `false`. |
 | `missing` | boolean | `true` if the driver does not list the device at this time. The GPU allocator does not give it to a sandbox. Absent when `false`. |
 | `suspect` | boolean | `true` if the last sandbox that got the device failed the GPU check. The GPU allocator gives it only when no other device is free. Absent when `false`. |
 | `memory_used_mb` | integer | The memory in use, in MiB. |
 | `utilization_pct` | integer | The load of the device, in percent. |
 
 ```sh
-curl -H "Authorization: Bearer $AGENTBOX_API_KEY" http://127.0.0.1:7070/v1/gpus
+curl -H "Authorization: Bearer $BOXFORK_API_KEY" http://127.0.0.1:7070/v1/gpus
 ```
 
 ```json
@@ -1232,7 +1232,7 @@ This route lists the tools. Status: 200. The body has one field, `tools`.
 | `longest_seconds` | number | The longest time that one call can take. Present only for `sandbox_exec`. |
 
 ```sh
-curl -H "Authorization: Bearer $AGENTBOX_API_KEY" http://127.0.0.1:7070/v1/tools
+curl -H "Authorization: Bearer $BOXFORK_API_KEY" http://127.0.0.1:7070/v1/tools
 ```
 
 ```json
@@ -1289,7 +1289,7 @@ The answer has these fields:
 
 ```sh
 curl -X POST http://127.0.0.1:7070/v1/tools/sandbox_exec \
-  -H "Authorization: Bearer $AGENTBOX_API_KEY" \
+  -H "Authorization: Bearer $BOXFORK_API_KEY" \
   -d '{"sandbox_id": "sbx_k3v7q2mzj5xw4n6a", "command": "echo hello"}'
 ```
 

@@ -18,9 +18,9 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"agentbox/internal/client"
-	"agentbox/internal/mcp"
-	"agentbox/internal/sandbox"
+	"boxfork/internal/client"
+	"boxfork/internal/mcp"
+	"boxfork/internal/sandbox"
 )
 
 // exitError ends the program with a status of its own and no message: the
@@ -247,10 +247,10 @@ func init() {
 			case exit.Error != "":
 				return errors.New("the command could not be started: " + exit.Error)
 			case exit.TimedOut:
-				fmt.Fprintln(os.Stderr, "agentbox: the command was killed when its timeout ran out")
+				fmt.Fprintln(os.Stderr, "boxfork: the command was killed when its timeout ran out")
 				return exitError(124)
 			case exit.Signal != "":
-				fmt.Fprintln(os.Stderr, "agentbox: the command was ended by signal", exit.Signal)
+				fmt.Fprintln(os.Stderr, "boxfork: the command was ended by signal", exit.Signal)
 				return exitError(1)
 			case exit.ExitCode != nil && *exit.ExitCode != 0:
 				return exitError(*exit.ExitCode)
@@ -636,7 +636,7 @@ func copyFile(ctx context.Context, c *client.Client, src, dst string) error {
 	// that is cut short never leaves half a file under the real name.
 	var name [8]byte
 	rand.Read(name[:])
-	tmpName := filepath.Join(filepath.Dir(dst), ".agentbox-cp-"+hex.EncodeToString(name[:]))
+	tmpName := filepath.Join(filepath.Dir(dst), ".boxfork-cp-"+hex.EncodeToString(name[:]))
 	tmp, err := os.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
 	if err != nil {
 		return err
@@ -658,15 +658,15 @@ func copyFile(ctx context.Context, c *client.Client, src, dst string) error {
 // runCommand parses and runs a client subcommand.
 func runCommand(name string, args []string) error {
 	cmd := commands[name]
-	fl := flag.NewFlagSet("agentbox "+name, flag.ContinueOnError)
-	addr := fl.String("url", "", "daemon address (default: $AGENTBOX_URL, then "+client.DefaultURL+")")
-	key := fl.String("key", "", "API key (default: $AGENTBOX_API_KEY, then the local daemon's key file)")
+	fl := flag.NewFlagSet("boxfork "+name, flag.ContinueOnError)
+	addr := fl.String("url", "", "daemon address (default: $BOXFORK_URL, then "+client.DefaultURL+")")
+	key := fl.String("key", "", "API key (default: $BOXFORK_API_KEY, then the local daemon's key file)")
 	asJSON := fl.Bool("json", false, "print the result as JSON")
 	if cmd.flags != nil {
 		cmd.flags(fl)
 	}
 	fl.Usage = func() {
-		fmt.Fprintf(fl.Output(), "Usage: agentbox %s\n\n%s\n\nFlags:\n", cmd.usage, cmd.about)
+		fmt.Fprintf(fl.Output(), "Usage: boxfork %s\n\n%s\n\nFlags:\n", cmd.usage, cmd.about)
 		fl.PrintDefaults()
 	}
 	plain, err := parseArgs(fl, args, cmd.commandAfter)
@@ -677,7 +677,7 @@ func runCommand(name string, args []string) error {
 		return exitError(2)
 	}
 	if cmd.most >= 0 && len(plain) > cmd.most {
-		return fmt.Errorf("unexpected argument %q; usage: agentbox %s", plain[cmd.most], cmd.usage)
+		return fmt.Errorf("unexpected argument %q; usage: boxfork %s", plain[cmd.most], cmd.usage)
 	}
 	c, err := client.New(*addr, *key)
 	if err != nil {
@@ -719,9 +719,9 @@ func parseArgs(fl *flag.FlagSet, args []string, commandAfter int) ([]string, err
 
 // runMCP serves the sandbox tools to an agent over standard input and output.
 func runMCP(args []string) error {
-	fl := flag.NewFlagSet("agentbox mcp", flag.ContinueOnError)
-	addr := fl.String("url", "", "daemon address (default: $AGENTBOX_URL, then "+client.DefaultURL+")")
-	key := fl.String("key", "", "API key (default: $AGENTBOX_API_KEY, then the local daemon's key file)")
+	fl := flag.NewFlagSet("boxfork mcp", flag.ContinueOnError)
+	addr := fl.String("url", "", "daemon address (default: $BOXFORK_URL, then "+client.DefaultURL+")")
+	key := fl.String("key", "", "API key (default: $BOXFORK_API_KEY, then the local daemon's key file)")
 	fl.StringVar(&opt.image, "image", "", "image for the session's own sandbox (default: the daemon's)")
 	fl.IntVar(&opt.gpu, "gpu", 0, "GPUs for the session's own sandbox")
 	fl.DurationVar(&opt.idle, "idle-timeout", 30*time.Minute, "remove a sandbox the session started once it has gone unused this long")
@@ -736,7 +736,7 @@ func runMCP(args []string) error {
 	// The flag parser stops at the first word that is not a flag, and what
 	// follows it would be dropped without a word.
 	if fl.NArg() > 0 {
-		return fmt.Errorf("unexpected argument %q: agentbox mcp takes flags only, and every flag after this word would have been ignored", fl.Arg(0))
+		return fmt.Errorf("unexpected argument %q: boxfork mcp takes flags only, and every flag after this word would have been ignored", fl.Arg(0))
 	}
 	if opt.idle <= 0 {
 		return errors.New("--idle-timeout must be more than zero")

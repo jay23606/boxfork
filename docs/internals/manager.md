@@ -20,7 +20,7 @@ The other files of the package `sandbox` have their own pages:
 | The engine interface | `internal/engine` | [engine.md](engine.md) |
 | The helper | `internal/guest` | [helper.md](helper.md) |
 | The GPU allocator | `internal/gpu` | [gpu.md](gpu.md) |
-| The sandbox network | `internal/hostfw`, `cmd/agentbox` | [network.md](network.md) |
+| The sandbox network | `internal/hostfw`, `cmd/boxfork` | [network.md](network.md) |
 
 For the place of the manager in the full system, see [architecture.md](../architecture.md).
 
@@ -69,7 +69,7 @@ All fields of `Manager` are private. The lock `mu` protects all maps and counter
 ## `Config`
 
 `New` gets a `Config`. `Config.defaults` replaces each zero value that has a default.
-The column "Flag" gives the flag of `agentbox serve` that sets the field, in [cmd/agentbox/main.go](../../cmd/agentbox/main.go).
+The column "Flag" gives the flag of `boxfork serve` that sets the field, in [cmd/boxfork/main.go](../../cmd/boxfork/main.go).
 
 | Field | Default | Flag | Meaning |
 |---|---|---|---|
@@ -196,7 +196,7 @@ If the engine cannot remove the container, a sandbox goes from `dying` back to t
 
 ## Start of the daemon
 
-`serve` in [cmd/agentbox/main.go](../../cmd/agentbox/main.go) calls these functions in this sequence:
+`serve` in [cmd/boxfork/main.go](../../cmd/boxfork/main.go) calls these functions in this sequence:
 
 1. `Detect` selects the runtime.
 2. `New` reads the state file and does the reconciliation.
@@ -225,13 +225,13 @@ The engine and the state file can disagree after a stop of the daemon. `New` mak
 4. It copies the `discarded` IDs to `trash`. An entry with the zero time gets the current time.
 5. It keeps each snapshot record, unless the engine says that the image of the snapshot is not there.
 6. It keeps each pool record, unless its size is less than 1 or its snapshot is gone.
-7. It lists the containers that have the label `agentbox.managed=true`.
+7. It lists the containers that have the label `boxfork.managed=true`.
 8. It examines each sandbox record. The table below gives the rules.
 9. It removes each container that is left without a record.
 10. It writes the state file.
 11. It calls `sweepSnapshots`, which deletes the temporary snapshots that no sandbox uses.
 
-`New` considers a container only if it has the label `agentbox.managed=true` and a name that starts with `agentbox-`.
+`New` considers a container only if it has the label `boxfork.managed=true` and a name that starts with `boxfork-`.
 The image of a snapshot has the labels of its sandbox. A person can start a container from that image by hand.
 The name check keeps that container safe from the daemon.
 
@@ -248,7 +248,7 @@ The name check keeps that container safe from the daemon.
 | A record with a GPU that the driver does not list now | It keeps the record and writes a warning. |
 | A record that says `paused`, but the container is not paused, or the opposite | It believes the engine and corrects the record. |
 | A container with the label and the name prefix, but with no record | It removes the container. |
-| A container that it cannot remove | It puts the container in `orphans` with the owner `leftover-<container ID>`. It holds the GPUs from the label `agentbox.gpus`. |
+| A container that it cannot remove | It puts the container in `orphans` with the owner `leftover-<container ID>`. It holds the GPUs from the label `boxfork.gpus`. |
 | A null entry or an entry with no ID in the state file | It ignores the entry. |
 | A damaged state file | It returns an error. The daemon does not start. |
 
@@ -270,7 +270,7 @@ Three mechanisms handle the differences:
 
 ### `CheckNetwork` and `CheckSnapshots`
 
-`CheckNetwork` calls `Engine.EnsureNetwork` for the network `agentbox`. It returns true if the engine blocks traffic between the sandboxes. See [network.md](network.md).
+`CheckNetwork` calls `Engine.EnsureNetwork` for the network `boxfork`. It returns true if the engine blocks traffic between the sandboxes. See [network.md](network.md).
 
 `CheckSnapshots` commits a trial container and looks for a file in a second container from that commit.
 It stores the result in `noSnapshots`. If the result is not empty, snapshot, fork and suspension are off. See [snapshots-and-forks.md](snapshots-and-forks.md).
@@ -308,7 +308,7 @@ flowchart TD
 3. The name of an environment variable must not be empty and must not contain `=` or a NUL byte.
 4. The name `NVIDIA_VISIBLE_DEVICES` is not permitted. The manager sets this variable.
 5. An image name must match `imageRef` and must not contain `..`. The name goes into a URL of the engine API.
-6. An image name must not point to the repository `agentbox-snapshot`. The client must use the snapshot option.
+6. An image name must not point to the repository `boxfork-snapshot`. The client must use the snapshot option.
 7. The request must not give an image and a snapshot together.
 8. A GPU request with a count of zero or less becomes no GPU request.
 9. A GPU request on a host with no GPU allocator returns `gpu.ErrUnavailable`.
@@ -347,11 +347,11 @@ A GPU sandbox that gives no memory limit gets a minimum of 8192 MiB.
 5. It refuses an image that is not for Linux.
 6. It calculates the unsaved paths and the number of layers from the image.
 7. If the client asked for an idle time and the image gives unsaved paths, it refuses the sandbox.
-8. `engineMounts` makes sure that each volume exists and belongs to agentbox.
+8. `engineMounts` makes sure that each volume exists and belongs to boxfork.
 9. It gets the helper binary for the architecture of the image.
 10. For a sandbox with a network, it calls `Engine.EnsureNetwork` and then `Config.NetworkReady`.
 11. It calls `Engine.Create`.
-12. It copies the helper to `/.agentbox/guest` in the container with `Engine.CopyIn`.
+12. It copies the helper to `/.boxfork/guest` in the container with `Engine.CopyIn`.
 13. It calls `Engine.Start`.
 14. If `Config.Runtime` is set, it inspects the container. It fails if the engine used a different runtime.
 15. `probe` runs `guest version` in the container and waits a maximum of 30 seconds for the answer.
@@ -361,16 +361,16 @@ A GPU sandbox that gives no memory limit gets a minimum of 8192 MiB.
 
 | Field of `CreateSpec` | Value |
 |---|---|
-| `Name` | `agentbox-` and the sandbox ID |
-| `Image` | The image name, or `agentbox-snapshot:<id>` for a snapshot |
-| `Entrypoint` | `/.agentbox/guest init`. The helper is the first process. |
+| `Name` | `boxfork-` and the sandbox ID |
+| `Image` | The image name, or `boxfork-snapshot:<id>` for a snapshot |
+| `Entrypoint` | `/.boxfork/guest init`. The helper is the first process. |
 | `Env` | The environment of the request, and `NVIDIA_VISIBLE_DEVICES` |
-| `Labels` | `agentbox.managed=true`, `agentbox.id=<sandbox ID>`, `agentbox.gpus=<UUIDs>` |
+| `Labels` | `boxfork.managed=true`, `boxfork.id=<sandbox ID>`, `boxfork.gpus=<UUIDs>` |
 | `CPUs`, `MemoryMB` | From the record |
 | `ShmMB` | Half of `MemoryMB` |
 | `PidsLimit` | `Config.PidsLimit` |
 | `Runtime` | `Config.Runtime` |
-| `Network` | `none`, or `agentbox` for a sandbox with a network |
+| `Network` | `none`, or `boxfork` for a sandbox with a network |
 | `GPU` | The driver and the device names. See below. |
 | `Mounts` | One `engine.Mount` for each volume |
 
@@ -573,7 +573,7 @@ Neither field is in the state file. After a restart, `inUse` is zero and `lastUs
 `WatchPools` has its own goroutine because the start of a sandbox takes time.
 `Sweep` and `Reconcile` share one goroutine. A slow `Reconcile` delays the next `Sweep`.
 
-The daemon has one more loop that is not in the manager: the metadata guard in `cmd/agentbox` runs each 30 seconds. See [network.md](network.md).
+The daemon has one more loop that is not in the manager: the metadata guard in `cmd/boxfork` runs each 30 seconds. See [network.md](network.md).
 
 ### `Reconcile`
 
@@ -581,7 +581,7 @@ The daemon has one more loop that is not in the manager: the metadata guard in `
 
 1. `retryOrphans` tries again to remove each container in `orphans`.
 2. `sweepSnapshots` deletes the temporary snapshots with no user and calls `emptyTrash`.
-3. It lists the containers with the label `agentbox.managed=true`. If the list fails, it stops.
+3. It lists the containers with the label `boxfork.managed=true`. If the list fails, it stops.
 4. Under the lock, it compares each record with the list.
 5. `syncPaused` corrects each record whose paused state is different from the container.
 6. `reap` forgets each sandbox whose container does not run.
@@ -669,7 +669,7 @@ The manager returns sentinel errors and typed errors. `Server.writeErr` in [inte
 | `*InUseError` | `snapshot.go` | The daemon cannot delete a snapshot or a volume, because a sandbox depends on it. | 409 `in_use` |
 | `*StuckError` | `snapshot.go` | A suspended sandbox cannot wake as things are. The sandbox and its files stay. | 409 `sandbox_stuck` |
 | `*UnsupportedError` | `snapshot.go` | This host cannot do the operation. | 501 `unsupported` |
-| `ErrVolumeNotFound` | `volume.go` | No agentbox volume has that name. | 404 `volume_not_found` |
+| `ErrVolumeNotFound` | `volume.go` | No boxfork volume has that name. | 404 `volume_not_found` |
 | `*ExistsError` | `volume.go` | A volume with that name exists. | 409 `already_exists` |
 | `ErrPoolNotFound` | `pool.go` | No pool has that ID. | 404 `pool_not_found` |
 | `*FSError` | `files.go` | The helper refused a file operation. | The status of its code |
@@ -786,14 +786,14 @@ This table gives each limit of the manager. A limit with no constant name is a l
 
 ## Invariants that a change must keep
 
-1. One sandbox has a maximum of one container. The name of the container is `agentbox-<sandbox ID>`.
+1. One sandbox has a maximum of one container. The name of the container is `boxfork-<sandbox ID>`.
 2. The manager releases a GPU only after the engine removed the container that held it.
 3. No function calls the engine or the GPU allocator while it holds `m.mu`.
 4. A client cannot see a sandbox before its record is in the state file.
 5. A create that fails leaves no container, no held GPU, no user count and no record. The one exception is an entry in `orphans`.
 6. A function examines its record again after each time that it takes `m.mu` again.
 7. A hidden record refuses each call from a client.
-8. The manager removes only a container that has the label `agentbox.managed=true` and a name that starts with `agentbox-`.
+8. The manager removes only a container that has the label `boxfork.managed=true` and a name that starts with `boxfork-`.
 9. The state file contains no environment variable.
 10. Cleanup uses `context.WithoutCancel` and a time limit. A client that goes away must not stop a cleanup.
 11. The manager writes the ID of a snapshot to `discarded` before it asks the engine for the commit.
@@ -855,7 +855,7 @@ This table gives each limit of the manager. A limit with no constant name is a l
 
 1. Add the field to `Config` with a comment that gives the meaning of zero.
 2. If the field has a default, set it in `Config.defaults`.
-3. Add the flag to `serve` in `cmd/agentbox/main.go` and pass the value to `sandbox.New`.
+3. Add the flag to `serve` in `cmd/boxfork/main.go` and pass the value to `sandbox.New`.
 4. Return a `LimitError` when the host is at the limit and an `InvalidError` when the request is wrong.
 5. If a create in progress must count, add a counter such as `pending`.
 6. Add the limit to the table in this page.

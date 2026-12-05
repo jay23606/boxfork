@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"agentbox/internal/engine/enginetest"
-	"agentbox/internal/guest"
+	"boxfork/internal/engine/enginetest"
+	"boxfork/internal/guest"
 )
 
 // gvisor is a host whose sandboxes run under gVisor.

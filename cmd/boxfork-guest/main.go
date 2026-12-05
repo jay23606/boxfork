@@ -1,10 +1,10 @@
-// Command agentbox-guest is the helper the daemon installs in every sandbox.
+// Command boxfork-guest is the helper the daemon installs in every sandbox.
 package main
 
 import (
 	"os"
 
-	"agentbox/internal/guest"
+	"boxfork/internal/guest"
 )
 
 func main() {

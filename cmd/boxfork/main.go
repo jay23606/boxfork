@@ -1,4 +1,4 @@
-// Command agentbox is the sandbox daemon.
+// Command boxfork is the sandbox daemon.
 package main
 
 import (
@@ -21,38 +21,38 @@ import (
 	"syscall"
 	"time"
 
-	"agentbox/internal/api"
-	"agentbox/internal/client"
-	"agentbox/internal/engine"
-	"agentbox/internal/gpu"
-	"agentbox/internal/guestbin"
-	"agentbox/internal/hostfw"
-	"agentbox/internal/sandbox"
+	"boxfork/internal/api"
+	"boxfork/internal/client"
+	"boxfork/internal/engine"
+	"boxfork/internal/gpu"
+	"boxfork/internal/guestbin"
+	"boxfork/internal/hostfw"
+	"boxfork/internal/sandbox"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
 var version = "dev"
 
-const usageHead = `agentbox runs isolated CPU and GPU sandboxes for AI agents.
+const usageHead = `boxfork runs isolated CPU and GPU sandboxes for AI agents.
 
 Usage:
-  agentbox serve [flags]   run the daemon
-  agentbox mcp [flags]     serve the sandbox tools to an agent over MCP (stdio)
-  agentbox version         print the version
+  boxfork serve [flags]   run the daemon
+  boxfork mcp [flags]     serve the sandbox tools to an agent over MCP (stdio)
+  boxfork version         print the version
 
 Commands that talk to a running daemon:
 `
 
 const usageTail = `
 Every command takes -h. Commands that talk to a daemon take --url, --key and
---json, and read AGENTBOX_URL and AGENTBOX_API_KEY.
+--json, and read BOXFORK_URL and BOXFORK_API_KEY.
 `
 
 func usage() string {
 	var b strings.Builder
 	b.WriteString(usageHead)
 	for _, name := range order {
-		fmt.Fprintf(&b, "  agentbox %-43s %s\n", commands[name].usage, commands[name].about)
+		fmt.Fprintf(&b, "  boxfork %-43s %s\n", commands[name].usage, commands[name].about)
 	}
 	b.WriteString(usageTail)
 	return b.String()
@@ -63,7 +63,7 @@ func fatal(err error) {
 	if errors.As(err, &status) {
 		os.Exit(int(status))
 	}
-	fmt.Fprintln(os.Stderr, "agentbox:", err)
+	fmt.Fprintln(os.Stderr, "boxfork:", err)
 	os.Exit(1)
 }
 
@@ -88,7 +88,7 @@ func main() {
 		fmt.Print(usage())
 	default:
 		if _, ok := commands[name]; !ok {
-			fmt.Fprintf(os.Stderr, "agentbox: unknown command %q\n\n%s", name, usage())
+			fmt.Fprintf(os.Stderr, "boxfork: unknown command %q\n\n%s", name, usage())
 			os.Exit(2)
 		}
 		if err := runCommand(name, args); err != nil {
@@ -150,7 +150,7 @@ func isLoopback(addr string) bool {
 }
 
 func serve(args []string) error {
-	fl := flag.NewFlagSet("agentbox serve", flag.ContinueOnError)
+	fl := flag.NewFlagSet("boxfork serve", flag.ContinueOnError)
 	listen := fl.String("listen", "127.0.0.1:7070", "address to serve the API on")
 	dataDir := fl.String("data-dir", defaultDataDir(), "where the API key and sandbox state are kept")
 	dockerHost := fl.String("docker-host", "", "container engine address (default: $DOCKER_HOST, then "+engine.DefaultDockerHost+")")
@@ -184,7 +184,7 @@ func serve(args []string) error {
 	// rest. A daemon that carried on would run without the settings after
 	// that word, HTTPS among them.
 	if fl.NArg() > 0 {
-		return fmt.Errorf("unexpected argument %q: agentbox serve takes flags only, and every flag after this word would have been ignored", fl.Arg(0))
+		return fmt.Errorf("unexpected argument %q: boxfork serve takes flags only, and every flag after this word would have been ignored", fl.Arg(0))
 	}
 	// Read before anything is started: a daemon told to use HTTPS must not
 	// come up on plain HTTP because of a wrong path.
@@ -221,7 +221,7 @@ func serve(args []string) error {
 	}
 	einfo, err := eng.Info(ctx)
 	if err != nil {
-		return fmt.Errorf("%w\nagentbox needs a running container engine such as Docker", err)
+		return fmt.Errorf("%w\nboxfork needs a running container engine such as Docker", err)
 	}
 	det, err := sandbox.Detect(ctx, eng, *isolation, *image, guestbin.For)
 	if err != nil {
@@ -327,7 +327,7 @@ func serve(args []string) error {
 	}
 	httpSrv := &http.Server{Handler: srv.Handler(), TLSConfig: tlsConf, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
 
-	log.Info("agentbox is serving", "address", ln.Addr().String(), "https", tlsConf != nil, "isolation", iso, "network_isolated", netIsolated, "metadata_blocked", guard.Blocked(), "snapshots", noSnapshots == "", "gpus", gpus, "sandboxes", len(mgr.List()), "data_dir", *dataDir)
+	log.Info("boxfork is serving", "address", ln.Addr().String(), "https", tlsConf != nil, "isolation", iso, "network_isolated", netIsolated, "metadata_blocked", guard.Blocked(), "snapshots", noSnapshots == "", "gpus", gpus, "sandboxes", len(mgr.List()), "data_dir", *dataDir)
 	if tlsConf == nil && !isLoopback(ln.Addr().String()) {
 		log.Warn("the API is reachable from other machines over plain HTTP: the key and everything sent travel unencrypted. Put it behind TLS or listen on 127.0.0.1.")
 	}

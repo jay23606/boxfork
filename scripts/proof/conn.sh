@@ -8,7 +8,7 @@ URL="${URL:-http://127.0.0.1:7070}"
 KEY="${KEY:?give the API key as KEY}"
 N="${N:-30}"
 IMAGE="${IMAGE:-ubuntu:24.04}"
-ENVFILE=/etc/agentbox/agentbox.env
+ENVFILE=/etc/boxfork/boxfork.env
 T="$(mktemp -d)"
 FAILS=0
 pass() { echo "PASS  $*"; }
@@ -36,16 +36,16 @@ stats() {
 		  printf "%-52s n=%-3d median %7.1f ms   p90 %7.1f ms   max %7.1f ms\n", name, NR, m, p, v[NR] }'
 }
 new() { call POST /v1/sandboxes "${1:-{\"image\":\"$IMAGE\",\"timeout_seconds\":900\}}" | field id; }
-cid() { docker ps -q --no-trunc --filter "label=agentbox.id=$1"; }
+cid() { docker ps -q --no-trunc --filter "label=boxfork.id=$1"; }
 run() { call POST "/v1/sandboxes/$1/exec" "$2" "${3:-60}"; }
 out() { run "$1" "{\"cmd\":\"$2\"}" | field stdout; }
 # What runs in a sandbox, one command line a line, seen from the host.
 inside() { docker exec "$1" sh -c 'for p in /proc/[0-9]*; do tr "\000" " " <"$p/cmdline" 2>/dev/null; echo; done' 2>/dev/null; }
-serving() { inside "$1" | grep -c '^/.agentbox/guest serve *$'; }
+serving() { inside "$1" | grep -c '^/.boxfork/guest serve *$'; }
 restart_with() {
-	sed -i '/^AGENTBOX_EXTRA_ARGS=/d' "$ENVFILE"
-	echo "AGENTBOX_EXTRA_ARGS=$1" >>"$ENVFILE"
-	systemctl restart agentbox
+	sed -i '/^BOXFORK_EXTRA_ARGS=/d' "$ENVFILE"
+	echo "BOXFORK_EXTRA_ARGS=$1" >>"$ENVFILE"
+	systemctl restart boxfork
 	k=0
 	while [ "$k" -lt 100 ]; do
 		call GET /v1/info >/dev/null 2>&1
@@ -55,10 +55,10 @@ restart_with() {
 	done
 	return 1
 }
-ARGS="$(sed -n 's/^AGENTBOX_EXTRA_ARGS=//p' "$ENVFILE" | tail -n 1)"
+ARGS="$(sed -n 's/^BOXFORK_EXTRA_ARGS=//p' "$ENVFILE" | tail -n 1)"
 
 echo "== $(call GET /v1/info | sed -n 's/.*"version":"\([^"]*\)".*/version \1/p'), $(cat "$T/body" | sed -n 's/.*"isolation":"\([^"]*\)".*/isolation \1/p'), image $IMAGE, $N rounds"
-check "nothing of agentbox runs at the start" [ "$(docker ps -q --filter label=agentbox.managed=true | wc -l | tr -d ' ')" = 0 ]
+check "nothing of boxfork runs at the start" [ "$(docker ps -q --filter label=boxfork.managed=true | wc -l | tr -d ' ')" = 0 ]
 
 echo "== 1. the first command and the ones after"
 sb="$(new "{\"image\":\"$IMAGE\",\"timeout_seconds\":900,\"env\":{\"FROM_CREATE\":\"yes\"}}")"
@@ -126,7 +126,7 @@ check "after resuming, a command is answered" [ "$(out "$sb" 'echo resumed')" = 
 check "by the helper that was there before" [ "$(serving "$c")" = 1 ]
 
 echo "== 5. the helper is killed from inside the sandbox"
-killer='for p in /proc/[0-9]*; do if [ \"$(tr \"\\\\000\" \" \" <$p/cmdline 2>/dev/null)\" = \"/.agentbox/guest serve \" ]; then kill -9 ${p#/proc/}; fi; done; sleep 2'
+killer='for p in /proc/[0-9]*; do if [ \"$(tr \"\\\\000\" \" \" <$p/cmdline 2>/dev/null)\" = \"/.boxfork/guest serve \" ]; then kill -9 ${p#/proc/}; fi; done; sleep 2'
 run "$sb" "{\"cmd\":\"$killer\"}" >/dev/null
 echo "       (the command that killed it was answered with status $(cat "$T/status"): $(cut -c1-110 "$T/body"))"
 check "the command after it is answered" [ "$(out "$sb" 'echo after kill')" = 'after kill\n' ]
@@ -135,7 +135,7 @@ check "by one new helper" [ "$(serving "$c")" = 1 ]
 echo "== 6. the helper is stopped from inside the sandbox"
 st="$(new)"
 run "$st" '{"cmd":"true"}' >/dev/null
-stopper='for p in /proc/[0-9]*; do if [ \"$(tr \"\\\\000\" \" \" <$p/cmdline 2>/dev/null)\" = \"/.agentbox/guest serve \" ]; then kill -STOP ${p#/proc/}; fi; done'
+stopper='for p in /proc/[0-9]*; do if [ \"$(tr \"\\\\000\" \" \" <$p/cmdline 2>/dev/null)\" = \"/.boxfork/guest serve \" ]; then kill -STOP ${p#/proc/}; fi; done'
 run "$st" "{\"cmd\":\"$stopper\"}" 4 >/dev/null
 echo "       (the command that stopped it: status $(cat "$T/status"), $(cat "$T/curlerr" | cut -c1-70))"
 run "$st" '{"cmd":"echo unanswered"}' 30 >/dev/null
@@ -180,7 +180,7 @@ call DELETE "/v1/sandboxes/$s" >/dev/null
 
 echo "== 10. the daemon restarts"
 before="$(out "$sb" 'echo before')"
-systemctl restart agentbox
+systemctl restart boxfork
 k=0
 while [ "$k" -lt 100 ]; do call GET /v1/info >/dev/null 2>&1; [ "$(cat "$T/status")" = 200 ] && break; sleep 0.2; k=$((k + 1)); done
 sleep 1
@@ -191,10 +191,10 @@ echo "== 11. a connection nobody uses is closed"
 restart_with "$ARGS --connection-idle 3s" || bad "the daemon did not come back with --connection-idle 3s"
 run "$sb" '{"cmd":"true"}' >/dev/null
 check "open after a command" [ "$(serving "$c")" = 1 ]
-mem="$(docker exec "$c" sh -c 'for p in /proc/[0-9]*; do if [ "$(tr "\000" " " <$p/cmdline 2>/dev/null)" = "/.agentbox/guest serve " ]; then grep VmRSS $p/status; fi; done' 2>/dev/null | awk '{ print $2, $3 }')"
+mem="$(docker exec "$c" sh -c 'for p in /proc/[0-9]*; do if [ "$(tr "\000" " " <$p/cmdline 2>/dev/null)" = "/.boxfork/guest serve " ]; then grep VmRSS $p/status; fi; done' 2>/dev/null | awk '{ print $2, $3 }')"
 echo "       (the helper that serves holds $mem inside the sandbox)"
 sleep 6
-check "closed six seconds later: the sandbox runs its first process and nothing else" [ "$(inside "$c" | grep -v '^$' | grep -v '^sh -c' | grep -v '^tr ' | grep -vc '^/.agentbox/guest init')" = 0 ]
+check "closed six seconds later: the sandbox runs its first process and nothing else" [ "$(inside "$c" | grep -v '^$' | grep -v '^sh -c' | grep -v '^tr ' | grep -vc '^/.boxfork/guest init')" = 0 ]
 check "the next command opens another" [ "$(out "$sb" 'echo reopened')" = 'reopened\n' ]
 
 echo "== 12. with no connection kept"
@@ -210,10 +210,10 @@ run "$sb" "{\"cmd\":\"$probe\"}" >"$T/own.json"
 check "a command sees the same sandbox either way" cmp -s "$T/kept.json" "$T/own.json"
 cmp -s "$T/kept.json" "$T/own.json" || { echo "kept: $(cat "$T/kept.json")"; echo "own:  $(cat "$T/own.json")"; }
 restart_with "$ARGS" || bad "the daemon did not come back with its own settings"
-check "the settings file is as it was" [ "$(sed -n 's/^AGENTBOX_EXTRA_ARGS=//p' "$ENVFILE" | tail -n 1)" = "$ARGS" ]
+check "the settings file is as it was" [ "$(sed -n 's/^BOXFORK_EXTRA_ARGS=//p' "$ENVFILE" | tail -n 1)" = "$ARGS" ]
 
 call DELETE "/v1/sandboxes/$sb" >/dev/null
-check "nothing of agentbox is left running" [ "$(docker ps -aq --filter label=agentbox.managed=true | wc -l | tr -d ' ')" = 0 ]
+check "nothing of boxfork is left running" [ "$(docker ps -aq --filter label=boxfork.managed=true | wc -l | tr -d ' ')" = 0 ]
 
 echo "== timings"
 stats "$T/first" "a command, the first in its sandbox"

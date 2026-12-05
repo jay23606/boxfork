@@ -10,8 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"agentbox/internal/engine"
-	"agentbox/internal/guest"
+	"boxfork/internal/engine"
+	"boxfork/internal/guest"
 )
 
 // A command that is run to its end and answered in one piece (Run) does not

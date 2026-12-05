@@ -88,7 +88,7 @@ None of these record fields is in the state file. A restart of the daemon starts
 
 `openKept` does these steps:
 
-1. It tells the engine to start `/.agentbox/guest serve` in the container.
+1. It tells the engine to start `/.boxfork/guest serve` in the container.
 2. It reads the first frame in a goroutine.
 3. It waits for the first of three events. The events are the first frame, the end of the request, and `keptHello` (15 seconds).
 4. It accepts only a `FrameHello` frame whose payload is valid JSON for `guest.Hello`.
@@ -247,8 +247,8 @@ A command in progress keeps the connection open for as long as the command runs.
 `closeIfIdle` and `cmdConn.run` both make their decision under `k.mu`.
 Thus a command is in `k.runs` before the check, or it does not start on that connection.
 
-The flag `--connection-idle` of `agentbox serve` sets the time. The default is `DefaultConnectionIdle`, one minute.
-A value of zero or less means "no kept connection". [cmd/agentbox/main.go](../../cmd/agentbox/main.go) changes such a value to -1, because zero in `Config` means "use the default".
+The flag `--connection-idle` of `boxfork serve` sets the time. The default is `DefaultConnectionIdle`, one minute.
+A value of zero or less means "no kept connection". [cmd/boxfork/main.go](../../cmd/boxfork/main.go) changes such a value to -1, because zero in `Config` means "use the default".
 
 The sweep does not look at the state of the sandbox. It also closes the idle connection of a paused sandbox.
 
@@ -353,7 +353,7 @@ When the helper reads the end of its input, it calls `lose` for each command and
 Thus no command of a connection continues after the connection ends.
 
 The helper in `serve` mode does not prevent a suspend.
-`countProcs` in [internal/guest/procs.go](../../internal/guest/procs.go) does not count a process whose command line is `/.agentbox/guest serve`.
+`countProcs` in [internal/guest/procs.go](../../internal/guest/procs.go) does not count a process whose command line is `/.boxfork/guest serve`.
 See [suspend.md](suspend.md) for the idle check.
 
 `runKept` holds the use of the sandbox (`use` and `done`) for the full time of the command, as the other path does.
@@ -522,7 +522,7 @@ It covers these cases: a killed helper, a stopped helper, pause, suspend, a rest
   A change to `/etc/group` after the open thus does not change the groups of the commands on that connection. A new engine exec sees the change.
   Use `--connection-idle 0` if your commands depend on such a change.
 - A sandbox that gets no CPU time for `keptStall`, for example at its CPU limit, can cause one retire error. No test measured this case.
-- The idle check does not count a process whose command line is `/.agentbox/guest serve`. Code in the sandbox can use that name to hide a process. The result is only that its own sandbox is suspended.
+- The idle check does not count a process whose command line is `/.boxfork/guest serve`. Code in the sandbox can use that name to hide a process. The result is only that its own sandbox is suspended.
 - The freeze rules come from the test engine. `conn.sh` did not yet do a snapshot while commands ran on a real engine.
 - The retry rule depends on the transport: a write that returns an error must mean that the helper did not get the full frame. The tests use pipes in memory for this. `conn.sh` did the check of a stopped helper on Docker.
 - The connection has no limit on the number of commands at the same time.

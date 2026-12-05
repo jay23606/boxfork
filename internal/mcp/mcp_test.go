@@ -16,11 +16,11 @@ import (
 	"testing"
 	"time"
 
-	"agentbox/internal/apitest"
-	"agentbox/internal/client"
-	"agentbox/internal/mcp"
-	"agentbox/internal/sandbox"
-	"agentbox/internal/tools"
+	"boxfork/internal/apitest"
+	"boxfork/internal/client"
+	"boxfork/internal/mcp"
+	"boxfork/internal/sandbox"
+	"boxfork/internal/tools"
 )
 
 type obj = map[string]any
@@ -235,7 +235,7 @@ func TestDiscoverDescribesTheServer(t *testing.T) {
 		t.Fatalf("capabilities %v", caps)
 	}
 	info := res["_meta"].(obj)["io.modelcontextprotocol/serverInfo"].(obj)
-	if info["name"] != "agentbox" || info["version"] != "test" {
+	if info["name"] != "boxfork" || info["version"] != "test" {
 		t.Fatalf("serverInfo %v", info)
 	}
 	text, _ := res["instructions"].(string)
@@ -470,7 +470,7 @@ func TestTheOlderHandshake(t *testing.T) {
 		if res["protocolVersion"] != c.want {
 			t.Errorf("asked for %q, got %v", c.asked, res["protocolVersion"])
 		}
-		if res["serverInfo"].(obj)["name"] != "agentbox" || res["capabilities"].(obj)["tools"] == nil || res["instructions"] == "" {
+		if res["serverInfo"].(obj)["name"] != "boxfork" || res["capabilities"].(obj)["tools"] == nil || res["instructions"] == "" {
 			t.Errorf("initialize result %v", res)
 		}
 	}
@@ -613,7 +613,7 @@ func TestWhenTheAgentLeaves(t *testing.T) {
 	}
 
 	// A call still on its way when the agent hangs up is answered: this is
-	// how `echo request | agentbox mcp` works.
+	// how `echo request | boxfork mcp` works.
 	a.write(obj{"jsonrpc": "2.0", "id": "last", "method": "tools/call", "params": obj{"name": "sandbox_exec", "arguments": obj{"command": "sleep 0.5; echo last words"}}})
 	a.in.Close()
 	select {
@@ -701,7 +701,7 @@ func TestNoDaemon(t *testing.T) {
 		args obj
 	}{{"sandbox_exec", obj{"command": "true"}}, {"sandbox_list", obj{}}} {
 		text, isErr := a.tool(call.name, call.args)
-		if !isErr || !strings.Contains(text, "could not be reached") || !strings.Contains(text, "agentbox serve") {
+		if !isErr || !strings.Contains(text, "could not be reached") || !strings.Contains(text, "boxfork serve") {
 			t.Fatalf("%s with no daemon gave (%v) %q", call.name, isErr, text)
 		}
 	}

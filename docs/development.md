@@ -1,6 +1,6 @@
 # Development guide
 
-This page tells you how to build agentbox, how to run it on your computer and how to find a defect.
+This page tells you how to build boxfork, how to run it on your computer and how to find a defect.
 It is for a person who wants to change the code.
 
 Read [architecture.md](architecture.md) first for the parts of the system.
@@ -35,18 +35,18 @@ Do the work on Linux or on macOS.
 
 1. Clone the repository and go to its directory.
 2. Run `make build`.
-3. Make sure that the file `bin/agentbox` exists.
-4. Run `./bin/agentbox version`. A build without `VERSION` prints `dev`.
+3. Make sure that the file `bin/boxfork` exists.
+4. Run `./bin/boxfork version`. A build without `VERSION` prints `dev`.
 
 `make build` does two things in this order:
 
 1. The target `guest` compiles the helper for `linux/amd64` and for `linux/arm64`.
    It writes the two files to `internal/guestbin/bin/`.
-2. The target `build` compiles the daemon to `bin/agentbox`.
+2. The target `build` compiles the daemon to `bin/boxfork`.
 
 The order is important.
 [internal/guestbin/guestbin.go](../internal/guestbin/guestbin.go) embeds the two helper files in the daemon with `go:embed`.
-The daemon copies one of them into each sandbox as `/.agentbox/guest`.
+The daemon copies one of them into each sandbox as `/.boxfork/guest`.
 Thus a change to the helper needs `make build`, not only `go build`.
 
 If you compile the daemon without the helper, the daemon starts.
@@ -68,11 +68,11 @@ make build VERSION=0.1.0
 |---|---|
 | `make` or `make all` | The same as `make build`. |
 | `make guest` | Compiles the helper for `linux/amd64` and `linux/arm64` into `internal/guestbin/bin/`, with `CGO_ENABLED=0`. |
-| `make build` | Runs `guest`, then compiles the daemon for your computer to `bin/agentbox`. |
+| `make build` | Runs `guest`, then compiles the daemon for your computer to `bin/boxfork`. |
 | `make dist` | Runs `guest`, then makes a release in `dist/`. See "Make a release" below. |
 | `make test` | Runs `test-go`, `test-python`, `test-typescript` and `test-install`. |
 | `make test-go` | Runs `guest`, then `go vet ./...`, then `go test -race -count=1 ./...`. |
-| `make testserver` | Compiles `bin/agentbox-testserver`: the real HTTP API on the test engine. |
+| `make testserver` | Compiles `bin/boxfork-testserver`: the real HTTP API on the test engine. |
 | `make test-python` | Runs `testserver`, then the tests of the Python SDK with `python3 -W error -m unittest`. |
 | `make test-typescript` | Runs `testserver`, then `bun run typecheck` and `bun test` in `sdk/typescript`. |
 | `make test-install` | Runs [scripts/install_test.sh](../scripts/install_test.sh) with `sh`, and also with `dash` if `dash` is installed. |
@@ -93,7 +93,7 @@ At its start, a daemon removes each sandbox container that its own state file do
 Thus the second daemon removes the sandboxes of the first daemon.
 
 **Caution:** Use a development daemon only on an engine where you can lose the sandboxes.
-The daemon removes only containers that have the label `agentbox.managed=true` and a name that starts with `agentbox-`.
+The daemon removes only containers that have the label `boxfork.managed=true` and a name that starts with `boxfork-`.
 It does not remove other containers.
 
 ### How the daemon finds the engine
@@ -112,14 +112,14 @@ The daemon does not read the contexts of the `docker` command.
 
 1. Make sure that Docker runs. The command `docker info` must give an answer.
 2. Run `make build`.
-3. Run `./bin/agentbox serve`.
+3. Run `./bin/boxfork serve`.
 4. Copy the API key that the daemon prints. The daemon shows the key only at the first start.
 5. Keep this terminal open. The daemon writes its log there.
 
 If the socket of your Docker is not `/var/run/docker.sock`, give the address:
 
 ```sh
-./bin/agentbox serve --docker-host unix:///path/to/docker.sock
+./bin/boxfork serve --docker-host unix:///path/to/docker.sock
 ```
 
 ### With Podman
@@ -129,7 +129,7 @@ Podman gives an API that is compatible with the Docker Engine API.
 1. Start the Podman machine: `podman machine start`.
 2. Read the path of the socket: `podman machine inspect --format '{{.ConnectionInfo.PodmanSocket.Path}}'`.
 3. Set the variable: `export DOCKER_HOST=unix://<the path from step 2>`.
-4. Run `./bin/agentbox serve`.
+4. Run `./bin/boxfork serve`.
 
 With Podman, expect these differences. They come from the engine, not from a defect in the daemon.
 
@@ -142,7 +142,7 @@ With Podman, expect these differences. They come from the engine, not from a def
 
 ### What the daemon does at its start
 
-`serve` in [cmd/agentbox/main.go](../cmd/agentbox/main.go) does these steps. A failure in a step with "stops" stops the daemon.
+`serve` in [cmd/boxfork/main.go](../cmd/boxfork/main.go) does these steps. A failure in a step with "stops" stops the daemon.
 
 1. It reads the flags and the TLS files. A flag with a value that is not permitted stops the daemon.
 2. It connects to the engine. No answer stops the daemon.
@@ -150,7 +150,7 @@ With Podman, expect these differences. They come from the engine, not from a def
 4. It reads the GPUs of the host with `nvidia-smi`. A missing `nvidia-smi` means no GPUs.
 5. It reads the API key, or it makes one at the first start.
 6. It loads the state file and compares the records with the containers of the engine.
-7. It makes the network `agentbox` and reads back if the network isolates the sandboxes.
+7. It makes the network `boxfork` and reads back if the network isolates the sandboxes.
 8. It sets the firewall rules for the metadata service, where it can.
 9. It does a trial snapshot. A failure switches off snapshot and fork, with a warning.
 10. It starts the sweep and the HTTP server.
@@ -159,19 +159,19 @@ The trial containers of steps 3 and 9 use the default image, `ubuntu:24.04` unle
 The engine pulls the image if it does not have it.
 Thus the first start needs access to the registry and takes more time.
 
-The last line of a good start is `agentbox is serving`, with the address and the results of the steps:
+The last line of a good start is `boxfork is serving`, with the address and the results of the steps:
 
 ```text
-time=<time> level=INFO msg="agentbox is serving" address=127.0.0.1:7070 https=false isolation=container network_isolated=true metadata_blocked=false snapshots=true gpus=0 sandboxes=0 data_dir=/home/you/.agentbox
+time=<time> level=INFO msg="boxfork is serving" address=127.0.0.1:7070 https=false isolation=container network_isolated=true metadata_blocked=false snapshots=true gpus=0 sandboxes=0 data_dir=/home/you/.boxfork
 ```
 
 ### Where the daemon keeps its data
 
 `DefaultDataDir` in [internal/client/client.go](../internal/client/client.go) selects the data directory:
 
-1. The value of `AGENTBOX_DATA_DIR`, if it is set.
-2. `/var/lib/agentbox`, if the user is root.
-3. `.agentbox` in the home directory of the user.
+1. The value of `BOXFORK_DATA_DIR`, if it is set.
+2. `/var/lib/boxfork`, if the user is root.
+3. `.boxfork` in the home directory of the user.
 
 The flag `--data-dir` of `serve` replaces this value for the daemon.
 The directory contains two files: `api-key` and `state.json`.
@@ -185,19 +185,19 @@ Open a second terminal. The daemon runs in the first terminal.
 
 The CLI finds a daemon on the same computer without settings.
 It uses the address `http://127.0.0.1:7070` and reads the API key from the file `api-key` in the data directory.
-For a different daemon, set `AGENTBOX_URL` and `AGENTBOX_API_KEY`, or use `--url` and `--key`.
+For a different daemon, set `BOXFORK_URL` and `BOXFORK_API_KEY`, or use `--url` and `--key`.
 
-1. Show what the daemon found: `./bin/agentbox info`.
-2. Create a sandbox: `id=$(./bin/agentbox create --image ubuntu:24.04 --timeout 10m)`.
-3. Run a command through the shell of the sandbox: `./bin/agentbox exec "$id" 'echo hello && uname -a'`.
-4. Run a command with separate arguments: `./bin/agentbox exec "$id" -- ls -l /etc`.
-5. Copy a file into the sandbox: `./bin/agentbox cp README.md "$id":/tmp/README.md`.
-6. List the sandboxes: `./bin/agentbox ls`.
-7. Kill the sandbox: `./bin/agentbox kill "$id"`.
+1. Show what the daemon found: `./bin/boxfork info`.
+2. Create a sandbox: `id=$(./bin/boxfork create --image ubuntu:24.04 --timeout 10m)`.
+3. Run a command through the shell of the sandbox: `./bin/boxfork exec "$id" 'echo hello && uname -a'`.
+4. Run a command with separate arguments: `./bin/boxfork exec "$id" -- ls -l /etc`.
+5. Copy a file into the sandbox: `./bin/boxfork cp README.md "$id":/tmp/README.md`.
+6. List the sandboxes: `./bin/boxfork ls`.
+7. Kill the sandbox: `./bin/boxfork kill "$id"`.
 
 The exit status of `exec` is the exit status of the command.
 Add `--json` to `create`, `ls` or `info` to get the result as JSON.
-Run `./bin/agentbox help` for the list of commands. Each command accepts `-h`.
+Run `./bin/boxfork help` for the list of commands. Each command accepts `-h`.
 
 [reference/cli.md](reference/cli.md) describes all commands.
 [reference/http-api.md](reference/http-api.md) describes the API that the CLI calls.
@@ -237,8 +237,8 @@ cd sdk/python
 python3 -W error -m unittest discover -s tests -v -k test_create_and_describe
 ```
 
-The tests start `bin/agentbox-testserver`.
-Set `AGENTBOX_TESTSERVER` to use a different file.
+The tests start `bin/boxfork-testserver`.
+Set `BOXFORK_TESTSERVER` to use a different file.
 
 ### Run the tests of the installer
 
@@ -253,7 +253,7 @@ The script has no option to run one test. It prints `ok` or `FAIL` for each test
 
 The package [internal/engine/enginetest](../internal/engine/enginetest) is an engine that exists only in memory.
 It implements the `Engine` interface from [internal/engine/engine.go](../internal/engine/engine.go).
-Most Go tests use it, and so does `bin/agentbox-testserver`.
+Most Go tests use it, and so does `bin/boxfork-testserver`.
 
 - A container of the test engine is a record in a map. It has no isolation.
 - When the manager runs the helper in a container, the test engine calls `guest.Main` in the test process.
@@ -263,7 +263,7 @@ Most Go tests use it, and so does `bin/agentbox-testserver`.
   The real commands read or change the system that they run on.
 - A test can make an operation of the engine fail. A test can also replace the helper for one call.
 
-**Caution:** Do not send a request to `bin/agentbox-testserver` from a program that is not a test.
+**Caution:** Do not send a request to `bin/boxfork-testserver` from a program that is not a test.
 Its commands run on your computer as your user.
 
 [testing.md](testing.md#the-test-engine) gives the controls of the test engine.
@@ -272,9 +272,9 @@ Its commands run on your computer as your user.
 
 ```text
 cmd/
-  agentbox/              the daemon, the CLI, the MCP command
-  agentbox-guest/        main function of the helper
-  agentbox-testserver/   the real API on the test engine
+  boxfork/              the daemon, the CLI, the MCP command
+  boxfork-guest/        main function of the helper
+  boxfork-testserver/   the real API on the test engine
 internal/
   api/                   HTTP API
   apitest/               a daemon on the test engine, for tests of clients
@@ -328,7 +328,7 @@ A release is a directory with the daemon for Linux, the installer and the checks
 
 | File | Content |
 |---|---|
-| `agentbox-linux-amd64.tar.gz`, `agentbox-linux-arm64.tar.gz` | The daemon and `LICENSE`, for each chip type. |
+| `boxfork-linux-amd64.tar.gz`, `boxfork-linux-arm64.tar.gz` | The daemon and `LICENSE`, for each chip type. |
 | `install.sh` | A copy of [scripts/install.sh](../scripts/install.sh). |
 | `cloud-startup.sh` | A copy of [scripts/cloud-startup.sh](../scripts/cloud-startup.sh) with the three checksums of this release. |
 | `*.sha256` | The SHA-256 of each archive and of `install.sh`. |
@@ -341,7 +341,7 @@ The archives have root as the owner of each file and no Mac attributes.
 If you know the https address where you put the release, give `RELEASE`:
 
 ```sh
-make dist VERSION=0.1.0 RELEASE=https://example.com/agentbox/0.1.0
+make dist VERSION=0.1.0 RELEASE=https://example.com/boxfork/0.1.0
 ```
 
 The target then writes the address into `dist/cloud-startup.sh`.
@@ -363,7 +363,7 @@ make test-install
 [scripts/install_test.sh](../scripts/install_test.sh) installs nothing. It works in this way:
 
 - For each test it makes an empty "machine" in a temporary directory.
-- The installer gets `AGENTBOX_INSTALL_ROOT`. It puts this directory before each path that it writes.
+- The installer gets `BOXFORK_INSTALL_ROOT`. It puts this directory before each path that it writes.
 - The commands `docker`, `systemctl`, `runsc`, `nvidia-smi`, `apt-get`, `curl` and `uname` are stand-ins.
   Each stand-in writes its arguments to a file with the name `calls`.
 - The `PATH` of the installer contains only the stand-ins and a fixed list of basic tools.
@@ -374,12 +374,12 @@ To add a test, copy a test that is near to your case. A test has this form:
 ```sh
 t "an unknown option"
 usual
-install --frm "$M/agentbox"
+install --frm "$M/boxfork"
 refused; says "unknown option --frm"
 done_t
 ```
 
-`usual` makes a machine with Docker, systemd, gVisor and an agentbox binary.
+`usual` makes a machine with Docker, systemd, gVisor and an boxfork binary.
 `install` runs the installer. The lines after it are the checks.
 
 For a run of the real installer, use a virtual machine that you can delete.
@@ -389,7 +389,7 @@ For a run of the real installer, use a virtual machine that you can delete.
 ### The log of the daemon
 
 The daemon writes its log to standard error, one line for each event, as text with keys and values.
-The service that the installer makes sends the log to the journal: `journalctl -u agentbox`.
+The service that the installer makes sends the log to the journal: `journalctl -u boxfork`.
 
 The level of the log is Info. The daemon has no flag to show the Debug lines.
 
@@ -442,32 +442,32 @@ All names are constants in [internal/sandbox](../internal/sandbox) and [internal
 
 | Object | Name | Labels |
 |---|---|---|
-| Container of a sandbox | `agentbox-<sandbox id>` | `agentbox.managed=true`, `agentbox.id=<sandbox id>`, `agentbox.gpus=<UUIDs of its GPUs>` |
-| Trial container for gVisor | `agentbox-probe-<random>` | `agentbox.managed=true`, `agentbox.id=probe` |
-| Trial container for snapshots | `agentbox-check-<random>` | `agentbox.managed=true`, `agentbox.id=check` |
-| Network | `agentbox` | `agentbox.managed=true` |
-| Volume | `agentbox-vol-<volume name>` | `agentbox.managed=true`, `agentbox.volume=<volume name>` |
-| Image of a snapshot | `agentbox-snapshot:<snapshot id without "snap_">` | The labels of the container that it came from |
-| Firewall chain | `AGENTBOX-METADATA` | None |
+| Container of a sandbox | `boxfork-<sandbox id>` | `boxfork.managed=true`, `boxfork.id=<sandbox id>`, `boxfork.gpus=<UUIDs of its GPUs>` |
+| Trial container for gVisor | `boxfork-probe-<random>` | `boxfork.managed=true`, `boxfork.id=probe` |
+| Trial container for snapshots | `boxfork-check-<random>` | `boxfork.managed=true`, `boxfork.id=check` |
+| Network | `boxfork` | `boxfork.managed=true` |
+| Volume | `boxfork-vol-<volume name>` | `boxfork.managed=true`, `boxfork.volume=<volume name>` |
+| Image of a snapshot | `boxfork-snapshot:<snapshot id without "snap_">` | The labels of the container that it came from |
+| Firewall chain | `BOXFORK-METADATA` | None |
 
 These commands show the objects on Docker:
 
 ```sh
-docker ps -a --filter label=agentbox.managed=true
-docker ps -q --filter label=agentbox.id=<sandbox id>
-docker volume ls --filter label=agentbox.managed=true
-docker images agentbox-snapshot
-docker network inspect agentbox
-sudo iptables -S AGENTBOX-METADATA
+docker ps -a --filter label=boxfork.managed=true
+docker ps -q --filter label=boxfork.id=<sandbox id>
+docker volume ls --filter label=boxfork.managed=true
+docker images boxfork-snapshot
+docker network inspect boxfork
+sudo iptables -S BOXFORK-METADATA
 ```
 
 ### Look into a sandbox from the host
 
-The helper is the file `/.agentbox/guest` in each sandbox. The first process is `/.agentbox/guest init`.
-While a kept connection is open, a second process `/.agentbox/guest serve` runs.
+The helper is the file `/.boxfork/guest` in each sandbox. The first process is `/.boxfork/guest init`.
+While a kept connection is open, a second process `/.boxfork/guest serve` runs.
 
 ```sh
-docker exec <container> /.agentbox/guest version
+docker exec <container> /.boxfork/guest version
 docker top <container>
 ```
 
@@ -487,10 +487,10 @@ The first command prints the version of the helper. `Version` in [internal/guest
 | Problem | Cause | Solution |
 |---|---|---|
 | A create fails with `run make guest and rebuild` in the message | You compiled the daemon without the helper. | Run `make build`. |
-| `make test-python` cannot start the test server | `bin/agentbox-testserver` is missing or old. | Run `make testserver`. The target `test-python` does this for you. |
+| `make test-python` cannot start the test server | `bin/boxfork-testserver` is missing or old. | Run `make testserver`. The target `test-python` does this for you. |
 | `make test-typescript` fails before the first test | The packages are missing or old. `make test` installs them only when `node_modules` does not exist. | Run `cd sdk/typescript && bun install --frozen-lockfile`. |
 | The daemon stops with `cannot reach the container engine` | The engine does not run, or the socket has a different path. | See "How the daemon finds the engine" above. |
-| The CLI says `no API key` | The daemon uses a different data directory, or the daemon is not local. | Set `AGENTBOX_API_KEY`, or set `AGENTBOX_DATA_DIR` to the directory of the daemon. |
+| The CLI says `no API key` | The daemon uses a different data directory, or the daemon is not local. | Set `BOXFORK_API_KEY`, or set `BOXFORK_DATA_DIR` to the directory of the daemon. |
 | Your sandboxes went when you started a second daemon | Two daemons used one engine. | Use one daemon for one engine. |
 | A change to the helper has no effect | The sandbox has the helper from the time of its create. | Run `make build`, start the daemon again and create a new sandbox. |
 

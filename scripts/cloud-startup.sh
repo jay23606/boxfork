@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs agentbox on a new cloud machine at its first boot.
+# Installs boxfork on a new cloud machine at its first boot.
 #
 # Paste this into the field the cloud gives for a script to run at boot:
 #   AWS EC2                 "User data"      (Advanced details, when launching)
@@ -7,11 +7,11 @@
 # Any other cloud that runs a first-boot script as root works the same way.
 #
 # Before pasting, set RELEASE below to the https address of the folder that
-# holds a release: install.sh and the agentbox-linux-*.tar.gz archives with
+# holds a release: install.sh and the boxfork-linux-*.tar.gz archives with
 # their .sha256 files, as "make dist" writes them. "make dist RELEASE=<that
 # address>" writes it into the copy of this script in dist/.
 #
-# What it did is written to /var/log/agentbox-install.log on the machine.
+# What it did is written to /var/log/boxfork-install.log on the machine.
 set -eu
 
 RELEASE="${RELEASE:-https://REPLACE-WITH-YOUR-RELEASE-ADDRESS}"
@@ -35,27 +35,27 @@ ARCHIVE_SHA256_ARM64="${ARCHIVE_SHA256_ARM64:-}"
 # new machine does not have. Turn it on afterwards, with "install.sh
 # --tls-cert ... --tls-key ..." (docs/install.md).
 #
-# These are for the first install only. Where agentbox is on the machine
+# These are for the first install only. Where boxfork is on the machine
 # already, the settings its service has are the ones kept.
-export AGENTBOX_LISTEN="${AGENTBOX_LISTEN:-127.0.0.1:7070}"
-export AGENTBOX_ISOLATION="${AGENTBOX_ISOLATION:-auto}"
-export AGENTBOX_EXTRA_ARGS="${AGENTBOX_EXTRA_ARGS:-}"
+export BOXFORK_LISTEN="${BOXFORK_LISTEN:-127.0.0.1:7070}"
+export BOXFORK_ISOLATION="${BOXFORK_ISOLATION:-auto}"
+export BOXFORK_EXTRA_ARGS="${BOXFORK_EXTRA_ARGS:-}"
 
-ROOT="${AGENTBOX_INSTALL_ROOT:-}" # empty, except in this script's tests
-LOG="$ROOT/var/log/agentbox-install.log"
+ROOT="${BOXFORK_INSTALL_ROOT:-}" # empty, except in this script's tests
+LOG="$ROOT/var/log/boxfork-install.log"
 # Written when an install has finished and the service runs; holds how many
 # GPUs the machine had when that install began.
-MARK="$ROOT/etc/agentbox/installed-by-startup"
-ENV_FILE="$ROOT/etc/agentbox/agentbox.env"
-BIN="$ROOT/usr/local/bin/agentbox"
+MARK="$ROOT/etc/boxfork/installed-by-startup"
+ENV_FILE="$ROOT/etc/boxfork/boxfork.env"
+BIN="$ROOT/usr/local/bin/boxfork"
 # The installer that set this machine up, kept for running it again.
-KEPT="$ROOT/etc/agentbox/install.sh"
-LOCK="$ROOT/run/agentbox-startup.lock"
+KEPT="$ROOT/etc/boxfork/install.sh"
+LOCK="$ROOT/run/boxfork-startup.lock"
 
 # A log that cannot be written is gone without: it must not be what stops
 # the install.
 mkdir -p "$(dirname "$LOG")" 2>/dev/null || true
-note() { printf '%s agentbox: %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*" | tee -a "$LOG" >&2 || true; }
+note() { printf '%s boxfork: %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$*" | tee -a "$LOG" >&2 || true; }
 stop() {
 	note "$*"
 	exit 1
@@ -70,7 +70,7 @@ gpus_now() {
 	fi
 }
 
-# Whether agentbox is on this machine already, with settings of its own:
+# Whether boxfork is on this machine already, with settings of its own:
 # from a first boot that did not finish, from an install made by hand, or
 # from the install this script finished earlier.
 existing=no
@@ -94,9 +94,9 @@ if [ -f "$MARK" ]; then
 	if [ "${had:-0}" != 0 ] || [ "$(gpus_now)" = 0 ]; then
 		exit 0
 	fi
-	why="this machine has an NVIDIA GPU now and had none when agentbox was installed; running the installer again to set it up"
+	why="this machine has an NVIDIA GPU now and had none when boxfork was installed; running the installer again to set it up"
 elif [ "$existing" = yes ]; then
-	why="agentbox is on this machine already, without the mark of a finished first-boot install; running the installer again, with the settings and the build that are here"
+	why="boxfork is on this machine already, without the mark of a finished first-boot install; running the installer again, with the settings and the build that are here"
 fi
 
 # One run at a time. The lock is in a folder that is emptied at every boot,
@@ -122,9 +122,9 @@ if [ "$existing" = yes ]; then
 	# since they were written, and the build it has, which may be a newer
 	# one than this script's release: the installer is given none of its
 	# own, and the binary that is here to install.
-	unset AGENTBOX_LISTEN AGENTBOX_ISOLATION AGENTBOX_EXTRA_ARGS AGENTBOX_TLS_CERT AGENTBOX_TLS_KEY AGENTBOX_NO_TLS AGENTBOX_SHA256
-	AGENTBOX_FROM="$BIN"
-	export AGENTBOX_FROM
+	unset BOXFORK_LISTEN BOXFORK_ISOLATION BOXFORK_EXTRA_ARGS BOXFORK_TLS_CERT BOXFORK_TLS_KEY BOXFORK_NO_TLS BOXFORK_SHA256
+	BOXFORK_FROM="$BIN"
+	export BOXFORK_FROM
 fi
 
 # trim <text>: a checksum as it may have been pasted, with blanks before it
@@ -181,11 +181,11 @@ if [ "$existing" != yes ]; then
 	*) archive_sum="" ;;
 	esac
 	if [ -n "$archive_sum" ]; then
-		AGENTBOX_SHA256="$archive_sum"
-		export AGENTBOX_SHA256
+		BOXFORK_SHA256="$archive_sum"
+		export BOXFORK_SHA256
 	fi
-	AGENTBOX_RELEASE_URL="$RELEASE"
-	export AGENTBOX_RELEASE_URL
+	BOXFORK_RELEASE_URL="$RELEASE"
+	export BOXFORK_RELEASE_URL
 fi
 
 # The installer warns, and does not fail, when the service does not come up.
@@ -197,7 +197,7 @@ run_installer() {
 	# as if it had been.
 	gpus_seen="$(gpus_now)"
 	rc=0
-	AGENTBOX_REQUIRE_DAEMON=yes sh "$installer" >"$WORK/installer.out" 2>&1 || rc=$?
+	BOXFORK_REQUIRE_DAEMON=yes sh "$installer" >"$WORK/installer.out" 2>&1 || rc=$?
 	cat "$WORK/installer.out" >>"$LOG" 2>/dev/null || true
 	return "$rc"
 }
@@ -206,7 +206,7 @@ run_installer() {
 # can be briefly out of reach. Some clouds run this script only once, so it
 # does not give up at the first failure.
 if [ "$existing" = yes ]; then
-	note "running the installer over the agentbox that is here"
+	note "running the installer over the boxfork that is here"
 else
 	note "installing from $RELEASE"
 fi
@@ -222,7 +222,7 @@ done
 # either: no mark is left, so a cloud that runs this script at every boot
 # tries again.
 if [ -d "$ROOT/run/systemd/system" ] && command -v systemctl >/dev/null 2>&1; then
-	systemctl is-active --quiet agentbox.service || stop "agentbox was installed but its service is not running; see \"journalctl -u agentbox\" and $LOG"
+	systemctl is-active --quiet boxfork.service || stop "boxfork was installed but its service is not running; see \"journalctl -u boxfork\" and $LOG"
 fi
 
 mkdir -p "$(dirname "$MARK")"
@@ -232,7 +232,7 @@ if [ "$installer" != "$KEPT" ]; then
 	{ cp "$installer" "$KEPT.new" && chmod 755 "$KEPT.new" && mv -f "$KEPT.new" "$KEPT"; } || note "could not keep a copy of the installer in $KEPT"
 fi
 if grep -q '^WARNING: ' "$WORK/installer.out" 2>/dev/null; then
-	note "installed, with warnings: see $LOG. The API key is in /var/lib/agentbox/api-key"
+	note "installed, with warnings: see $LOG. The API key is in /var/lib/boxfork/api-key"
 else
-	note "installed; the API key is in /var/lib/agentbox/api-key"
+	note "installed; the API key is in /var/lib/boxfork/api-key"
 fi

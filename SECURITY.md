@@ -1,6 +1,6 @@
 # Security policy
 
-This page tells you how to report a vulnerability in agentbox, what to put in the report and which parts the report can be about.
+This page tells you how to report a vulnerability in boxfork, what to put in the report and which parts the report can be about.
 
 ## Report a vulnerability
 
@@ -9,7 +9,7 @@ A public issue shows the problem to all readers before a correction exists.
 
 1. Open the Security tab of the repository on GitHub.
 2. Click "Report a vulnerability".
-   The direct link is <https://github.com/mvplab-ai/agentbox/security/advisories/new>.
+   The direct link is <https://github.com/mvplab-ai/boxfork/security/advisories/new>.
 3. Fill in the form with the data from the next section.
 4. Send the form.
 
@@ -17,9 +17,9 @@ The form sends a private report to the maintainers of the repository.
 
 ## What to include in a report
 
-- The part of agentbox that has the problem. The section "Scope" gives the parts.
-- The version: the output of `agentbox version`, or the commit of `main` that you used.
-- The output of `agentbox info`. It gives the engine, the isolation and the GPUs.
+- The part of boxfork that has the problem. The section "Scope" gives the parts.
+- The version: the output of `boxfork version`, or the commit of `main` that you used.
+- The output of `boxfork info`. It gives the engine, the isolation and the GPUs.
 - The machine: the operating system, the chip type, the engine and its version, and the version of gVisor.
 - The steps that show the problem. A short script is the best form.
 - The effect: what an attacker can do after the steps.
@@ -34,13 +34,13 @@ A report about one of these parts is in scope:
 
 | Part | Where it is |
 |---|---|
-| The daemon | [cmd/agentbox](cmd/agentbox) and [internal](internal) |
-| The helper in each sandbox | [cmd/agentbox-guest](cmd/agentbox-guest) and [internal/guest](internal/guest) |
+| The daemon | [cmd/boxfork](cmd/boxfork) and [internal](internal) |
+| The helper in each sandbox | [cmd/boxfork-guest](cmd/boxfork-guest) and [internal/guest](internal/guest) |
 | The installer | [scripts/install.sh](scripts/install.sh) |
 | The first-boot script for a cloud machine | [scripts/cloud-startup.sh](scripts/cloud-startup.sh) |
 | The Python SDK | [sdk/python](sdk/python) |
 | The TypeScript SDK | [sdk/typescript](sdk/typescript) |
-| The MCP server | `agentbox mcp`, in [internal/mcp](internal/mcp) |
+| The MCP server | `boxfork mcp`, in [internal/mcp](internal/mcp) |
 
 A report about one of these parts is not in scope. Send it to the project that owns the part.
 
@@ -49,14 +49,14 @@ A report about one of these parts is not in scope. Send it to the project that o
 - The NVIDIA driver.
 - A plain container that the administrator selected with `--isolation container`. Such a sandbox shares the kernel of the host, and [docs/security.md](docs/security.md) says so.
 
-A defect in agentbox that gives a plain container when the administrator asked for gVisor is in scope.
+A defect in boxfork that gives a plain container when the administrator asked for gVisor is in scope.
 
 Before you send a report, read the section [What is not protected](docs/security.md#what-is-not-protected) of the threat model.
 It gives the gaps that we know.
 
 ## Supported versions
 
-There is no release of agentbox at this time.
+There is no release of boxfork at this time.
 We support only the branch `main`.
 
 ## Threat model

@@ -267,7 +267,7 @@ func (d *Docker) EnsureNetwork(ctx context.Context, name string) (bool, error) {
 		"Driver": "bridge",
 		// Sandboxes reach the internet but not each other.
 		"Options": map[string]string{iccOption: "false"},
-		"Labels":  map[string]string{"agentbox.managed": "true"},
+		"Labels":  map[string]string{"boxfork.managed": "true"},
 	}, nil)
 	var api *APIError
 	if err != nil && !(errors.As(err, &api) && api.Status == http.StatusConflict) {

@@ -6,7 +6,7 @@ After you read this page, you know the rules that the code keeps, where each rul
 
 > **Not proven on real hardware.** None of this code ran on a machine with an NVIDIA GPU.
 > It ran only against stand-ins: shell scripts in the place of `nvidia-smi`, GPUs in memory, the test engine and a stand-in for the Engine API.
-> Issue [#1](https://github.com/mvplab-ai/agentbox/issues/1) in [ROADMAP.md](../../ROADMAP.md) is the proof on real hardware. See [Not proven](#not-proven).
+> Issue [#1](https://github.com/mvplab-ai/boxfork/issues/1) in [ROADMAP.md](../../ROADMAP.md) is the proof on real hardware. See [Not proven](#not-proven).
 
 In this page, a GPU is one physical NVIDIA GPU of the host.
 The daemon knows each GPU by its UUID, for example `GPU-5b6c1d2e-...`.
@@ -23,8 +23,8 @@ The daemon knows each GPU by its UUID, for example `GPU-5b6c1d2e-...`.
 | [internal/engine/engine.go](../../internal/engine/engine.go) | The type `GPURequest` and the field `CreateSpec.GPU`. |
 | [internal/engine/docker.go](../../internal/engine/docker.go) | `Docker.Create` writes `HostConfig.DeviceRequests`. |
 | [internal/api/server.go](../../internal/api/server.go) | `gpuField` reads the `gpu` field of a request. `Server.gpus` serves `GET /v1/gpus`. |
-| [cmd/agentbox/main.go](../../cmd/agentbox/main.go) | `serve` reads the flags `--gpu-driver`, `--gpu-busy-mb`, `--gpu-idle-suspend`, `--gpu-check` and makes the GPU allocator. |
-| [cmd/agentbox/cli.go](../../cmd/agentbox/cli.go) | The command `agentbox gpus`. |
+| [cmd/boxfork/main.go](../../cmd/boxfork/main.go) | `serve` reads the flags `--gpu-driver`, `--gpu-busy-mb`, `--gpu-idle-suspend`, `--gpu-check` and makes the GPU allocator. |
+| [cmd/boxfork/cli.go](../../cmd/boxfork/cli.go) | The command `boxfork gpus`. |
 | [internal/tools/tools.go](../../internal/tools/tools.go) | The tool `gpu_list` for models. |
 | [scripts/install.sh](../../scripts/install.sh) | `detect_gpus`, `install_nvidia_toolkit` and `check_gpu_driver`. |
 
@@ -104,7 +104,7 @@ flowchart TD
     B --> C["Allocator.Allocate"]
     C -->|"not enough free GPUs"| U
     C -->|"nvidia-smi fails"| I["error: 500 internal"]
-    C --> D["CreateSpec.GPU, NVIDIA_VISIBLE_DEVICES, label agentbox.gpus"]
+    C --> D["CreateSpec.GPU, NVIDIA_VISIBLE_DEVICES, label boxfork.gpus"]
     D --> E["image, network, Create, CopyIn, Start, runtime check, probe, setDNS, giveVolumes"]
     E -->|"a step fails"| F["fail: discard removes the container, then releases the GPUs"]
     E --> G{"--gpu-check off?"}
@@ -146,7 +146,7 @@ Step 10 counts each GPU that matches, also a held one. Thus its error means that
 
 `Docker.Create` in [docker.go](../../internal/engine/docker.go) writes one item in `HostConfig.DeviceRequests`.
 The item has `Driver`, `DeviceIDs`, and `Capabilities` when the driver is not `cdi`.
-`boot` also writes the UUIDs, separated by commas, in the label `agentbox.gpus` of the container (`LabelGPUs`).
+`boot` also writes the UUIDs, separated by commas, in the label `boxfork.gpus` of the container (`LabelGPUs`).
 After a restart, this label tells the daemon which GPUs a container holds when no record knows the container.
 
 `Docker.Info` fills `Info.CDIDevices` with the CDI devices that the engine reports.
@@ -158,7 +158,7 @@ An engine can start a container without the GPUs of the request and give no erro
 Thus `boot` asks the sandbox which GPUs it sees before any client gets the sandbox.
 `checkGPUs` runs after `probe`, `setDNS` and `giveVolumes`, unless `Config.GPUCheck` is `off`.
 
-`checkGPUs` runs the helper as `/.agentbox/guest gpus` through `Manager.ask`.
+`checkGPUs` runs the helper as `/.boxfork/guest gpus` through `Manager.ask`.
 It waits a maximum of 45 seconds. `Manager.askAs` reads a maximum of 16 KiB of the answer.
 The helper writes one line. The first word of the line is one of the constants in [gpus.go](../../internal/guest/gpus.go).
 
@@ -213,7 +213,7 @@ A sandbox without a GPU must not get any GPU of the host. The code has these mec
 - The image of a snapshot can contain the variable with the UUIDs of its source sandbox. `void` replaces that value too.
 - `Create` refuses `NVIDIA_VISIBLE_DEVICES` in the `env` of a request. The client gets 400 `invalid_request`.
 - With no request, `CreateSpec.GPU` is nil. Then `Docker.Create` sends no `DeviceRequests`.
-- `boot` sets the label `agentbox.gpus` on each container, with an empty value when there are no GPUs. The image of a snapshot has the labels of its source sandbox. Thus a copy does not get the GPU label of its source.
+- `boot` sets the label `boxfork.gpus` on each container, with an empty value when there are no GPUs. The image of a snapshot has the labels of its source sandbox. Thus a copy does not get the GPU label of its source.
 - The trial containers of `checkSnapshots` in [snapshot.go](../../internal/sandbox/snapshot.go) also get `void` and an empty label.
 - A pool never starts a sandbox with GPUs.
 - A fork with `gpu` set to 0 makes copies with no GPU.
@@ -228,9 +228,9 @@ The GPU allocator reads the state of the GPUs only when it needs it: at each all
 No loop of the daemon examines the GPUs.
 
 - **No answer.** A GPU that is not in the output of `Usage` does not go to a sandbox. `Status` sets `missing` only when `Usage` succeeded.
-- **Busy.** A free GPU with `busyAboveMB` MiB of used memory, or more, does not go to a sandbox. The allocator takes that memory as the work of a program outside agentbox. A value of 0 stops this rule. `Status` sets `busy` only for a GPU with no owner.
+- **Busy.** A free GPU with `busyAboveMB` MiB of used memory, or more, does not go to a sandbox. The allocator takes that memory as the work of a program outside boxfork. A value of 0 stops this rule. `Status` sets `busy` only for a GPU with no owner.
 - **Suspect.** `Distrust` sets the mark after a failed check. `Allocate` gives such a GPU only after all other GPUs. `Trust` clears the mark after a verified check.
-- **A held GPU that does not answer.** Nothing changes for its sandbox. The sandbox keeps the GPU and runs. `agentbox gpus` shows the sandbox ID with `(not answering)`.
+- **A held GPU that does not answer.** Nothing changes for its sandbox. The sandbox keeps the GPU and runs. `boxfork gpus` shows the sandbox ID with `(not answering)`.
 - **A restart.** `Allocator.Restore` gives the UUIDs of a record that the driver does not list now. `New` keeps the sandbox and writes a warning.
 
 The `suspect` mark is only in memory. A restart of the daemon clears all marks.
@@ -320,7 +320,7 @@ The details are in [suspend.md](suspend.md) and in [snapshots-and-forks.md](snap
 
 `Restore` examines all UUIDs before it records one. It records all of them, also the UUIDs that the driver does not list.
 
-### The `agentbox gpus` command and the HTTP route
+### The `boxfork gpus` command and the HTTP route
 
 `GET /v1/gpus` calls `Server.gpus` in [server.go](../../internal/api/server.go).
 With an allocator, the body is `{"gpus": [...]}` from `Allocator.Status`. With no allocator, the array is empty.
@@ -329,7 +329,7 @@ The fields are in [http-api.md](../reference/http-api.md#get-v1gpus).
 
 If `Usage` fails, `Status` gives each GPU with no load and no `missing` mark. The route gives no error.
 
-`agentbox gpus` in [cli.go](../../cmd/agentbox/cli.go) calls `client.GPUs` and prints a table. `--json` prints the list.
+`boxfork gpus` in [cli.go](../../cmd/boxfork/cli.go) calls `client.GPUs` and prints a table. `--json` prints the list.
 The column `USED BY` shows the first true condition of this list:
 
 1. The GPU does not answer and has an owner.
@@ -338,9 +338,9 @@ The column `USED BY` shows the first true condition of this list:
 4. The GPU is busy.
 5. The GPU has the `suspect` mark.
 
-The texts are in [cli.md](../reference/cli.md#agentbox-gpus).
+The texts are in [cli.md](../reference/cli.md#boxfork-gpus).
 The tool `gpu_list` in [tools.go](../../internal/tools/tools.go) uses the same order with longer texts.
-`agentbox info` and `GET /v1/info` give `gpus`: the number from `Allocator.Count`, which does not change while the daemon runs.
+`boxfork info` and `GET /v1/info` give `gpus`: the number from `Allocator.Count`, which does not change while the daemon runs.
 
 ### What the installer does for the NVIDIA Container Toolkit
 
@@ -362,9 +362,9 @@ The tool `gpu_list` in [tools.go](../../internal/tools/tools.go) uses the same o
 
 **Note:** In the case of step 3, the daemon does not start, because `NvidiaSMI.Devices` gives an error. See [Failure cases](#failure-cases).
 
-The variable `AGENTBOX_INSTALL_NVIDIA_TOOLKIT=no` has the same effect as `--no-nvidia-toolkit`.
+The variable `BOXFORK_INSTALL_NVIDIA_TOOLKIT=no` has the same effect as `--no-nvidia-toolkit`.
 The installer does not make a CDI specification. Thus `--gpu-driver cdi` needs a step by hand that this repository does not document.
-The installer gives no `--gpu-*` flag to `serve`. Such a flag goes in `AGENTBOX_EXTRA_ARGS` of the [environment file](../reference/configuration.md#environment-file).
+The installer gives no `--gpu-*` flag to `serve`. Such a flag goes in `BOXFORK_EXTRA_ARGS` of the [environment file](../reference/configuration.md#environment-file).
 
 At a boot, [scripts/cloud-startup.sh](../../scripts/cloud-startup.sh) runs the installer again in one case.
 The machine has a GPU that answers now, and it had none at the first install.
@@ -416,7 +416,7 @@ The machine has a GPU that answers now, and it had none at the first install.
 |---|---|---|---|
 | `gpuEnv` | `NVIDIA_VISIBLE_DEVICES` | manager.go | The variable that the daemon sets on each container. |
 | literal in `boot` | `void` | manager.go | The value of `gpuEnv` with no GPU, and with the `cdi` driver. |
-| `LabelGPUs` | `agentbox.gpus` | manager.go | The label with the UUIDs of the GPUs of a container. |
+| `LabelGPUs` | `boxfork.gpus` | manager.go | The label with the UUIDs of the GPUs of a container. |
 | `GPUCheckAuto`, `GPUCheckRequire`, `GPUCheckOff` | `auto`, `require`, `off` | manager.go | The modes of `--gpu-check`. The default is `auto`. |
 | `Config.GPUDriver` | `nvidia` or `cdi` | manager.go | The default is `nvidia`. `serve` refuses other values. |
 | literal in `boot` | `nvidia.com/gpu=<index>` | manager.go | The device name with the `cdi` driver. |
@@ -444,10 +444,10 @@ The machine has a GPU that answers now, and it had none at the first install.
 |---|---|---|---|
 | `*gpu.ErrUnavailable` | "this host has no GPUs" | `Allocate`, `Create`, `boot`, `Fork` | 409 `gpu_unavailable` |
 | `*gpu.ErrUnavailable` | "requested N GPU(s) but this host has M GPUs", or "M GPUs matching the request" | `Allocate` | 409 `gpu_unavailable` |
-| `*gpu.ErrUnavailable` | "requested N GPU(s) but only K free: H held by other sandboxes", then "B in use by programs outside agentbox" and "S no longer answering" when they apply | `Allocate` | 409 `gpu_unavailable` |
+| `*gpu.ErrUnavailable` | "requested N GPU(s) but only K free: H held by other sandboxes", then "B in use by programs outside boxfork" and "S no longer answering" when they apply | `Allocate` | 409 `gpu_unavailable` |
 | `*gpu.ErrUnavailable` | "sandbox ID was suspended while it sat idle and cannot carry on until it has a GPU again; its files are kept (reason)" | `wakeLocked` | 409 `gpu_unavailable` |
 | `*gpu.ErrUnavailable` | The reason, then "each copy of a GPU sandbox needs a GPU of its own, or fork with gpu set to 0 for copies without one" | `Fork`, when the copies get the count of the original | 409 `gpu_unavailable` |
-| `*sandbox.InvalidError` | "NVIDIA_VISIBLE_DEVICES is set by agentbox; ask for GPUs with the gpu option" | `Create` | 400 `invalid_request` |
+| `*sandbox.InvalidError` | "NVIDIA_VISIBLE_DEVICES is set by boxfork; ask for GPUs with the gpu option" | `Create` | 400 `invalid_request` |
 | `*sandbox.InvalidError` | "invalid JSON body: gpu must be a count, true, or an object like ..." | `gpuField.UnmarshalJSON`, `decode` | 400 `invalid_request` |
 | error | "reading GPU usage: ..." | `Allocate` | 500 `internal` |
 | error | "the sandbox's container was given ... but ..., so it was removed", in six forms | `checkGPUs` | 500 `internal` |
@@ -466,7 +466,7 @@ A change must keep these rules.
 - The manager never calls the GPU allocator while it holds `m.mu`.
 - Each container that `boot` makes has `NVIDIA_VISIBLE_DEVICES`: `void`, or the UUIDs of its own GPUs with the `nvidia` driver.
 - A client cannot set `NVIDIA_VISIBLE_DEVICES`.
-- Each container that `boot` makes has the label `agentbox.gpus`: empty, or the UUIDs of its own GPUs.
+- Each container that `boot` makes has the label `boxfork.gpus`: empty, or the UUIDs of its own GPUs.
 - After the allocation, each failure in `boot` goes through `fail`. Do not return directly.
 - No client gets a sandbox with GPUs before `checkGPUs` accepts it, unless the mode is `off`.
 - `gpu_verified` is true only when the sandbox named exactly its own UUIDs.
@@ -507,7 +507,7 @@ A change must keep these rules.
 4. Record the owners only after the last check.
 5. If you add a field to `Request`, add it to `gpuField` and to [http-api.md](../reference/http-api.md).
 6. Decide if `Fork` must copy the new field. Today it copies only the count.
-7. If you add a field to `Status`, show it in `agentbox gpus` and in `gpu_list`.
+7. If you add a field to `Status`, show it in `boxfork gpus` and in `gpu_list`.
 8. Add a test in [gpu_test.go](../../internal/gpu/gpu_test.go) with `fakeProber`.
 9. Run `go test -race ./internal/gpu/ ./internal/sandbox/`.
 
@@ -517,7 +517,7 @@ A change must keep these rules.
 2. Give an empty list and no error when the tool of the vendor is not installed.
 3. Give each GPU a UUID that does not change.
 4. Leave a GPU that does not answer out of the result of `Usage`.
-5. Make `serve` in [main.go](../../cmd/agentbox/main.go) select the prober.
+5. Make `serve` in [main.go](../../cmd/boxfork/main.go) select the prober.
 6. Change `boot`, which knows only the drivers `nvidia` and `cdi` and the variable `NVIDIA_VISIBLE_DEVICES`.
 7. Change `visibleGPUs` and `deviceFiles` in [gpus.go](../../internal/guest/gpus.go) for the new vendor.
 8. Change the installer, which knows only the NVIDIA Container Toolkit.
@@ -537,7 +537,7 @@ A change must keep these rules.
 ### Change how the engine attaches a GPU
 
 1. Change `boot` in [manager.go](../../internal/sandbox/manager.go), where the driver selects the device names.
-2. Keep `NVIDIA_VISIBLE_DEVICES` and the label `agentbox.gpus` correct for the new driver.
+2. Keep `NVIDIA_VISIBLE_DEVICES` and the label `boxfork.gpus` correct for the new driver.
 3. Change `Docker.Create` in [docker.go](../../internal/engine/docker.go) if the request body changes.
 4. Change the test of the request body in [docker_test.go](../../internal/engine/docker_test.go).
 5. Add the new value to the check of `--gpu-driver` in `serve`.
@@ -564,7 +564,7 @@ A change must keep these rules.
 | [internal/engine/docker_test.go](../../internal/engine/docker_test.go) | The body of `DeviceRequests` against a stand-in for the Engine API. |
 | [internal/api/server_test.go](../../internal/api/server_test.go) | The forms of the `gpu` field, `GET /v1/gpus`, and a fork of a GPU sandbox. |
 | [internal/tools/tools_test.go](../../internal/tools/tools_test.go) | The tool `gpu_list` and GPUs in the tools for create and fork. |
-| [cmd/agentbox/cli_test.go](../../cmd/agentbox/cli_test.go) | `agentbox create --gpu 1`, `agentbox ls` and `agentbox gpus`. |
+| [cmd/boxfork/cli_test.go](../../cmd/boxfork/cli_test.go) | `boxfork create --gpu 1`, `boxfork ls` and `boxfork gpus`. |
 | [scripts/install_test.sh](../../scripts/install_test.sh) | The installer against stand-ins for `nvidia-smi`, `nvidia-ctk`, `runsc`, `apt-get`, `dnf` and `yum`. |
 
 The manager tests, the API tests and the CLI tests use GPUs in memory with the names `GPU-a`, `GPU-0` and so on.
@@ -578,7 +578,7 @@ The most important tests:
 | `TestConcurrentAllocationsNeverShareADevice` | Many allocations at the same time never give one GPU twice. |
 | `TestAllocateIsAllOrNothing` | A request that cannot get all its GPUs gets none. |
 | `TestAllocateFiltersByModelAndMemory` | `Model` and `MinMemoryMB`. |
-| `TestAllocateSkipsDevicesUsedOutsideAgentbox` | The `busy` rule. |
+| `TestAllocateSkipsDevicesUsedOutsideBoxfork` | The `busy` rule. |
 | `TestAllocateSkipsDevicesThatStoppedAnswering` | The `missing` rule. |
 | `TestADoubtedDeviceIsHandedOutLast` | The order of the `suspect` mark. |
 | `TestRestoreRebuildsOwnershipAndRejectsConflicts` | `Restore`. |
@@ -606,7 +606,7 @@ The most important tests:
 ## Not proven
 
 None of the GPU code ran on a machine with an NVIDIA GPU. It ran only against stand-ins.
-Until issue [#1](https://github.com/mvplab-ai/agentbox/issues/1) is done, each statement about GPUs on this page comes from the code and from tests with stand-ins.
+Until issue [#1](https://github.com/mvplab-ai/boxfork/issues/1) is done, each statement about GPUs on this page comes from the code and from tests with stand-ins.
 
 - **Discovery.** The tests use a shell script with a fixed output. Nobody compared it with the output of a real `nvidia-smi`.
 - **The `nvidia` driver.** No engine with a GPU got a `DeviceRequests` item from the daemon. The tests examine only the request body.

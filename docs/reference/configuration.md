@@ -1,24 +1,24 @@
 # Configuration reference
 
-This page gives the configuration of the daemon: the flags of `agentbox serve`, the data directory and the files of the service.
+This page gives the configuration of the daemon: the flags of `boxfork serve`, the data directory and the files of the service.
 The page is for a person who installs or operates the daemon on a machine.
 
-The daemon has no configuration file of its own. All its settings are flags of `agentbox serve`.
+The daemon has no configuration file of its own. All its settings are flags of `boxfork serve`.
 The installer writes the flags into an environment file and a systemd unit.
 
 Source:
 
-- [cmd/agentbox/main.go](../../cmd/agentbox/main.go) has the flags and the start sequence.
-- [cmd/agentbox/metadata.go](../../cmd/agentbox/metadata.go) has the block of the metadata service.
+- [cmd/boxfork/main.go](../../cmd/boxfork/main.go) has the flags and the start sequence.
+- [cmd/boxfork/metadata.go](../../cmd/boxfork/metadata.go) has the block of the metadata service.
 - [internal/sandbox/manager.go](../../internal/sandbox/manager.go) has the defaults.
 - [internal/sandbox/state.go](../../internal/sandbox/state.go) has the state file.
 - [internal/engine/docker.go](../../internal/engine/docker.go) has the connection to the engine.
 - [scripts/install.sh](../../scripts/install.sh) writes the files of the service.
 
-## Flags of `agentbox serve`
+## Flags of `boxfork serve`
 
 ```
-agentbox serve [flags]
+boxfork serve [flags]
 ```
 
 The command accepts flags only. If the command line has a word that is not a flag, the daemon does not start.
@@ -104,12 +104,12 @@ The daemon makes these objects in the engine:
 
 | Object | Name in the engine |
 |---|---|
-| The container of a sandbox | `agentbox-` and the sandbox identifier |
-| The image of a snapshot | `agentbox-snapshot:` and the snapshot identifier without `snap_` |
-| A volume | `agentbox-vol-` and the name of the volume |
-| The network of the sandboxes | `agentbox` |
+| The container of a sandbox | `boxfork-` and the sandbox identifier |
+| The image of a snapshot | `boxfork-snapshot:` and the snapshot identifier without `snap_` |
+| A volume | `boxfork-vol-` and the name of the volume |
+| The network of the sandboxes | `boxfork` |
 
-The daemon puts the label `agentbox.managed=true` on each container and each volume that it makes.
+The daemon puts the label `boxfork.managed=true` on each container and each volume that it makes.
 
 **Caution:** Use one daemon for one engine. At start, a daemon removes each sandbox container that is not in its state file. A second daemon on the same engine removes the sandboxes of the first one.
 
@@ -137,9 +137,9 @@ When the daemon uses gVisor, it also makes sure for each new sandbox that the en
 
 The data directory holds the API key and the state file. The default is the first of these that applies:
 
-1. The `AGENTBOX_DATA_DIR` environment variable.
-2. `/var/lib/agentbox`, if the daemon runs as the root user.
-3. `.agentbox` in the home directory of the user.
+1. The `BOXFORK_DATA_DIR` environment variable.
+2. `/var/lib/boxfork`, if the daemon runs as the root user.
+3. `.boxfork` in the home directory of the user.
 
 The daemon creates the directory with mode `0700` if it does not exist.
 
@@ -245,15 +245,15 @@ With the two flags, the daemon serves HTTPS on the same `--listen` address. The 
 - If the daemon serves plain HTTP on an address that is not a loopback address, it writes a warning to the log.
 
 ```sh
-agentbox serve --listen 0.0.0.0:7070 \
-  --tls-cert /etc/agentbox/tls/fullchain.pem --tls-key /etc/agentbox/tls/privkey.pem
+boxfork serve --listen 0.0.0.0:7070 \
+  --tls-cert /etc/boxfork/tls/fullchain.pem --tls-key /etc/boxfork/tls/privkey.pem
 ```
 
-The client can use the `AGENTBOX_PIN_CERT` variable to trust one certificate file. See [cli.md](cli.md).
+The client can use the `BOXFORK_PIN_CERT` variable to trust one certificate file. See [cli.md](cli.md).
 
 ## Network of the sandboxes
 
-A sandbox with networking is on the engine network `agentbox`. A sandbox without networking has no network.
+A sandbox with networking is on the engine network `boxfork`. A sandbox without networking has no network.
 
 At start, the daemon asks the engine if it blocks traffic between sandboxes on that network.
 `GET /v1/info` reports the answer as `network_isolated`. If the answer is no, the daemon writes a warning to the log.
@@ -323,44 +323,44 @@ The daemon does this work while it runs. The intervals are in the code.
 
 | Path | Contents |
 |---|---|
-| `/usr/local/bin/agentbox` | The program. |
-| `/etc/agentbox/agentbox.env` | The environment file: the settings of the service. Mode `644`. |
-| `/etc/systemd/system/agentbox.service` | The systemd unit. Mode `644`. |
-| `/var/lib/agentbox` | The data directory. The daemon creates it at its first start. |
+| `/usr/local/bin/boxfork` | The program. |
+| `/etc/boxfork/boxfork.env` | The environment file: the settings of the service. Mode `644`. |
+| `/etc/systemd/system/boxfork.service` | The systemd unit. Mode `644`. |
+| `/var/lib/boxfork` | The data directory. The daemon creates it at its first start. |
 
 ### Environment file
 
-The installer writes five settings to `/etc/agentbox/agentbox.env`:
+The installer writes five settings to `/etc/boxfork/boxfork.env`:
 
 | Setting | Installer option | Default | Meaning |
 |---|---|---|---|
-| `AGENTBOX_LISTEN` | `--listen` | `127.0.0.1:7070` | The value of `agentbox serve --listen`. |
-| `AGENTBOX_ISOLATION` | `--isolation` | `auto` | The value of `agentbox serve --isolation`. |
-| `AGENTBOX_TLS_CERT` | `--tls-cert` | empty | The certificate file. Empty means plain HTTP. |
-| `AGENTBOX_TLS_KEY` | `--tls-key` | empty | The private key file. Empty means plain HTTP. |
-| `AGENTBOX_EXTRA_ARGS` | `--extra-args` | empty | More flags for `agentbox serve`, written as on a command line. |
+| `BOXFORK_LISTEN` | `--listen` | `127.0.0.1:7070` | The value of `boxfork serve --listen`. |
+| `BOXFORK_ISOLATION` | `--isolation` | `auto` | The value of `boxfork serve --isolation`. |
+| `BOXFORK_TLS_CERT` | `--tls-cert` | empty | The certificate file. Empty means plain HTTP. |
+| `BOXFORK_TLS_KEY` | `--tls-key` | empty | The private key file. Empty means plain HTTP. |
+| `BOXFORK_EXTRA_ARGS` | `--extra-args` | empty | More flags for `boxfork serve`, written as on a command line. |
 
 The file that a first installation writes:
 
 ```sh
-#agentbox# Settings for the agentbox service. After a change: systemctl restart agentbox
-#agentbox# Sandboxes keep running across a restart. The installer rewrites the lines
-#agentbox# below when it is given new values, and keeps any other line in this file.
-#agentbox# A line further down that sets one of these five again is taken as the
-#agentbox# value in force and folded into its line here at the next install.
-AGENTBOX_LISTEN=127.0.0.1:7070
-AGENTBOX_ISOLATION=auto
-#agentbox# The certificate and key the API is served with over HTTPS; empty for plain HTTP.
-AGENTBOX_TLS_CERT=
-AGENTBOX_TLS_KEY=
-#agentbox# More flags for "agentbox serve", as on a command line. See: agentbox serve --help
-AGENTBOX_EXTRA_ARGS=
+#boxfork# Settings for the boxfork service. After a change: systemctl restart boxfork
+#boxfork# Sandboxes keep running across a restart. The installer rewrites the lines
+#boxfork# below when it is given new values, and keeps any other line in this file.
+#boxfork# A line further down that sets one of these five again is taken as the
+#boxfork# value in force and folded into its line here at the next install.
+BOXFORK_LISTEN=127.0.0.1:7070
+BOXFORK_ISOLATION=auto
+#boxfork# The certificate and key the API is served with over HTTPS; empty for plain HTTP.
+BOXFORK_TLS_CERT=
+BOXFORK_TLS_KEY=
+#boxfork# More flags for "boxfork serve", as on a command line. See: boxfork serve --help
+BOXFORK_EXTRA_ARGS=
 ```
 
 Rules for the file:
 
-- Put all other flags of `agentbox serve` in `AGENTBOX_EXTRA_ARGS`, for example `--max-sandboxes 50 --default-timeout 15m`.
-- Do not put `--tls-cert` or `--tls-key` in `AGENTBOX_EXTRA_ARGS`. The installer refuses that.
+- Put all other flags of `boxfork serve` in `BOXFORK_EXTRA_ARGS`, for example `--max-sandboxes 50 --default-timeout 15m`.
+- Do not put `--tls-cert` or `--tls-key` in `BOXFORK_EXTRA_ARGS`. The installer refuses that.
 - Give the certificate file and the key file as full paths.
 - A value cannot contain a backslash or a line break.
 - When you run the installer again, it keeps each setting for which you give no new value.
@@ -369,25 +369,25 @@ Rules for the file:
 
 To change a setting by hand, do these steps:
 
-1. Edit `/etc/agentbox/agentbox.env`.
-2. Do the command `sudo systemctl restart agentbox`.
+1. Edit `/etc/boxfork/boxfork.env`.
+2. Do the command `sudo systemctl restart boxfork`.
 
 The sandboxes continue to run while the service restarts.
 
 ### systemd unit
 
-The installer writes this unit to `/etc/systemd/system/agentbox.service`:
+The installer writes this unit to `/etc/systemd/system/boxfork.service`:
 
 ```ini
 [Unit]
-Description=agentbox: isolated CPU and GPU sandboxes for AI agents
+Description=boxfork: isolated CPU and GPU sandboxes for AI agents
 After=docker.service network-online.target
 Wants=docker.service network-online.target
 
 [Service]
-EnvironmentFile=/etc/agentbox/agentbox.env
+EnvironmentFile=/etc/boxfork/boxfork.env
 # The two certificate flags are always passed; empty values mean plain HTTP.
-ExecStart=/usr/local/bin/agentbox serve --listen ${AGENTBOX_LISTEN} --isolation ${AGENTBOX_ISOLATION} --data-dir /var/lib/agentbox --tls-cert ${AGENTBOX_TLS_CERT} --tls-key ${AGENTBOX_TLS_KEY} $AGENTBOX_EXTRA_ARGS
+ExecStart=/usr/local/bin/boxfork serve --listen ${BOXFORK_LISTEN} --isolation ${BOXFORK_ISOLATION} --data-dir /var/lib/boxfork --tls-cert ${BOXFORK_TLS_CERT} --tls-key ${BOXFORK_TLS_KEY} $BOXFORK_EXTRA_ARGS
 # Docker being stopped does not stop this service: it carries on and finds
 # Docker again when Docker is back. Where Docker is not up yet, it leaves
 # and is started again until Docker is.
@@ -402,13 +402,13 @@ WantedBy=multi-user.target
 ```
 
 - The unit has no `User` line. Thus the daemon runs as the root user.
-- The data directory is always `/var/lib/agentbox`.
+- The data directory is always `/var/lib/boxfork`.
 - systemd starts the service after Docker and after the network.
 - If the daemon stops with an error, systemd starts it again after 2 seconds.
 - The installer enables the service and restarts it. If systemd does not run on the machine, the installer writes the files and prints the command to start the daemon.
 
-The installer option `--uninstall` removes the unit and the program. It keeps the data directory and `/etc/agentbox`.
-It also writes the file `/etc/agentbox/installed-by-startup`, which stops a first-boot script from a new installation.
+The installer option `--uninstall` removes the unit and the program. It keeps the data directory and `/etc/boxfork`.
+It also writes the file `/etc/boxfork/installed-by-startup`, which stops a first-boot script from a new installation.
 
 ## What a restart keeps
 

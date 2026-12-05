@@ -1,6 +1,6 @@
 # The helper
 
-This page describes the helper: the small program `/.agentbox/guest` that the daemon puts in each sandbox.
+This page describes the helper: the small program `/.boxfork/guest` that the daemon puts in each sandbox.
 It is for a contributor who changes the helper, its protocol, or the daemon code that talks to the helper.
 After you read this page, you can add a mode or a frame type and keep the sandboxes that run now.
 
@@ -33,7 +33,7 @@ On the test machine, a command after the first in a sandbox took a median of 4 m
 
 | File | Contents |
 |---|---|
-| [cmd/agentbox-guest/main.go](../../cmd/agentbox-guest/main.go) | The `main` function. It calls `guest.Main`. |
+| [cmd/boxfork-guest/main.go](../../cmd/boxfork-guest/main.go) | The `main` function. It calls `guest.Main`. |
 | [internal/guest/main.go](../../internal/guest/main.go) | `Main` (the switch of modes), `Version`, `runInit`, `runDial`. |
 | [internal/guest/proto.go](../../internal/guest/proto.go) | Frame types, `WriteFrame`, `ReadFrame`, `WriteMux`, `ReadMux`, the JSON types, `Path`. |
 | [internal/guest/run.go](../../internal/guest/run.go) | `start`, `command.wait`, `command.lose`, `runCmd` (`run`), `runServe` (`serve`), `ParseSignal`. |
@@ -55,8 +55,8 @@ Each build sets `CGO_ENABLED=0`, thus the program has no dynamic library.
 The flags are `-trimpath -ldflags "-s -w"`.
 The two files go to `internal/guestbin/bin`:
 
-- `agentbox-guest-linux-amd64`
-- `agentbox-guest-linux-arm64`
+- `boxfork-guest-linux-amd64`
+- `boxfork-guest-linux-arm64`
 
 The package `guestbin` embeds that directory in the daemon with the line `//go:embed all:bin`.
 The prefix `all:` lets the package compile when the directory contains only `.gitkeep`.
@@ -65,7 +65,7 @@ It accepts `amd64` and `x86_64` for one file, and `arm64` and `aarch64` for the 
 If the file is not there, `For` gives an error that tells you to run `make guest`.
 
 The `build` target depends on the `guest` target.
-A plain `go build ./cmd/agentbox` does not build the helper again.
+A plain `go build ./cmd/boxfork` does not build the helper again.
 It embeds the files that are in `internal/guestbin/bin` at that time.
 
 ## How the daemon puts the helper in a sandbox
@@ -81,11 +81,11 @@ sequenceDiagram
     D->>E: EnsureImage or LocalImage
     E-->>D: Image with Arch
     D->>D: Config.Helper(Arch)
-    D->>E: Create, Entrypoint = /.agentbox/guest init
-    D->>E: CopyIn /.agentbox/guest, mode 0755
+    D->>E: Create, Entrypoint = /.boxfork/guest init
+    D->>E: CopyIn /.boxfork/guest, mode 0755
     D->>E: Start
     E->>C: start the first process (init)
-    D->>E: Exec /.agentbox/guest version
+    D->>E: Exec /.boxfork/guest version
     C-->>D: one line: the value of Version
 ```
 
@@ -95,7 +95,7 @@ If no line comes, `boot` removes the container and the create operation fails.
 
 `boot` runs for a new sandbox, for a sandbox from a snapshot, and for a sandbox that wakes.
 Thus each of these sandboxes gets the helper of the daemon build that started its container.
-A volume cannot have a mount path in `/.agentbox`: see `noMountUnder` in [internal/sandbox/volume.go](../../internal/sandbox/volume.go).
+A volume cannot have a mount path in `/.boxfork`: see `noMountUnder` in [internal/sandbox/volume.go](../../internal/sandbox/volume.go).
 
 Two other functions install the helper in a container for a short test.
 `tryRuntime` does it for the check of gVisor.
@@ -163,7 +163,7 @@ The copy stops when one of the two sides ends.
 
 `countProcs` counts the processes in `/proc`.
 It does not count process 1, the helper itself, and a process in state `Z`.
-It does not count a process with the command line `/.agentbox/guest serve`, because that process belongs to the daemon.
+It does not count a process with the command line `/.boxfork/guest serve`, because that process belongs to the daemon.
 It counts a command that the `serve` helper started.
 If `/proc` shows no process at all, the helper gives an error and exit status 1.
 The daemon suspends a sandbox only when the answer is `0`.
@@ -397,7 +397,7 @@ If `runKept` does not handle the command, `Manager.Run` uses `Manager.Exec` and 
 - The spec is not valid. The `run` path then gives the error text.
 - `openKept` fails, or the helper is from an earlier build.
 
-`openKept` starts the exec `/.agentbox/guest serve` and waits for `FrameHello`.
+`openKept` starts the exec `/.boxfork/guest serve` and waits for `FrameHello`.
 The context of the request controls only the start of the exec. The stream stays open after the request, because the connection lives longer than one request.
 `Manager.keptFor` holds the place in `record.connGate`, thus only one request opens the connection of a sandbox.
 
@@ -465,7 +465,7 @@ The `type` is `file`, `dir`, `symlink` or `other`.
 | Operation | What the helper does |
 |---|---|
 | `read` | It accepts only a regular file. It writes the header, then exactly `size` bytes. |
-| `write` | It reads `FrameStdin` frames until `FrameStdinEOF`. It writes to a temporary file `.agentbox-write-*` in the same directory, then renames it. |
+| `write` | It reads `FrameStdin` frames until `FrameStdinEOF`. It writes to a temporary file `.boxfork-write-*` in the same directory, then renames it. |
 | `stat` | It describes the path with `Lstat`. It does not follow a link at the end of the path. |
 | `list` | It lists a directory. |
 | `mkdir` | It creates the directory and each parent that is not there, with mode `0755`. |

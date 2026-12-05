@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"agentbox/internal/engine/enginetest"
-	"agentbox/internal/gpu"
-	"agentbox/internal/sandbox"
+	"boxfork/internal/engine/enginetest"
+	"boxfork/internal/gpu"
+	"boxfork/internal/sandbox"
 )
 
 // A sandbox that is suspended while idle, as a caller of the API sees it.
@@ -158,7 +158,7 @@ func TestASuspendedSandboxThatCannotComeBackOverTheAPI(t *testing.T) {
 	if got := mgr.Reclaim(ctx); len(got) != 1 {
 		t.Fatalf("suspended %v", got)
 	}
-	eng.DropVolume("agentbox-vol-data")
+	eng.DropVolume("boxfork-vol-data")
 	ep := "/v1/sandboxes/" + sb.ID
 	for _, req := range []struct {
 		method, path string

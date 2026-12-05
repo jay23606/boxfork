@@ -6,7 +6,7 @@
  * and carries out the calls the model makes. Nothing here talks to a model
  * or knows about one.
  */
-import { AgentboxError, APIError, NotFound } from "./errors.js";
+import { BoxforkError, APIError, NotFound } from "./errors.js";
 import { Connection, type ConnectionOptions, sandboxPath } from "./http.js";
 
 /** The shapes tool definitions can be handed over in. */
@@ -121,7 +121,7 @@ export class Toolkit {
 
   constructor(options: ToolkitOptions = {}) {
     this.idleTimeout = options.idleTimeout ?? 1800;
-    if (!(this.idleTimeout > 0)) throw new AgentboxError("idleTimeout must be more than zero");
+    if (!(this.idleTimeout > 0)) throw new BoxforkError("idleTimeout must be more than zero");
     this.connection = new Connection(options);
     this.image = options.image;
     this.gpu = options.gpu ?? 0;
@@ -162,7 +162,7 @@ export class Toolkit {
         // Its schema dialect is a subset that has no additionalProperties.
         return defs.map((d) => ({ name: d.name, description: d.description, parameters: strip(d.input_schema, new Set(["additionalProperties"])) }));
       default:
-        throw new AgentboxError(`unknown format ${JSON.stringify(format)}; use openai, openai-responses, anthropic, gemini or raw`);
+        throw new BoxforkError(`unknown format ${JSON.stringify(format)}; use openai, openai-responses, anthropic, gemini or raw`);
     }
   }
 
@@ -209,7 +209,7 @@ export class Toolkit {
         await this.connection.call("DELETE", sandboxPath(id));
       } catch (e) {
         if (e instanceof NotFound) return;
-        if (!(e instanceof AgentboxError)) throw e;
+        if (!(e instanceof BoxforkError)) throw e;
         this.started.set(id, lookedAfter); // listed, so that close() can be called again
       }
     }));
@@ -295,8 +295,8 @@ export class Toolkit {
       }
       return await this.run(name, args, callId, failed);
     } catch (e) {
-      if (e instanceof APIError) return failed(`The agentbox daemon refused the call: ${e.message}`, e.code);
-      if (e instanceof AgentboxError) return failed(e.message, "unreachable");
+      if (e instanceof APIError) return failed(`The boxfork daemon refused the call: ${e.message}`, e.code);
+      if (e instanceof BoxforkError) return failed(e.message, "unreachable");
       throw e;
     }
   }
@@ -387,7 +387,7 @@ export class Toolkit {
     try {
       await this.connection.call("POST", sandboxPath(id, "/timeout"), undefined, { timeout_seconds: seconds });
     } catch (e) {
-      if (!(e instanceof AgentboxError)) throw e; // one that is gone is found out on its next use
+      if (!(e instanceof BoxforkError)) throw e; // one that is gone is found out on its next use
     }
   }
 
@@ -430,7 +430,7 @@ export class Toolkit {
       const code = match[2] ?? "";
       const runner = RUNNERS[lang.toLowerCase()];
       if (!runner || !code.trim()) continue;
-      const path = `${workdir}/agentbox-block-${n}-${runner[0]}`;
+      const path = `${workdir}/boxfork-block-${n}-${runner[0]}`;
       const written = await this.runTool("sandbox_write_file", { path, content: code });
       if (written.isError) {
         outputs.push(`[block ${n}, ${lang}] could not be run: ${written.text}`);
@@ -454,7 +454,7 @@ export class Toolkit {
    * under way starts is removed as soon as that call returns.
    *
    * Every sandbox is tried. If some could not be removed, throws
-   * AgentboxError naming them; they stay in `sandboxes`, so `close()` can be
+   * BoxforkError naming them; they stay in `sandboxes`, so `close()` can be
    * called again, and otherwise they expire on their own.
    */
   async close(): Promise<void> {
@@ -467,7 +467,7 @@ export class Toolkit {
       } catch (e) {
         // Already gone is what was wanted.
         if (!(e instanceof NotFound)) {
-          if (!(e instanceof AgentboxError)) throw e;
+          if (!(e instanceof BoxforkError)) throw e;
           left.push(`${id} (${e.message})`);
           return;
         }
@@ -475,7 +475,7 @@ export class Toolkit {
       await this.track([], [id]);
     }));
     if (left.length) {
-      throw new AgentboxError("these sandboxes could not be removed and are left to expire: " + left.sort().join("; "));
+      throw new BoxforkError("these sandboxes could not be removed and are left to expire: " + left.sort().join("; "));
     }
   }
 

@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"agentbox/internal/engine"
-	"agentbox/internal/gpu"
-	"agentbox/internal/guest"
+	"boxfork/internal/engine"
+	"boxfork/internal/gpu"
+	"boxfork/internal/guest"
 )
 
 func hasImage(e *env, ref string) bool { return slices.Contains(e.eng.Images(), ref) }
@@ -845,14 +845,14 @@ func TestASandboxCannotBeStartedFromASnapshotsImageByName(t *testing.T) {
 	tag := strings.TrimPrefix(snap.ID, "snap_")
 	var inv *InvalidError
 	for _, ref := range []string{
-		snapshotRef(snap.ID), "docker.io/library/agentbox-snapshot:" + tag, "localhost/agentbox-snapshot:" + tag,
-		"agentbox-snapshot", "agentbox-snapshot@sha256:abc",
+		snapshotRef(snap.ID), "docker.io/library/boxfork-snapshot:" + tag, "localhost/boxfork-snapshot:" + tag,
+		"boxfork-snapshot", "boxfork-snapshot@sha256:abc",
 	} {
 		if _, err := e.m.Create(ctx, CreateRequest{Image: ref}); !errors.As(err, &inv) {
 			t.Errorf("image %q: %v", ref, err)
 		}
 	}
-	for _, ref := range []string{"agentbox-snapshot-tools:1", "me/agentbox-snapshot/app:1"} {
+	for _, ref := range []string{"boxfork-snapshot-tools:1", "me/boxfork-snapshot/app:1"} {
 		if isSnapshotImage(ref) {
 			t.Errorf("%q was taken for a snapshot's image", ref)
 		}
