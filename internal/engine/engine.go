@@ -1,0 +1,192 @@
+// Package engine is the boundary between agentbox and whatever actually runs
+// a sandbox. The rest of the daemon needs only what is here: make a container,
+// put a file in it, and run a process in it with its stdio attached.
+package engine
+
+import (
+	"context"
+	"errors"
+	"io"
+	"time"
+)
+
+// ErrNotFound reports a container or image the engine does not have.
+var ErrNotFound = errors.New("not found")
+
+// Info describes the engine.
+type Info struct {
+	// Product is the kind of engine: "docker" or "podman".
+	Product string
+	// Name is the engine host's name.
+	Name           string
+	Version        string
+	Arch           string
+	OS             string
+	Runtimes       []string
+	DefaultRuntime string
+	// CDIDevices are the device names the engine can inject through the
+	// Container Device Interface, such as "nvidia.com/gpu=0".
+	CDIDevices []string
+}
+
+// HasRuntime reports whether the engine offers an OCI runtime by that name.
+func (i Info) HasRuntime(name string) bool {
+	for _, r := range i.Runtimes {
+		if r == name {
+			return true
+		}
+	}
+	return false
+}
+
+// Image is a local image.
+type Image struct {
+	ID   string
+	Arch string
+	OS   string
+	// Volumes are the paths the image keeps in volumes of their own. What a
+	// container writes there is not among its own files: a commit leaves it
+	// out, and it goes when the container does.
+	Volumes []string
+	// Layers is how many layers the image is made of. An engine refuses to
+	// stack them without end.
+	Layers int
+}
+
+// Volume is storage the engine keeps apart from any container: it is there
+// before a container mounts it and after that container is gone.
+type Volume struct {
+	Name      string
+	Labels    map[string]string
+	CreatedAt time.Time
+}
+
+// Mount puts a volume at a path inside a container.
+type Mount struct {
+	// Volume is the engine's name for it. It is never a path on the host.
+	Volume   string
+	Path     string
+	ReadOnly bool
+}
+
+// GPURequest attaches specific GPUs to a container.
+type GPURequest struct {
+	// Driver is "nvidia" (the NVIDIA Container Toolkit's own hook) or "cdi".
+	Driver string
+	// DeviceIDs are GPU UUIDs for "nvidia" and CDI device names for "cdi".
+	DeviceIDs []string
+}
+
+// CreateSpec describes a container to create.
+type CreateSpec struct {
+	Name       string
+	Image      string
+	Entrypoint []string
+	Env        map[string]string
+	Labels     map[string]string
+	CPUs       float64
+	MemoryMB   int
+	ShmMB      int
+	PidsLimit  int64
+	// Runtime is the OCI runtime, such as "runsc"; empty is the engine default.
+	Runtime string
+	// Network is "none" or a network name; empty is the engine default.
+	Network string
+	GPU     *GPURequest
+	// Mounts are volumes that must already exist.
+	Mounts []Mount
+}
+
+// File is a file to place in a container.
+type File struct {
+	Path string // absolute path inside the container
+	Mode int64
+	Data []byte
+}
+
+// ExecSpec describes a process to run in a container.
+type ExecSpec struct {
+	Argv       []string
+	Env        []string
+	User       string
+	WorkingDir string
+}
+
+// Container is a container's current state.
+type Container struct {
+	ID string
+	// Name is the container's name, without a leading slash.
+	Name      string
+	Labels    map[string]string
+	Running   bool
+	Paused    bool
+	OOMKilled bool
+	ExitCode  int
+	// Runtime is the runtime the engine says it ran the container with. Only
+	// Inspect fills it in.
+	Runtime string
+}
+
+// ExecStream is a running process's stdio. The process outlives the call that
+// started it and ends when it exits or the stream is closed.
+type ExecStream struct {
+	Stdin  io.Writer
+	Stdout io.Reader
+	// Stderr returns what the process has written to stderr so far. The
+	// sandbox helper writes there only to explain a failure.
+	Stderr func() string
+	io.Closer
+}
+
+// Engine runs containers.
+type Engine interface {
+	Info(ctx context.Context) (Info, error)
+	// EnsureImage returns the image, pulling it first if it is not local.
+	EnsureImage(ctx context.Context, ref string) (Image, error)
+	// LocalImage returns an image that is already on this machine, and
+	// ErrNotFound otherwise. It never pulls.
+	LocalImage(ctx context.Context, ref string) (Image, error)
+	// EnsureNetwork creates the sandbox network if it does not exist. It
+	// reports whether the network blocks traffic between the containers on
+	// it, read back from the engine: an engine may drop the setting, and a
+	// network of that name may already exist without it.
+	EnsureNetwork(ctx context.Context, name string) (isolated bool, err error)
+	// NetworkSubnets returns the address ranges of a network, such as
+	// "172.18.0.0/16": what its containers' traffic comes from.
+	NetworkSubnets(ctx context.Context, name string) ([]string, error)
+	Create(ctx context.Context, spec CreateSpec) (id string, err error)
+	// CopyIn places files in a container, which need not be running.
+	CopyIn(ctx context.Context, id string, files []File) error
+	Start(ctx context.Context, id string) error
+	// Remove kills and deletes a container. A missing container is not an error.
+	Remove(ctx context.Context, id string) error
+	Pause(ctx context.Context, id string) error
+	Unpause(ctx context.Context, id string) error
+	Inspect(ctx context.Context, id string) (Container, error)
+	// List returns every container carrying the label, running or not.
+	List(ctx context.Context, label string) ([]Container, error)
+	Exec(ctx context.Context, id string, spec ExecSpec) (*ExecStream, error)
+	// Commit saves a container's filesystem as a local image named ref. The
+	// container is frozen while its files are read, so the image is consistent.
+	Commit(ctx context.Context, id, ref string) error
+	// RemoveImage deletes a local image. A missing image is not an error; an
+	// image still used by a container is ErrInUse.
+	RemoveImage(ctx context.Context, ref string) error
+
+	// CreateVolume makes an empty volume. One of that name already there is
+	// ErrExists.
+	CreateVolume(ctx context.Context, name string, labels map[string]string) (Volume, error)
+	// Volume returns a volume, and ErrNotFound if there is none of that name.
+	Volume(ctx context.Context, name string) (Volume, error)
+	// Volumes returns every volume carrying the label.
+	Volumes(ctx context.Context, label string) ([]Volume, error)
+	// RemoveVolume deletes a volume and what is in it. A missing volume is
+	// ErrNotFound; one a container still has mounted is ErrInUse.
+	RemoveVolume(ctx context.Context, name string) error
+}
+
+// ErrExists reports a volume whose name is taken.
+var ErrExists = errors.New("already exists")
+
+// ErrInUse reports an image or a volume that containers still depend on.
+var ErrInUse = errors.New("in use")

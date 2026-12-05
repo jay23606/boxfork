@@ -1,0 +1,372 @@
+// Command agentbox is the sandbox daemon.
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"encoding/hex"
+	"errors"
+	"flag"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	goruntime "runtime"
+	"strings"
+	"syscall"
+	"time"
+
+	"agentbox/internal/api"
+	"agentbox/internal/client"
+	"agentbox/internal/engine"
+	"agentbox/internal/gpu"
+	"agentbox/internal/guestbin"
+	"agentbox/internal/hostfw"
+	"agentbox/internal/sandbox"
+)
+
+// version is set at build time with -ldflags "-X main.version=...".
+var version = "dev"
+
+const usageHead = `agentbox runs isolated CPU and GPU sandboxes for AI agents.
+
+Usage:
+  agentbox serve [flags]   run the daemon
+  agentbox mcp [flags]     serve the sandbox tools to an agent over MCP (stdio)
+  agentbox version         print the version
+
+Commands that talk to a running daemon:
+`
+
+const usageTail = `
+Every command takes -h. Commands that talk to a daemon take --url, --key and
+--json, and read AGENTBOX_URL and AGENTBOX_API_KEY.
+`
+
+func usage() string {
+	var b strings.Builder
+	b.WriteString(usageHead)
+	for _, name := range order {
+		fmt.Fprintf(&b, "  agentbox %-43s %s\n", commands[name].usage, commands[name].about)
+	}
+	b.WriteString(usageTail)
+	return b.String()
+}
+
+func fatal(err error) {
+	var status exitError
+	if errors.As(err, &status) {
+		os.Exit(int(status))
+	}
+	fmt.Fprintln(os.Stderr, "agentbox:", err)
+	os.Exit(1)
+}
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprint(os.Stderr, usage())
+		os.Exit(2)
+	}
+	name, args := os.Args[1], os.Args[2:]
+	switch name {
+	case "serve":
+		if err := serve(args); err != nil {
+			fatal(err)
+		}
+	case "mcp":
+		if err := runMCP(args); err != nil {
+			fatal(err)
+		}
+	case "version", "-v", "--version":
+		fmt.Println(version)
+	case "help", "-h", "--help":
+		fmt.Print(usage())
+	default:
+		if _, ok := commands[name]; !ok {
+			fmt.Fprintf(os.Stderr, "agentbox: unknown command %q\n\n%s", name, usage())
+			os.Exit(2)
+		}
+		if err := runCommand(name, args); err != nil {
+			fatal(err)
+		}
+	}
+}
+
+func defaultDataDir() string { return client.DefaultDataDir() }
+
+// loadKey returns the API key, creating one on first start. created reports
+// whether it was just made, which is the one time it is shown.
+func loadKey(path string) (key string, created bool, err error) {
+	b, err := os.ReadFile(path)
+	if err == nil {
+		if info, serr := os.Stat(path); serr == nil && info.Mode().Perm()&0o077 != 0 {
+			return "", false, fmt.Errorf("the API key file %s can be read by other users of this machine (mode %04o); run: chmod 600 %s", path, info.Mode().Perm(), path)
+		}
+		key = strings.TrimSpace(string(b))
+		if len(key) < 16 {
+			return "", false, fmt.Errorf("the API key in %s is too short to be safe; delete the file to have a new one made", path)
+		}
+		return key, false, nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return "", false, err
+	}
+	var raw [24]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", false, err
+	}
+	key = "abx_" + hex.EncodeToString(raw[:])
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return "", false, err
+	}
+	// O_EXCL: two daemons starting at once must not each believe in a
+	// different key.
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", false, err
+	}
+	if _, err := f.WriteString(key + "\n"); err != nil {
+		f.Close()
+		return "", false, err
+	}
+	return key, true, f.Close()
+}
+
+func isLoopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func serve(args []string) error {
+	fl := flag.NewFlagSet("agentbox serve", flag.ContinueOnError)
+	listen := fl.String("listen", "127.0.0.1:7070", "address to serve the API on")
+	dataDir := fl.String("data-dir", defaultDataDir(), "where the API key and sandbox state are kept")
+	dockerHost := fl.String("docker-host", "", "container engine address (default: $DOCKER_HOST, then "+engine.DefaultDockerHost+")")
+	isolation := fl.String("isolation", "auto", "auto (gVisor if installed), gvisor (required), or container (shared kernel, trusted code only)")
+	image := fl.String("default-image", "ubuntu:24.04", "image for sandboxes that do not name one")
+	timeout := fl.Duration("default-timeout", 5*time.Minute, "lifetime of sandboxes that do not set one")
+	maxTimeout := fl.Duration("max-timeout", 0, "longest lifetime a sandbox may ask for (0 = no limit)")
+	maxSandboxes := fl.Int("max-sandboxes", 0, "most sandboxes at once (0 = no limit)")
+	maxSnapshots := fl.Int("max-snapshots", 0, "most kept snapshots at once (0 = no limit)")
+	gpuDriver := fl.String("gpu-driver", "nvidia", "how GPUs are attached: nvidia (NVIDIA Container Toolkit) or cdi")
+	gpuBusyMB := fl.Int("gpu-busy-mb", 512, "treat a free GPU as taken by another program above this much used memory (0 = off)")
+	gpuIdle := fl.Duration("gpu-idle-suspend", 0, "suspend a GPU sandbox that has sat idle this long, such as 15m: its files are kept, its GPUs freed, and its next use brings it back; a sandbox can set its own time (0 = never)")
+	maxVolumes := fl.Int("max-volumes", 0, "most volumes at once (0 = no limit)")
+	var defaultVolumes mountFlag
+	fl.Var(&defaultVolumes, "volume", "volume to mount into every new sandbox, as name:/path, or name:/path:ro for read-only, such as models:/models:ro for a model cache all sandboxes share; made if it does not exist; may be repeated")
+	tlsCert := fl.String("tls-cert", "", "certificate file (PEM, with its chain) to serve the API over HTTPS; needs --tls-key")
+	tlsKey := fl.String("tls-key", "", "private key file (PEM) for --tls-cert")
+	var dns addrFlag
+	fl.Var(&dns, "dns", "name server for sandboxes, as an IP address; may be repeated (default: the ones the container engine uses)")
+	blockMetadata := fl.String("block-metadata", metaAuto, "keep sandboxes from the cloud's metadata service, which hands out the machine's credentials: auto (where the daemon can set the machine's firewall, with a warning where it cannot), require (do not start where it cannot), or off")
+	gpuCheck := fl.String("gpu-check", sandbox.GPUCheckAuto, "ask each new GPU sandbox which GPUs it sees: auto (remove it on a wrong answer, accept one that cannot look), require (remove that one too), or off")
+	if err := fl.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	// Flag parsing stops at the first word that is not a flag and drops the
+	// rest. A daemon that carried on would run without the settings after
+	// that word, HTTPS among them.
+	if fl.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q: agentbox serve takes flags only, and every flag after this word would have been ignored", fl.Arg(0))
+	}
+	// Read before anything is started: a daemon told to use HTTPS must not
+	// come up on plain HTTP because of a wrong path.
+	tlsConf, err := tlsConfig(*tlsCert, *tlsKey)
+	if err != nil {
+		return err
+	}
+	if *gpuDriver != "nvidia" && *gpuDriver != "cdi" {
+		return fmt.Errorf("unknown --gpu-driver %q: use nvidia or cdi", *gpuDriver)
+	}
+	if *gpuCheck != sandbox.GPUCheckAuto && *gpuCheck != sandbox.GPUCheckRequire && *gpuCheck != sandbox.GPUCheckOff {
+		return fmt.Errorf("unknown --gpu-check %q: use auto, require or off", *gpuCheck)
+	}
+	if *blockMetadata != metaAuto && *blockMetadata != metaRequire && *blockMetadata != metaOff {
+		return fmt.Errorf("unknown --block-metadata %q: use auto, require or off", *blockMetadata)
+	}
+	if *gpuIdle != 0 && *gpuIdle < sandbox.MinSuspendAfter {
+		return fmt.Errorf("--gpu-idle-suspend must be 0 or at least %s", sandbox.MinSuspendAfter)
+	}
+	if *timeout <= 0 {
+		return errors.New("--default-timeout must be more than zero; a sandbox that should never expire asks for that itself, with a timeout of 0")
+	}
+	if *maxTimeout < 0 {
+		return errors.New("--max-timeout cannot be negative")
+	}
+
+	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	eng, err := engine.NewDocker(*dockerHost)
+	if err != nil {
+		return err
+	}
+	einfo, err := eng.Info(ctx)
+	if err != nil {
+		return fmt.Errorf("%w\nagentbox needs a running container engine such as Docker", err)
+	}
+	det, err := sandbox.Detect(ctx, eng, *isolation, *image, guestbin.For)
+	if err != nil {
+		return err
+	}
+	runtime, iso := det.Runtime, det.Isolation
+	if det.Note != "" {
+		log.Warn(det.Note)
+	}
+	if iso == sandbox.IsolationContainer {
+		log.Warn("gVisor is not in use: sandboxes share the host kernel. Run only code you trust, or install gVisor (runsc).")
+	}
+
+	alloc, err := gpu.NewAllocator(ctx, gpu.NvidiaSMI{}, *gpuBusyMB)
+	if err != nil {
+		return fmt.Errorf("reading this host's GPUs: %w", err)
+	}
+	if alloc.Count() == 0 {
+		alloc = nil
+	}
+
+	key, created, err := loadKey(filepath.Join(*dataDir, "api-key"))
+	if err != nil {
+		return err
+	}
+
+	guard := &metadataGuard{
+		mode:    *blockMetadata,
+		subnets: func(ctx context.Context) ([]string, error) { return eng.NetworkSubnets(ctx, sandbox.NetworkName) },
+		run:     hostfw.Exec,
+		remote:  eng.Remote(),
+		linux:   goruntime.GOOS == "linux",
+		log:     log,
+	}
+	mgr, err := sandbox.New(ctx, sandbox.Config{
+		Engine:         eng,
+		NetworkReady:   guard.ensure,
+		GPUs:           alloc,
+		Helper:         guestbin.For,
+		StatePath:      filepath.Join(*dataDir, "state.json"),
+		Runtime:        runtime,
+		Isolation:      iso,
+		GPUDriver:      *gpuDriver,
+		GPUCheck:       *gpuCheck,
+		GPUIdleSuspend: *gpuIdle,
+		DefaultImage:   *image,
+		DefaultTimeout: *timeout,
+		MaxTimeout:     *maxTimeout,
+		MaxSandboxes:   *maxSandboxes,
+		MaxSnapshots:   *maxSnapshots,
+		MaxVolumes:     *maxVolumes,
+		DefaultVolumes: defaultVolumes,
+		DNS:            dns,
+		Log:            log,
+	})
+	if err != nil {
+		return err
+	}
+	netIsolated, err := mgr.CheckNetwork(ctx)
+	if err != nil {
+		return err
+	}
+	if !netIsolated {
+		log.Warn("this container engine does not block traffic between sandboxes: a sandbox with networking on can connect to the others. Docker supports the setting; Podman does not. Create sandboxes with the network off where that matters.")
+	}
+	// After the network check: the rules are for the network's own range.
+	if err := guard.start(ctx); err != nil {
+		return err
+	}
+	go guard.watch(ctx, 30*time.Second)
+	noSnapshots := mgr.CheckSnapshots(ctx)
+	if noSnapshots != "" {
+		log.Warn("snapshot and fork are switched off: " + noSnapshots)
+		if *gpuIdle > 0 {
+			log.Warn("--gpu-idle-suspend has no effect on this host: suspending a sandbox rests on saving its files, which does not work here")
+		}
+	}
+	go mgr.Watch(ctx)
+
+	gpus := 0
+	if alloc != nil {
+		gpus = alloc.Count()
+	}
+	srv := &api.Server{
+		Manager: mgr, GPUs: alloc, Key: key, Log: log, MetadataBlocked: guard.Blocked,
+		Info: api.Info{Version: version, Isolation: iso, NetworkIsolated: netIsolated, Snapshots: noSnapshots == "", Engine: einfo.Product, EngineVersion: einfo.Version, GPUs: gpus},
+	}
+	ln, err := net.Listen("tcp", *listen)
+	if err != nil {
+		return err
+	}
+	httpSrv := &http.Server{Handler: srv.Handler(), TLSConfig: tlsConf, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
+
+	log.Info("agentbox is serving", "address", ln.Addr().String(), "https", tlsConf != nil, "isolation", iso, "network_isolated", netIsolated, "metadata_blocked", guard.Blocked(), "snapshots", noSnapshots == "", "gpus", gpus, "sandboxes", len(mgr.List()), "data_dir", *dataDir)
+	if tlsConf == nil && !isLoopback(ln.Addr().String()) {
+		log.Warn("the API is reachable from other machines over plain HTTP: the key and everything sent travel unencrypted. Put it behind TLS or listen on 127.0.0.1.")
+	}
+	if created {
+		keyPath := filepath.Join(*dataDir, "api-key")
+		// The key itself is shown only to a person at a terminal. Output
+		// that goes to a file or a log collector gets the path instead.
+		if st, err := os.Stderr.Stat(); err == nil && st.Mode()&os.ModeCharDevice != 0 {
+			fmt.Fprintf(os.Stderr, "\nA new API key was created. It is shown this once and kept in %s\n\n    %s\n\n", keyPath, key)
+		} else {
+			log.Info("a new API key was created; read it from its file", "file", keyPath)
+		}
+	}
+
+	errc := make(chan error, 1)
+	go func() { errc <- serveOn(httpSrv, ln) }()
+	select {
+	case err := <-errc:
+		return err
+	case <-ctx.Done():
+	}
+	// Sandboxes are left running: they are recorded and picked up again on
+	// the next start. Only the API stops.
+	log.Info("shutting down; sandboxes keep running")
+	shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := httpSrv.Shutdown(shutCtx); err != nil {
+		httpSrv.Close()
+	}
+	return nil
+}
+
+// serveOn serves over HTTPS when the server was given a certificate, and
+// over plain HTTP otherwise.
+func serveOn(srv *http.Server, ln net.Listener) error {
+	if srv.TLSConfig != nil {
+		return srv.ServeTLS(ln, "", "")
+	}
+	return srv.Serve(ln)
+}
+
+// tlsConfig reads the certificate the API is served with. Both files or
+// neither: neither means plain HTTP.
+func tlsConfig(certFile, keyFile string) (*tls.Config, error) {
+	if certFile == "" && keyFile == "" {
+		return nil, nil
+	}
+	if certFile == "" || keyFile == "" {
+		return nil, errors.New("--tls-cert and --tls-key go together: give both, or neither for plain HTTP")
+	}
+	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
+	if err != nil {
+		return nil, fmt.Errorf("reading the TLS certificate: %w", err)
+	}
+	return &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}, nil
+}

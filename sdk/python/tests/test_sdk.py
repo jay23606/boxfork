@@ -1,0 +1,1025 @@
+"""Tests of the SDK against the daemon's real API on an in-memory engine.
+
+Run from the repository root with `make test-python`, which builds the test
+server first. Its sandboxes are ordinary processes of this machine, so every
+path used here is under the server's own temporary directory.
+"""
+
+import gc
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+import types
+import unittest
+import warnings
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+
+import agentbox  # noqa: E402
+from agentbox import (AgentboxError, APIError, CommandError, DaemonUnreachable, GPUUnavailable, NotFound,  # noqa: E402
+                      Mount, Sandbox, Snapshot, Toolkit, Unauthorized, Volume)
+
+SERVER = None
+DIR = ""
+
+
+def setUpModule():
+    global SERVER, DIR
+    binary = os.environ.get("AGENTBOX_TESTSERVER") or os.path.join(
+        os.path.dirname(__file__), "..", "..", "..", "bin", "agentbox-testserver")
+    SERVER = subprocess.Popen([binary, "--gpus", "1"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    hello = json.loads(SERVER.stdout.readline())
+    os.environ["AGENTBOX_URL"], os.environ["AGENTBOX_API_KEY"] = hello["url"], hello["key"]
+    DIR = hello["dir"]
+
+
+def tearDownModule():
+    SERVER.stdin.close()
+    SERVER.wait(timeout=10)
+    SERVER.stdout.close()
+
+
+def path(*parts):
+    return os.path.join(DIR, *parts)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.addCleanup(self.remove_everything)
+
+    def remove_everything(self):
+        for info in Sandbox.list():
+            Sandbox.connect(info.id).kill()
+        for snap in Snapshot.list():
+            snap.delete()
+        for volume in Volume.list():
+            volume.delete()
+
+    def sandbox(self, *args, **kwargs):
+        return Sandbox.create(*args, **kwargs)
+
+
+class TestCommands(Base):
+    def test_create_and_describe(self):
+        before = time.time()
+        sbx = self.sandbox("python:3.12", timeout=600, cpus=2, memory_mb=512, metadata={"job": "7"}, network=False)
+        info = sbx.info
+        self.assertTrue(sbx.id.startswith("sbx_"))
+        self.assertEqual((info.image, info.state, info.cpus, info.memory_mb, info.network, info.metadata),
+                         ("python:3.12", "running", 2, 512, False, {"job": "7"}))
+        self.assertAlmostEqual(info.expires_at.timestamp(), before + 600, delta=10)
+        self.assertAlmostEqual(info.created_at.timestamp(), before, delta=10)
+        self.assertEqual([s.id for s in Sandbox.list()], [sbx.id])
+        self.assertEqual(Sandbox.connect(sbx.id).info.metadata, {"job": "7"})
+        # 0 means it never expires; left out, the host's default applies.
+        self.assertIsNone(self.sandbox(timeout=0).info.expires_at)
+        self.assertIsNotNone(self.sandbox().info.expires_at)
+        # Suspended when idle only if asked, and never sooner than the host
+        # allows.
+        self.assertEqual(info.suspend_after, 0)
+        self.assertEqual(self.sandbox(suspend_after=90).info.suspend_after, 90)
+        self.assertEqual(self.sandbox(suspend_after=0).info.suspend_after, 0)
+        with self.assertRaises(agentbox.APIError) as bad:
+            self.sandbox(suspend_after=2)
+        self.assertEqual((bad.exception.code, len(Sandbox.list())), ("invalid_request", 5))
+
+    def test_run(self):
+        sbx = self.sandbox()
+        r = sbx.run("echo out; echo err >&2; exit 3")
+        self.assertEqual((r.stdout, r.stderr, r.exit_code, r.ok), ("out\n", "err\n", 3, False))
+        self.assertTrue(sbx.commands.run("true").ok)
+        # A list is run exactly as given: nothing re-splits or expands it.
+        r = sbx.run(["printf", "%s|", "a b", "$HOME", "c;d"])
+        self.assertEqual(r.stdout, "a b|$HOME|c;d|")
+        r = sbx.run('cat; echo " $WHO $(basename "$PWD")"', stdin="piped in", env={"WHO": "me"}, cwd=DIR)
+        self.assertEqual(r.stdout, "piped in me " + os.path.basename(DIR) + "\n")
+        self.assertEqual(sbx.run("cat", stdin=b"bytes").stdout, "bytes")
+        self.assertEqual(sbx.run("printf 'h\\xc3\\xa9llo'").stdout, "héllo")
+
+    def test_timeout_and_check(self):
+        sbx = self.sandbox()
+        began = time.time()
+        r = sbx.run("echo before; sleep 30", timeout=0.4)
+        self.assertLess(time.time() - began, 10)
+        self.assertTrue(r.timed_out)
+        self.assertFalse(r.ok)
+        self.assertEqual(r.stdout, "before\n")
+        with self.assertRaises(CommandError) as raised:
+            sbx.run("echo the reason >&2; exit 2", check=True)
+        self.assertIn("exited with code 2", str(raised.exception))
+        self.assertIn("the reason", str(raised.exception))
+        self.assertEqual(raised.exception.result.exit_code, 2)
+        with self.assertRaises(CommandError) as raised:
+            sbx.run("sleep 30", timeout=0.3, check=True)
+        self.assertIn("timed out", str(raised.exception))
+        with self.assertRaises(AgentboxError) as raised:
+            sbx.run("true", cwd=path("no-such-directory"))
+        self.assertIn("could not be started", str(raised.exception))
+
+    def test_streaming(self):
+        sbx = self.sandbox()
+        seen = []
+        began = time.time()
+        r = sbx.run("echo one; echo two >&2; sleep 1; echo thr€e; exit 5",
+                    on_stdout=lambda text: seen.append(("out", text, time.time() - began)),
+                    on_stderr=lambda text: seen.append(("err", text, time.time() - began)))
+        self.assertEqual((r.stdout, r.stderr, r.exit_code), ("one\nthr€e\n", "two\n", 5))
+        self.assertEqual("".join(t for kind, t, _ in seen if kind == "out"), "one\nthr€e\n")
+        self.assertEqual("".join(t for kind, t, _ in seen if kind == "err"), "two\n")
+        # Output arrives while the command runs, not all at the end.
+        self.assertLess(seen[0][2], 0.7)
+        self.assertGreater(seen[-1][2], 0.9)
+        # Only one of the two callbacks is enough to stream.
+        got = []
+        self.assertEqual(sbx.run("echo x; echo y >&2", on_stderr=got.append).stdout, "x\n")
+        self.assertEqual(got, ["y\n"])
+        self.assertTrue(sbx.run("sleep 30", timeout=0.3, on_stdout=got.append).timed_out)
+        with self.assertRaises(CommandError):
+            sbx.run("exit 1", on_stdout=got.append, check=True)
+
+    def test_a_character_split_across_two_pieces_of_output(self):
+        sbx = self.sandbox()
+        got = []
+        # The two bytes of "é" are written half a second apart.
+        r = sbx.run("printf 'caf\\303'; sleep 0.5; printf '\\251!'", on_stdout=got.append)
+        self.assertEqual(r.stdout, "café!")
+        self.assertEqual("".join(got), "café!")
+        self.assertNotIn("�", "".join(got))
+
+
+class TestFiles(Base):
+    def test_files(self):
+        sbx = self.sandbox()
+        f = path("files", "deep", "note.txt")
+        self.assertEqual(sbx.files.write(f, "héllo\n"), 7)
+        self.assertEqual(sbx.files.read(f), "héllo\n")
+        self.assertEqual(sbx.files.read_bytes(f), "héllo\n".encode())
+        blob = bytes(range(256)) * 4000  # 1 MB that is not text
+        sbx.files.write(path("files", "blob"), blob)
+        self.assertEqual(sbx.files.read_bytes(path("files", "blob")), blob)
+        sbx.files.write(path("files", "empty"), "")
+        self.assertEqual(sbx.files.read(path("files", "empty")), "")
+
+        sbx.files.write(path("files", "tool"), "#!/bin/sh\necho ran\n", executable=True)
+        self.assertEqual(sbx.run(path("files", "tool")).stdout, "ran\n")
+        sbx.files.write(path("files", "private"), "x", mode=0o600)
+        self.assertEqual(sbx.files.stat(path("files", "private")).mode, "0600")
+
+        entries = {e.name: e for e in sbx.files.list(path("files"))}
+        self.assertEqual(sorted(entries), ["blob", "deep", "empty", "private", "tool"])
+        self.assertEqual((entries["deep"].type, entries["blob"].type, entries["blob"].size), ("dir", "file", len(blob)))
+        self.assertEqual(entries["tool"].mode, "0755")
+        self.assertAlmostEqual(entries["blob"].modified_at.timestamp(), time.time(), delta=30)
+
+        self.assertTrue(sbx.files.exists(f))
+        self.assertFalse(sbx.files.exists(path("files", "nope")))
+        sbx.files.make_dir(path("files", "made", "inside"))
+        self.assertEqual(sbx.files.stat(path("files", "made", "inside")).type, "dir")
+        sbx.files.rename(f, path("files", "moved.txt"))
+        self.assertFalse(sbx.files.exists(f))
+        self.assertEqual(sbx.files.read(path("files", "moved.txt")), "héllo\n")
+        sbx.files.remove(path("files", "deep"))
+        self.assertFalse(sbx.files.exists(path("files", "deep")))
+        with self.assertRaises(NotFound):
+            sbx.files.read(path("files", "nope"))
+        # Only "no such file" means a file does not exist. Anything else
+        # that was not found is an error, not an answer.
+        real_stat = sbx.files.stat
+        for code in ("sandbox_not_found", "volume_not_found", "snapshot_not_found", ""):
+            def gone(_path, code=code):
+                raise NotFound(404, code, "something else is missing")
+            sbx.files.stat = gone
+            with self.assertRaises(NotFound, msg=code):
+                sbx.files.exists(f)
+        sbx.files.stat = real_stat
+        with self.assertRaises(APIError):
+            sbx.files.read("relative/path")
+
+    def test_upload_and_download(self):
+        sbx = self.sandbox()
+        local = path("local-script.sh")
+        with open(local, "w") as f:
+            f.write("#!/bin/sh\necho uploaded\n" + "# padding\n" * 200000)  # 2 MB
+        os.chmod(local, 0o750)
+        size = os.path.getsize(local)
+        self.assertEqual(sbx.files.upload(local, path("up", "script.sh")), size)
+        self.assertEqual(sbx.files.stat(path("up", "script.sh")).mode, "0750")
+        self.assertEqual(sbx.run(path("up", "script.sh")).stdout, "uploaded\n")
+        back = path("back.sh")
+        self.assertEqual(sbx.files.download(path("up", "script.sh"), back), size)
+        with open(local, "rb") as a, open(back, "rb") as b:
+            self.assertEqual(a.read(), b.read())
+        # A download that fails leaves nothing behind.
+        target = path("downloads")
+        os.mkdir(target)
+        with self.assertRaises(NotFound):
+            sbx.files.download(path("up", "nope"), os.path.join(target, "nope"))
+        self.assertEqual(os.listdir(target), [])
+
+    def test_a_download_cut_short(self):
+        """A daemon that promises 100 bytes and hangs up after 10."""
+        listener = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(listener.close)
+
+        def serve():
+            for _ in range(2):
+                conn, _addr = listener.accept()
+                with conn:
+                    conn.recv(65536)
+                    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"
+                                 b"Content-Length: 100\r\n\r\n" + b"x" * 10)
+        threading.Thread(target=serve, daemon=True).start()
+
+        real = self.sandbox()
+        from agentbox._http import Connection
+        broken = Sandbox(real._info, Connection("http://127.0.0.1:%d" % listener.getsockname()[1], "abx_some_key_0000000000000"))
+        with self.assertRaises(AgentboxError) as raised:
+            broken.files.read_bytes("/any")
+        self.assertIn("cut short", str(raised.exception))
+        target = path("cut-short")
+        os.mkdir(target)
+        with self.assertRaises(AgentboxError) as raised:
+            broken.files.download("/any", os.path.join(target, "file"))
+        self.assertIn("cut short", str(raised.exception))
+        # Neither the file nor a partial copy of it is left.
+        self.assertEqual(os.listdir(target), [])
+
+    def test_error_answers_are_closed(self):
+        """Every response is closed, the ones that carry an error too."""
+        sbx = self.sandbox()
+        with warnings.catch_warnings(record=True) as seen:
+            warnings.simplefilter("always")
+            for _ in range(3):
+                with self.assertRaises(NotFound):
+                    sbx.files.read(path("no-such-file"))
+                with self.assertRaises(APIError):
+                    Sandbox.create(gpu=99)
+            gc.collect()
+        leaks = [str(w.message) for w in seen if issubclass(w.category, ResourceWarning)]
+        self.assertEqual(leaks, [])
+
+    def test_exists_does_not_hide_a_missing_sandbox(self):
+        sbx = self.sandbox()
+        sbx.kill()
+        with self.assertRaises(NotFound):
+            sbx.files.exists(path("anything"))
+
+
+class TestLifecycle(Base):
+    def test_snapshot_and_fork(self):
+        sbx = self.sandbox(metadata={"team": "a"})
+        snap = sbx.snapshot(metadata={"why": "before the risky step"})
+        self.assertTrue(snap.id.startswith("snap_"))
+        self.assertEqual((snap.sandbox_id, snap.metadata), (sbx.id, {"why": "before the risky step"}))
+        self.assertEqual([s.id for s in Snapshot.list()], [snap.id])
+
+        for start in (snap, snap.id):  # the object or its id
+            child = Sandbox.create(snapshot=start)
+            self.assertEqual(child.info.snapshot, snap.id)
+        # A snapshot in use cannot be deleted.
+        with self.assertRaises(APIError) as raised:
+            snap.delete()
+        self.assertEqual(raised.exception.code, "in_use")
+
+        copies = sbx.fork(3, timeout=120)
+        self.assertEqual(len({c.id for c in copies} | {sbx.id}), 4)
+        for c in copies:
+            self.assertEqual(c.info.metadata, {"team": "a"})
+            self.assertLess(c.info.expires_at.timestamp(), time.time() + 121)
+            self.assertEqual(c.run("echo in the copy").stdout, "in the copy\n")
+        self.assertEqual(len(sbx.fork()), 1)
+        with self.assertRaises(APIError):
+            sbx.fork(10000)
+        with self.assertRaises(NotFound):
+            Sandbox.create(snapshot="snap_nope")
+
+    def test_an_image_that_keeps_files_in_a_volume(self):
+        # What is written there is in no snapshot, and the sandbox and the
+        # snapshot both say so.
+        sbx = self.sandbox(image="postgres:17")
+        self.assertEqual(sbx.info.unsaved_paths, ("/var/lib/postgresql/data",))
+        self.assertEqual(sbx.snapshot().excluded_paths, ("/var/lib/postgresql/data",))
+        with self.assertRaises(APIError) as raised:
+            self.sandbox(image="postgres:17", suspend_after=60)
+        self.assertIn("cannot be suspended", str(raised.exception))
+        plain = self.sandbox()
+        self.assertEqual((plain.info.unsaved_paths, plain.snapshot().excluded_paths), ((), ()))
+
+    def test_volumes(self):
+        self.assertEqual(Volume.list(), [])
+        data = Volume.create("data")
+        self.assertEqual((data.name, data.sandboxes, data.default_path), ("data", (), ""))
+        self.assertLess(abs(data.created_at.timestamp() - time.time()), 10 * 366 * 86400)
+        with self.assertRaises(APIError) as raised:
+            Volume.create("data")
+        self.assertEqual((raised.exception.status, raised.exception.code), (409, "already_exists"))
+        with self.assertRaises(APIError) as raised:
+            Volume.create("Not A Name")
+        self.assertEqual(raised.exception.code, "invalid_request")
+
+        # Mounted three ways: from the volume, as a Mount, and as written
+        # on a command line.
+        models = Volume.create("models")
+        sbx = self.sandbox(volumes=[data.at("/data"), Mount("data", "/again", read_only=True), "models:/models:ro"])
+        want = (Mount("data", "/again", True), Mount("data", "/data", False), Mount("models", "/models", True))
+        self.assertEqual(sbx.info.volumes, want)
+        self.assertEqual(Sandbox.connect(sbx.id).info.volumes, want)
+        self.assertEqual([(v.name, v.sandboxes) for v in Volume.list()], [("data", (sbx.id,)), ("models", (sbx.id,))])
+        # A snapshot leaves out what is on the volumes, and says so; a copy
+        # mounts the same volumes.
+        self.assertEqual(sbx.snapshot().excluded_paths, ("/again", "/data", "/models"))
+        copy = sbx.fork()[0]
+        self.assertEqual(copy.info.volumes, want)
+        self.assertEqual(self.sandbox().info.volumes, ())
+        # One string alone is one mount, not its letters.
+        self.assertEqual(self.sandbox(volumes="data:/d").info.volumes, (Mount("data", "/d"),))
+
+        with self.assertRaises(APIError) as raised:
+            data.delete()
+        self.assertEqual((raised.exception.status, raised.exception.code), (409, "in_use"))
+        self.assertIn(sbx.id, str(raised.exception))
+        with self.assertRaises(NotFound) as raised:
+            self.sandbox(volumes=["nosuch:/x"])
+        self.assertEqual(raised.exception.code, "volume_not_found")
+        with self.assertRaises(APIError) as raised:
+            self.sandbox(volumes=[data.at("relative")])
+        self.assertEqual(raised.exception.code, "invalid_request")
+        for bad in ("data", "data:", ":/data", "data:/data:readonly", "a:/b:ro:x"):
+            with self.assertRaises(ValueError, msg=bad):
+                self.sandbox(volumes=[bad])
+        with self.assertRaises(TypeError):
+            self.sandbox(volumes=[{"name": "data", "path": "/data"}])
+        self.assertEqual(Mount.parse("a:/b:rw"), Mount("a", "/b", False))
+
+        for box in Sandbox.list():
+            Sandbox.connect(box.id).kill()
+        data.delete()
+        with self.assertRaises(NotFound):
+            data.delete()
+        self.assertEqual([v.name for v in Volume.list()], ["models"])
+
+    def test_gpus(self):
+        self.assertEqual([(g.name, g.sandbox_id, g.missing, g.suspect) for g in agentbox.gpus()], [("NVIDIA A100", "", False, False)])
+        sbx = self.sandbox(gpu=1)
+        self.assertEqual([g.name for g in sbx.gpus], ["NVIDIA A100"])
+        # The sandbox was asked which GPU it sees, and it is this one.
+        self.assertTrue(sbx.info.gpu_verified)
+        self.assertFalse(self.sandbox().info.gpu_verified)
+        self.assertEqual([g.sandbox_id for g in agentbox.gpus()], [sbx.id])
+        with self.assertRaises(GPUUnavailable):
+            self.sandbox(gpu=1)
+        # Each copy of a GPU sandbox wants a GPU of its own...
+        with self.assertRaises(GPUUnavailable):
+            sbx.fork(1)
+        # ...unless the copies are asked for without one.
+        self.assertEqual(sbx.fork(2, gpu=0)[0].gpus, [])
+        sbx.kill()
+        self.assertEqual([g.sandbox_id for g in agentbox.gpus()], [""])
+        self.assertEqual(self.sandbox().gpus, [])
+        self.assertEqual(agentbox.host_info()["gpus"], 1)
+
+    def test_pause_timeout_and_kill(self):
+        sbx = self.sandbox(timeout=600)
+        sbx.pause()
+        self.assertEqual(sbx.info.state, "paused")
+        self.assertIsNone(sbx.info.expires_at)
+        with self.assertRaises(APIError) as raised:
+            sbx.run("true")
+        self.assertEqual(raised.exception.code, "sandbox_paused")
+        sbx.resume()
+        self.assertTrue(sbx.run("true").ok)
+        sbx.set_timeout(3600)
+        self.assertAlmostEqual(sbx.info.expires_at.timestamp(), time.time() + 3600, delta=10)
+        sbx.set_timeout(0)
+        self.assertIsNone(sbx.info.expires_at)
+
+        self.assertTrue(sbx.kill())
+        self.assertFalse(sbx.kill())  # already gone: said, not raised
+        with self.assertRaises(NotFound):
+            sbx.run("true")
+        with self.assertRaises(NotFound):
+            Sandbox.connect(sbx.id)
+
+    def test_with_block_removes_the_sandbox(self):
+        with self.sandbox() as sbx:
+            sid = sbx.id
+            self.assertTrue(sbx.run("true").ok)
+        self.assertEqual(Sandbox.list(), [])
+        with self.assertRaises(ZeroDivisionError):
+            with self.sandbox() as sbx:
+                1 / 0
+        self.assertEqual(Sandbox.list(), [])
+        self.assertTrue(sid)
+
+    def test_connection_errors(self):
+        with self.assertRaises(Unauthorized):
+            Sandbox.list(api_key="abx_not_the_key_0000000000")
+        with self.assertRaises(DaemonUnreachable) as raised:
+            Sandbox.list(url="http://127.0.0.1:1")
+        self.assertIn("agentbox serve", str(raised.exception))
+        with self.assertRaises(AgentboxError):
+            Sandbox.list(url="ftp://example.com")
+
+    def test_where_the_key_comes_from(self):
+        saved = {k: os.environ.pop(k) for k in ("AGENTBOX_URL", "AGENTBOX_API_KEY")}
+        home = path("keyhome")
+        os.makedirs(home, exist_ok=True)
+        os.environ["AGENTBOX_DATA_DIR"] = home
+        try:
+            from agentbox._http import DEFAULT_URL, Connection
+            with self.assertRaises(AgentboxError) as raised:
+                Connection()
+            self.assertIn("AGENTBOX_API_KEY", str(raised.exception))
+            with open(os.path.join(home, "api-key"), "w") as f:
+                f.write("abx_from_the_file_00000000\n")
+            conn = Connection()
+            self.assertEqual((conn.url, conn.api_key), (DEFAULT_URL, "abx_from_the_file_00000000"))
+            # The local daemon's key is never sent to another machine.
+            with self.assertRaises(AgentboxError):
+                Connection("https://sandboxes.example.com")
+            os.environ["AGENTBOX_API_KEY"] = "abx_from_the_environment_0"
+            conn = Connection("sandboxes.example.com:7070/")
+            self.assertEqual((conn.url, conn.api_key), ("http://sandboxes.example.com:7070", "abx_from_the_environment_0"))
+            self.assertEqual(Connection(api_key="abx_passed_in_000000000000").api_key, "abx_passed_in_000000000000")
+        finally:
+            os.environ.pop("AGENTBOX_DATA_DIR", None)
+            os.environ.update(saved)
+
+
+class TestToolkit(Base):
+    def kit(self, **options):
+        kit = Toolkit(**options)
+        self.addCleanup(kit.close)
+        return kit
+
+    def test_definitions_in_each_shape(self):
+        kit = self.kit()
+        raw = kit.tools("raw")
+        names = [t["name"] for t in raw]
+        self.assertEqual(names, ["sandbox_create", "sandbox_exec", "sandbox_read_file", "sandbox_write_file",
+                                 "sandbox_snapshot", "sandbox_fork", "sandbox_list", "sandbox_kill", "gpu_list"])
+        schema = raw[1]["input_schema"]
+        self.assertEqual((schema["type"], schema["required"]), ("object", ["command"]))
+
+        openai = kit.tools()
+        self.assertEqual(openai, kit.tools("openai"))
+        self.assertEqual([t["function"]["name"] for t in openai], names)
+        self.assertEqual(set(openai[1]), {"type", "function"})
+        self.assertEqual(set(openai[1]["function"]), {"name", "description", "parameters"})
+        self.assertEqual((openai[1]["type"], openai[1]["function"]["parameters"]), ("function", schema))
+
+        responses = kit.tools("openai-responses")
+        self.assertEqual(set(responses[1]), {"type", "name", "description", "parameters"})
+        self.assertEqual(responses[1]["parameters"], schema)
+
+        anthropic = kit.tools("anthropic")
+        self.assertEqual(set(anthropic[1]), {"name", "description", "input_schema"})
+        self.assertEqual(anthropic[1]["input_schema"], schema)
+
+        gemini = kit.tools("gemini")
+        self.assertEqual(set(gemini[1]), {"name", "description", "parameters"})
+        self.assertNotIn("additionalProperties", json.dumps(gemini))
+        self.assertEqual(gemini[1]["parameters"]["properties"], schema["properties"])
+        # The daemon's own copy is not changed by handing out a variant.
+        self.assertIn("additionalProperties", kit.tools("raw")[1]["input_schema"])
+
+        for shape in ("openai", "openai-responses", "anthropic", "gemini", "raw"):
+            json.dumps(kit.tools(shape))  # every shape is plain JSON
+        with self.assertRaises(AgentboxError):
+            kit.tools("cobol")
+        # Asking for definitions starts nothing.
+        self.assertEqual(Sandbox.list(), [])
+
+    def test_a_sandbox_of_its_own(self):
+        kit = self.kit(image="python:3.12", gpu=1, idle_timeout=900)
+        f = path("kit", "note.txt")
+        first = kit.run_tool("sandbox_write_file", {"path": f, "content": "kept"})
+        self.assertFalse(first.is_error, first.text)
+        (info,) = Sandbox.list()
+        self.assertIn(info.id, first.text)
+        self.assertIn("started for this session", first.text)
+        self.assertEqual((info.image, len(info.gpus)), ("python:3.12", 1))
+        self.assertAlmostEqual(info.expires_at.timestamp(), time.time() + 900, delta=10)
+
+        second = kit.run_tool("sandbox_exec", {"command": "cat " + f})
+        self.assertIn("kept", second.text)
+        self.assertNotIn("started for this session", second.text)
+        self.assertEqual((second.data["exit_code"], second.data["stdout"], second.data["sandbox_id"]), (0, "kept", info.id))
+        self.assertEqual(len(Sandbox.list()), 1)
+        self.assertEqual(kit.sandboxes, [info.id])
+
+    def test_calls_as_each_api_returns_them(self):
+        kit = self.kit()
+        # Chat Completions, as a dict: the arguments are JSON text.
+        r = kit.run_tool_call({"id": "call_1", "type": "function",
+                               "function": {"name": "sandbox_exec", "arguments": '{"command": "echo chat"}'}})
+        self.assertIn("chat", r.text)
+        self.assertEqual(r.as_openai_message(), {"role": "tool", "tool_call_id": "call_1", "content": r.text})
+        # The same as the objects an SDK returns.
+        call = types.SimpleNamespace(id="call_2", type="function", function=types.SimpleNamespace(
+            name="sandbox_exec", arguments='{"command": "echo object"}'))
+        r = kit.run_tool_call(call)
+        self.assertEqual((r.call_id, "object" in r.text), ("call_2", True))
+        # Responses.
+        r = kit.run_tool_call({"type": "function_call", "call_id": "fc_1", "id": "item_9", "name": "sandbox_exec",
+                               "arguments": '{"command": "echo responses"}'})
+        self.assertEqual((r.call_id, "responses" in r.text), ("fc_1", True))
+        # Messages: the arguments are already an object.
+        r = kit.run_tool_call({"type": "tool_use", "id": "toolu_1", "name": "sandbox_exec", "input": {"command": "exit 3"}})
+        self.assertEqual(r.as_anthropic_block(),
+                         {"type": "tool_result", "tool_use_id": "toolu_1", "content": r.text, "is_error": False})
+        self.assertIn("exit code: 3", r.text)
+        r = kit.run_tool_call(types.SimpleNamespace(type="tool_use", id="toolu_2", name="sandbox_exec",
+                                                    input={"command": "echo block"}))
+        self.assertEqual((r.call_id, "block" in r.text), ("toolu_2", True))
+        # Gemini.
+        r = kit.run_tool_call({"name": "sandbox_exec", "args": {"command": "echo gemini"}})
+        self.assertEqual((r.call_id, "gemini" in r.text), ("", True))
+        # A tool with no arguments at all.
+        for empty in ({"name": "sandbox_list"}, {"function": {"name": "sandbox_list", "arguments": ""}},
+                      {"function": {"name": "sandbox_list", "arguments": "{}"}}, {"name": "sandbox_list", "input": {}}):
+            self.assertFalse(kit.run_tool_call(empty).is_error)
+        self.assertEqual(len(Sandbox.list()), 1)
+
+    def test_a_models_mistakes_come_back_as_text_for_it(self):
+        kit = self.kit()
+        cases = [
+            (lambda: kit.run_tool("sandbox_exec", '{"command": "ls"'), "invalid_request", "not valid JSON"),
+            (lambda: kit.run_tool("sandbox_exec", "[1, 2]"), "invalid_request", "JSON object"),
+            (lambda: kit.run_tool("sandbox_exec", {"comand": "ls"}), "invalid_request", "comand"),
+            (lambda: kit.run_tool("sandbox_teleport", {}), "unknown_tool", "sandbox_exec"),
+            (lambda: kit.run_tool_call({"id": "x"}), "invalid_request", "names no tool"),
+            (lambda: kit.run_tool("sandbox_exec", {"sandbox_id": "sbx_nope", "command": "ls"}), "sandbox_not_found", "sandbox_list"),
+            (lambda: kit.run_tool("sandbox_create", {"gpu": 7}), "gpu_unavailable", "GPU"),
+        ]
+        for call, code, say in cases:
+            r = call()
+            self.assertTrue(r.is_error, r.text)
+            self.assertEqual(r.code, code, r.text)
+            self.assertIn(say, r.text)
+        # A sandbox the model named that is gone is not replaced by guesswork.
+        self.assertEqual(len(Sandbox.list()), 1)
+
+    def test_no_daemon(self):
+        kit = Toolkit(url="http://127.0.0.1:1", api_key="abx_some_key_0000000000000")
+        r = kit.run_tool("sandbox_exec", {"command": "true"})
+        self.assertTrue(r.is_error)
+        self.assertEqual(r.code, "unreachable")
+        self.assertIn("agentbox serve", r.text)
+        kit.close()  # nothing to remove, nothing raised
+
+    def test_the_cap(self):
+        kit = self.kit(max_sandboxes=3)
+        self.assertFalse(kit.run_tool("sandbox_exec", {"command": "true"}).is_error)   # its own: 1
+        self.assertFalse(kit.run_tool("sandbox_create", {}).is_error)                  # 2
+        r = kit.run_tool("sandbox_fork", {"count": 2})
+        self.assertEqual((r.is_error, r.code), (True, "limit_reached"))
+        self.assertIn("at most 3", r.text)
+        self.assertFalse(kit.run_tool("sandbox_fork", {}).is_error)                    # 3
+        self.assertTrue(kit.run_tool("sandbox_create", {}).is_error)
+        self.assertEqual(len(Sandbox.list()), 3)
+        kit.run_tool("sandbox_kill", {"sandbox_id": kit.sandboxes[0]})
+        self.assertFalse(kit.run_tool("sandbox_create", {}).is_error)
+
+    def test_sandboxes_live_while_used(self):
+        kit = self.kit(idle_timeout=900)
+
+        def left(sid):
+            return Sandbox.connect(sid).info.expires_at.timestamp() - time.time()
+
+        kit.run_tool("sandbox_exec", {"command": "true"})
+        own = kit.sandboxes[0]
+        Sandbox.connect(own).set_timeout(60)       # as if 14 minutes had passed
+        kit.run_tool("sandbox_exec", {"command": "true"})
+        self.assertAlmostEqual(left(own), 900, delta=10)
+
+        made = kit.run_tool("sandbox_create", {}).data["id"]
+        self.assertAlmostEqual(left(made), 900, delta=10)
+        Sandbox.connect(made).set_timeout(60)
+        kit.run_tool("sandbox_exec", {"sandbox_id": made, "command": "true"})
+        self.assertAlmostEqual(left(made), 900, delta=10)
+
+        # A timeout the model chose is its choice: it is not overruled.
+        chosen = kit.run_tool("sandbox_create", {"timeout_seconds": 60}).data["id"]
+        kit.run_tool("sandbox_exec", {"sandbox_id": chosen, "command": "true"})
+        self.assertLess(left(chosen), 61)
+        # Nor is a sandbox the toolkit did not start.
+        outside = self.sandbox(timeout=60)
+        kit.run_tool("sandbox_exec", {"sandbox_id": outside.id, "command": "true"})
+        self.assertLess(left(outside.id), 61)
+
+    def test_a_sandbox_that_expired_is_replaced_and_said_so(self):
+        kit = self.kit()
+        kit.run_tool("sandbox_exec", {"command": "true"})
+        old = kit.sandboxes[0]
+        Sandbox.connect(old).kill()
+        r = kit.run_tool("sandbox_exec", {"command": "echo still works"})
+        self.assertFalse(r.is_error, r.text)
+        (new,) = kit.sandboxes
+        self.assertNotEqual(new, old)
+        for say in (old, new, "Files from before are gone", "still works"):
+            self.assertIn(say, r.text)
+
+    def test_a_cleanup_that_fails_is_said(self):
+        from agentbox._http import Connection
+        kit = Toolkit()
+        kit.run_tool("sandbox_exec", {"command": "true"})
+        kit.run_tool("sandbox_create", {})
+        ids = sorted(kit.sandboxes)
+        real, kit._conn = kit._conn, Connection("http://127.0.0.1:1", "abx_some_key_0000000000000")
+        with self.assertRaises(AgentboxError) as raised:
+            kit.close()
+        for sid in ids:
+            self.assertIn(sid, str(raised.exception))
+        self.assertIn("left to expire", str(raised.exception))
+        # They are still known, so closing again once the daemon is back removes them.
+        self.assertEqual(sorted(kit.sandboxes), ids)
+        # An error on its way out of a with block is not replaced by this one.
+        with self.assertRaises(ZeroDivisionError):
+            with kit:
+                1 / 0
+        kit._conn = real
+        kit.close()
+        self.assertEqual(kit.sandboxes, [])
+        self.assertEqual(Sandbox.list(), [])
+
+    def test_close(self):
+        outside = self.sandbox()
+        with Toolkit() as kit:
+            kit.run_tool("sandbox_exec", {"command": "true"})
+            kit.run_tool("sandbox_create", {"gpu": 1})
+            kit.run_tool("sandbox_fork", {"count": 2})
+            removed = kit.sandboxes[0]
+            kit.run_tool("sandbox_kill", {"sandbox_id": removed})
+            self.assertEqual(len(Sandbox.list()), 4)
+        # What the toolkit started is gone, the GPU is free, the rest is not touched.
+        self.assertEqual([s.id for s in Sandbox.list()], [outside.id])
+        self.assertEqual(agentbox.gpus()[0].sandbox_id, "")
+        self.assertEqual(kit.sandboxes, [])
+
+        with Toolkit(keep=True) as kit:
+            kit.run_tool("sandbox_exec", {"command": "true"})
+            kept = kit.sandboxes[0]
+        self.assertIn(kept, [s.id for s in Sandbox.list()])
+
+    def test_two_first_calls_at_once_share_one_sandbox(self):
+        kit = self.kit()
+        results = []
+        threads = [threading.Thread(target=lambda n=n: results.append(kit.run_tool("sandbox_exec", {"command": f"echo {n}"})))
+                   for n in range(6)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual([r.is_error for r in results], [False] * 6)
+        self.assertEqual(len(Sandbox.list()), 1)
+
+    def test_code_blocks_for_models_without_tool_calling(self):
+        kit = self.kit()
+        work = path("blocks")
+        reply = ("Here is the plan.\n\n```sh\necho from the shell\nexit 4\n```\n\nIt should print:\n\n"
+                 "```\nfrom the shell\n```\n\nand a table:\n\n```json\n{\"not\": \"code\"}\n```\n\n"
+                 "```bash title=\"second\"\necho again $((6*7))\n```\n")
+        out = kit.run_code_blocks(reply, workdir=work)
+        self.assertEqual(out.count("[block"), 2)
+        self.assertIn("[block 1, sh]\nexit code: 4\nstdout:\nfrom the shell", out)
+        self.assertIn("again 42", out)
+        self.assertNotIn("not", out.replace("cannot", ""))
+        # Nothing to run is None, and starts nothing.
+        other = self.kit()
+        self.assertIsNone(other.run_code_blocks("No code here.\n\n```\njust output\n```\n"))
+        self.assertIsNone(other.run_code_blocks("```python\n\n```"))
+        self.assertEqual(other.sandboxes, [])
+
+    def test_a_whole_conversation_with_a_scripted_model(self):
+        """The loop a developer writes, with a stand-in for the model."""
+        kit = self.kit()
+        f = path("loop", "answer.txt")
+        script = [  # what the "model" asks for, turn by turn
+            [{"id": "c1", "type": "function", "function": {"name": "sandbox_write_file", "arguments": json.dumps(
+                {"path": f, "content": "6 * 7\n"})}}],
+            [{"id": "c2", "type": "function", "function": {"name": "sandbox_exec", "arguments": json.dumps(
+                {"command": f"echo $(( $(cat {f}) ))"})}},
+             {"id": "c3", "type": "function", "function": {"name": "gpu_list", "arguments": "{}"}}],
+            [],
+        ]
+        messages = [{"role": "user", "content": "What is six times seven? Use the sandbox."}]
+        tools = kit.tools("openai")
+        turns = 0
+        for calls in script:
+            turns += 1
+            self.assertTrue(tools)
+            messages.append({"role": "assistant", "tool_calls": calls})
+            if not calls:
+                break
+            for call in calls:
+                messages.append(kit.run_tool_call(call).as_openai_message())
+        tool_messages = [m for m in messages if m["role"] == "tool"]
+        self.assertEqual([m["tool_call_id"] for m in tool_messages], ["c1", "c2", "c3"])
+        self.assertIn("42", tool_messages[1]["content"])
+        self.assertIn("NVIDIA A100", tool_messages[2]["content"])
+        self.assertEqual((turns, len(Sandbox.list())), (3, 1))
+        json.dumps(messages)  # everything handed back is plain JSON
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class Listener:
+    """A server of this machine that records each request's first line and
+    whether a key came with it, and answers every one the same way."""
+
+    def __init__(self, test, status=200, headers=(), body=b'{"sandboxes": []}'):
+        self.heard = []
+        self._sock = socket.create_server(("127.0.0.1", 0))
+        self.url = "http://127.0.0.1:%d" % self._sock.getsockname()[1]
+        self._answer = (b"HTTP/1.1 %d X\r\nContent-Type: application/json\r\nConnection: close\r\n" % status
+                        + b"".join(h.encode() + b"\r\n" for h in headers)
+                        + b"Content-Length: %d\r\n\r\n" % len(body) + body)
+        test.addCleanup(self._sock.close)
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self):
+        while True:
+            try:
+                conn, _addr = self._sock.accept()
+            except OSError:
+                return
+            with conn:
+                lines = conn.recv(65536).decode("latin1").split("\r\n")
+                self.heard.append((lines[0], any(l.lower().startswith("authorization:") for l in lines)))
+                conn.sendall(self._answer)
+
+
+class TestTheKeyGoesNowhereElse(Base):
+    def proxied(self, proxy):
+        env = {name: proxy.url for name in ("http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY")}
+        env.update(no_proxy="", NO_PROXY="")
+        saved = {name: os.environ.get(name) for name in env}
+        os.environ.update(env)
+
+        def restore():
+            for name, value in saved.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+        self.addCleanup(restore)
+
+    def test_a_local_daemon_is_not_reached_through_a_proxy(self):
+        proxy = Listener(self)
+        self.proxied(proxy)
+        # Everything that talks to the daemon, with a proxy in the environment.
+        sbx = self.sandbox()
+        self.assertEqual(sbx.run("echo direct").stdout, "direct\n")
+        self.assertEqual(sbx.run("echo streamed", on_stdout=lambda _t: None).stdout, "streamed\n")
+        sbx.files.write(path("proxied.txt"), "x")
+        self.assertEqual(sbx.files.read(path("proxied.txt")), "x")
+        with Toolkit() as kit:
+            self.assertFalse(kit.run_tool("sandbox_exec", {"command": "true"}).is_error)
+        self.assertEqual(len(Sandbox.list()), 1)
+        self.assertEqual(proxy.heard, [])
+        # By each of its names.
+        port = os.environ["AGENTBOX_URL"].rsplit(":", 1)[1]
+        self.assertEqual(len(Sandbox.list(url="http://localhost:" + port)), 1)
+        self.assertEqual(proxy.heard, [])
+
+    def test_a_daemon_elsewhere_is_reached_as_the_environment_says(self):
+        """Only the local case is special: a proxy is still how the world outside is reached."""
+        proxy = Listener(self)
+        self.proxied(proxy)
+        self.assertEqual(Sandbox.list(url="http://sandboxes.example.com:7070", api_key="abx_some_key_0000000000000"), [])
+        self.assertEqual(proxy.heard, [("GET http://sandboxes.example.com:7070/v1/sandboxes HTTP/1.1", True)])
+
+    def test_the_key_does_not_follow_a_redirect(self):
+        from agentbox._http import Connection
+        elsewhere = Listener(self)
+        for status in (301, 302, 303, 307, 308):
+            not_the_daemon = Listener(self, status, ["Location: " + elsewhere.url + "/v1/sandboxes"], b"")
+            conn = Connection(not_the_daemon.url, "abx_some_key_0000000000000")
+            calls = (lambda: conn.call("GET", "/v1/sandboxes"),
+                     lambda: conn.call("POST", "/v1/tools/sandbox_list", json_body={}),
+                     lambda: conn.open("PUT", "/v1/sandboxes/sbx_1/files", query={"path": "/f"}, body=b"x", length=1))
+            for call in calls:
+                with warnings.catch_warnings(record=True) as seen:
+                    warnings.simplefilter("always")
+                    with self.assertRaises(APIError) as raised:
+                        call()
+                    gc.collect()
+                self.assertEqual((raised.exception.status, raised.exception.code), (status, "http_error"))
+                for say in ("redirect", elsewhere.url, "not followed"):
+                    self.assertIn(say, str(raised.exception))
+                self.assertEqual([str(w.message) for w in seen if issubclass(w.category, ResourceWarning)], [])
+            self.assertEqual(len(not_the_daemon.heard), len(calls))
+        self.assertEqual(elsewhere.heard, [])
+        # As a tool result, it is words for the model.
+        kit = Toolkit(url=Listener(self, 302, ["Location: " + elsewhere.url + "/x"], b"").url, api_key="abx_some_key_0000000000000")
+        r = kit.run_tool("sandbox_list")
+        self.assertEqual((r.is_error, r.code), (True, "http_error"))
+        self.assertEqual(elsewhere.heard, [])
+
+
+class TestBytesAndModes(Base):
+    def test_input_that_is_not_text(self):
+        sbx = self.sandbox()
+        raw = bytes(range(256)) * 4
+        got = path("stdin.bin")
+        self.assertTrue(sbx.run(["sh", "-c", 'cat > "$0"', got], stdin=raw).ok)
+        with open(got, "rb") as f:
+            self.assertEqual(f.read(), raw)
+        for kind in (bytearray(raw), memoryview(raw)):
+            self.assertTrue(sbx.run(["sh", "-c", 'cat > "$0"', got], stdin=kind, on_stdout=lambda _t: None).ok)
+            with open(got, "rb") as f:
+                self.assertEqual(f.read(), raw)
+        # No bytes at all is still input: the command sees its end.
+        r = sbx.run("cat; echo done", stdin=b"", timeout=20)
+        self.assertEqual((r.stdout, r.timed_out), ("done\n", False))
+
+    def test_a_download_keeps_the_files_mode(self):
+        sbx = self.sandbox()
+        old = os.umask(0o022)
+        self.addCleanup(os.umask, old)
+        folder = path("modes")
+        os.makedirs(folder, exist_ok=True)
+        for name, mode in (("run.sh", 0o755), ("private", 0o600), ("shared", 0o666)):
+            inside = os.path.join(folder, "in-" + name)
+            sbx.files.write(inside, "#!/bin/sh\necho ran\n", mode=mode)
+            out = os.path.join(folder, "out-" + name)
+            sbx.files.download(inside, out)
+            self.assertEqual(oct(os.stat(out).st_mode & 0o777), oct(mode & ~0o022), name)
+        self.assertEqual(subprocess.run([os.path.join(folder, "out-run.sh")], capture_output=True).stdout, b"ran\n")
+        # Over a file that is there, the copy has the source's mode too.
+        sbx.files.download(os.path.join(folder, "in-private"), os.path.join(folder, "out-run.sh"))
+        self.assertEqual(oct(os.stat(os.path.join(folder, "out-run.sh")).st_mode & 0o777), "0o600")
+        self.assertEqual([n for n in os.listdir(folder) if n.startswith(".agentbox-download-")], [])
+
+    def test_a_streamed_command_that_never_stops_printing(self):
+        sbx = self.sandbox()
+        seen = {"out": 0, "err": 0}
+
+        def count(kind):
+            def add(text):
+                seen[kind] += len(text)
+            return add
+        # 6 MiB on each stream: the callbacks get all of it, the result the
+        # first 4 MiB and the news that there was more.
+        # One byte goes first, on its own, so that the cut does not fall
+        # where one piece of output ends and the next begins.
+        cmd = "printf x; sleep 0.3; head -c 6291455 /dev/zero | tr '\\0' a; head -c 6291456 /dev/zero | tr '\\0' b >&2"
+        r = sbx.run(cmd, on_stdout=count("out"), on_stderr=count("err"))
+        self.assertEqual(seen, {"out": 6 << 20, "err": 6 << 20})
+        self.assertEqual((len(r.stdout), len(r.stderr), r.truncated, r.exit_code), (4 << 20, 4 << 20, True, 0))
+        self.assertEqual((r.stdout[0], set(r.stdout[1:]), set(r.stderr)), ("x", {"a"}, {"b"}))
+        # Under the limit nothing is cut and nothing is said to be.
+        r = sbx.run("head -c 1048576 /dev/zero | tr '\\0' a", on_stdout=lambda _t: None)
+        self.assertEqual((len(r.stdout), r.truncated), (1 << 20, False))
+
+
+class TestToolkitRules(Base):
+    def kit(self, **options):
+        kit = Toolkit(**options)
+        self.addCleanup(kit.close)
+        return kit
+
+    def together(self, calls):
+        results = [None] * len(calls)
+
+        def run(i):
+            results[i] = calls[i]()
+        threads = [threading.Thread(target=run, args=(i,)) for i in range(len(calls))]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        return results
+
+    def test_the_cap_holds_for_calls_made_at_once(self):
+        kit = self.kit(max_sandboxes=2)
+        results = self.together([lambda: kit.run_tool("sandbox_create", {})] * 8)
+        self.assertEqual(sorted(r.code for r in results), [""] * 2 + ["limit_reached"] * 6)
+        self.assertEqual((len(Sandbox.list()), len(kit.sandboxes)), (2, 2))
+
+        # The same for the toolkit's own sandbox and forks of it.
+        kit = self.kit(max_sandboxes=3)
+        results = self.together([lambda: kit.run_tool("sandbox_fork", {"count": 2})] * 6)
+        self.assertEqual(sum(1 for r in results if not r.is_error), 1)
+        self.assertEqual(len(kit.sandboxes), 3)
+
+    def test_a_call_that_fails_takes_no_room(self):
+        kit = self.kit(max_sandboxes=1)
+        for _ in range(3):
+            for args in ({"image": "no/such:image"}, {"cpus": "many"}, {"gpu": 7}):
+                r = kit.run_tool("sandbox_create", args)
+                self.assertTrue(r.is_error)
+                self.assertNotEqual(r.code, "limit_reached", r.text)
+        self.assertFalse(kit.run_tool("sandbox_create", {}).is_error)
+        self.assertEqual(kit.run_tool("sandbox_create", {}).code, "limit_reached")
+
+    def test_the_cap_cannot_be_spelt_around(self):
+        kit = self.kit(max_sandboxes=3)
+        kit.run_tool("sandbox_exec", {"command": "true"})
+        for args in ({"Count": 6}, {"COUNT": 6}, {"count": 2.5}, {"count": "6"}, '{"count": 2, "Count": 6}'):
+            self.assertTrue(kit.run_tool("sandbox_fork", args).is_error, args)
+        self.assertEqual(len(Sandbox.list()), 1)
+        self.assertFalse(kit.run_tool("sandbox_fork", {"count": 2}).is_error)   # the refusals took no room
+
+    def test_a_name_that_is_no_tools_is_sent_nowhere(self):
+        proxy = Listener(self, 200, body=b'{"text": "ran", "tools": []}')
+        real = self.kit()
+        definitions = real.tools("raw")
+        kit = Toolkit(url=proxy.url, api_key="abx_some_key_0000000000000")
+        kit._raw = definitions
+        for name in ("sandbox_list?x=1", "sandbox_list/../../sandboxes", "sandbox list", "sandbox_lïst", "", "../gpus", 7, None):
+            r = kit.run_tool(name, {})          # never raises, whatever the name
+            self.assertEqual((r.is_error, r.code), (True, "unknown_tool"), name)
+            self.assertIn("sandbox_exec", r.text)
+        self.assertEqual(proxy.heard, [])
+        self.assertEqual(kit.run_tool("sandbox_list").text, "ran")
+        self.assertEqual(proxy.heard, [("POST /v1/tools/sandbox_list HTTP/1.1", True)])
+
+    def test_a_sandbox_id_that_is_not_one(self):
+        kit = self.kit()
+        for sid in (123, ["sbx_1"], True, 0, False, {}):
+            r = kit.run_tool("sandbox_exec", {"sandbox_id": sid, "command": "echo ran"})
+            self.assertTrue(r.is_error, sid)
+            self.assertIn("sandbox_id", r.text)
+        # Not replaced with the toolkit's own sandbox, and none was started.
+        self.assertEqual(Sandbox.list(), [])
+        for sid in (None, ""):
+            self.assertIn("ran", kit.run_tool("sandbox_exec", {"sandbox_id": sid, "command": "echo ran"}).text)
+        self.assertEqual(len(Sandbox.list()), 1)
+
+    def test_a_sandbox_outlives_the_commands_running_in_it(self):
+        kit = self.kit(idle_timeout=60)
+
+        def left(sid):
+            return Sandbox.connect(sid).info.expires_at.timestamp() - time.time()
+
+        kit.run_tool("sandbox_exec", {"command": "true"})
+        (own,) = kit.sandboxes
+        self.assertLess(left(own), 61)
+        long = threading.Thread(target=kit.run_tool, args=("sandbox_exec", {"command": "sleep 3"}))
+        long.start()
+        time.sleep(1)
+        # The command may run for half an hour, so its sandbox is there that long.
+        self.assertAlmostEqual(left(own), 60 + 1800, delta=10)
+        # A short call beside it does not cut that down behind its back.
+        kit.run_tool("sandbox_exec", {"command": "true"})
+        kit.run_tool("sandbox_read_file", {"path": "/etc/hosts"})
+        self.assertGreater(left(own), 1800)
+        long.join()
+        self.assertAlmostEqual(left(own), 60, delta=10)
+        # A timeout the model chose is not overruled, during or after.
+        chosen = kit.run_tool("sandbox_create", {"timeout_seconds": 45}).data["id"]
+        long = threading.Thread(target=kit.run_tool, args=("sandbox_exec", {"sandbox_id": chosen, "command": "sleep 1"}))
+        long.start()
+        time.sleep(0.5)
+        self.assertLess(left(chosen), 46)
+        long.join()
+
+    def test_a_closed_toolkit_starts_nothing(self):
+        kit = Toolkit()
+        kit.run_tool("sandbox_exec", {"command": "true"})
+        kit.close()
+        for call in (lambda: kit.run_tool("sandbox_exec", {"command": "true"}),
+                     lambda: kit.run_tool("sandbox_create", {}),
+                     lambda: kit.run_tool("sandbox_list"),
+                     lambda: kit.run_tool_call({"name": "sandbox_create", "input": {}, "id": "c1"})):
+            r = call()
+            self.assertEqual((r.is_error, r.code), (True, "closed"))
+            self.assertIn("closed", r.text)
+        self.assertEqual(kit.run_tool_call({"name": "sandbox_create", "input": {}, "id": "c1"}).call_id, "c1")
+        self.assertIn("could not be run", kit.run_code_blocks("```sh\necho hi\n```"))
+        self.assertEqual((Sandbox.list(), kit.sandboxes), ([], []))
+        kit.close()  # closing twice is closing
+
+        # With keep, what there is stays, and still nothing more is started.
+        kept = Toolkit(keep=True)
+        kept.run_tool("sandbox_exec", {"command": "true"})
+        kept.close()
+        self.assertEqual(kept.run_tool("sandbox_create", {}).code, "closed")
+        self.assertEqual(len(Sandbox.list()), 1)
+
+    def test_closing_while_calls_are_under_way_leaves_nothing(self):
+        for first in ("sandbox_exec", "sandbox_create", "sandbox_fork"):
+            kit = Toolkit()
+            if first == "sandbox_fork":
+                kit.run_tool("sandbox_exec", {"command": "true"})
+            args = {"command": "sleep 0.3"} if first == "sandbox_exec" else {}
+            results = []
+            calls = [threading.Thread(target=lambda: results.append(kit.run_tool(first, args))) for _ in range(6)]
+            for t in calls:
+                t.start()
+            time.sleep(0.01)
+            kit.close()
+            for t in calls:
+                t.join()
+            self.assertEqual((first, Sandbox.list(), kit.sandboxes), (first, [], []))
+            # Each call either did its work before the close or says it was closed.
+            for r in results:
+                self.assertIn(r.code, ("", "closed", "sandbox_not_found"), r.text)

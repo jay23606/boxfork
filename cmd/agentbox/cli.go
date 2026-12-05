@@ -1,0 +1,691 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"text/tabwriter"
+	"time"
+
+	"agentbox/internal/client"
+	"agentbox/internal/mcp"
+	"agentbox/internal/sandbox"
+)
+
+// exitError ends the program with a status of its own and no message: the
+// status of a command run in a sandbox is passed on as it is.
+type exitError int
+
+func (e exitError) Error() string { return fmt.Sprintf("exit status %d", int(e)) }
+
+// command is one client subcommand.
+type command struct {
+	usage string
+	about string
+	// most is how many plain arguments the command takes at most; -1 is any
+	// number.
+	most int
+	// commandAfter, if not zero, is how many plain arguments come before a
+	// command line of its own: flags after that point belong to that command.
+	commandAfter int
+	// flags declares the command's own flags.
+	flags func(fl *flag.FlagSet)
+	run   func(ctx context.Context, c *client.Client, args []string, asJSON bool) error
+}
+
+func printJSON(v any) error {
+	enc := json.NewEncoder(os.Stdout)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
+}
+
+func table(header string, rows func(w io.Writer)) {
+	w := tabwriter.NewWriter(os.Stdout, 0, 4, 2, ' ', 0)
+	fmt.Fprintln(w, header)
+	rows(w)
+	w.Flush()
+}
+
+func expires(sb sandbox.Sandbox) string {
+	switch {
+	case sb.State == sandbox.StatePaused:
+		return "paused"
+	case sb.ExpiresAt == nil:
+		return "never"
+	}
+	left := time.Until(*sb.ExpiresAt).Round(time.Second)
+	if left <= 0 {
+		return "now"
+	}
+	return "in " + left.String()
+}
+
+func gpuNames(sb sandbox.Sandbox) string {
+	if len(sb.GPUs) == 0 {
+		return "-"
+	}
+	return fmt.Sprintf("%d x %s", len(sb.GPUs), sb.GPUs[0].Name)
+}
+
+func printSandboxes(list []sandbox.Sandbox) {
+	table("ID\tIMAGE\tSTATE\tGPUS\tEXPIRES", func(w io.Writer) {
+		for _, sb := range list {
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", sb.ID, sb.Image, sb.State, gpuNames(sb), expires(sb))
+		}
+	})
+}
+
+func need(args []string, n int, what string) error {
+	if len(args) < n {
+		return errors.New("missing " + what)
+	}
+	return nil
+}
+
+type envFlag map[string]string
+
+// mountFlag collects volumes to mount, each written name:/path[:ro].
+type mountFlag []sandbox.Mount
+
+func (m *mountFlag) String() string { return "" }
+func (m *mountFlag) Set(v string) error {
+	mt, err := sandbox.ParseMount(v)
+	if err != nil {
+		return err
+	}
+	*m = append(*m, mt)
+	return nil
+}
+
+func (e envFlag) String() string { return "" }
+func (e envFlag) Set(v string) error {
+	k, val, ok := strings.Cut(v, "=")
+	if !ok || k == "" {
+		return errors.New("write it as NAME=value")
+	}
+	e[k] = val
+	return nil
+}
+
+// Flag values, set while a command's flags are parsed.
+var opt struct {
+	image, snapshot, cwd string
+	gpu, memoryMB, count int
+	forkGPU              int
+	cpus                 float64
+	timeout              time.Duration
+	noNetwork, stdin     bool
+	env                  envFlag
+	idle                 time.Duration
+	suspendAfter         time.Duration
+	maxSandboxes         int
+	keep                 bool
+	volumes              mountFlag
+}
+
+func secondsPtr(fl *flag.FlagSet, name string, d time.Duration) *float64 {
+	set := false
+	fl.Visit(func(f *flag.Flag) { set = set || f.Name == name })
+	if !set {
+		return nil
+	}
+	s := d.Seconds()
+	return &s
+}
+
+var commands = map[string]*command{}
+
+// order is the order commands are listed in.
+var order = []string{"create", "ls", "exec", "cp", "kill", "pause", "resume", "snapshot", "snapshots", "rmsnapshot", "fork", "mkvolume", "volumes", "rmvolume", "gpus", "info"}
+
+func init() {
+	var parsed *flag.FlagSet
+	keep := func(fl *flag.FlagSet) { parsed = fl }
+
+	commands["create"] = &command{
+		usage: "create [flags]", about: "start a sandbox and print its id",
+		flags: func(fl *flag.FlagSet) {
+			keep(fl)
+			opt.env = envFlag{}
+			fl.StringVar(&opt.image, "image", "", "image to start from (default: the daemon's)")
+			fl.StringVar(&opt.snapshot, "snapshot", "", "snapshot to start from instead of an image")
+			fl.IntVar(&opt.gpu, "gpu", 0, "whole GPUs to attach")
+			fl.Float64Var(&opt.cpus, "cpus", 0, "CPU cores")
+			fl.IntVar(&opt.memoryMB, "memory-mb", 0, "memory in MiB")
+			fl.DurationVar(&opt.timeout, "timeout", 0, "lifetime, such as 30m; 0 never expires (default: the daemon's)")
+			fl.BoolVar(&opt.noNetwork, "no-network", false, "start without network access")
+			fl.DurationVar(&opt.suspendAfter, "suspend-after", 0, "suspend it after sitting idle this long, such as 10m: its files are kept, its GPUs freed, and its next use brings it back; 0 never (default: the daemon's)")
+			fl.Var(opt.env, "env", "environment variable NAME=value; may be repeated")
+			opt.volumes = nil
+			fl.Var(&opt.volumes, "volume", "volume to mount, as name:/path, or name:/path:ro for read-only; may be repeated")
+		},
+		run: func(ctx context.Context, c *client.Client, _ []string, asJSON bool) error {
+			o := client.CreateOptions{Volumes: opt.volumes, Image: opt.image, Snapshot: opt.snapshot, GPU: opt.gpu, CPUs: opt.cpus, MemoryMB: opt.memoryMB, Env: opt.env, TimeoutSeconds: secondsPtr(parsed, "timeout", opt.timeout), SuspendAfterSeconds: secondsPtr(parsed, "suspend-after", opt.suspendAfter)}
+			if opt.noNetwork {
+				off := false
+				o.Network = &off
+			}
+			sb, err := c.Create(ctx, o)
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				return printJSON(sb)
+			}
+			fmt.Println(sb.ID)
+			return nil
+		},
+	}
+	commands["ls"] = &command{
+		usage: "ls", about: "list sandboxes",
+		run: func(ctx context.Context, c *client.Client, _ []string, asJSON bool) error {
+			list, err := c.List(ctx)
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				return printJSON(list)
+			}
+			printSandboxes(list)
+			return nil
+		},
+	}
+	commands["exec"] = &command{
+		usage: "exec [flags] <sandbox> <command> [args...]", most: -1, commandAfter: 1,
+		about: "run a command, with its output and exit status; one argument is run by the shell",
+		flags: func(fl *flag.FlagSet) {
+			opt.env = envFlag{}
+			fl.StringVar(&opt.cwd, "cwd", "", "directory to run in")
+			fl.DurationVar(&opt.timeout, "timeout", 0, "kill the command after this long")
+			fl.BoolVar(&opt.stdin, "stdin", false, "send this program's standard input to the command")
+			fl.Var(opt.env, "env", "environment variable NAME=value; may be repeated")
+		},
+		run: func(ctx context.Context, c *client.Client, args []string, _ bool) error {
+			if err := need(args, 2, "the sandbox id and a command"); err != nil {
+				return err
+			}
+			o := client.ExecOptions{Cwd: opt.cwd, Env: opt.env, TimeoutSeconds: opt.timeout.Seconds()}
+			if rest := args[1:]; len(rest) == 1 {
+				o.Cmd = rest[0]
+			} else {
+				o.Argv = rest
+			}
+			if opt.stdin {
+				in, err := io.ReadAll(os.Stdin)
+				if err != nil {
+					return err
+				}
+				// As bytes: input need not be text.
+				if o.StdinBytes = in; len(in) == 0 {
+					o.Stdin = new(string) // no input is still input: the command's stdin is closed
+				}
+			}
+			exit, err := c.ExecStream(ctx, args[0], o, func(ev client.Event) {
+				switch ev.Type {
+				case "stdout":
+					os.Stdout.Write(ev.Data)
+				case "stderr":
+					os.Stderr.Write(ev.Data)
+				}
+			})
+			if err != nil {
+				return err
+			}
+			switch {
+			case exit.Error != "":
+				return errors.New("the command could not be started: " + exit.Error)
+			case exit.TimedOut:
+				fmt.Fprintln(os.Stderr, "agentbox: the command was killed when its timeout ran out")
+				return exitError(124)
+			case exit.Signal != "":
+				fmt.Fprintln(os.Stderr, "agentbox: the command was ended by signal", exit.Signal)
+				return exitError(1)
+			case exit.ExitCode != nil && *exit.ExitCode != 0:
+				return exitError(*exit.ExitCode)
+			}
+			return nil
+		},
+	}
+	commands["cp"] = &command{
+		usage: "cp <from> <to>", most: 2,
+		about: "copy one file out of or into a sandbox; that side is written <sandbox>:<absolute path>",
+		run: func(ctx context.Context, c *client.Client, args []string, _ bool) error {
+			if len(args) != 2 {
+				return errors.New("cp takes a source and a destination")
+			}
+			return copyFile(ctx, c, args[0], args[1])
+		},
+	}
+	commands["kill"] = &command{
+		usage: "kill <sandbox>...", most: -1, about: "remove sandboxes and everything in them",
+		run: func(ctx context.Context, c *client.Client, args []string, _ bool) error {
+			if err := need(args, 1, "a sandbox id"); err != nil {
+				return err
+			}
+			var failed error
+			for _, id := range args {
+				if err := c.Kill(ctx, id); err != nil {
+					failed = errors.Join(failed, fmt.Errorf("%s: %w", id, err))
+					continue
+				}
+				fmt.Println(id)
+			}
+			return failed
+		},
+	}
+	pauseOrResume := func(resume bool) func(context.Context, *client.Client, []string, bool) error {
+		return func(ctx context.Context, c *client.Client, args []string, asJSON bool) error {
+			if err := need(args, 1, "a sandbox id"); err != nil {
+				return err
+			}
+			do := c.Pause
+			if resume {
+				do = c.Resume
+			}
+			sb, err := do(ctx, args[0])
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				return printJSON(sb)
+			}
+			fmt.Println(sb.ID, sb.State)
+			return nil
+		}
+	}
+	commands["pause"] = &command{most: 1, usage: "pause <sandbox>", about: "freeze a sandbox; its timeout stops with it", run: pauseOrResume(false)}
+	commands["resume"] = &command{most: 1, usage: "resume <sandbox>", about: "let a paused sandbox run again", run: pauseOrResume(true)}
+	commands["snapshot"] = &command{
+		usage: "snapshot <sandbox>", most: 1, about: "save a sandbox's files and print the snapshot's id",
+		run: func(ctx context.Context, c *client.Client, args []string, asJSON bool) error {
+			if err := need(args, 1, "a sandbox id"); err != nil {
+				return err
+			}
+			snap, err := c.Snapshot(ctx, args[0], nil)
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				return printJSON(snap)
+			}
+			fmt.Println(snap.ID)
+			return nil
+		},
+	}
+	commands["snapshots"] = &command{
+		usage: "snapshots", about: "list snapshots",
+		run: func(ctx context.Context, c *client.Client, _ []string, asJSON bool) error {
+			list, err := c.ListSnapshots(ctx)
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				return printJSON(list)
+			}
+			table("ID\tFROM\tIMAGE\tCREATED", func(w io.Writer) {
+				for _, s := range list {
+					fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", s.ID, s.SandboxID, s.Image, s.CreatedAt.Local().Format("2006-01-02 15:04"))
+				}
+			})
+			return nil
+		},
+	}
+	commands["rmsnapshot"] = &command{
+		usage: "rmsnapshot <snapshot>...", most: -1, about: "delete snapshots",
+		run: func(ctx context.Context, c *client.Client, args []string, _ bool) error {
+			if err := need(args, 1, "a snapshot id"); err != nil {
+				return err
+			}
+			var failed error
+			for _, id := range args {
+				if err := c.DeleteSnapshot(ctx, id); err != nil {
+					failed = errors.Join(failed, fmt.Errorf("%s: %w", id, err))
+					continue
+				}
+				fmt.Println(id)
+			}
+			return failed
+		},
+	}
+	commands["fork"] = &command{
+		usage: "fork [flags] <sandbox>", most: 1, about: "make copies of a sandbox, with its files, and print their ids",
+		flags: func(fl *flag.FlagSet) {
+			keep(fl)
+			fl.IntVar(&opt.count, "n", 1, "how many copies")
+			fl.IntVar(&opt.count, "count", 1, "the same as -n")
+			fl.IntVar(&opt.forkGPU, "gpu", 0, "GPUs for each copy (default: as many as the original; 0 for none)")
+			fl.DurationVar(&opt.timeout, "timeout", 0, "lifetime of each copy (default: the daemon's)")
+		},
+		run: func(ctx context.Context, c *client.Client, args []string, asJSON bool) error {
+			if err := need(args, 1, "a sandbox id"); err != nil {
+				return err
+			}
+			o := client.ForkOptions{Count: opt.count, TimeoutSeconds: secondsPtr(parsed, "timeout", opt.timeout)}
+			parsed.Visit(func(f *flag.Flag) {
+				if f.Name == "gpu" {
+					o.GPU = &opt.forkGPU
+				}
+			})
+			f, err := c.Fork(ctx, args[0], o)
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				return printJSON(f)
+			}
+			for _, sb := range f.Sandboxes {
+				fmt.Println(sb.ID)
+			}
+			return nil
+		},
+	}
+	commands["mkvolume"] = &command{
+		usage: "mkvolume <name>", most: 1, about: "make a volume: storage that outlives the sandboxes that mount it",
+		run: func(ctx context.Context, c *client.Client, args []string, asJSON bool) error {
+			if err := need(args, 1, "a name for the volume"); err != nil {
+				return err
+			}
+			v, err := c.CreateVolume(ctx, args[0])
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				return printJSON(v)
+			}
+			fmt.Println(v.Name)
+			return nil
+		},
+	}
+	commands["volumes"] = &command{
+		usage: "volumes", about: "list volumes and the sandboxes that mount them",
+		run: func(ctx context.Context, c *client.Client, _ []string, asJSON bool) error {
+			list, err := c.ListVolumes(ctx)
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				return printJSON(list)
+			}
+			table("NAME\tCREATED\tMOUNTED BY", func(w io.Writer) {
+				for _, v := range list {
+					by := strings.Join(v.Sandboxes, ", ")
+					if v.DefaultPath != "" {
+						by = strings.TrimPrefix(by+"; every new sandbox, at "+v.DefaultPath, "; ")
+					}
+					if by == "" {
+						by = "-"
+					}
+					fmt.Fprintf(w, "%s\t%s\t%s\n", v.Name, v.CreatedAt.Local().Format("2006-01-02 15:04"), by)
+				}
+			})
+			return nil
+		},
+	}
+	commands["rmvolume"] = &command{
+		usage: "rmvolume <volume>...", most: -1, about: "delete volumes and everything in them",
+		run: func(ctx context.Context, c *client.Client, args []string, _ bool) error {
+			if err := need(args, 1, "a volume name"); err != nil {
+				return err
+			}
+			var failed error
+			for _, name := range args {
+				if err := c.DeleteVolume(ctx, name); err != nil {
+					failed = errors.Join(failed, fmt.Errorf("%s: %w", name, err))
+					continue
+				}
+				fmt.Println(name)
+			}
+			return failed
+		},
+	}
+	commands["gpus"] = &command{
+		usage: "gpus", about: "list this host's GPUs and who has them",
+		run: func(ctx context.Context, c *client.Client, _ []string, asJSON bool) error {
+			list, err := c.GPUs(ctx)
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				return printJSON(list)
+			}
+			if len(list) == 0 {
+				fmt.Println("This host has no GPUs.")
+				return nil
+			}
+			table("INDEX\tMODEL\tMEMORY\tUSED BY", func(w io.Writer) {
+				for _, g := range list {
+					by := "-"
+					switch {
+					case g.Missing && g.SandboxID != "":
+						by = g.SandboxID + " (not answering)"
+					case g.Missing:
+						by = "nobody: not answering"
+					case g.SandboxID != "":
+						by = g.SandboxID
+					case g.Busy:
+						by = "another program"
+					case g.Suspect:
+						by = "- (the last sandbox given it could not use it)"
+					}
+					fmt.Fprintf(w, "%d\t%s\t%d MiB\t%s\n", g.Index, g.Name, g.MemoryMB, by)
+				}
+			})
+			return nil
+		},
+	}
+	commands["info"] = &command{
+		usage: "info", about: "show what the daemon is running on",
+		run: func(ctx context.Context, c *client.Client, _ []string, asJSON bool) error {
+			info, err := c.Info(ctx)
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				return printJSON(info)
+			}
+			yes := map[bool]string{true: "yes", false: "no"}
+			table("", func(w io.Writer) {
+				fmt.Fprintf(w, "daemon\t%s (version %s)\n", c.URL, info.Version)
+				fmt.Fprintf(w, "engine\t%s %s\n", info.Engine, info.EngineVersion)
+				fmt.Fprintf(w, "isolation\t%s\n", info.Isolation)
+				fmt.Fprintf(w, "sandboxes kept apart on the network\t%s\n", yes[info.NetworkIsolated])
+				fmt.Fprintf(w, "sandboxes kept from the cloud metadata service\t%s\n", yes[info.MetadataBlocked])
+				fmt.Fprintf(w, "snapshot and fork\t%s\n", yes[info.Snapshots])
+				fmt.Fprintf(w, "GPUs\t%d\n", info.GPUs)
+				fmt.Fprintf(w, "sandboxes\t%d\n", info.Sandboxes)
+			})
+			return nil
+		},
+	}
+}
+
+// remote splits "sandbox:/path". A local path never has that shape: sandbox
+// ids hold no slash, and the path after the colon is absolute.
+func remote(arg string) (id, path string, ok bool) {
+	id, path, found := strings.Cut(arg, ":")
+	if !found || id == "" || strings.ContainsAny(id, `/\.`) || !strings.HasPrefix(path, "/") {
+		return "", "", false
+	}
+	return id, path, true
+}
+
+func copyFile(ctx context.Context, c *client.Client, src, dst string) error {
+	srcID, srcPath, srcRemote := remote(src)
+	dstID, dstPath, dstRemote := remote(dst)
+	switch {
+	case srcRemote == dstRemote:
+		return errors.New("one side of a copy is a file on this machine and the other is <sandbox>:<absolute path>")
+	case dstRemote:
+		f, err := os.Open(src)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		st, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		if st.IsDir() {
+			return fmt.Errorf("%s is a directory; cp copies one file", src)
+		}
+		if strings.HasSuffix(dstPath, "/") {
+			dstPath += filepath.Base(src)
+		}
+		_, err = c.WriteFile(ctx, dstID, dstPath, uint32(st.Mode().Perm()), f)
+		return err
+	}
+	body, err := c.ReadFile(ctx, srcID, srcPath)
+	if err != nil {
+		return err
+	}
+	defer body.Close()
+	if st, err := os.Stat(dst); err == nil && st.IsDir() {
+		dst = filepath.Join(dst, filepath.Base(srcPath))
+	}
+	// The copy gets the file's own permission bits, less this user's umask,
+	// as cp gives it: a script stays runnable.
+	perm := os.FileMode(body.Mode).Perm()
+	if perm == 0 {
+		perm = 0o666
+	}
+	// Written beside the destination and moved into place, so a download
+	// that is cut short never leaves half a file under the real name.
+	var name [8]byte
+	rand.Read(name[:])
+	tmpName := filepath.Join(filepath.Dir(dst), ".agentbox-cp-"+hex.EncodeToString(name[:]))
+	tmp, err := os.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmpName)
+	n, err := io.Copy(tmp, body)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	if body.Size >= 0 && n != body.Size {
+		return fmt.Errorf("the download was cut short: %d of %d bytes arrived", n, body.Size)
+	}
+	return os.Rename(tmpName, dst)
+}
+
+// runCommand parses and runs a client subcommand.
+func runCommand(name string, args []string) error {
+	cmd := commands[name]
+	fl := flag.NewFlagSet("agentbox "+name, flag.ContinueOnError)
+	addr := fl.String("url", "", "daemon address (default: $AGENTBOX_URL, then "+client.DefaultURL+")")
+	key := fl.String("key", "", "API key (default: $AGENTBOX_API_KEY, then the local daemon's key file)")
+	asJSON := fl.Bool("json", false, "print the result as JSON")
+	if cmd.flags != nil {
+		cmd.flags(fl)
+	}
+	fl.Usage = func() {
+		fmt.Fprintf(fl.Output(), "Usage: agentbox %s\n\n%s\n\nFlags:\n", cmd.usage, cmd.about)
+		fl.PrintDefaults()
+	}
+	plain, err := parseArgs(fl, args, cmd.commandAfter)
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return exitError(2)
+	}
+	if cmd.most >= 0 && len(plain) > cmd.most {
+		return fmt.Errorf("unexpected argument %q; usage: agentbox %s", plain[cmd.most], cmd.usage)
+	}
+	c, err := client.New(*addr, *key)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	return cmd.run(ctx, c, plain, *asJSON)
+}
+
+// parseArgs reads flags wherever they stand: before, between or after the
+// plain arguments, which it returns. Everything after a "--" is plain.
+//
+// With commandAfter set, reading stops once that many plain arguments have
+// been seen: what follows is a command line of its own, whose flags are not
+// ours, and a "--" in front of it is dropped.
+func parseArgs(fl *flag.FlagSet, args []string, commandAfter int) ([]string, error) {
+	var plain []string
+	for {
+		if err := fl.Parse(args); err != nil {
+			return nil, err
+		}
+		rest := fl.Args()
+		// The flag package stops at the first plain argument or at "--",
+		// which it swallows.
+		atTerminator := len(args) > len(rest) && args[len(args)-len(rest)-1] == "--"
+		if atTerminator || len(rest) == 0 {
+			return append(plain, rest...), nil
+		}
+		plain, args = append(plain, rest[0]), rest[1:]
+		if commandAfter > 0 && len(plain) == commandAfter {
+			if len(args) > 0 && args[0] == "--" {
+				args = args[1:]
+			}
+			return append(plain, args...), nil
+		}
+	}
+}
+
+// runMCP serves the sandbox tools to an agent over standard input and output.
+func runMCP(args []string) error {
+	fl := flag.NewFlagSet("agentbox mcp", flag.ContinueOnError)
+	addr := fl.String("url", "", "daemon address (default: $AGENTBOX_URL, then "+client.DefaultURL+")")
+	key := fl.String("key", "", "API key (default: $AGENTBOX_API_KEY, then the local daemon's key file)")
+	fl.StringVar(&opt.image, "image", "", "image for the session's own sandbox (default: the daemon's)")
+	fl.IntVar(&opt.gpu, "gpu", 0, "GPUs for the session's own sandbox")
+	fl.DurationVar(&opt.idle, "idle-timeout", 30*time.Minute, "remove a sandbox the session started once it has gone unused this long")
+	fl.IntVar(&opt.maxSandboxes, "max-sandboxes", 16, "most sandboxes the session may have at once (0 = no limit)")
+	fl.BoolVar(&opt.keep, "keep", false, "leave the session's sandboxes running when it ends")
+	if err := fl.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return exitError(2)
+	}
+	if opt.idle <= 0 {
+		return errors.New("--idle-timeout must be more than zero")
+	}
+	c, err := client.New(*addr, *key)
+	if err != nil {
+		return err
+	}
+	// Standard output carries the protocol and nothing else.
+	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	session := &mcp.Session{Backend: c, Image: opt.image, GPU: opt.gpu, Idle: opt.idle, MaxSandboxes: opt.maxSandboxes, Keep: opt.keep}
+	srv := &mcp.Server{Session: session, Version: version, Log: log}
+
+	// However the agent goes, the session's sandboxes must not be left
+	// behind: a closed terminal counts, and so does an agent that stops
+	// reading while an answer is on its way. Unhandled, either would end
+	// this process before the cleanup below.
+	signal.Ignore(syscall.SIGPIPE)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	defer stop()
+	serveErr := srv.Serve(ctx, os.Stdin, os.Stdout)
+
+	// The agent has gone; its sandboxes go with it.
+	closeCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	for _, err := range session.Close(closeCtx) {
+		log.Warn("a sandbox of this session could not be removed and is left to expire", "error", err)
+	}
+	return serveErr
+}

@@ -1,0 +1,108 @@
+package guest
+
+import (
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// Version is stamped into the helper so the daemon can tell which one a
+// sandbox carries.
+const Version = "1"
+
+// Main runs the helper. args excludes the program name.
+func Main(args []string, in io.Reader, out, errOut io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprintln(errOut, "usage: guest init | run | fs <spec> | dial <port> | procs | gpus | dns [server...] | own [path...] | version")
+		return 2
+	}
+	switch args[0] {
+	case "init":
+		return runInit()
+	case "run":
+		return runCmd(in, out)
+	case "fs":
+		if len(args) != 2 {
+			fmt.Fprintln(errOut, "usage: guest fs <spec>")
+			return 2
+		}
+		return runFS(args[1], in, out)
+	case "dial":
+		if len(args) != 2 {
+			fmt.Fprintln(errOut, "usage: guest dial <port>")
+			return 2
+		}
+		return runDial(args[1], in, out)
+	case "procs":
+		return runProcs(out, errOut)
+	case "gpus":
+		return runGPUs(out)
+	case "dns":
+		return runDNS(args[1:], out)
+	case "own":
+		return runOwn(args[1:], out)
+	case "version":
+		fmt.Fprintln(out, Version)
+		return 0
+	}
+	fmt.Fprintf(errOut, "guest: unknown command %q\n", args[0])
+	return 2
+}
+
+// runInit is PID 1 of a sandbox. It does nothing but collect the exit status
+// of orphaned processes, so a sandbox that ran a thousand commands does not
+// carry a thousand zombies, and leave on SIGTERM.
+func runInit() int {
+	sigs := make(chan os.Signal, 32)
+	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT, syscall.SIGCHLD)
+	for s := range sigs {
+		if s != syscall.SIGCHLD {
+			return 0
+		}
+		for {
+			var ws syscall.WaitStatus
+			pid, err := syscall.Wait4(-1, &ws, syscall.WNOHANG, nil)
+			if pid <= 0 || err != nil {
+				break
+			}
+		}
+	}
+	return 0
+}
+
+// runDial connects to a TCP port inside the sandbox and pipes it to stdio. It
+// answers one line first, "OK" or "ERR <reason>", so the daemon can tell a
+// refused connection from an empty response.
+func runDial(arg string, in io.Reader, out io.Writer) int {
+	addr := arg
+	if !strings.Contains(arg, ":") {
+		port, err := strconv.Atoi(arg)
+		if err != nil || port < 1 || port > 65535 {
+			fmt.Fprintf(out, "ERR invalid port %q\n", arg)
+			return 1
+		}
+		addr = net.JoinHostPort("127.0.0.1", arg)
+	}
+	conn, err := net.DialTimeout("tcp", addr, 5*time.Second)
+	if err != nil {
+		fmt.Fprintf(out, "ERR %s\n", strings.ReplaceAll(err.Error(), "\n", " "))
+		return 1
+	}
+	defer conn.Close()
+	if _, err := io.WriteString(out, "OK\n"); err != nil {
+		return 1
+	}
+	done := make(chan struct{}, 2)
+	go func() { io.Copy(conn, in); done <- struct{}{} }()
+	go func() { io.Copy(out, conn); done <- struct{}{} }()
+	// Either side ending ends the tunnel: the daemon only ever closes its end
+	// when it is finished with the connection.
+	<-done
+	return 0
+}

@@ -1,0 +1,10 @@
+/bin/
+/dist/
+internal/guestbin/bin/agentbox-guest-*
+*.test
+.DS_Store
+node_modules/
+__pycache__/
+*.egg-info/
+sdk/typescript/dist/
+.venv/
