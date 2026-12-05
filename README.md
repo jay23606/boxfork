@@ -225,11 +225,13 @@ with Toolkit() as kit:
 ```
 
 The [user guide](docs/guide.md#give-it-to-an-agent) gives the nine tools and the rules for the sandboxes of an agent.
+The [tutorial](docs/tutorial.md) gives a full loop for a model, and a recorded run with GLM 5.4.
 
 ## Documentation
 
 | Page | What it tells you |
 |---|---|
+| [docs/tutorial.md](docs/tutorial.md) | A tutorial, step by step: the first sandbox, snapshot and fork, Python, and a sandbox for an LLM |
 | [docs/guide.md](docs/guide.md) | How to use pools, volumes, GPUs, agents and the network of a sandbox |
 | [docs/install.md](docs/install.md) | How to install, upgrade and remove boxfork, and how to use HTTPS |
 | [docs/reference/cli.md](docs/reference/cli.md) | Each command and flag of the CLI |

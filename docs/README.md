@@ -8,6 +8,7 @@ All pages follow the writing rules in [STYLE.md](STYLE.md).
 
 | Your aim | Read these pages, in this order |
 |---|---|
+| Learn boxfork step by step | [tutorial.md](tutorial.md) |
 | Install boxfork and use it | [../README.md](../README.md), [install.md](install.md), [guide.md](guide.md), [reference/cli.md](reference/cli.md) |
 | Install it on a cloud machine | [aws.md](aws.md) or [gcp.md](gcp.md), then [install.md](install.md) |
 | Use it from Python | [reference/python-sdk.md](reference/python-sdk.md) |
@@ -25,6 +26,7 @@ All pages follow the writing rules in [STYLE.md](STYLE.md).
 | Page | Content |
 |---|---|
 | [../README.md](../README.md) | Why boxfork is important, what it gives, its status and a quick start |
+| [tutorial.md](tutorial.md) | A tutorial, step by step, from the first sandbox to a sandbox for an LLM |
 | [guide.md](guide.md) | How to use pools, the kept connection, volumes, GPUs, agents and the network of a sandbox |
 | [install.md](install.md) | The installer: install, upgrade, HTTPS, the container image, removal |
 | [aws.md](aws.md) | A guide for a machine on AWS |
