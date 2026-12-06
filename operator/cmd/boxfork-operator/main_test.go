@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -146,4 +147,36 @@ current-context: stand-in
 	if err == nil || strings.Contains(err.Error(), "plain text") || calls.Load() == 0 {
 		t.Errorf("with --join-insecure: %v after %d calls to the Kubernetes API, want the start to go on to that API", err, calls.Load())
 	}
+}
+
+// When the join cannot start, the log says why. A Config that the flags
+// made is checked at the start, so here the test gives one without a token.
+func TestTheLogSaysWhyTheJoinStopped(t *testing.T) {
+	d, err := apitest.New(t.TempDir(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logged strings.Builder
+	log := slog.New(slog.NewJSONHandler(&logged, nil))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	u := &url.URL{Scheme: "http", Host: "127.0.0.1:1"}
+	if err := serve(ctx, log, d.Server, ln, &join.Config{Control: u, Cluster: "k8s-a", Version: "test"}); err != nil {
+		t.Fatalf("serve: %v", err)
+	}
+	// serve returns after the join did, so its line is in the log.
+	for line := range strings.Lines(logged.String()) {
+		var rec struct{ Level, Error string }
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Level == "ERROR" && strings.Contains(rec.Error, "needs the join token") {
+			return
+		}
+	}
+	t.Errorf("no error line with the reason of the join in the log:\n%s", logged.String())
 }

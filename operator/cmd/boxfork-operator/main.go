@@ -403,7 +403,9 @@ func serve(ctx context.Context, log *slog.Logger, srv *api.Server, ln net.Listen
 		log.Info("joining a control service", "control", c.Control.Redacted(), "cluster", c.Cluster, "labels", c.Labels)
 		go func() {
 			defer close(joined)
-			join.Serve(ctx, c, trusted)
+			if err := join.Serve(ctx, c, trusted); err != nil {
+				log.Error("the join to the control service stopped", "error", err)
+			}
 		}()
 	} else {
 		close(joined)

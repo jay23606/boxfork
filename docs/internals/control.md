@@ -254,7 +254,7 @@ The API service of a Kubernetes cluster, `boxfork-operator api`, joins as one da
 It takes the same join flags. `join.AddFlags` and `Flags.Config` read them, and `serve` in [operator/cmd/boxfork-operator/main.go](../../operator/cmd/boxfork-operator/main.go) calls `join.Serve`:
 
 ```go
-join.Serve(ctx, join.Config{
+err := join.Serve(ctx, join.Config{
 	Control: controlURL,  // --join
 	Insecure: false,      // --join-insecure: true permits http:// to a different machine
 	Token:   joinToken,   // BOXFORK_JOIN_TOKEN, from a Secret
@@ -269,7 +269,8 @@ join.Serve(ctx, join.Config{
 
 - The handler serves the routes of [../reference/http-api.md](../reference/http-api.md). The join token is the authentication. Thus the handler does not ask for an API key.
 - The API service reports no GPUs, because it has no GPU allocator and makes no GPU sandbox. Thus the control service sends it no sandbox with a GPU. [kubernetes.md](kubernetes.md#the-gpus-that-the-api-service-reports) gives the reason.
-- `Serve` returns when `ctx` ends. It returns an error only for a wrong `Config`.
+- `Serve` returns when `ctx` ends. It returns an error only for a wrong `Config`. `serve` writes that error to the log with the message "the join to the control service stopped".
+  `Flags.Config` does the same checks before the API service starts. Thus a wrong value stops the start, and the log line is for a `Config` that the flags did not make.
 
 The values of the Helm chart and the network policies are in [kubernetes.md](kubernetes.md#join-a-control-service).
 
@@ -282,7 +283,7 @@ The values of the Helm chart and the network policies are in [kubernetes.md](kub
 | [control/internal/router/place_test.go](../../control/internal/router/place_test.go) | The rules and the sequence of `place`. |
 | [control/internal/router/router_test.go](../../control/internal/router/router_test.go) | Two daemons from `apitest` that join through real connections: placement, requests on objects, lists, forks, an object made directly on a daemon, a restart from the same file, a lost cluster, keys and tokens, volumes, pools and tool calls. |
 | [scripts/proof/control-phase3.sh](../../scripts/proof/control-phase3.sh) | Two `boxfork-testserver` processes join one `boxfork-control` process. The Python SDK does each check. The control service stops with `SIGKILL` and starts again from its file. The script reads the log to make sure that the restarted service did not ask the clusters for the objects. |
-| [operator/cmd/boxfork-operator/main_test.go](../../operator/cmd/boxfork-operator/main_test.go) | The API service of Kubernetes serves its API through the connections without a key, and on its port only with the key. Its `Hello` has the labels and no GPUs. Its start refuses `http://` to a different machine before it looks for the cluster. |
+| [operator/cmd/boxfork-operator/main_test.go](../../operator/cmd/boxfork-operator/main_test.go) | The API service of Kubernetes serves its API through the connections without a key, and on its port only with the key. Its `Hello` has the labels and no GPUs. Its start refuses `http://` to a different machine before it calls the Kubernetes API. If the join cannot start, the log gives the reason. |
 | [scripts/proof/control-k8s.sh](../../scripts/proof/control-k8s.sh) | The API services of two kind clusters and one test server join one `boxfork-control` over HTTPS. The SDK puts sandboxes by labels, and `kubectl` finds each on its cluster. Commands, files, a snapshot and a fork go through the control service to a cluster. The control service stops with `SIGKILL`, and the sandboxes continue. |
 
 A break-it check: a store that finds no record still routes each request, because `owner` asks each cluster. Only the check of the log in the proof script failed. Thus that check is necessary.
