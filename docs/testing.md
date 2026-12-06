@@ -501,6 +501,7 @@ The workflow gives the scripts three settings that the runner needs. None of the
 gVisor works in the nodes of kind on the GitHub-hosted runner.
 On 6 December 2026, `kind-gvisor.sh` put gVisor `20261130.0` in each node. A pod with the RuntimeClass `gvisor` gave `uname -r` `4.19.0-gvisor`, and runsc ran with `--overlay2=none`.
 A pod with `gvisor-offline` had no network device but `lo`.
+In [run 47698319332](https://github.com/mvplab-ai/boxfork/actions/runs/47698319332), all checks passed: 38 of `k8s-phase1.sh`, 56 of `k8s-phase2.sh`, 60 of `k8s-phase4.sh` and 32 of `control-k8s.sh`.
 
 ### The jobs of `release`
 
