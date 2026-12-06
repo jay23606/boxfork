@@ -830,7 +830,7 @@ The tool examines the standard output and the standard error output separately.
 
 1. If a stream has more than 12000 bytes, the tool keeps a maximum of 6000 bytes of its start.
 2. It also keeps a maximum of 6000 bytes of its end.
-3. Between the two parts, it puts the line `[... <n> characters left out here ...]`. The number `<n>` counts bytes.
+3. Between the two parts, it puts the line `[... <n> characters left out here ...]`. The number `<n>` counts characters, not bytes.
 4. The tool does not cut a UTF-8 character.
 5. The tool writes all of the output that the daemon kept to the file `/tmp/boxfork-output-<12 hexadecimal characters>.txt` in the sandbox.
 6. The file has the line `==== stdout ====`, the standard output, the line `==== stderr ====` and the standard error output.
