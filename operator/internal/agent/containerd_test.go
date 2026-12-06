@@ -69,6 +69,16 @@ func (n *fakeNode) LoadContainer(_ context.Context, id string) (containerd.Conta
 	return c, nil
 }
 
+func (n *fakeNode) Containers(context.Context, ...string) ([]containerd.Container, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	var out []containerd.Container
+	for _, c := range n.containers {
+		out = append(out, c)
+	}
+	return out, nil
+}
+
 func (n *fakeNode) ContentStore() content.Store                  { return n.store }
 func (n *fakeNode) ImageService() images.Store                   { return fakeImages{n: n} }
 func (n *fakeNode) SnapshotService(string) snapshots.Snapshotter { return fakeSnapshots{n: n} }
@@ -360,5 +370,60 @@ func TestASaveIsTheImageWithTheSandboxsChangesOnTop(t *testing.T) {
 	}
 	if st, calls := c.task.state(); st != containerd.Running || strings.Join(calls, ",") != "pause,resume" {
 		t.Fatalf("the task is %s after %v", st, calls)
+	}
+}
+
+// An agent that dies in a save, between the pause and the resume, leaves the
+// sandbox paused. The agent that starts in its place resumes it, and only
+// the sandboxes of its namespace.
+func TestASandboxAKilledAgentLeftPausedRunsWhenTheAgentStarts(t *testing.T) {
+	n := newFakeNode(t)
+	_, chain := n.addImage("docker.io/library/base:1", tarOf(t, []entry{{name: "etc/os-release", body: "base 1"}}))
+	c := n.addContainer("c1", "docker.io/library/base:1", chain, tarOf(t, []entry{{name: "work/a.txt", body: "from-A"}}))
+	elsewhere := n.addContainer("c2", "docker.io/library/base:1", chain, nil)
+	elsewhere.info.Labels["io.kubernetes.pod.namespace"] = "other"
+	elsewhere.task.status = containerd.Paused
+	notSandbox := n.addContainer("c3", "docker.io/library/base:1", chain, nil)
+	notSandbox.info.Labels["io.kubernetes.container.name"] = "api"
+	notSandbox.task.status = containerd.Paused
+
+	// The agent stops for good in the diff, with c1 paused: it never gets
+	// to the resume. (Its goroutine goes on only when the test ends.)
+	inDiff, never, ended := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	n.during = func(*fakeContainer) { close(inDiff); <-never }
+	dead := n.saver()
+	go func() {
+		defer close(ended)
+		dead.Save(context.Background(), "c1")
+	}()
+	t.Cleanup(func() { close(never); <-ended })
+	<-inDiff
+	n.during = nil
+	if st, _ := c.task.state(); st != containerd.Paused {
+		t.Fatalf("the task is %s in the diff", st)
+	}
+
+	// The agent starts again.
+	restarted := n.saver()
+	resumed, err := restarted.ResumeSandboxes(context.Background(), ns)
+	if err != nil || strings.Join(resumed, ",") != "c1" {
+		t.Fatalf("resumed %v: %v", resumed, err)
+	}
+	if st, _ := c.task.state(); st != containerd.Running {
+		t.Fatalf("the sandbox is %s after the agent started again", st)
+	}
+	for _, other := range []*fakeContainer{elsewhere, notSandbox} {
+		if st, _ := other.task.state(); st != containerd.Paused {
+			t.Errorf("%s, not a sandbox of the namespace, is %s", other.info.ID, st)
+		}
+	}
+	// A save after that ends with the sandbox running too.
+	img, err := restarted.Save(context.Background(), "c1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	img.Release()
+	if st, _ := c.task.state(); st != containerd.Running {
+		t.Fatalf("the sandbox is %s after a save", st)
 	}
 }

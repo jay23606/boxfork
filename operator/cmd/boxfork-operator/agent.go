@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -72,10 +73,20 @@ func runAgent(args []string) error {
 	if err != nil {
 		return err
 	}
+	saver := &agent.Containerd{Client: cd, TempDir: *tempDir, Origin: agent.NewOrigin()}
+	// An agent that died in a save left its sandbox paused. This one
+	// resumes it before it saves anything.
+	resumed, err := saver.ResumeSandboxes(context.Background(), *namespace)
+	if len(resumed) > 0 {
+		log.Warn("resumed sandboxes that an earlier agent left paused in a save", "containers", resumed)
+	}
+	if err != nil {
+		// The agent still saves: a sandbox it could not look at stays as it is.
+		log.Error("could not resume each sandbox an earlier agent left paused", "error", err)
+	}
 	a := &agent.Agent{
 		Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Node: *node, Release: *release,
-		Saver:  &agent.Containerd{Client: cd, TempDir: *tempDir, Origin: agent.NewOrigin()},
-		Remote: reg, Pull: *pull, Grace: *grace, Log: log,
+		Saver: saver, Remote: reg, Pull: *pull, Grace: *grace, Log: log,
 	}
 	if err := a.SetupWithManager(mgr); err != nil {
 		return err

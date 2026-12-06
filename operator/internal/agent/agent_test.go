@@ -253,36 +253,36 @@ func TestAnotherNodesAgentDeletesTheImageWhenItsOwnIsGone(t *testing.T) {
 	}
 }
 
-// pauser is a task that records what was done to it.
-type pauser struct {
-	status containerd.ProcessStatus
-	calls  []string
-}
-
-func (p *pauser) Status(context.Context) (containerd.Status, error) {
-	return containerd.Status{Status: p.status}, nil
-}
-func (p *pauser) Pause(context.Context) error  { p.calls = append(p.calls, "pause"); return nil }
-func (p *pauser) Resume(context.Context) error { p.calls = append(p.calls, "resume"); return nil }
-
-func TestTheContainerRunsAgainAfterItsFilesAreRead(t *testing.T) {
-	for _, fail := range []bool{false, true} {
-		p := &pauser{status: containerd.Running}
-		_, err := frozen(context.Background(), p, func() (int, error) {
-			p.calls = append(p.calls, "read")
-			if fail {
+// The container runs after its files are read, whatever the read did, and
+// also when it was paused before: nothing on Kubernetes pauses a sandbox but
+// a save, so a paused one was left so by an agent that died in a save.
+func TestTheContainerRunsAfterItsFilesAreRead(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status containerd.ProcessStatus
+		fail   bool
+	}{
+		{"running", containerd.Running, false},
+		{"running, and the read fails", containerd.Running, true},
+		{"paused already", containerd.Paused, false},
+	} {
+		task := &fakeTask{status: tc.status}
+		var during containerd.ProcessStatus
+		_, err := frozen(context.Background(), task, func() (int, error) {
+			during, _ = task.state()
+			if tc.fail {
 				return 0, errors.New("diff failed")
 			}
 			return 1, nil
 		})
-		if (err != nil) != fail || !slices.Equal(p.calls, []string{"pause", "read", "resume"}) {
-			t.Fatalf("fail=%v: %v %v", fail, err, p.calls)
+		if (err != nil) != tc.fail {
+			t.Errorf("%s: error %v", tc.name, err)
 		}
-	}
-	// One that was paused already is left paused.
-	p := &pauser{status: containerd.Paused}
-	frozen(context.Background(), p, func() (int, error) { p.calls = append(p.calls, "read"); return 0, nil })
-	if !slices.Equal(p.calls, []string{"read"}) {
-		t.Fatalf("%v", p.calls)
+		if during != containerd.Paused {
+			t.Errorf("%s: the task was %s during the read", tc.name, during)
+		}
+		if after, calls := task.state(); after != containerd.Running {
+			t.Errorf("%s: the task is %s after the read (%v)", tc.name, after, calls)
+		}
 	}
 }

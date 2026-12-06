@@ -21,6 +21,8 @@ import (
 	"github.com/containerd/errdefs"
 	"github.com/containerd/platforms"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+
+	"boxfork/operator/api/v1alpha1"
 )
 
 // Namespace is containerd's namespace of the containers of Kubernetes.
@@ -31,6 +33,7 @@ const Namespace = "k8s.io"
 type Client interface {
 	WithLease(ctx context.Context, opts ...leases.Opt) (context.Context, func(context.Context) error, error)
 	LoadContainer(ctx context.Context, id string) (containerd.Container, error)
+	Containers(ctx context.Context, filters ...string) ([]containerd.Container, error)
 	ContentStore() content.Store
 	ImageService() images.Store
 	SnapshotService(snapshotter string) snapshots.Snapshotter
@@ -172,7 +175,9 @@ type pausable interface {
 }
 
 // frozen runs read with the task paused, and resumes it after, whatever
-// read did and whatever became of ctx. A task paused already stays paused.
+// read did and whatever became of ctx. A task paused already is resumed
+// too: nothing on Kubernetes pauses a sandbox but a save, so a paused one
+// was left so by an agent that died in a save.
 func frozen[T any](ctx context.Context, task pausable, read func() (T, error)) (out T, err error) {
 	st, err := task.Status(ctx)
 	if err != nil {
@@ -182,15 +187,68 @@ func frozen[T any](ctx context.Context, task pausable, read func() (T, error)) (
 		if err := task.Pause(ctx); err != nil {
 			return out, fmt.Errorf("freezing the container: %w", err)
 		}
-		defer func() {
-			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
-			defer cancel()
-			if rerr := task.Resume(rctx); rerr != nil {
-				err = errors.Join(err, fmt.Errorf("resuming the container: %w", rerr))
-			}
-		}()
 	}
+	defer func() {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		defer cancel()
+		if rerr := task.Resume(rctx); rerr != nil {
+			err = errors.Join(err, fmt.Errorf("resuming the container: %w", rerr))
+		}
+	}()
 	return read()
+}
+
+// The labels the kubelet gives each container, through the CRI.
+const (
+	labelContainer    = "io.kubernetes.container.name"
+	labelPodNamespace = "io.kubernetes.pod.namespace"
+)
+
+// ResumeSandboxes resumes each paused sandbox container of the namespace
+// on this node, and returns their IDs. Nothing on Kubernetes pauses a
+// sandbox but a save, so a paused one was left so by an agent that died
+// between the pause and the resume. The agent calls it when it starts,
+// before any save.
+func (c *Containerd) ResumeSandboxes(ctx context.Context, namespace string) ([]string, error) {
+	ctx = namespaces.WithNamespace(ctx, Namespace)
+	list, err := c.Client.Containers(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("listing the containers of the node: %w", err)
+	}
+	var resumed []string
+	var errs []error
+	for _, cont := range list {
+		info, err := cont.Info(ctx, containerd.WithoutRefreshedMetadata)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if info.Labels[labelContainer] != v1alpha1.ContainerName || info.Labels[labelPodNamespace] != namespace {
+			continue
+		}
+		task, err := cont.Task(ctx, nil)
+		if errdefs.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		st, err := task.Status(ctx)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if st.Status != containerd.Paused {
+			continue
+		}
+		if err := task.Resume(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("resuming the sandbox container %s: %w", cont.ID(), err))
+			continue
+		}
+		resumed = append(resumed, cont.ID())
+	}
+	return resumed, errors.Join(errs...)
 }
 
 // opener reads a layer of the image from the node, or, where the node no
