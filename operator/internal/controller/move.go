@@ -258,8 +258,18 @@ func (r *SandboxReconciler) move(ctx context.Context, sb *v1alpha1.Sandbox, old 
 		case mv.Step == v1alpha1.MoveFailed:
 			sb.Status.Move = nil
 			return true, 0, nil
-		case stays, !r.Moves && mv.Step == v1alpha1.MoveSaving:
+		case stays:
 			return true, 0, r.back(ctx, sb, stays, "")
+		case !r.Moves && mv.Step == v1alpha1.MoveSaving:
+			// Moves are off, and the pod that was to leave is gone: the
+			// move goes on only if its files are saved.
+			saved, err := r.saved(ctx, sb)
+			if err != nil {
+				return false, 0, err
+			}
+			if !saved {
+				return true, 0, r.back(ctx, sb, stays, "")
+			}
 		}
 	}
 
@@ -305,6 +315,17 @@ func (r *SandboxReconciler) retry(sb *v1alpha1.Sandbox, old *corev1.Pod, stays b
 
 func (r *SandboxReconciler) saveTimeout() time.Duration {
 	return orDefault(r.SaveTimeout, defaultSaveTimeout)
+}
+
+// saved reports whether the SandboxSnapshot of the move is Ready: the
+// files of the sandbox are saved.
+func (r *SandboxReconciler) saved(ctx context.Context, sb *v1alpha1.Sandbox) (bool, error) {
+	var snap v1alpha1.SandboxSnapshot
+	err := r.Client.Get(ctx, types.NamespacedName{Namespace: sb.Namespace, Name: sb.Status.Move.Snapshot}, &snap)
+	if err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	return snap.Status.Phase == v1alpha1.SnapshotReady && snap.Spec.Sandbox == sb.Name && isOwner(sb, &snap), nil
 }
 
 // saving waits for the node agent to save the files of the pod that leaves.

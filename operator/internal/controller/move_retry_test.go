@@ -8,6 +8,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -180,5 +181,56 @@ func TestAFailedMoveStartsAgainWhileTheNodeIsMarked(t *testing.T) {
 	b.reconcile("box")
 	if mv := b.sandbox("box").Status.Move; mv == nil || mv.Step != v1alpha1.MoveSaving || mv.Retries != 0 {
 		t.Fatalf("a new move: %+v", mv)
+	}
+}
+
+// The pod that leaves is gone while the move is in Saving, and the save
+// ended: the saved files are all the sandbox has. When moves are turned
+// off, or the node is uncordoned, before the operator saw the save end,
+// the next pod still starts from those files. When moves are off and the
+// files are not saved, the sandbox fails with its pod.
+func TestASavedMoveWhosePodIsGoneGoesOnWhenItIsLetGo(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		letGo  func(b *bed)
+		saved  bool
+		onward bool
+	}{
+		{"moves off, files saved", func(b *bed) { b.r.Moves = false }, true, true},
+		{"uncordon, files saved", func(b *bed) { b.node("node-1", uncordon) }, true, true},
+		{"moves off, files not saved", func(b *bed) { b.r.Moves = false }, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := runningBox(t)
+			b.node("node-1", cordon)
+			b.reconcile("box") // the move, in the status
+			b.reconcile("box") // its SandboxSnapshot
+			snap := b.sandbox("box").Status.Move.Snapshot
+			if err := b.c.Delete(context.Background(), &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "box", Namespace: ns}}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.saved {
+				b.saved(snap, v1alpha1.SnapshotReady, snapImage, "")
+			}
+			tc.letGo(b)
+			for range 3 {
+				b.reconcile("box")
+			}
+			st := b.sandbox("box").Status
+			if !tc.onward {
+				if st.Phase != v1alpha1.PhaseFailed || st.Move != nil || b.has("box-m1") {
+					t.Fatalf("files not saved: %+v, pods %v; want the sandbox failed with its pod", st, b.podNames())
+				}
+				return
+			}
+			if st.Phase != v1alpha1.PhaseRunning || st.Move == nil || st.Move.Step != v1alpha1.MoveStarting || !b.has("box-m1") {
+				t.Fatalf("files saved: %+v, pods %v; want the next pod from them", st, b.podNames())
+			}
+			b.setPod("box-m1", func(p *corev1.Pod) { running(p); p.Spec.NodeName = "node-2" })
+			b.reconcile("box")
+			if st := b.sandbox("box").Status; st.Phase != v1alpha1.PhaseRunning || st.Move != nil || st.Moves != 1 || st.Image != snapImage {
+				t.Fatalf("after the next pod runs: %+v", st)
+			}
+		})
 	}
 }
