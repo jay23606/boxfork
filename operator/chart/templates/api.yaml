@@ -96,7 +96,10 @@ spec:
             - {{ printf "--join=%s" $join.control | quote }}
             - {{ printf "--cluster-name=%s" (required "join.clusterName is required with join.control: the name of the join token" $join.clusterName) | quote }}
             {{- range $k, $v := $join.labels }}
-            - {{ printf "--cluster-label=%s=%v" $k $v | quote }}
+            {{- if or (not (kindIs "string" $v)) (eq $k "true" "false") }}
+            {{- fail (printf "join.labels: YAML read the label %s: %v as a number or a boolean, which is not the label of the join token: put the key and the value in quotes, such as \"zone\": \"012\", or give them with --set-string" $k $v) }}
+            {{- end }}
+            - {{ printf "--cluster-label=%s=%s" $k $v | quote }}
             {{- end }}
             {{- if $caSecret }}
             - {{ printf "--join-ca=/etc/boxfork/join-ca/%s" (dig "caSecret" "key" "" $join | default "ca.crt") | quote }}

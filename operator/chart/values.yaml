@@ -85,7 +85,8 @@ join:
   clusterName: ""
   # The labels of this cluster, such as {cloud: aws, region: eu-west-1}.
   # The placement of a create is matched against them. If the token was
-  # made with --label, give exactly those labels.
+  # made with --label, give exactly those labels. Quote a key or a value
+  # that YAML reads as a number or a boolean, such as "012" or "yes".
   labels: {}
   # The Secret, in the release's namespace, with the join token that
   # boxfork-control token printed. No value of the chart holds the token.

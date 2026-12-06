@@ -183,6 +183,12 @@ func funcs(tpl *template.Template) template.FuncMap {
 		"append": func(l any, v any) []any {
 			return append(append([]any{}, asList(l)...), v)
 		},
+		"kindIs": func(kind string, v any) bool {
+			if v == nil {
+				return kind == "invalid"
+			}
+			return reflect.ValueOf(v).Kind().String() == kind
+		},
 		"contains": func(sub, s string) bool { return strings.Contains(s, sub) },
 		"join": func(sep string, l any) string {
 			var parts []string

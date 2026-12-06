@@ -268,7 +268,7 @@ The chart gives the flags from these values:
 |---|---|---|
 | `join.control` | `--join` | The address of the control service, for example `https://control.example.com:7443`. Empty: the API service joins nothing. |
 | `join.clusterName` | `--cluster-name` | The name of the join token. It is required with `join.control`. |
-| `join.labels` | `--cluster-label` | The labels of the cluster, for example `{cloud: aws, region: eu-west-1}`. If the token fixed the labels, give exactly those labels. |
+| `join.labels` | `--cluster-label` | The labels of the cluster, for example `{cloud: aws, region: eu-west-1}`. If the token fixed the labels, give exactly those labels. Each key and value must be a string. YAML reads `1000000`, `1.10`, `012`, `yes` or `on` without quotes as a number or a boolean, and the chart then stops with an error. Put such a key or value in quotes, or give it with `--set-string`. |
 | `join.tokenSecret.name`, `join.tokenSecret.key` | `BOXFORK_JOIN_TOKEN` | The Secret with the join token, and its key, `token` by default. The Secret is required with `join.control`. |
 | `join.caSecret.name`, `join.caSecret.key` | `--join-ca` | A Secret with the PEM certificates of a certificate authority, and its key, `ca.crt` by default. The pod mounts it read-only in `/etc/boxfork/join-ca`. Empty: the authorities of the system. |
 | `join.insecure` | `--join-insecure` | Permit an `http://` address of a different machine. |

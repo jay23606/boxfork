@@ -20,7 +20,7 @@ import (
 const joinValues = `join:
   control: https://control.example.com:7443
   clusterName: gpu-eu
-  labels: {region: europe-west4, cloud: gcp, zone: 4}
+  labels: {region: europe-west4, cloud: gcp, zone: "4"}
   tokenSecret: {name: bf-join, key: join-token}
   caSecret: {name: bf-join-ca, key: ca.pem}
 `
@@ -344,5 +344,44 @@ func TestTheDocsUpgradeAReleaseFromBeforeTheJoin(t *testing.T) {
 				t.Errorf("the notes do not tell of the join to %s:\n%s", control, out)
 			}
 		})
+	}
+}
+
+// YAML reads an unquoted 1000000, 1.10, 012 or yes as a number or a
+// boolean, and the template would print it as 1e+06, 1.1, 10 or true: not
+// the label of the join token, so the control service would refuse each
+// Hello. A key such as on or off becomes true or false the same way. The
+// chart refuses to render such a label, and tells how to give it.
+func TestALabelThatIsNotAStringIsRefused(t *testing.T) {
+	const base = "join: {control: https://c.example.com, clusterName: a, tokenSecret: {name: bf-join}, labels: {%s}}"
+	for _, label := range []string{"zone: 1000000", "ver: 1.10", "rack: 012", "on: yes", "off: aws"} {
+		values := fmt.Sprintf(base, label)
+		const want = "put the key and the value in quotes"
+		if _, err := renderGoIn(t, values, nil); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("text/template with %s: %v, want %q", label, err, want)
+		}
+		if _, err := exec.LookPath("helm"); err != nil {
+			continue
+		}
+		file := filepath.Join(t.TempDir(), "values.yaml")
+		if err := os.WriteFile(file, []byte(values), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var stderr bytes.Buffer
+		cmd := exec.Command("helm", "template", release, ".", "--namespace", namespace, "-f", file)
+		cmd.Stderr = &stderr
+		if err := cmd.Run(); err == nil || !strings.Contains(stderr.String(), want) {
+			t.Errorf("helm template with %s: %v %s, want %q", label, err, stderr.String(), want)
+		}
+	}
+	// Quoted, each is the label as written.
+	quoted := fmt.Sprintf(base, `zone: "1000000", ver: "1.10", rack: "012", "on": "yes"`)
+	for _, r := range renderers() {
+		got := joinArgs(apiDeployment(t, r.render(t, quoted)).Containers[0].Args)
+		want := []string{"--join=https://c.example.com", "--cluster-name=a",
+			"--cluster-label=on=yes", "--cluster-label=rack=012", "--cluster-label=ver=1.10", "--cluster-label=zone=1000000"}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: join arguments %q, want %q", r.name, got, want)
+		}
 	}
 }
