@@ -107,6 +107,7 @@ func parse(fl *flag.FlagSet, args []string) error {
 func runOperator(args []string) error {
 	fl := flag.NewFlagSet("boxfork-operator operator", flag.ContinueOnError)
 	namespace := fl.String("namespace", os.Getenv("POD_NAMESPACE"), "the namespace whose Sandboxes are reconciled")
+	release := fl.String("release", "", "the release of the chart: Sandboxes labelled "+v1alpha1.LabelRelease+" for another release are left to its operator")
 	helperImage := fl.String("helper-image", "", "the image that puts the boxfork helper in each sandbox pod")
 	health := fl.String("health-address", ":8081", "address of the /healthz and /readyz endpoints")
 	policyCheck := fl.Bool("network-policy-check", false, "check that the network policy of sandboxes applies to each running pod (condition NetworkPolicy); the API service waits for it")
@@ -137,7 +138,7 @@ func runOperator(args []string) error {
 		return err
 	}
 	ctx := ctrl.SetupSignalHandler()
-	r := &controller.SandboxReconciler{Client: mgr.GetClient(), Scheme: scheme, HelperImage: *helperImage}
+	r := &controller.SandboxReconciler{Client: mgr.GetClient(), Scheme: scheme, HelperImage: *helperImage, Release: *release}
 	if *policyCheck {
 		own := types.NamespacedName{Namespace: *namespace, Name: os.Getenv("POD_NAME")}
 		if own.Name == "" {
@@ -196,6 +197,7 @@ func runAPI(args []string) error {
 	fl := flag.NewFlagSet("boxfork-operator api", flag.ContinueOnError)
 	listen := fl.String("listen", "0.0.0.0:7070", "address to serve the API on")
 	namespace := fl.String("namespace", os.Getenv("POD_NAMESPACE"), "the namespace sandboxes are made in")
+	release := fl.String("release", "", "the release of the chart: the Sandboxes and claims made carry it in the label "+v1alpha1.LabelRelease+", and only those are seen and removed")
 	stateDir := fl.String("state-dir", "/var/lib/boxfork", "where the sandbox state is kept: a PersistentVolumeClaim")
 	isolation := fl.String("isolation", sandbox.IsolationGVisor, "gvisor (required), auto (gVisor if its RuntimeClass works) or container (the node's runtime, trusted code only)")
 	runtimeClass := fl.String("runtime-class", v1alpha1.DefaultRuntimeClass, "the RuntimeClass that runs pods under gVisor")
@@ -215,8 +217,8 @@ func runAPI(args []string) error {
 	if err := parse(fl, args); err != nil {
 		return err
 	}
-	if *namespace == "" {
-		return errors.New("--namespace is required")
+	if *namespace == "" || *release == "" {
+		return errors.New("--namespace and --release are required")
 	}
 	key := strings.TrimSpace(os.Getenv("BOXFORK_API_KEY"))
 	if len(key) < 16 {
@@ -259,7 +261,7 @@ func runAPI(args []string) error {
 		return fmt.Errorf("the address of the Kubernetes API server: %w", err)
 	}
 	eng, err := kubeengine.New(kubeengine.Config{
-		Client: c, Namespace: *namespace,
+		Client: c, Namespace: *namespace, Release: *release,
 		Exec:        kubeengine.RemoteExec{Config: cfg, REST: clientset.CoreV1().RESTClient()},
 		GVisorClass: *runtimeClass, OfflineClass: *offlineClass, NetworkPolicy: *policy, ProbeImage: *image, APIServer: apiServer,
 		ServerVersion: kubeVersion, StartTimeout: *startTimeout,

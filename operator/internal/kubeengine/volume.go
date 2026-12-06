@@ -36,7 +36,7 @@ func (e *Engine) claim(ctx context.Context, name string) (*corev1.PersistentVolu
 	if err := e.cfg.Client.Get(ctx, e.key(name), &pvc); err != nil {
 		return nil, notFound(err)
 	}
-	if pvc.Labels[v1alpha1.LabelCreatedBy] != v1alpha1.CreatedByAPI || pvc.Annotations[annotationName] != name {
+	if !e.ours(pvc.Labels) || pvc.Annotations[annotationName] != name {
 		return nil, fmt.Errorf("%w: the claim %s is not the volume %s", engine.ErrNotFound, pvc.Name, name)
 	}
 	return &pvc, nil
@@ -50,7 +50,7 @@ func (e *Engine) CreateVolume(ctx context.Context, name string, labels map[strin
 	pvc := &corev1.PersistentVolumeClaim{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: objectName(name), Namespace: e.cfg.Namespace,
-			Labels:      map[string]string{v1alpha1.LabelCreatedBy: v1alpha1.CreatedByAPI},
+			Labels:      e.ourLabels(),
 			Annotations: map[string]string{annotationName: name, annotationLabels: string(raw)},
 		},
 		Spec: corev1.PersistentVolumeClaimSpec{
@@ -81,15 +81,14 @@ func (e *Engine) Volume(ctx context.Context, name string) (engine.Volume, error)
 
 func (e *Engine) Volumes(ctx context.Context, label string) ([]engine.Volume, error) {
 	var list corev1.PersistentVolumeClaimList
-	if err := e.cfg.Client.List(ctx, &list, client.InNamespace(e.cfg.Namespace),
-		client.MatchingLabels{v1alpha1.LabelCreatedBy: v1alpha1.CreatedByAPI}); err != nil {
+	if err := e.cfg.Client.List(ctx, &list, client.InNamespace(e.cfg.Namespace), client.MatchingLabels(e.ourLabels())); err != nil {
 		return nil, err
 	}
 	key, val, _ := strings.Cut(label, "=")
 	var out []engine.Volume
 	for i := range list.Items {
 		v := e.volume(&list.Items[i])
-		if got, ok := v.Labels[key]; ok && got == val && list.Items[i].Labels[v1alpha1.LabelCreatedBy] == v1alpha1.CreatedByAPI {
+		if got, ok := v.Labels[key]; ok && got == val && e.ours(list.Items[i].Labels) {
 			out = append(out, v)
 		}
 	}

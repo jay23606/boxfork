@@ -26,6 +26,10 @@ type SandboxReconciler struct {
 	// HelperImage is the image the init container of each sandbox pod runs
 	// to put the boxfork helper in it.
 	HelperImage string
+	// Release, when set, is the release of the chart the operator is part
+	// of. It runs the Sandboxes labelled LabelRelease for it, and those
+	// without that label, and leaves those of other releases alone.
+	Release string
 	// ProbeNetwork, when set, tells whether the network policy is in effect
 	// on the pod at an address (see PolicyProbe). The result goes to the
 	// condition NetworkPolicy of each running Sandbox. Unset: no network
@@ -63,6 +67,10 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 	if !sb.DeletionTimestamp.IsZero() {
 		// The garbage collector removes the pod with it.
+		return ctrl.Result{}, nil
+	}
+	if rel, ok := sb.Labels[v1alpha1.LabelRelease]; ok && r.Release != "" && rel != r.Release {
+		// Another release's operator runs it.
 		return ctrl.Result{}, nil
 	}
 

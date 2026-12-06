@@ -83,15 +83,19 @@ func podFor(sb *v1alpha1.Sandbox, helperImage string) *corev1.Pod {
 	no, yes := false, true
 	grace := gracePeriod
 	user := helperUser
+	labels := map[string]string{
+		v1alpha1.LabelSandbox:          sb.Name,
+		v1alpha1.LabelNetwork:          string(sb.NetworkMode()),
+		"app.kubernetes.io/managed-by": "boxfork-operator",
+	}
+	if rel, ok := sb.Labels[v1alpha1.LabelRelease]; ok {
+		labels[v1alpha1.LabelRelease] = rel
+	}
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      sb.Name,
 			Namespace: sb.Namespace,
-			Labels: map[string]string{
-				v1alpha1.LabelSandbox:          sb.Name,
-				v1alpha1.LabelNetwork:          string(sb.NetworkMode()),
-				"app.kubernetes.io/managed-by": "boxfork-operator",
-			},
+			Labels:    labels,
 		},
 		Spec: corev1.PodSpec{
 			RuntimeClassName: sb.RuntimeClass(),

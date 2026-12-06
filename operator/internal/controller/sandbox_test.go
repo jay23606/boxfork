@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"maps"
 	"strings"
 	"testing"
 
@@ -403,5 +404,36 @@ func TestASandboxPodRunsUnderTheDefaultSyscallFilter(t *testing.T) {
 			(sc.SeccompProfile != nil && sc.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault) {
 			t.Errorf("container %s: %+v", c.Name, sc)
 		}
+	}
+}
+
+// An operator runs the Sandboxes of its own release, and those made with
+// kubectl for no release in particular, but not another release's.
+func TestTheOperatorRunsOnlyItsReleasesSandboxes(t *testing.T) {
+	b := newBed(t,
+		newSandbox("ours", func(*v1alpha1.SandboxSpec) {}),
+		newSandbox("theirs", nil),
+		newSandbox("anyone", nil),
+	)
+	b.r.Release = "bf"
+	for name, rel := range map[string]string{"ours": "bf", "theirs": "other"} {
+		sb := b.sandbox(name)
+		sb.Labels = map[string]string{v1alpha1.LabelRelease: rel}
+		if err := b.c.Update(context.Background(), sb); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, n := range []string{"ours", "theirs", "anyone"} {
+		b.reconcile(n)
+	}
+	got := map[string]string{}
+	for _, p := range b.pods() {
+		got[p.Name] = p.Labels[v1alpha1.LabelRelease]
+	}
+	if want := map[string]string{"ours": "bf", "anyone": ""}; !maps.Equal(got, want) {
+		t.Errorf("pods and their release labels: %v, want %v", got, want)
+	}
+	if st := b.sandbox("theirs").Status; st.Phase != "" {
+		t.Errorf("the other release's Sandbox was given a status: %+v", st)
 	}
 }

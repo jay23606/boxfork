@@ -253,3 +253,18 @@ func TestNetworkPoliciesOff(t *testing.T) {
 		})
 	}
 }
+
+// The API service and the operator each know their release: what the one
+// makes carries it, and the other runs only that.
+func TestEachPartKnowsItsRelease(t *testing.T) {
+	for _, r := range renderers() {
+		t.Run(r.name, func(t *testing.T) {
+			objs := r.render(t, "")
+			for _, d := range []string{release + "-api", release + "-operator"} {
+				if a := args(objs, d); !slices.Contains(a, "--release="+release) {
+					t.Errorf("%s: %v", d, a)
+				}
+			}
+		})
+	}
+}

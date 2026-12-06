@@ -18,6 +18,10 @@ const (
 	// it on its own.
 	LabelCreatedBy = "boxfork.dev/created-by"
 	CreatedByAPI   = "api"
+	// LabelRelease names the release of the chart a Sandbox is for: its
+	// API service made it, or its operator runs it. A Sandbox made with
+	// kubectl without it is run by any operator in its namespace.
+	LabelRelease = "boxfork.dev/release"
 
 	// DefaultRuntimeClass is the RuntimeClass a Sandbox runs with when it
 	// names none: gVisor's.

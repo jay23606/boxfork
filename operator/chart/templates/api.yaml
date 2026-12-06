@@ -65,6 +65,7 @@ spec:
           args:
             - api
             - --namespace=$(POD_NAMESPACE)
+            - --release={{ .Release.Name }}
             - --state-dir=/var/lib/boxfork
             - --isolation={{ .Values.api.isolation }}
             - --runtime-class={{ .Values.runtimeClass.name }}

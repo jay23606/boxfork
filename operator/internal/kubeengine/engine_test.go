@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -32,7 +33,10 @@ import (
 	"boxfork/operator/api/v1alpha1"
 )
 
-const ns = "boxfork"
+const (
+	ns      = "boxfork"
+	release = "bf"
+)
 
 // operator stands in for boxfork-operator: what it does to a Sandbox's
 // status right after the Sandbox is made.
@@ -118,7 +122,7 @@ func newBed(t *testing.T, ex execFunc, objs ...client.Object) *bed {
 	if ex == nil {
 		ex = func(context.Context, string, []string, io.Reader, io.Writer, io.Writer) error { return nil }
 	}
-	e, err := New(Config{Client: b.c, Namespace: ns, Exec: ex, ProbeImage: "ubuntu:24.04", NetworkPolicy: "boxfork-sandboxes", APIServer: apiServer, Poll: 5 * time.Millisecond, StartTimeout: 2 * time.Second, RemoveTimeout: 2 * time.Second, CloseGrace: 100 * time.Millisecond, PolicyWait: 200 * time.Millisecond})
+	e, err := New(Config{Client: b.c, Namespace: ns, Release: release, Exec: ex, ProbeImage: "ubuntu:24.04", NetworkPolicy: "boxfork-sandboxes", APIServer: apiServer, Poll: 5 * time.Millisecond, StartTimeout: 2 * time.Second, RemoveTimeout: 2 * time.Second, CloseGrace: 100 * time.Millisecond, PolicyWait: 200 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -816,5 +820,75 @@ func TestNoPolicyIsNoIsolation(t *testing.T) {
 	b := newBed(t, nil)
 	if ok, err := b.e.EnsureNetwork(ctx, "boxfork"); err != nil || ok || b.nmk != 0 {
 		t.Fatalf("got %v %v, %d sandboxes made", ok, err, b.nmk)
+	}
+}
+
+// Two releases of the chart in one namespace: each API service sees, takes
+// in and removes only what its own release made, so the second one's start
+// does not remove the first one's sandboxes.
+func TestEachReleaseSeesOnlyWhatItMade(t *testing.T) {
+	b := newBed(t, nil,
+		running("kubectl-theirs", func(sb *v1alpha1.Sandbox) { sb.Labels = map[string]string{v1alpha1.LabelRelease: "other"} }),
+		running("kubectl-ours", func(sb *v1alpha1.Sandbox) { sb.Labels = map[string]string{v1alpha1.LabelRelease: release} }),
+		running("kubectl-anyone", nil),
+	)
+	other, err := New(Config{Client: b.c, Namespace: ns, Release: "other", Exec: b.e.cfg.Exec, Poll: 5 * time.Millisecond, StartTimeout: 2 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	labels := map[string]string{"boxfork.managed": "true", "boxfork.volume": "data_1"}
+	if _, err := other.CreateVolume(ctx, "boxfork-vol-theirs_1", labels); err != nil {
+		t.Fatal(err)
+	}
+	theirs, err := other.Create(ctx, spec("boxfork-sbx_theirs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	id, err := b.e.Create(ctx, spec("boxfork-sbx_ours"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := b.sandbox(id).Labels[v1alpha1.LabelRelease]; got != release {
+		t.Errorf("our Sandbox's release label: %q", got)
+	}
+	if _, err := b.e.CreateVolume(ctx, "boxfork-vol-ours_1", labels); err != nil {
+		t.Fatal(err)
+	}
+	var pvc corev1.PersistentVolumeClaim
+	if err := b.c.Get(ctx, types.NamespacedName{Namespace: ns, Name: objectName("boxfork-vol-ours_1")}, &pvc); err != nil || pvc.Labels[v1alpha1.LabelRelease] != release {
+		t.Errorf("our claim's release label: %v %v", pvc.Labels, err)
+	}
+
+	list, err := b.e.List(ctx, "boxfork.managed=true")
+	if err != nil || len(list) != 1 || list[0].ID != id {
+		t.Errorf("list: %+v %v, want only %s", list, err, id)
+	}
+	vols, err := b.e.Volumes(ctx, "boxfork.managed=true")
+	if err != nil || len(vols) != 1 || vols[0].Name != "boxfork-vol-ours_1" {
+		t.Errorf("volumes: %+v %v", vols, err)
+	}
+	if _, err := b.e.Volume(ctx, "boxfork-vol-theirs_1"); !errors.Is(err, engine.ErrNotFound) {
+		t.Errorf("the other release's volume: %v", err)
+	}
+	// A create whose answer was lost is this release's own, not the other's.
+	sp := spec("boxfork-sbx_theirs")
+	if got, err := b.e.Create(ctx, sp); err == nil {
+		t.Errorf("create took the other release's Sandbox %s as its own", got)
+	}
+	found, err := b.e.Found(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, f := range found {
+		names = append(names, f.ContainerID)
+	}
+	slices.Sort(names)
+	if !slices.Equal(names, []string{"kubectl-anyone", "kubectl-ours"}) {
+		t.Errorf("found %v, want the Sandboxes made with kubectl for this release or for none", names)
+	}
+	if _, err := other.Inspect(ctx, theirs); err != nil {
+		t.Errorf("the other release's sandbox: %v", err)
 	}
 }

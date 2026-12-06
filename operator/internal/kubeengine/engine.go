@@ -54,6 +54,11 @@ type Config struct {
 	// network device but loopback (runsc's network = "none"). Sandboxes
 	// without network run with it where the cluster has it.
 	OfflineClass string
+	// Release is the release of the chart the API service is part of. Each
+	// Sandbox and claim it makes carries it in the label LabelRelease, and
+	// it sees and removes only those: two releases in one namespace leave
+	// each other's sandboxes alone.
+	Release string
 	// NetworkPolicy is the network policy that keeps sandbox pods apart and
 	// from the cloud's metadata service. EnsureNetwork checks that it is
 	// there and that the cluster's network enforces it.
@@ -110,8 +115,8 @@ var _ engine.Engine = (*Engine)(nil)
 
 // New returns an engine with the defaults filled in.
 func New(cfg Config) (*Engine, error) {
-	if cfg.Client == nil || cfg.Namespace == "" || cfg.Exec == nil {
-		return nil, errors.New("kubeengine: a client, a namespace and an exec are required")
+	if cfg.Client == nil || cfg.Namespace == "" || cfg.Release == "" || cfg.Exec == nil {
+		return nil, errors.New("kubeengine: a client, a namespace, a release and an exec are required")
 	}
 	if cfg.GVisorClass == "" {
 		cfg.GVisorClass = v1alpha1.DefaultRuntimeClass
@@ -299,7 +304,7 @@ func (e *Engine) Create(ctx context.Context, spec engine.CreateSpec) (string, er
 	sb := &v1alpha1.Sandbox{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: objectName(spec.Name), Namespace: e.cfg.Namespace,
-			Labels: map[string]string{v1alpha1.LabelCreatedBy: v1alpha1.CreatedByAPI},
+			Labels: e.ourLabels(),
 		},
 		Spec: v1alpha1.SandboxSpec{
 			Image:            spec.Image,
@@ -331,7 +336,7 @@ func (e *Engine) Create(ctx context.Context, spec engine.CreateSpec) (string, er
 		// The answer to an earlier create of this very sandbox may have been
 		// lost. Anything else of that name is not this sandbox.
 		old, gerr := e.get(ctx, spec.Name)
-		if gerr == nil && old.Labels[v1alpha1.LabelCreatedBy] == v1alpha1.CreatedByAPI && maps.Equal(old.Spec.Labels, spec.Labels) && old.DeletionTimestamp.IsZero() {
+		if gerr == nil && e.ours(old.Labels) && maps.Equal(old.Spec.Labels, spec.Labels) && old.DeletionTimestamp.IsZero() {
 			return old.Name, nil
 		}
 		return "", fmt.Errorf("a Sandbox named %s exists already", sb.Name)
@@ -467,20 +472,19 @@ func (e *Engine) Inspect(ctx context.Context, id string) (engine.Container, erro
 }
 
 // List returns the engine's own Sandboxes that carry the label among their
-// boxfork labels. A Sandbox made some other way, such as with kubectl, is
-// never among them, whatever labels it has: the manager removes what List
-// returns and does not remember.
+// boxfork labels. A Sandbox made some other way, such as with kubectl, or by
+// the API service of another release, is never among them, whatever labels
+// it has: the manager removes what List returns and does not remember.
 func (e *Engine) List(ctx context.Context, label string) ([]engine.Container, error) {
 	var list v1alpha1.SandboxList
-	if err := e.cfg.Client.List(ctx, &list, client.InNamespace(e.cfg.Namespace),
-		client.MatchingLabels{v1alpha1.LabelCreatedBy: v1alpha1.CreatedByAPI}); err != nil {
+	if err := e.cfg.Client.List(ctx, &list, client.InNamespace(e.cfg.Namespace), client.MatchingLabels(e.ourLabels())); err != nil {
 		return nil, err
 	}
 	key, val, _ := strings.Cut(label, "=")
 	out := make([]engine.Container, 0, len(list.Items))
 	for i := range list.Items {
 		sb := &list.Items[i]
-		if sb.Labels[v1alpha1.LabelCreatedBy] != v1alpha1.CreatedByAPI {
+		if !e.ours(sb.Labels) {
 			continue
 		}
 		if got, ok := sb.Spec.Labels[key]; !ok || got != val {
@@ -502,4 +506,15 @@ func (t Trial) Create(ctx context.Context, spec engine.CreateSpec) (string, erro
 		spec.Network = ""
 	}
 	return t.Engine.Create(ctx, spec)
+}
+
+// ourLabels are the labels of what this release's API service makes.
+func (e *Engine) ourLabels() map[string]string {
+	return map[string]string{v1alpha1.LabelCreatedBy: v1alpha1.CreatedByAPI, v1alpha1.LabelRelease: e.cfg.Release}
+}
+
+// ours tells whether an object with these labels is one this release's API
+// service made.
+func (e *Engine) ours(labels map[string]string) bool {
+	return labels[v1alpha1.LabelCreatedBy] == v1alpha1.CreatedByAPI && labels[v1alpha1.LabelRelease] == e.cfg.Release
 }
