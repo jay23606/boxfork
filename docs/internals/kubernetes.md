@@ -784,15 +784,32 @@ Thus `EnsureNetwork` does a test at the start, with two test sandboxes A and B:
 1. It waits until the operator sees the policy in effect on the pods of A and B. See "The start of a pod" below.
 2. The helper in A listens on port 2: `guest listen 2`.
 3. The API service connects to port 2 of A. This proves that A is in reach and that the port takes connections.
-4. B connects to port 2 of A with the helper. A timeout or "connection refused" proves that the policy blocks B.
-5. The API service connects to the Kubernetes API server. This proves that the address is in reach.
-6. B connects to the Kubernetes API server. A timeout or "connection refused" proves that the policy blocks the traffic out of B.
+4. B connects to port 2 of A with the helper. B must get a timeout or "connection refused".
+5. The API service connects to port 2 of A again. This proves that the listener in A did not stop during step 4.
+6. The API service and B do steps 3 to 5 again with the address of the Kubernetes API server. This shows that the policy blocks the traffic out of B.
 
 Some network plugins drop the traffic that a policy blocks. Then B gets a timeout.
 Other network plugins reject it with an ICMP error, as kube-router in k3s does. Then B gets "connection refused".
-The two addresses take connections from the API service. Thus a refusal comes from the network, not from the address.
+
+A listener that stopped also gives "connection refused", on each network.
+The address took connections from the API service before and after the try of B. Thus the refusal comes from the network.
+If the second connection of the API service fails, the check fails. The check does not try again: restart the API service to do the check again.
 
 Any other answer, such as "no route to host", does not prove the policy. The check then fails.
+
+The check uses only an IP address that names the same place in each pod. It refuses these addresses, and the check then fails:
+
+- A loopback address, such as `127.0.0.1` or `::1`
+- A link-local address, such as `169.254.169.254` or `fe80::1`
+- The unspecified address, `0.0.0.0` or `::`
+- A name, such as `localhost`, because a name can stand for one of the addresses above
+
+In the pod of B, such an address can be the pod itself, and the pod refuses the connection.
+For example, the kubeconfig of k3s gives the API server as `https://127.0.0.1:6443`.
+An API service outside the cluster connects to that address, but B gets "connection refused" from its own pod.
+
+In the cluster, client-go gets the address of the API server from `KUBERNETES_SERVICE_HOST`. That address is the cluster IP of the service `kubernetes`, and the check can use it.
+The cost: an API service outside the cluster with such an address always reports `network_isolated` as `false`. No install of boxfork runs the API service outside the cluster.
 The source is [operator/internal/kubeengine/network.go](../../operator/internal/kubeengine/network.go).
 
 The result goes to `network_isolated` and `metadata_blocked` in `GET /v1/info`.
@@ -846,6 +863,13 @@ The operator connects to port 1 of the control pod, and it must get "connection 
 
 If not, the operator logs an error and does not check pods. The condition `NetworkPolicy` then does not come.
 Thus the check at the start of the API service fails, because it waits for that condition.
+
+The probe of the operator counts only a timeout. It does not count "connection refused" as the policy.
+A network plugin that rejects the blocked traffic with an ICMP error can give the operator "connection refused" from a pod that the policy covers.
+
+The condition `NetworkPolicy` then stays `False`, and `network_isolated` is `false`.
+This result is wrong, but it is not a security problem: the API service does not use the network as isolated.
+On k3s, the operator got a timeout. See [k3s.md](../k3s.md#limits).
 
 After the network check passed, the engine hands out a sandbox only when the condition is `True`.
 After 30 seconds without the policy, the operator tries again each 10 seconds.
