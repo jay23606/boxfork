@@ -76,8 +76,9 @@ const (
 )
 
 // snapshotCheckDir is where CheckSnapshots leaves its mark: a directory of the
-// container's own filesystem. Not /tmp, which a runtime may keep in memory.
-var snapshotCheckDir = "/.boxfork"
+// container's own filesystem. Not /tmp, which a runtime may keep in memory,
+// and not the helper's directory, which on Kubernetes is a volume of the pod.
+var snapshotCheckDir = "/.boxfork-check"
 
 // snapshotRef is the name of the local image that holds a snapshot's files.
 func snapshotRef(id string) string { return snapshotRepo + ":" + strings.TrimPrefix(id, "snap_") }

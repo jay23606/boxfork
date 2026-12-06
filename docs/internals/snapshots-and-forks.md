@@ -127,7 +127,8 @@ The engine then saves a snapshot without those changes and reports success.
 `Manager.CheckSnapshots` finds this at startup. [cmd/boxfork/main.go](../../cmd/boxfork/main.go) calls it one time.
 
 1. It starts a trial container from the default image, with the helper as its first process.
-2. It makes a directory in the container with the `fs` mode of the helper.
+2. It makes a directory in `/.boxfork-check` in the container with the `fs` mode of the helper.
+   It is not in `/.boxfork`. On Kubernetes, `/.boxfork` is a volume of the pod, and a commit does not save it.
 3. It commits the container and starts a second container from that image.
 4. It does a `stat` of the directory in the second container.
 
