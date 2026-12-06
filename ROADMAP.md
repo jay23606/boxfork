@@ -16,7 +16,7 @@ If you want to work on an item, write a comment on its issue first. See [CONTRIB
 | Version 1 | A GPU sandbox that works on one machine | Built. The proof on real hardware is not complete. |
 | Proof of version 1 | Run version 1 on real hardware and real cloud accounts, and measure it | Open |
 | Version 2 | Faster and complete | Started. The speed work is built. |
-| Version 3 | Clusters: Kubernetes, and more than one cluster or cloud | In progress. Steps 1 to 5 are built. Step 3 ran on real machines with k3s. |
+| Version 3 | Clusters: Kubernetes, and more than one cluster or cloud | Built. All 5 steps are done and pass their live proofs. Step 3 ran on real machines with k3s. Not proven: GPU nodes on Kubernetes, a managed cloud cluster. |
 | Later | A microVM backend, a hosted service, CI/CD | Not started |
 
 ## Version 1: a GPU sandbox that works on one machine
