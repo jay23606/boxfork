@@ -128,9 +128,22 @@ func (n *fakeNode) addImage(name string, layers ...[]byte) (images.Image, string
 	}
 	img := images.Image{Name: name, Target: n.blob(ctx, ocispec.MediaTypeImageManifest, raw)}
 	n.mu.Lock()
+	// As the CRI does: the image under its name, which a later pull can move
+	// to another image, and under its digest, which stays.
 	n.images[name] = img
+	n.images[n.imageID(img)] = images.Image{Name: n.imageID(img), Target: img.Target}
 	n.mu.Unlock()
 	return img, identity.ChainID(diffIDs).String()
+}
+
+// imageID is the image as the kubelet reports it in a pod's status: its
+// repository and the digest of what was pulled.
+func (n *fakeNode) imageID(img images.Image) string {
+	repo := img.Name
+	if i := strings.LastIndex(repo, ":"); i > strings.LastIndex(repo, "/") {
+		repo = repo[:i]
+	}
+	return repo + "@" + img.Target.Digest.String()
 }
 
 func (n *fakeNode) blob(ctx context.Context, mediaType string, b []byte) ocispec.Descriptor {
@@ -231,6 +244,27 @@ func (t *fakeTask) state() (containerd.ProcessStatus, []string) {
 type fakeImages struct {
 	images.Store
 	n *fakeNode
+}
+
+// List knows one filter, the one the agent uses: target.digest==<digest>.
+func (s fakeImages) List(_ context.Context, filters ...string) ([]images.Image, error) {
+	s.n.mu.Lock()
+	defer s.n.mu.Unlock()
+	var out []images.Image
+	for _, img := range s.n.images {
+		ok := true
+		for _, f := range filters {
+			d, known := strings.CutPrefix(f, "target.digest==")
+			if !known {
+				s.n.t.Fatalf("the fake knows no filter %q", f)
+			}
+			ok = ok && img.Target.Digest.String() == d
+		}
+		if ok {
+			out = append(out, img)
+		}
+	}
+	return out, nil
 }
 
 func (s fakeImages) Get(_ context.Context, name string) (images.Image, error) {
@@ -348,14 +382,14 @@ func filesOf(t *testing.T, reg *memRegistry, repo string, manifest []byte) map[s
 
 func TestASaveIsTheImageWithTheSandboxsChangesOnTop(t *testing.T) {
 	n := newFakeNode(t)
-	_, chain := n.addImage("docker.io/library/base:1", tarOf(t, []entry{
+	base, chain := n.addImage("docker.io/library/base:1", tarOf(t, []entry{
 		{name: "etc/os-release", body: "base 1"}, {name: "etc/issue", body: "welcome"},
 	}))
 	c := n.addContainer("c1", "docker.io/library/base:1", chain, tarOf(t, []entry{
 		{name: "etc/hosts", body: "the kubelet's"}, {name: "etc/.wh.issue"}, {name: "work/a.txt", body: "from-A"},
 	}), "/etc/hosts", "/.boxfork")
 
-	img, err := n.saver().Save(context.Background(), "c1")
+	img, err := n.saver().Save(context.Background(), Request{Container: "c1", ImageID: n.imageID(base)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -378,8 +412,9 @@ func TestASaveIsTheImageWithTheSandboxsChangesOnTop(t *testing.T) {
 // the sandboxes of its namespace.
 func TestASandboxAKilledAgentLeftPausedRunsWhenTheAgentStarts(t *testing.T) {
 	n := newFakeNode(t)
-	_, chain := n.addImage("docker.io/library/base:1", tarOf(t, []entry{{name: "etc/os-release", body: "base 1"}}))
+	base, chain := n.addImage("docker.io/library/base:1", tarOf(t, []entry{{name: "etc/os-release", body: "base 1"}}))
 	c := n.addContainer("c1", "docker.io/library/base:1", chain, tarOf(t, []entry{{name: "work/a.txt", body: "from-A"}}))
+	req := Request{Container: "c1", ImageID: n.imageID(base)}
 	elsewhere := n.addContainer("c2", "docker.io/library/base:1", chain, nil)
 	elsewhere.info.Labels["io.kubernetes.pod.namespace"] = "other"
 	elsewhere.task.status = containerd.Paused
@@ -394,7 +429,7 @@ func TestASandboxAKilledAgentLeftPausedRunsWhenTheAgentStarts(t *testing.T) {
 	dead := n.saver()
 	go func() {
 		defer close(ended)
-		dead.Save(context.Background(), "c1")
+		dead.Save(context.Background(), req)
 	}()
 	t.Cleanup(func() { close(never); <-ended })
 	<-inDiff
@@ -418,12 +453,57 @@ func TestASandboxAKilledAgentLeftPausedRunsWhenTheAgentStarts(t *testing.T) {
 		}
 	}
 	// A save after that ends with the sandbox running too.
-	img, err := restarted.Save(context.Background(), "c1")
+	img, err := restarted.Save(context.Background(), req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	img.Release()
 	if st, _ := c.task.state(); st != containerd.Running {
 		t.Fatalf("the sandbox is %s after a save", st)
+	}
+}
+
+// The tag of the sandbox's image can name another image on the node by the
+// time of the save, as after a pull of a newer one. The save puts the
+// sandbox's changes on the image it started from.
+func TestASaveIsOnTheImageTheSandboxStartedFromAfterItsTagMoved(t *testing.T) {
+	n := newFakeNode(t)
+	first, chain := n.addImage("docker.io/library/base:1", tarOf(t, []entry{{name: "etc/os-release", body: "base 1"}}))
+	n.addContainer("c1", "docker.io/library/base:1", chain, tarOf(t, []entry{{name: "work/a.txt", body: "from-A"}}))
+	n.addImage("docker.io/library/base:1", tarOf(t, []entry{{name: "etc/os-release", body: "base 2"}, {name: "etc/new", body: "new"}}))
+
+	img, err := n.saver().Save(context.Background(), Request{Container: "c1", ImageID: n.imageID(first)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer img.Release()
+	reg := newMem()
+	if _, err := push(context.Background(), reg, "boxfork/boxfork-snapshot", "snap-a", img); err != nil {
+		t.Fatal(err)
+	}
+	files := filesOf(t, reg, "boxfork/boxfork-snapshot", img.Manifest)
+	if len(files) != 2 || files["etc/os-release"] != "base 1" || files["work/a.txt"] != "from-A" {
+		t.Fatalf("a sandbox from the snapshot sees %v", files)
+	}
+}
+
+// An image whose layers are not those under the container's files fails
+// the save, and says why: a snapshot on it would mix two images' files.
+func TestASaveOnAnImageThatIsNotTheContainersFails(t *testing.T) {
+	n := newFakeNode(t)
+	_, chain := n.addImage("docker.io/library/base:1", tarOf(t, []entry{{name: "etc/os-release", body: "base 1"}}))
+	other, _ := n.addImage("docker.io/library/other:1", tarOf(t, []entry{{name: "etc/os-release", body: "other"}}))
+	c := n.addContainer("c1", "docker.io/library/base:1", chain, tarOf(t, []entry{{name: "work/a.txt", body: "from-A"}}))
+
+	img, err := n.saver().Save(context.Background(), Request{Container: "c1", ImageID: n.imageID(other)})
+	if err == nil {
+		img.Release()
+		t.Fatal("saved on an image that is not the container's")
+	}
+	if !strings.Contains(err.Error(), n.imageID(other)) {
+		t.Errorf("the reason does not name the image: %v", err)
+	}
+	if st, _ := c.task.state(); st != containerd.Running {
+		t.Errorf("the sandbox is %s", st)
 	}
 }

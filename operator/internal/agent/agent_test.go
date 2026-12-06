@@ -29,12 +29,14 @@ const ns = "boxfork"
 // fakeSaver saves a container as a fixed image, and counts.
 type fakeSaver struct {
 	saved    []string
+	requests []Request
 	err      error
 	released int
 }
 
-func (s *fakeSaver) Save(_ context.Context, id string) (*Image, error) {
-	s.saved = append(s.saved, id)
+func (s *fakeSaver) Save(_ context.Context, req Request) (*Image, error) {
+	s.saved = append(s.saved, req.Container)
+	s.requests = append(s.requests, req)
 	if s.err != nil {
 		return nil, s.err
 	}
@@ -94,6 +96,9 @@ func (b *bed) snapshot(name string) *v1alpha1.SandboxSnapshot {
 	return &s
 }
 
+// imageID is the image of each sandbox's container, as the kubelet reports it.
+const imageID = "docker.io/library/ubuntu@sha256:66460d557b25769b102175144d538d88219c077c678a49af4afca6fbfc1b5252"
+
 // running is a Sandbox whose pod runs on node, with its container id.
 func running(name, node, containerID string) []client.Object {
 	sb := &v1alpha1.Sandbox{
@@ -108,7 +113,7 @@ func running(name, node, containerID string) []client.Object {
 		}}},
 		Spec: corev1.PodSpec{NodeName: node},
 		Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
-			Name: v1alpha1.ContainerName, ContainerID: "containerd://" + containerID,
+			Name: v1alpha1.ContainerName, ContainerID: "containerd://" + containerID, ImageID: imageID,
 			State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
 		}}},
 	}
@@ -144,6 +149,11 @@ func TestTheAgentOfTheSandboxsNodeSavesItsFiles(t *testing.T) {
 	}
 	if !slices.Equal(b.saver.saved, []string{"c1"}) || b.saver.released != 1 || len(b.reg.blobs) != 3 {
 		t.Fatalf("saved %v, released %d, blobs %d", b.saver.saved, b.saver.released, len(b.reg.blobs))
+	}
+	// The image the container started from is the one the kubelet reports,
+	// by digest: its tag may name another image on the node by now.
+	if got := b.saver.requests[0].ImageID; got != imageID {
+		t.Fatalf("saved on the image %q, want %q", got, imageID)
 	}
 	// Ready is an end: a second run saves nothing.
 	b.reconcile(a, "snap-a")

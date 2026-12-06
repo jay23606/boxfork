@@ -2,13 +2,16 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	containerd "github.com/containerd/containerd/v2/client"
+	"github.com/containerd/containerd/v2/core/containers"
 	"github.com/containerd/containerd/v2/core/content"
 	"github.com/containerd/containerd/v2/core/diff"
 	"github.com/containerd/containerd/v2/core/images"
@@ -20,6 +23,7 @@ import (
 	"github.com/containerd/containerd/v2/pkg/rootfs"
 	"github.com/containerd/errdefs"
 	"github.com/containerd/platforms"
+	"github.com/opencontainers/image-spec/identity"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 
 	"boxfork/operator/api/v1alpha1"
@@ -66,7 +70,7 @@ func NewOrigin() remotes.Resolver {
 // Save freezes the container while containerd writes the difference
 // between its files and its image's, then makes that difference the top
 // layer of a new image, without the container's mount points.
-func (c *Containerd) Save(ctx context.Context, id string) (_ *Image, err error) {
+func (c *Containerd) Save(ctx context.Context, req Request) (_ *Image, err error) {
 	ctx = namespaces.WithNamespace(ctx, Namespace)
 	// What the save writes into containerd lives as long as the lease, and
 	// no longer: the agent keeps no images on the node.
@@ -90,9 +94,9 @@ func (c *Containerd) Save(ctx context.Context, id string) (_ *Image, err error) 
 		}
 	}()
 
-	cont, err := c.Client.LoadContainer(ctx, id)
+	cont, err := c.Client.LoadContainer(ctx, req.Container)
 	if err != nil {
-		return nil, fmt.Errorf("finding the container %s: %w", id, err)
+		return nil, fmt.Errorf("finding the container %s: %w", req.Container, err)
 	}
 	info, err := cont.Info(ctx)
 	if err != nil {
@@ -102,19 +106,11 @@ func (c *Containerd) Save(ctx context.Context, id string) (_ *Image, err error) 
 	if err != nil {
 		return nil, err
 	}
+	manifest, config, err := c.base(ctx, info, req.ImageID)
+	if err != nil {
+		return nil, err
+	}
 	cs := c.Client.ContentStore()
-	base, err := c.Client.ImageService().Get(ctx, info.Image)
-	if err != nil {
-		return nil, fmt.Errorf("finding the image %s of the container: %w", info.Image, err)
-	}
-	manifest, err := images.Manifest(ctx, cs, base.Target, platforms.Default())
-	if err != nil {
-		return nil, fmt.Errorf("reading the manifest of %s: %w", info.Image, err)
-	}
-	config, err := content.ReadBlob(ctx, cs, manifest.Config)
-	if err != nil {
-		return nil, fmt.Errorf("reading the config of %s: %w", info.Image, err)
-	}
 
 	diffDesc, err := c.diff(ctx, cont, info.Snapshotter, info.SnapshotKey)
 	if err != nil {
@@ -152,6 +148,61 @@ func (c *Containerd) Save(ctx context.Context, id string) (_ *Image, err error) 
 	name := file.Name()
 	img.Blobs = append(img.Blobs, Blob{Descriptor: layer, Open: func(context.Context) (io.ReadCloser, error) { return os.Open(name) }}, cfg)
 	return img, nil
+}
+
+// base reads the manifest and config of the image the container started
+// from. It finds the image by the ID the kubelet reports, not by its name,
+// whose tag can name another image on the node by now. It checks that the
+// image's layers are those under the container's files: a new layer on
+// others would give a snapshot with the files of two images.
+func (c *Containerd) base(ctx context.Context, info containers.Container, imageID string) (ocispec.Manifest, []byte, error) {
+	img, err := c.image(ctx, imageID)
+	if err != nil {
+		return ocispec.Manifest{}, nil, fmt.Errorf("finding the image %s the container started from: %w", imageID, err)
+	}
+	cs := c.Client.ContentStore()
+	manifest, err := images.Manifest(ctx, cs, img.Target, platforms.Default())
+	if err != nil {
+		return ocispec.Manifest{}, nil, fmt.Errorf("reading the manifest of %s: %w", imageID, err)
+	}
+	config, err := content.ReadBlob(ctx, cs, manifest.Config)
+	if err != nil {
+		return ocispec.Manifest{}, nil, fmt.Errorf("reading the config of %s: %w", imageID, err)
+	}
+	var layers struct {
+		RootFS ocispec.RootFS `json:"rootfs"`
+	}
+	if err := json.Unmarshal(config, &layers); err != nil {
+		return ocispec.Manifest{}, nil, fmt.Errorf("reading the config of %s: %w", imageID, err)
+	}
+	sn, err := c.Client.SnapshotService(info.Snapshotter).Stat(ctx, info.SnapshotKey)
+	if err != nil {
+		return ocispec.Manifest{}, nil, fmt.Errorf("reading the snapshot of the container's files: %w", err)
+	}
+	// containerd names the snapshot of an image's layers by their chain ID.
+	if chain := identity.ChainID(layers.RootFS.DiffIDs).String(); chain != sn.Parent {
+		return ocispec.Manifest{}, nil, fmt.Errorf("the image %s is not the one under the container's files: its layers are %s, and the container's files are on %s",
+			imageID, chain, sn.Parent)
+	}
+	return manifest, config, nil
+}
+
+// image finds an image of the node by the ID the kubelet reports for it:
+// name@digest, the digest of what was pulled, or the digest of its config
+// alone, a name the CRI also gives each image.
+func (c *Containerd) image(ctx context.Context, id string) (images.Image, error) {
+	_, d, ok := strings.Cut(id, "@")
+	if !ok {
+		return c.Client.ImageService().Get(ctx, id)
+	}
+	list, err := c.Client.ImageService().List(ctx, "target.digest=="+d)
+	if err != nil {
+		return images.Image{}, err
+	}
+	if len(list) == 0 {
+		return images.Image{}, fmt.Errorf("no image of the node has the digest %s: %w", d, errdefs.ErrNotFound)
+	}
+	return list[0], nil
 }
 
 // diff has containerd write the difference between the container's files

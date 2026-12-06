@@ -28,8 +28,18 @@ import (
 // Saver saves the files of a container of this node.
 type Saver interface {
 	// Save freezes the container while it reads its files, and returns them
-	// as an image: the one the container ran, and one layer more.
-	Save(ctx context.Context, containerID string) (*Image, error)
+	// as an image: the one the container started from, and one layer more.
+	Save(ctx context.Context, req Request) (*Image, error)
+}
+
+// Request is one save.
+type Request struct {
+	// Container is the ID of the container in containerd.
+	Container string
+	// ImageID is the image the container started from, as the kubelet
+	// reports it in the pod's status: name@digest, or the digest of its
+	// config. The image's tag can name another image on the node by now.
+	ImageID string
 }
 
 // Registry is where the saved images go.
@@ -123,7 +133,7 @@ func (a *Agent) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, e
 	if snap.Status.Phase.Done() || (snap.Status.NodeName != "" && snap.Status.NodeName != a.Node) {
 		return ctrl.Result{}, nil
 	}
-	pod, containerID, why, err := a.podOf(ctx, &snap)
+	pod, save, why, err := a.podOf(ctx, &snap)
 	switch {
 	case err != nil:
 		return ctrl.Result{}, err
@@ -152,7 +162,7 @@ func (a *Agent) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, e
 	}
 
 	start := a.now()
-	img, err := a.Saver.Save(ctx, containerID)
+	img, err := a.Saver.Save(ctx, save)
 	if err != nil {
 		return ctrl.Result{}, a.finish(ctx, &snap, v1alpha1.SnapshotFailed, "saving the files of the sandbox: "+err.Error())
 	}
@@ -172,55 +182,55 @@ func (a *Agent) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, e
 	return ctrl.Result{}, a.finish(ctx, &snap, v1alpha1.SnapshotReady, "")
 }
 
-// podOf finds the running pod of a SandboxSnapshot's Sandbox and the id of
-// its sandbox container. It returns why the Sandbox's files cannot be saved
-// when they never can, and no pod while its pod does not run yet.
-func (a *Agent) podOf(ctx context.Context, snap *v1alpha1.SandboxSnapshot) (*corev1.Pod, string, string, error) {
+// podOf finds the running pod of a SandboxSnapshot's Sandbox, and the
+// container to save in it. It returns why the Sandbox's files cannot be
+// saved when they never can, and no pod while its pod does not run yet.
+func (a *Agent) podOf(ctx context.Context, snap *v1alpha1.SandboxSnapshot) (*corev1.Pod, Request, string, error) {
 	key := types.NamespacedName{Namespace: snap.Namespace, Name: snap.Spec.Sandbox}
 	var sb v1alpha1.Sandbox
 	if err := a.APIReader.Get(ctx, key, &sb); err != nil {
 		if apierrors.IsNotFound(err) {
-			return nil, "", "there is no Sandbox named " + key.Name, nil
+			return nil, Request{}, "there is no Sandbox named " + key.Name, nil
 		}
-		return nil, "", "", err
+		return nil, Request{}, "", err
 	}
 	if sb.Status.Phase.Terminal() {
-		return nil, "", fmt.Sprintf("the Sandbox %s has ended: %s", key.Name, sb.Status.Message), nil
+		return nil, Request{}, fmt.Sprintf("the Sandbox %s has ended: %s", key.Name, sb.Status.Message), nil
 	}
 	if sb.Status.Phase != v1alpha1.PhaseRunning {
-		return nil, "", "", nil
+		return nil, Request{}, "", nil
 	}
 	var pod corev1.Pod
 	if err := a.APIReader.Get(ctx, key, &pod); err != nil {
 		if apierrors.IsNotFound(err) {
-			return nil, "", "the pod of the Sandbox " + key.Name + " is gone", nil
+			return nil, Request{}, "the pod of the Sandbox " + key.Name + " is gone", nil
 		}
-		return nil, "", "", err
+		return nil, Request{}, "", err
 	}
 	// The pod of that name is the Sandbox's only if the Sandbox controls it.
 	if !metav1.IsControlledBy(&pod, &sb) {
-		return nil, "", "the pod named " + pod.Name + " is not the Sandbox's", nil
+		return nil, Request{}, "the pod named " + pod.Name + " is not the Sandbox's", nil
 	}
 	if pod.Spec.NodeName != a.Node {
-		return &pod, "", "", nil
+		return &pod, Request{}, "", nil
 	}
 	for _, cs := range pod.Status.ContainerStatuses {
 		if cs.Name != v1alpha1.ContainerName {
 			continue
 		}
 		if cs.State.Terminated != nil {
-			return nil, "", "the sandbox's container has ended", nil
+			return nil, Request{}, "the sandbox's container has ended", nil
 		}
 		runtime, id, ok := strings.Cut(cs.ContainerID, "://")
-		if cs.State.Running == nil || !ok {
-			return nil, "", "", nil
+		if cs.State.Running == nil || !ok || cs.ImageID == "" {
+			return nil, Request{}, "", nil
 		}
 		if runtime != "containerd" {
-			return nil, "", "the node runs containers with " + runtime + "; the node agent saves them only with containerd", nil
+			return nil, Request{}, "the node runs containers with " + runtime + "; the node agent saves them only with containerd", nil
 		}
-		return &pod, id, "", nil
+		return &pod, Request{Container: id, ImageID: cs.ImageID}, "", nil
 	}
-	return nil, "", "", nil
+	return nil, Request{}, "", nil
 }
 
 // finish moves a SandboxSnapshot to an end, if it is not at one.
