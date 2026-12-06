@@ -439,6 +439,7 @@ The versions are the versions that the project files ask for:
 | Python | 3.9, the oldest version that the SDK supports | [sdk/python/pyproject.toml](../sdk/python/pyproject.toml) |
 | Bun | 1.3.11 | [sdk/typescript/bun.lock](../sdk/typescript/bun.lock) |
 | Node.js | 24. Astro needs 22.23.4 or later. | [site/package-lock.json](../site/package-lock.json) |
+| Helm | 4.3.2, for the chart tests of `make test-operator`. The runner has an older Helm, whose `install --dry-run=client` asks for a cluster. | [install.md](install.md) |
 
 ### The jobs of `e2e`
 
@@ -457,7 +458,9 @@ The job `control service with two daemons` runs [scripts/proof/control-phase3.sh
 
 gVisor works on the GitHub-hosted runner, and the e2e workflow runs all sandboxes under gVisor.
 On 6 December 2026 the installer put gVisor `release-20261130.0` on the runner. Docker then listed the runtime `runsc`.
-gVisor used its platform `systrap`, because the runner has no KVM.
+gVisor used its default platform, `systrap`.
+In a sandbox, `uname -r` gave `4.19.0-gvisor`. The host kernel was `7.0.0-1020-azure`.
+
 The daemon started with `--isolation gvisor`, and `journey.sh` makes sure that the engine runs each sandbox with `runsc`.
 The times on a runner are not the times of [performance.md](performance.md). The workflow does not compare them with a limit.
 
@@ -502,9 +505,9 @@ In the pull request, say what you ran and on which machine. Say what you did not
 ## Not proven
 
 - Nobody ran a test or a proof script on a machine with an NVIDIA GPU. All GPU tests use stand-ins.
-- Nobody ran a test or a proof script on x86_64.
+- On x86_64, only CI ran the tests and the proof scripts of one daemon: a GitHub-hosted runner with Docker and gVisor.
 - Nobody ran the guides for AWS and Google Cloud on a real account.
-- The runs on a real engine were on Docker with gVisor on arm64, in a nested virtual machine, and on Podman.
+- The runs on a real engine were on Docker with gVisor on arm64, in a nested virtual machine, on Podman, and in CI.
   A nested virtual machine changes the times. Do not compare its numbers with numbers from a different machine.
 - Nobody ran the installer on a system without `apt`. Nobody ran the tools with a live model.
-- No CI service runs the tests.
+- CI has no GPU and no Kubernetes cluster. The proof scripts for GPUs and for Kubernetes run only by hand.

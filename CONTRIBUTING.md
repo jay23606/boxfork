@@ -265,7 +265,7 @@ Send a private report with the form "Report a vulnerability" in the Security tab
 These things are not proven at this time. A report of a run on one of them is a useful contribution.
 
 - Nobody did a run on a machine with an NVIDIA GPU. The GPU code ran only against stand-ins.
-- Nobody did a run on x86_64.
+- On x86_64, only CI did a run: a GitHub-hosted runner with Docker and gVisor.
 - Nobody did a run on a real AWS account or a real Google Cloud project.
 - The runs on a real engine were on Docker with gVisor on arm64, in a nested virtual machine, and on Podman.
 - CI has no GPU and no Kubernetes cluster. GPU and Kubernetes changes need a run on a real machine.

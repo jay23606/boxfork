@@ -105,7 +105,7 @@ The [wiki](https://github.com/mvplab-ai/boxfork/wiki) has only a home page, a FA
 Each page says what is not proven for its topic. These are the general limits now:
 
 - Nothing ran on a machine with an NVIDIA GPU. The GPU code ran only against stand-ins.
-- Nothing ran on x86_64.
+- On x86_64, only CI ran the daemon: a GitHub-hosted runner with Docker and gVisor.
 - Nobody ran the cloud guides on a real account.
 - The runs on a real engine were on Docker with gVisor on arm64 in a nested virtual machine, and on Podman on macOS.
 - CI has no GPU and no Kubernetes cluster. See [testing.md](testing.md#what-ci-runs).
