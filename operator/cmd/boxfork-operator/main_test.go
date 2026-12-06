@@ -24,12 +24,10 @@ import (
 	"boxfork/internal/join"
 )
 
-// The API service joins a control service as a daemon does: the control
-// service reaches its API through the connections that it opens, with no
-// API key of its own, while a direct call still needs the key. It reports
-// the name and the labels of its flags, and no GPUs. When it stops, its
-// connections close.
-func TestTheAPIServiceServesItsAPIThroughTheControlService(t *testing.T) {
+// controlService is a stand-in for boxfork-control that takes the joins of
+// the cluster k8s-a with the token tok-a.
+func controlService(t *testing.T) (*join.Hub, *url.URL) {
+	t.Helper()
 	hub := join.NewHub(nil)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+join.Path, func(w http.ResponseWriter, r *http.Request) {
@@ -43,16 +41,25 @@ func TestTheAPIServiceServesItsAPIThroughTheControlService(t *testing.T) {
 	ctl := httptest.NewServer(mux)
 	t.Cleanup(ctl.Close)
 	t.Cleanup(hub.Close)
+	u, err := url.Parse(ctl.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hub, u
+}
 
+// The API service joins a control service as a daemon does: the control
+// service reaches its API through the connections that it opens, with no
+// API key of its own, while a direct call still needs the key. It reports
+// the name and the labels of its flags, and no GPUs. When it stops, its
+// connections close.
+func TestTheAPIServiceServesItsAPIThroughTheControlService(t *testing.T) {
+	hub, u := controlService(t)
 	d, err := apitest.New(t.TempDir(), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	u, err := url.Parse(ctl.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,4 +186,82 @@ func TestTheLogSaysWhyTheJoinStopped(t *testing.T) {
 		}
 	}
 	t.Errorf("no error line with the reason of the join in the log:\n%s", logged.String())
+}
+
+// serve returns only after the join stopped: a request that came through
+// the control service ends before serve returns, and then no connection to
+// the control service stays open. This is so when the context ends, and
+// also when the HTTP server fails while the context goes on: then serve
+// stops the join itself.
+func TestServeReturnsAfterTheJoinStopped(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		stop func(cancel context.CancelFunc, ln net.Listener)
+		want string
+	}{
+		{"the context ends", func(cancel context.CancelFunc, _ net.Listener) { cancel() }, ""},
+		{"the HTTP server fails", func(_ context.CancelFunc, ln net.Listener) { ln.Close() }, "use of closed network connection"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			hub, u := controlService(t)
+			d, err := apitest.New(t.TempDir(), 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				done <- serve(ctx, slog.New(slog.DiscardHandler), d.Server, ln,
+					&join.Config{Control: u, Token: "tok-a", Cluster: "k8s-a", Version: "test"})
+			}()
+
+			through := &client.Client{URL: "http://k8s-a", HTTP: &http.Client{Transport: hub.Transport()}}
+			sb, err := through.Create(context.Background(), client.CreateOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := t.TempDir()
+			started, finished := filepath.Join(dir, "started"), filepath.Join(dir, "finished")
+			execErr := make(chan error, 1)
+			go func() {
+				_, err := through.Exec(context.Background(), sb.ID, client.ExecOptions{
+					Cmd: fmt.Sprintf("touch %s; sleep 1; touch %s", started, finished)})
+				execErr <- err
+			}()
+			for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+				if _, err := os.Stat(started); err == nil {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("the command through the control service did not start")
+				}
+			}
+
+			c.stop(cancel, ln)
+			select {
+			case err := <-done:
+				if c.want == "" && err != nil || c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)) {
+					t.Errorf("serve: %v, want %q", err, c.want)
+				}
+			case <-time.After(15 * time.Second):
+				t.Fatal("serve did not return: the join did not stop")
+			}
+			if _, err := os.Stat(finished); err != nil {
+				t.Errorf("serve returned while a request through the control service was still running: %v", err)
+			}
+			if err := <-execErr; err != nil {
+				t.Errorf("the request under way when serve stopped: %v", err)
+			}
+			for deadline := time.Now().Add(10 * time.Second); hub.State("k8s-a").Open != 0; time.Sleep(10 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatalf("after serve returned, the cluster has %d connections open", hub.State("k8s-a").Open)
+				}
+			}
+		})
+	}
 }
