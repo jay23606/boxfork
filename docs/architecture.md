@@ -87,7 +87,7 @@ All clients use the same HTTP API ([internal/api/server.go](../internal/api/serv
 | tool kit | [sdk/python/src/boxfork/toolkit.py](../sdk/python/src/boxfork/toolkit.py), [sdk/typescript/src/toolkit.ts](../sdk/typescript/src/toolkit.ts) | Gets the tool definitions from `GET /v1/tools`. Sends each tool call to `POST /v1/tools/{name}`. |
 | plain HTTP | Your code | Each program that has the API key can call the API. |
 
-The nine tools have one definition, in [internal/tools/tools.go](../internal/tools/tools.go).
+The ten tools have one definition, in [internal/tools/tools.go](../internal/tools/tools.go).
 The daemon does a tool call in its own process: `Server.callTool` calls `Kit.Call`, and `Kit.Call` calls the `Manager`.
 Thus the MCP server and the tool kit contain no sandbox logic.
 They contain only the rules of a session:
@@ -185,7 +185,7 @@ The control service is a second module, `boxfork/control`, in [control/](../cont
 | [internal/hostfw](../internal/hostfw) | `Block` writes the firewall rules that keep sandboxes away from the metadata service of a cloud. `Unblock` removes them. | Standard library only |
 | [internal/mcp](../internal/mcp) | `Server` speaks MCP. `Session` has the rules for one agent. | `sandbox`, `tools` |
 | [internal/sandbox](../internal/sandbox) | The core. `Manager` owns the records, the pools, the snapshots and the kept connections. See the table of files below. | `engine`, `gpu`, `guest` |
-| [internal/tools](../internal/tools) | The nine tools for a model: names, JSON Schema and the code that does each call (`Kit`). | `gpu`, `guest`, `sandbox` |
+| [internal/tools](../internal/tools) | The ten tools for a model: names, JSON Schema and the code that does each call (`Kit`). | `gpu`, `guest`, `sandbox` |
 | [control/cmd/boxfork-control](../control/cmd/boxfork-control) | The binary of the control service: `serve`, `token`, `forget`. | `router`, `store`, `apikey`, `join` |
 | [control/internal/router](../control/internal/router) | The HTTP API of the control service. It puts each new object in a cluster and sends each request to its cluster. | `store`, `api`, `join`, `sandbox`, `tools` |
 | [control/internal/store](../control/internal/store) | The SQLite file of the control service: the clusters and the cluster of each object. | `modernc.org/sqlite`, `join` |
@@ -226,10 +226,12 @@ All routes are in `Server.Handler` in [internal/api/server.go](../internal/api/s
 
 Each function of the `Manager` that needs a container starts with `Manager.use` ([internal/sandbox/suspend.go](../internal/sandbox/suspend.go)).
 `use` finds the record and refuses a paused sandbox with `ErrPaused`.
-`use` wakes a suspended sandbox.
-Then it adds 1 to `record.inUse` and returns a `done` function.
-The caller calls `done` at the end of the operation, and `done` sets `record.lastUsed`.
-A sandbox with `inUse` above zero is not idle.
+It waits while a reset is in progress, and it wakes a suspended sandbox.
+Then it adds a lease to `record.leases` and returns the lease.
+The caller calls `lease.done` at the end of the operation, and `done` sets `record.lastUsed`.
+A sandbox with a lease is not idle.
+
+A reset cuts the leases on the old container. See [internals/reset.md](internals/reset.md).
 
 ### Create a sandbox without a pool
 
@@ -567,7 +569,7 @@ The value comes from the create request, or from `--gpu-idle-suspend` for a sand
 
 - the idle time is above zero and the state is `running`
 - the image keeps no directory in a volume of its own (`UnsavedPaths` is empty)
-- `inUse` is zero
+- `leases` is empty
 - the time after `lastUsed` is not less than the idle time
 
 The suspend:
@@ -736,7 +738,7 @@ The state file has a copy of the fields that have a JSON name.
 
 | Record | Map | Fields in the state file | Fields only in memory |
 |---|---|---|---|
-| sandbox (`record`) | `Manager.boxes` | The public `Sandbox` fields: `id`, `image`, `state`, `isolation`, `cpus`, `memory_mb`, `gpus`, `network`, `metadata`, `created_at`, `gpu_verified`, `suspend_after_seconds`, `unsaved_paths`, `volumes`, `snapshot`, `expires_at`. The internal fields: `container_id`, `fork`, `pool`, `setup`, `remaining_ns`, `disk`, `gpu_request`, `layers`. | `dying`, `draining`, `claimed`, `suspendAsked`, `tooDeep`, `inUse`, `lastUsed`, `conn`, `noConnIn`, `openFailed`, `frozen`, `thawedAt`, and the locks `opMu` and `connGate` |
+| sandbox (`record`) | `Manager.boxes` | The public `Sandbox` fields: `id`, `image`, `state`, `isolation`, `cpus`, `memory_mb`, `gpus`, `network`, `metadata`, `created_at`, `gpu_verified`, `suspend_after_seconds`, `unsaved_paths`, `volumes`, `snapshot`, `expires_at`. The internal fields: `container_id`, `fork`, `pool`, `setup`, `remaining_ns`, `disk`, `gpu_request`, `layers`. | `dying`, `draining`, `claimed`, `suspendAsked`, `tooDeep`, `leases`, `resetDone`, `lastUsed`, `conn`, `noConnIn`, `openFailed`, `frozen`, `thawedAt`, and the locks `opMu` and `connGate` |
 | snapshot (`snapRecord`) | `Manager.snaps` | `id`, `sandbox_id`, `image`, `metadata`, `created_at`, `temporary`, `excluded_paths` | `refs`, `dying` |
 | pool (`poolRecord`) | `Manager.pools` | `id`, `image`, `snapshot`, `size`, `cpus`, `memory_mb`, `network`, `created_at`, `ready`, `last_error` | `filling`, `retryAt`, `dying` |
 
@@ -804,7 +806,7 @@ The daemon builds this data again after a start, or the data is not necessary af
 | `Manager.orphans` | Containers that the engine did not remove, with the owner of their GPUs | Empty. `New` finds these containers again by their labels. |
 | `Manager.noSnapshots` | The reason why snapshots do not work, or empty | `CheckSnapshots` does the check again. |
 | `Manager.setup` | The mark from `setupOf` | `New` calculates it again. |
-| `record.inUse`, `record.lastUsed` | Use of a sandbox | Each sandbox counts as used at the moment of the start. |
+| `record.leases`, `record.lastUsed` | Use of a sandbox | Each sandbox counts as used at the moment of the start. |
 | `record.conn` | The kept connection | No connection. The next command opens one. |
 | `snapRecord.refs` | The number of users of a snapshot | `New` counts the sandboxes that use each snapshot. |
 | `Allocator.owner` | Which sandbox holds which GPU | `New` calls `Allocator.Restore` for each GPU record. |
@@ -931,7 +933,8 @@ The marks and counts of step 2 are:
 | `record.dying` | `remove` | The record is hidden. No operation starts on it. |
 | `record.claimed` | `fromPool` | No other request gets this waiting sandbox, and `drainPools` does not remove it. |
 | `record.draining` | `drainPools`, `fromPool`, `fillOne` | `waiting` does not return this sandbox. |
-| `record.inUse` | `use` | `idle` returns false. |
+| `record.leases` | `use` | `idle` returns false. A reset cuts each lease on the old container. |
+| `record.resetDone` | `Reset` | `use` waits. `forget` keeps the GPUs for the reset. `retryOrphans` does not release them. |
 | `record.Fork` and `Manager.forks` | `Fork` | The copies are hidden, and `Sweep` does not remove them during the fork. |
 | `snapRecord.refs` | `refSnapshot`, `snapshot` | `DeleteSnapshot` refuses with `in_use`. |
 | `snapRecord.dying`, `poolRecord.dying` | `DeleteSnapshot`, `unrefSnapshot`, `DeletePool` | The object is hidden during its deletion. |
@@ -1203,6 +1206,7 @@ Internals, one page for each part:
 - [internals/snapshots-and-forks.md](internals/snapshots-and-forks.md): snapshots and forks
 - [internals/pools.md](internals/pools.md): pools
 - [internals/suspend.md](internals/suspend.md): suspend and wake
+- [internals/reset.md](internals/reset.md): the reset of a sandbox to a snapshot
 - [internals/volumes.md](internals/volumes.md): volumes and the model cache
 - [internals/helper.md](internals/helper.md): the helper and its protocol
 - [internals/engine.md](internals/engine.md): the `Engine` interface and the Docker client

@@ -55,7 +55,7 @@ sequenceDiagram
     participant H as Helper (run mode)
     participant P as Command
     C->>M: Run or Exec (spec)
-    M->>M: use(id): inUse + 1
+    M->>M: use(id): add a lease
     M->>E: Exec [/.boxfork/guest, run]
     E->>H: start the helper in the container
     M->>H: FrameSpec (JSON spec)
@@ -66,14 +66,14 @@ sequenceDiagram
     H-->>M: FrameStdout and FrameStderr
     P-->>H: exit
     H-->>M: FrameExit (JSON exit)
-    M->>E: close the stream: inUse - 1
+    M->>E: close the stream: remove the lease
     M-->>C: Result, or the last event
 ```
 
 The steps in the code are these:
 
 1. `Manager.Exec` does a check of the spec.
-2. `Manager.use` finds the container and adds one to `inUse`. See "The use counter" below.
+2. `Manager.use` finds the container and adds a lease to `leases`. See "The use counter" below.
 3. The engine starts `/.boxfork/guest run` in the container and returns an `engine.ExecStream`.
 4. `released` changes the `Closer` of the stream. A close of the stream now also ends the use.
 5. `Exec` writes the spec as one `FrameSpec` frame.
@@ -176,23 +176,26 @@ The record of the sandbox goes with it.
 
 ## The use counter
 
-The code has no field with the name `busy`. The record has two fields for this purpose: `inUse` and `lastUsed`.
+The code has no field with the name `busy`. The record has two fields for this purpose: `leases` and `lastUsed`.
 Both are in the `record` type in [internal/sandbox/manager.go](../../internal/sandbox/manager.go). `Manager.use` in [internal/sandbox/suspend.go](../../internal/sandbox/suspend.go) changes them.
 
-- `inUse` is the number of commands and file operations that are in progress in the sandbox.
+- `leases` holds one `lease` for each command and file operation that is in progress in the sandbox.
 - `lastUsed` is the time when a command or a file operation last started or ended.
 
 `use` does these steps under `m.mu`:
 
 1. If there is no record, or the record is hidden, return `ErrNotFound`.
-2. If the sandbox is paused, return `ErrPaused`.
-3. If the sandbox is suspended, release the lock, call `wake` and start again from step 1.
-4. Add one to `inUse` and return the container and a `done` function.
+2. If a reset is in progress, release the lock. Wait for the end of the reset and start again from step 1.
+3. If the sandbox is paused, return `ErrPaused`.
+4. If the sandbox is suspended, release the lock, call `wake` and start again from step 1.
+5. Add a lease with the container ID to `leases` and return the lease.
 
-`done` subtracts one from `inUse` and sets `lastUsed`. A `sync.Once` makes sure that it does this only one time.
-`released` connects `done` to the close of the engine stream.
+`lease.done` removes the lease and sets `lastUsed`. A `sync.Once` makes sure that it does this only one time.
+`lease.attach` connects `done` to the close of the engine stream.
 Thus a stream that stays open keeps the sandbox in use.
 Examples are a streamed command and a file that the client did not read to the end.
+
+A reset cuts each lease on the old container, and the operation then fails with `ErrReset`. See [reset.md](reset.md).
 
 Only the idle check for suspend reads these two fields (`Manager.idle`). See [suspend.md](suspend.md).
 The state file does not contain them. After a restart of the daemon, each sandbox counts as used at the time of the restart.
@@ -228,7 +231,7 @@ sequenceDiagram
     participant E as Engine
     participant H as Helper (fs mode)
     C->>M: GET files?path=/work/a.txt
-    M->>M: use(id): inUse + 1
+    M->>M: use(id): add a lease
     M->>E: Exec [/.boxfork/guest, fs, spec]
     E->>H: start the helper
     H->>H: stat, then open without block
@@ -236,7 +239,7 @@ sequenceDiagram
     H-->>M: n bytes of the file
     M-->>C: 200, Content-Length n, X-Boxfork-Mode
     C->>M: read the body to the end
-    M->>E: close the stream: inUse - 1
+    M->>E: close the stream: remove the lease
 ```
 
 `ReadFile` returns a `FileReader`. Its `Reader` is an `io.LimitReader` of `size` bytes, thus the daemon reads no more than the header promised.
@@ -261,7 +264,7 @@ sequenceDiagram
     participant E as Engine
     participant H as Helper (fs mode)
     C->>M: PUT files?path=/work/a.txt (body)
-    M->>M: use(id): inUse + 1
+    M->>M: use(id): add a lease
     M->>E: Exec [/.boxfork/guest, fs, spec]
     E->>H: start the helper
     H->>H: make the parent directories and a temporary file
@@ -272,7 +275,7 @@ sequenceDiagram
     M->>H: FrameStdinEOF
     H->>H: set the mode, close, rename to the path
     H-->>M: {"ok":true,"size":n} and a new line
-    M->>E: close the stream: inUse - 1
+    M->>E: close the stream: remove the lease
     M-->>C: 200 {"path": ..., "size": n}
 ```
 

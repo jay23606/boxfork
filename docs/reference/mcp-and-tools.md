@@ -1,6 +1,6 @@
 # MCP server and tools reference
 
-This page describes the MCP server `boxfork mcp` and the nine tools that it gives to an agent.
+This page describes the MCP server `boxfork mcp` and the ten tools that it gives to an agent.
 It also describes the HTTP routes and the tool kit of the Python SDK. They give the same tools to a model that makes tool calls.
 The page is for a person who connects an agent or a model to boxfork, and for a contributor who changes this code.
 
@@ -102,7 +102,7 @@ The agent starts `boxfork mcp` as a child process. It sends the messages on the 
 3. If the daemon is on a different machine, put the key in `BOXFORK_API_KEY`.
 4. If `boxfork mcp` cannot read the key file of the daemon, put the key in `BOXFORK_API_KEY`.
 5. Add `boxfork mcp` to the configuration of the agent.
-6. Start the agent. Make sure that its list of tools has the nine tools of this page.
+6. Start the agent. Make sure that its list of tools has the ten tools of this page.
 
 A daemon that the installer set up runs as root, and only root can read its key file.
 Thus an agent that runs as a different user needs step 4.
@@ -203,7 +203,7 @@ The version is the version of the `boxfork` program. A build without a version g
 The `instructions` field has this text for the agent:
 
 ```text
-boxfork runs code in isolated Linux sandboxes on the user's own machine or server. sandbox_exec, sandbox_read_file, sandbox_write_file, sandbox_snapshot and sandbox_fork work with no sandbox_id: this session gets a sandbox of its own on first use. Files stay between calls; shell state such as cd or exported variables does not. Sandboxes started in this session are removed when it ends or after they go unused for a while, so save what matters outside them.
+boxfork runs code in isolated Linux sandboxes on the user's own machine or server. sandbox_exec, sandbox_read_file, sandbox_write_file, sandbox_snapshot, sandbox_fork and sandbox_reset work with no sandbox_id: this session gets a sandbox of its own on first use. Files stay between calls; shell state such as cd or exported variables does not. Sandboxes started in this session are removed when it ends or after they go unused for a while, so save what matters outside them.
 ```
 
 An example of a first `tools/call` in the protocol without handshake:
@@ -262,7 +262,7 @@ This section uses the names of the MCP server. [python-sdk.md](python-sdk.md#too
 ### The session sandbox
 
 - The session creates no sandbox when it starts. `initialize`, `tools/list`, `server/discover`, `sandbox_list` and `gpu_list` create nothing.
-- Five tools accept a call without `sandbox_id`: `sandbox_exec`, `sandbox_read_file`, `sandbox_write_file`, `sandbox_snapshot` and `sandbox_fork`.
+- Six tools accept a call without `sandbox_id`: `sandbox_exec`, `sandbox_read_file`, `sandbox_write_file`, `sandbox_snapshot`, `sandbox_fork` and `sandbox_reset`.
 - For these five tools, the session uses the session sandbox when `sandbox_id` is absent, `null` or `""`.
 - If there is no session sandbox yet, the session creates it first with `sandbox_create`.
 - Calls that start at the same time get the same session sandbox. The session creates only one.
@@ -401,6 +401,7 @@ The session does not kill these:
 | `sandbox_write_file` | Write a file | no | yes | yes | absent |
 | `sandbox_snapshot` | Snapshot a sandbox | no | no | yes | absent |
 | `sandbox_fork` | Fork a sandbox | no | no | yes | absent |
+| `sandbox_reset` | Reset a sandbox to a snapshot | no | yes | yes | absent |
 | `sandbox_list` | List sandboxes | yes | no | no | absent |
 | `sandbox_kill` | Remove a sandbox | no | yes | no | absent |
 | `gpu_list` | List GPUs | yes | no | no | absent |
@@ -456,6 +457,7 @@ The tool kit gives `text`, `data`, `is_error` and `code` to your program.
 | `sandbox_not_found` | No sandbox has that identifier. Possibly its timeout ended, or a client killed it. |
 | `snapshot_not_found` | No snapshot has that identifier. |
 | `sandbox_paused` | The sandbox is paused. A client must resume it first. |
+| `sandbox_reset` | A reset of the sandbox stopped the command or the file operation. The sandbox now has the files of the snapshot. |
 | `limit_reached` | The daemon is at a limit, or the session is at `--max-sandboxes`. |
 | `gpu_unavailable` | The host cannot give the GPUs that the call asks for. |
 | `in_use` | The daemon cannot do the operation while a different object uses the object. |
@@ -717,6 +719,36 @@ Example arguments and result text:
 Made 2 copies of sbx_k3v7q2mzj5xw4n6a, each with its files and none of its processes:
 sbx_a6r3n5wq2zk7m4xc  image python:3.12  running  expires 2026-12-05T10:50:00Z
 sbx_w5z3k7nq2xm6c4ra  image python:3.12  running  expires 2026-12-05T10:50:00Z
+```
+
+### `sandbox_reset`
+
+```text
+Put a sandbox back to the files of a snapshot from sandbox_snapshot. It keeps its sandbox_id, so the same id can be used again from that state, for example to try a task again from the same start. Everything written since is lost, and its running processes are stopped: a command still running in it at that moment fails.
+```
+
+| Field | Type | Required | Default | Rules |
+|---|---|---|---|---|
+| `sandbox_id` | string | Yes without a session. No in a session. | The session sandbox | The sandbox to reset. |
+| `snapshot_id` | string | yes | | The snapshot. It can be a snapshot of a different sandbox. |
+
+The result:
+
+- `text`: `Reset <sandbox> to snapshot <snapshot>: it has that snapshot's files, under the same id.` and a sentence about the processes.
+- `data`: `sandbox_id` and `snapshot_id`.
+- `created` and `removed` are empty: the sandbox stays the same sandbox.
+
+A call of `sandbox_exec` that runs in the sandbox at that moment gives the code `sandbox_reset`.
+The tool has no argument for environment variables. The HTTP route has one. See [http-api.md](http-api.md#post-v1sandboxesidreset).
+
+Example arguments and result text:
+
+```json
+{"snapshot_id": "snap_d7k2m5xq4w6zr3pa"}
+```
+
+```text
+Reset sbx_k3v7q2mzj5xw4n6a to snapshot snap_d7k2m5xq4w6zr3pa: it has that snapshot's files, under the same id. Its processes were stopped, and nothing written since the snapshot is left.
 ```
 
 ### `sandbox_list`

@@ -1184,7 +1184,7 @@ func TestAnEngineThatHangsWhileTheConnectionIsOpenedDoesNotHoldTheCaller(t *test
 		t.Fatalf("got %v after %v", err, time.Since(start))
 	}
 	e.m.mu.Lock()
-	busy := e.m.boxes[sb.ID].inUse
+	busy := len(e.m.boxes[sb.ID].leases)
 	e.m.mu.Unlock()
 	if busy != 0 {
 		t.Fatalf("the sandbox counts %d commands under way after the caller gave up", busy)

@@ -446,6 +446,12 @@ func (d *Docker) Remove(ctx context.Context, id string) error {
 	return err
 }
 
+func (d *Docker) Kill(ctx context.Context, id string) error {
+	return d.call(ctx, "POST", "/containers/"+id+"/kill", url.Values{"signal": {"KILL"}}, nil, nil)
+}
+
+var _ Killer = (*Docker)(nil)
+
 func (d *Docker) Pause(ctx context.Context, id string) error {
 	return d.call(ctx, "POST", "/containers/"+id+"/pause", nil, nil, nil)
 }

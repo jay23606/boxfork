@@ -135,13 +135,8 @@ func (m *Manager) snapshot(ctx context.Context, id string, metadata map[string]s
 	snap := &snapRecord{Snapshot: Snapshot{
 		ID:        randID("snap_"),
 		SandboxID: id,
-		Image:     rec.Image,
 		Metadata:  maps.Clone(metadata),
 		Temporary: temporary,
-
-		// Neither what the image keeps in volumes of its own nor what is on
-		// the sandbox's mounted volumes is among a container's own files.
-		ExcludedPaths: excluded(rec.UnsavedPaths, rec.Volumes),
 	}}
 	// Written down before the engine is asked to save anything. If the
 	// daemon stops, the call is cut off or the answer is lost, the files
@@ -174,7 +169,13 @@ func (m *Manager) snapshot(ctx context.Context, id string, metadata map[string]s
 	}
 	if commitErr == nil {
 		m.mu.Lock()
+		// Read here, under opMu: a reset that ran meanwhile changed them
+		// with the container.
 		containerID := rec.ContainerID
+		snap.Image = rec.Image
+		// Neither what the image keeps in volumes of its own nor what is on
+		// the sandbox's mounted volumes is among a container's own files.
+		snap.ExcludedPaths = excluded(rec.UnsavedPaths, rec.Volumes)
 		// The engine freezes the container while it saves it.
 		rec.frozen++
 		m.mu.Unlock()

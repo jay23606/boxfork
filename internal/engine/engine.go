@@ -187,6 +187,25 @@ type Engine interface {
 	RemoveVolume(ctx context.Context, name string) error
 }
 
+// NoReset is an engine on which a sandbox cannot be reset to a snapshot. A
+// reset starts a second container for the sandbox, under a name of its own,
+// and the sandbox then lives in it. An engine whose container is the
+// sandbox, under the sandbox's name, has no place for the second one.
+type NoReset interface {
+	// NoReset says why, in words for the client.
+	NoReset() string
+}
+
+// Killer is an engine that can stop every process of a container at once and
+// leave the container where it is. A reset uses it when the engine does not
+// remove the container that the sandbox had: no process of that container
+// may run on after the reset.
+type Killer interface {
+	// Kill stops every process of the container. A container that does not
+	// run, or does not exist, may give an error.
+	Kill(ctx context.Context, id string) error
+}
+
 // ErrExists reports a volume whose name is taken.
 var ErrExists = errors.New("already exists")
 

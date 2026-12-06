@@ -16,7 +16,7 @@ from datetime import datetime
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 from ._http import Connection, sandbox_path
-from .errors import BoxforkError, CommandError, NotFound
+from .errors import BoxforkError, CommandError, NotFound, from_response
 
 
 _FRACTION = re.compile(r"\.(\d+)")
@@ -267,6 +267,9 @@ class Commands:
                                          exit_code=ev.get("exit_code", -1), signal=ev.get("signal", ""),
                                          timed_out=ev.get("timed_out", False), truncated=truncated)
                 elif kind == "error":
+                    if ev.get("code"):
+                        # The status said 200 before this happened; the code says what it was.
+                        raise from_response(200, ev["code"], ev.get("message") or "the command failed")
                     raise BoxforkError(ev.get("message") or "the command failed")
         raise BoxforkError("the connection ended before the command did; whether it finished is not known")
 
@@ -738,6 +741,24 @@ class Sandbox:
             body["metadata"] = dict(metadata)
         d = self._conn.call("POST", sandbox_path(self.id, "/fork"), json_body=body)
         return [Sandbox(SandboxInfo._from(s), self._conn) for s in d["sandboxes"]]
+
+    def reset(self, snapshot: Union[str, Snapshot], *, env: Optional[Mapping[str, str]] = None) -> None:
+        """Put the sandbox back to the files of a snapshot. It keeps its id.
+
+        Everything written since is lost, and every process stops: a command
+        or file operation that runs at that moment raises
+        :class:`SandboxReset`. A download whose data had begun to arrive
+        raises :class:`BoxforkError` instead, saying it was cut short: its
+        status was sent before the reset. The id, timeout, metadata, network
+        setting, volumes and GPUs stay. ``env`` sets environment variables of
+        the new container; left out, those saved in the snapshot apply. The
+        snapshot can be one of another sandbox. A paused sandbox is not reset:
+        resume it first.
+        """
+        body: Dict[str, Any] = {"snapshot": snapshot.id if isinstance(snapshot, Snapshot) else snapshot}
+        if env:
+            body["env"] = dict(env)
+        self._info = SandboxInfo._from(self._conn.call("POST", sandbox_path(self.id, "/reset"), json_body=body))
 
     def pause(self) -> None:
         """Freeze every process. The timeout stops while it is paused."""

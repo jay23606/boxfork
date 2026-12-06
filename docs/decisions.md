@@ -29,6 +29,7 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 18 | The control service: connections that the daemons open, and a module of its own | Accepted on 5 December 2026 |
 | 19 | Snapshots on Kubernetes: a node agent and a registry. Pools stay in the API service | Accepted on 5 December 2026. Changed on 5 December 2026: a namespace for the agent, two logins of the registry. |
 | 20 | A drain moves the sandboxes of a node: a budget refuses the eviction, and the operator moves each sandbox when the node is marked | Accepted on 5 December 2026 |
+| 21 | A reset gives a sandbox a new container from the snapshot, under the same ID | Accepted on 6 December 2026. Built on a daemon, not on Kubernetes. |
 
 ## 1. Sandboxes for agents first, open source, on your own machine
 
@@ -445,3 +446,49 @@ The node agent of decision 19 can save these files, and a pod can start from the
 - Each move keeps a SandboxSnapshot, and its image in the registry, until the Sandbox is deleted.
 - A command waits while the sandbox moves, for a maximum of `--start-timeout`. A command that runs when the move starts fails.
   Its process continues if the move fails, so the client must run it again only if that is safe.
+
+## 21. A reset gives a sandbox a new container from the snapshot, under the same ID
+
+**Context.** In reinforcement learning, each episode starts from the same state.
+Before this decision, a client killed the sandbox and created a new one from a snapshot. The ID then changed for each episode.
+Issue [#13](https://github.com/mvplab-ai/boxfork/issues/13) asks for a reset that keeps the ID.
+
+**Decision.**
+
+- `POST /v1/sandboxes/{id}/reset` with a `snapshot` gives the sandbox a new container, made from the snapshot. The sandbox keeps its record and its ID.
+- Make before break: the sandbox moves into the new container only when it runs. Then the daemon removes the old container, before it answers.
+  A reset that fails leaves the sandbox in its old container.
+- The reset keeps the ID, the timeout, the settings, the metadata, the volumes, the network setting and the GPUs. It drops the files outside the volumes, the processes and the kept connection.
+- A command or a file operation in progress fails with the code `sandbox_reset`. A command that arrives during the reset waits, and then runs in the new container.
+  A download whose data started to arrive cannot get a code: its status 200 came first. It ends before `Content-Length` bytes arrive.
+- The snapshot can be a snapshot of a different sandbox. The reset uses the settings of the sandbox and only the files of the snapshot.
+- A reset of a suspended sandbox makes it run on the snapshot. A paused sandbox is refused: its frozen processes are the state of a client.
+- A pool of the snapshot gives its container when the shape is the same and the sandbox has no GPU.
+- The point of commit is the write of the state file. A daemon that stops before or after it has one container for the sandbox at its next start.
+- On Kubernetes, the reset is not built. The API service refuses it with `unsupported`.
+
+**Reason.**
+
+- A container from the snapshot is the same path as a create from a snapshot and a wake. It has tests and proofs, and it gives the files of the snapshot exactly.
+- A copy of the files into the old container does not remove the changes in directories that the snapshot does not have. It also does not stop the processes.
+- Make before break keeps the old container until the new one runs. Thus a failed start, a failed GPU check or a full disk does not leave the sandbox without a container.
+- The daemon removes the old container before it answers. Thus no process of the old container writes to the volumes or uses the GPUs after the reset.
+  If the engine does not remove the old container, the daemon stops its processes and waits until the engine says that it does not run. If the engine does not stop it, the reset gives an error that says so.
+- Each operation in progress gets a clear error. Thus a client never gets a success from a container that the sandbox no longer has.
+- A snapshot of a different sandbox costs nothing more, and an RL trainer often prepares one sandbox and resets many sandboxes to its snapshot.
+
+**Other choices.**
+
+- Kill and create under the same ID. Not selected: the GPUs go back to the allocator between the two steps, and a different client can take them. A failed create also leaves no sandbox.
+- A copy of the snapshot files into the container that runs. Not selected: see the reasons above.
+- Removal of the old container after the answer. Not selected: the processes of the old container can then write to a shared volume after the client starts the next episode.
+
+**Cost.**
+
+- A reset without a pool takes the time of a container start from the snapshot, plus the removal of the old container. See [performance.md](performance.md#reset-a-sandbox).
+- A reset from a pool removes the start of the container, but not the removal of the old container. The removal is the limit.
+- During a reset, the sandbox has two containers. With a GPU, both have the same devices from the start of the new one to the removal of the old one.
+  A process of the old container can use the GPU in that time, also during the GPU check of the new container.
+- A container of a pool has no GPU and no environment variables. A reset with a GPU or with `env` does not use a pool.
+- The leases of commands are more code than the count of uses that they replace.
+- An old container that the engine does not remove or stop makes the reset fail with 500. The sandbox is in the new container all the same. The daemon removes the old container later.
