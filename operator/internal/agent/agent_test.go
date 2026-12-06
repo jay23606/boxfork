@@ -34,6 +34,7 @@ type fakeSaver struct {
 	requests []Request
 	err      error
 	released int
+	thawed   []string
 }
 
 func (s *fakeSaver) Save(_ context.Context, req Request) (*Image, error) {
@@ -52,7 +53,7 @@ func (s *fakeSaver) Save(_ context.Context, req Request) (*Image, error) {
 }
 
 func (s *fakeSaver) Thaw(context.Context, string, func(context.Context, PodRef) (Fate, error)) ([]string, error) {
-	return nil, nil
+	return s.thawed, nil
 }
 
 type bed struct {

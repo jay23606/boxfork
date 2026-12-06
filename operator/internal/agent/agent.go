@@ -159,7 +159,7 @@ func (a *Agent) SetupWithManager(mgr ctrl.Manager) error {
 func (a *Agent) Thaw(ctx context.Context) {
 	done, err := a.Saver.Thaw(ctx, a.Namespace, a.fate)
 	if len(done) > 0 {
-		a.Log.Info("resumed or ended sandboxes that no move holds frozen", "containers", done)
+		a.Log.Info("resumed sandboxes that no move holds frozen, or ended those whose pod is gone", "containers", done)
 	}
 	if err != nil {
 		// A sandbox it could not look at stays as it is, until the next look.

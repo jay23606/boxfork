@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -243,5 +244,17 @@ func TestTheSnapshotOfAMoveIsSavedOnlyWhileTheMoveHoldsTheSandbox(t *testing.T) 
 		if got := b.snapshot("sbx-move1"); len(b.saver.requests) != 0 || got.Status.Phase != v1alpha1.SnapshotFailed {
 			t.Errorf("move %q: requests %+v, snapshot %s %q", step, b.saver.requests, got.Status.Phase, got.Status.Message)
 		}
+	}
+}
+
+// The agent says in its log which sandboxes it resumed, by their container
+// IDs: the proof of phase 2 looks for them after an agent is killed in a
+// pause.
+func TestTheAgentSaysWhichSandboxesItResumed(t *testing.T) {
+	var logged strings.Builder
+	a := &Agent{Saver: &fakeSaver{thawed: []string{"c1"}}, Log: slog.New(slog.NewTextHandler(&logged, nil))}
+	a.Thaw(context.Background())
+	if out := logged.String(); !strings.Contains(out, "resumed sandboxes") || !strings.Contains(out, "c1") {
+		t.Errorf("log: %q", out)
 	}
 }
