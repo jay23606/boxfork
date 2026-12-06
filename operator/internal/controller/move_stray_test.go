@@ -6,9 +6,11 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -232,5 +234,52 @@ func TestALaterMoveWaitsForTheNextPodOfAnEarlierMoveToGo(t *testing.T) {
 	b.reconcile("box")
 	if st := b.sandbox("box").Status; st.Move != nil || st.Moves != 1 || st.Image != snapImage2 {
 		t.Fatalf("after the move: %+v", st)
+	}
+}
+
+// budgeted are the pods that the budget of the Sandbox counts.
+func (b *bed) budgeted(name string) []string {
+	b.t.Helper()
+	var pdb policyv1.PodDisruptionBudget
+	if err := b.c.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: name}, &pdb); err != nil {
+		b.t.Fatal(err)
+	}
+	sel, err := metav1.LabelSelectorAsSelector(pdb.Spec.Selector)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	var out []string
+	for _, p := range b.pods() {
+		if sel.Matches(labels.Set(p.Labels)) {
+			out = append(out, p.Name)
+		}
+	}
+	return out
+}
+
+// The budget of a sandbox counts only the pod that the sandbox runs in.
+// While the next pod of a move starts, it counts the pod that leaves and
+// not the next pod: with two healthy pods counted, a drain would evict the
+// pod that leaves before the move ends, and the move could not go back.
+// Once the move ends, the budget counts the next pod.
+func TestTheBudgetCountsOnlyThePodTheSandboxRunsIn(t *testing.T) {
+	b, _ := savedBox(t)
+	b.reconcile("box")
+	b.setPod("box-m1", func(p *corev1.Pod) { running(p); p.Spec.NodeName = "node-2" })
+	b.r.ProbeNetwork = func(context.Context, string) bool { return false }
+	b.reconcile("box")
+	if !b.sandbox("box").Moving() {
+		t.Fatal("the move ended before the network policy applies to the next pod")
+	}
+	if got := b.budgeted("box"); len(got) != 1 || got[0] != "box" {
+		t.Fatalf("while the next pod runs and the move waits for the policy, the budget counts %v; want only the pod that leaves", got)
+	}
+	b.r.ProbeNetwork = func(context.Context, string) bool { return true }
+	b.reconcile("box")
+	if st := b.sandbox("box").Status; st.Move != nil || st.Moves != 1 {
+		t.Fatalf("after the policy applies: %+v", st)
+	}
+	if got := b.budgeted("box"); len(got) != 1 || got[0] != "box-m1" {
+		t.Fatalf("in the run that ends the move, the budget comes to count %v; want the next pod box-m1", got)
 	}
 }

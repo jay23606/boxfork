@@ -119,13 +119,18 @@ func (r *SandboxReconciler) syncBudget(ctx context.Context, sb *v1alpha1.Sandbox
 		return nil
 	}
 	// minAvailable, and not maxUnavailable: Kubernetes takes it for pods
-	// of any owner, a Sandbox too.
+	// of any owner, a Sandbox too. The next pod of a move is not counted
+	// until the move ends in it: two healthy pods would let a drain evict
+	// the pod that leaves before the move ends.
 	one := intstr.FromInt32(1)
 	pdb = policyv1.PodDisruptionBudget{
 		ObjectMeta: metav1.ObjectMeta{Name: sb.Name, Namespace: sb.Namespace, Labels: map[string]string{"app.kubernetes.io/managed-by": "boxfork-operator"}},
 		Spec: policyv1.PodDisruptionBudgetSpec{
 			MinAvailable: &one,
-			Selector:     &metav1.LabelSelector{MatchLabels: map[string]string{v1alpha1.LabelSandbox: sb.Name}},
+			Selector: &metav1.LabelSelector{
+				MatchLabels:      map[string]string{v1alpha1.LabelSandbox: sb.Name},
+				MatchExpressions: []metav1.LabelSelectorRequirement{{Key: v1alpha1.LabelMove, Operator: metav1.LabelSelectorOpDoesNotExist}},
+			},
 		},
 	}
 	if err := controllerutil.SetOwnerReference(sb, &pdb, r.Scheme); err != nil {
@@ -430,6 +435,20 @@ func (r *SandboxReconciler) makeNext(ctx context.Context, sb *v1alpha1.Sandbox) 
 		return nil, err
 	}
 	return want, nil
+}
+
+// settle takes the label of the next pod of a move off the pod that the
+// sandbox runs in, once the move ended in it: the budget of the Sandbox
+// then counts it.
+func (r *SandboxReconciler) settle(ctx context.Context, pod *corev1.Pod) error {
+	if _, ok := pod.Labels[v1alpha1.LabelMove]; !ok {
+		return nil
+	}
+	patch := []byte(`{"metadata":{"labels":{"` + v1alpha1.LabelMove + `":null}}}`)
+	if err := r.Client.Patch(ctx, pod, client.RawPatch(types.MergePatchType, patch)); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("taking the label %s off the pod %s: %w", v1alpha1.LabelMove, pod.Name, err)
+	}
+	return nil
 }
 
 // commit ends a move in the next pod: the pod that leaves is deleted, and

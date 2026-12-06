@@ -198,6 +198,11 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		s = observe(&pod)
 	}
 
+	if !leaves && owned != nil {
+		if err := r.settle(ctx, owned); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 	changed := !leaves && apply(&sb, s, owned)
 	var result ctrl.Result
 	if !leaves && r.ProbeNetwork != nil && sb.Status.Phase == v1alpha1.PhaseRunning && sb.Status.PodIP != "" &&
@@ -233,6 +238,16 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return ctrl.Result{}, err
 	}
 	logMove(ctx, before, moves, &sb)
+	if sb.Status.Moves > moves {
+		// The move ended in the next pod: the budget counts it from now.
+		var pod corev1.Pod
+		if err := r.Client.Get(ctx, types.NamespacedName{Namespace: sb.Namespace, Name: sb.Pod()}, &pod); err != nil {
+			return ctrl.Result{}, client.IgnoreNotFound(err)
+		}
+		if err := r.settle(ctx, &pod); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
 	return result, nil
 }
 
