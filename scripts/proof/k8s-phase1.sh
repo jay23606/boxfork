@@ -3,13 +3,18 @@
 #
 #   a. a fresh install of the chart, with the operator and the API service
 #      Ready;
-#   b. a Sandbox made with kubectl runs, under gVisor;
+#   b. a Sandbox made with kubectl runs, under gVisor and the runtime's
+#      default syscall filter;
 #   c. the Python SDK, through the API service, makes a sandbox, runs a
 #      command, writes and reads a file and kills it, and its Sandbox and pod
-#      are gone after;
+#      are gone after; the Sandbox carries the label of its release;
 #   d. the Python SDK runs a command in the Sandbox made with kubectl;
-#   e. a sandbox cannot reach another sandbox's pod, nor the cloud metadata
-#      address 169.254.169.254;
+#   e. a sandbox reaches the internet and looks up names, but not another
+#      sandbox's pod, the cloud metadata address 169.254.169.254, the API
+#      service, the operator, the Kubernetes API server or a kubelet, each of
+#      which a pod that is not a sandbox reaches; a sandbox without network
+#      runs under gvisor-offline, has no network device but lo, and reaches
+#      nothing;
 #   f. a Sandbox that asks for a GPU on a cluster without one stays Pending
 #      and says why.
 #
@@ -19,7 +24,8 @@
 #   KUBECONFIG=~/.kube/kind-boxfork scripts/proof/k8s-phase1.sh
 #
 # With Podman, also KIND_EXPERIMENTAL_PROVIDER=podman and CONTAINER_CONNECTION.
-# Make the cluster first with scripts/kind-gvisor.sh. Settings: CLUSTER (kind
+# Make the cluster first with scripts/kind-gvisor.sh. The chart is given the
+# cluster's address ranges as kind has them. Settings: CLUSTER (kind
 # cluster, default boxfork), NS (namespace, default boxfork), RELEASE (default
 # bf), TAG (image tag, default dev), BUILD (no: use the images in the nodes),
 # PORT (local port of the API; default: a free one).
@@ -33,6 +39,8 @@ TAG="${TAG:-dev}"
 BUILD="${BUILD:-yes}"
 PORT="${PORT:-}"
 METADATA=169.254.169.254
+# An address on the internet that answers on port 443.
+INTERNET="${INTERNET:-1.1.1.1:443}"
 [ -n "${KUBECONFIG:-}" ] || { echo "set KUBECONFIG to the kubeconfig of the kind cluster"; exit 2; }
 if [ "${KIND_EXPERIMENTAL_PROVIDER:-}" = podman ]; then ENGINE=podman; else ENGINE=docker; fi
 
@@ -74,7 +82,15 @@ cleanup() {
 trap cleanup EXIT
 
 echo "== cluster $CLUSTER: $(kubectl version -o json 2>/dev/null | sed -n 's/.*"gitVersion": *"\([^"]*\)".*/\1/p' | tail -n 1), nodes: $(nodes | tr '\n' ' ')"
-kubectl get runtimeclass gvisor >/dev/null 2>&1 || { echo "no RuntimeClass gvisor: run scripts/kind-gvisor.sh first"; exit 2; }
+kubectl get runtimeclass gvisor gvisor-offline >/dev/null 2>&1 || { echo "no RuntimeClass gvisor or gvisor-offline: run scripts/kind-gvisor.sh first"; exit 2; }
+# The cluster's address ranges as kind has them: its pods and services from
+# kubeadm's settings, its nodes from the network "kind" of Docker or Podman.
+kubeadm="$(kubectl -n kube-system get configmap kubeadm-config -o jsonpath='{.data.ClusterConfiguration}')"
+POD_CIDR="$(echo "$kubeadm" | sed -n 's/^ *podSubnet: *//p')"
+SERVICE_CIDR="$(echo "$kubeadm" | sed -n 's/^ *serviceSubnet: *//p')"
+NODE_CIDR="$($ENGINE network inspect kind | sed -n 's/.*"[Ss]ubnet": *"\([0-9.]*\/[0-9]*\)".*/\1/p' | head -n 1)"
+[ -n "$POD_CIDR" ] && [ -n "$SERVICE_CIDR" ] && [ -n "$NODE_CIDR" ] || { echo "could not read the cluster's address ranges: pods \"$POD_CIDR\", services \"$SERVICE_CIDR\", nodes \"$NODE_CIDR\""; exit 2; }
+echo "== the cluster's ranges: pods $POD_CIDR, services $SERVICE_CIDR, nodes $NODE_CIDR"
 
 # The images, built from this checkout and loaded into every node.
 if [ "$BUILD" = yes ]; then
@@ -95,6 +111,8 @@ kubectl apply --server-side --force-conflicts -f operator/chart/crds/ >/dev/null
 if helm install "$RELEASE" operator/chart -n "$NS" --create-namespace \
 	--set image.repository=localhost/boxfork-operator --set image.tag="$TAG" \
 	--set helperImage.repository=localhost/boxfork-helper --set helperImage.tag="$TAG" \
+	--set "networkPolicy.podCIDRs={$POD_CIDR}" --set "networkPolicy.serviceCIDRs={$SERVICE_CIDR}" \
+	--set "networkPolicy.nodeCIDRs={$NODE_CIDR}" \
 	--wait --timeout 6m >"$T/helm" 2>&1; then
 	pass "helm install $RELEASE in the namespace $NS"
 else
@@ -125,9 +143,15 @@ export BOXFORK_URL BOXFORK_API_KEY
 info="$(sdk info)"
 note "the API says: $info"
 case "$info" in
-*'"isolation": "gvisor"'*'"network_isolated": true'*) pass "the API service runs sandboxes under gVisor and saw the network keep them apart" ;;
-*) bad "the API service does not report gVisor and network isolation" ;;
+*'"isolation": "gvisor"'*'"metadata_blocked": true'*'"network_isolated": true'*) pass "the API service runs sandboxes under gVisor and saw the network keep them apart, what comes in and what goes out" ;;
+*) bad "the API service does not report gVisor, the metadata service blocked and network isolation" ;;
 esac
+# The operator trusts its probe only once a pod no policy covers refused it.
+if kc logs "deploy/$RELEASE-operator" 2>&1 | grep -q '"network_policy_check":true'; then
+	pass "the operator saw a pod no policy covers refuse it, and probes each sandbox's pod"
+else
+	bad "the operator does not probe: $(kc logs "deploy/$RELEASE-operator" 2>&1 | grep -m 1 'network policy check')"
+fi
 
 echo "== b. a Sandbox made with kubectl"
 kc apply -f - >/dev/null <<'EOF'
@@ -145,16 +169,26 @@ else
 fi
 class="$(kc get pod proof-kubectl -o jsonpath='{.spec.runtimeClassName}' 2>&1)"
 [ "$class" = gvisor ] && pass "its pod has runtimeClassName gvisor" || bad "its pod has runtimeClassName \"$class\""
-log="$(kc exec proof-kubectl -c sandbox -- dmesg 2>&1)"
-case "$log" in
-*"Starting gVisor"*) pass "its kernel log says \"$(echo "$log" | grep -m 1 'Starting gVisor')\"" ;;
-*) bad "its kernel log does not say \"Starting gVisor\": $(echo "$log" | head -n 2)" ;;
-esac
+# From the node: containerd runs the pod with gVisor's handler. (dmesg in the
+# sandbox cannot show it: the default syscall filter refuses syslog(2).)
+node="$(kc get pod proof-kubectl -o jsonpath='{.spec.nodeName}')"
+handler="$($ENGINE exec "$node" sh -c 'crictl inspectp "$(crictl pods --namespace '"$NS"' --name proof-kubectl -q)"' 2>&1 | sed -n 's/.*"[Rr]untimeHandler": *"\([^"]*\)".*/\1/p' | head -n 1)"
+[ "$handler" = runsc ] && pass "on its node $node, containerd runs its pod with the handler $handler" || bad "on its node, the runtime handler of its pod is \"$handler\""
 kernel="$(kc exec proof-kubectl -c sandbox -- uname -r 2>&1)"
 case "$kernel" in
 *-gvisor) pass "its uname -r is $kernel" ;;
 *) bad "its uname -r is \"$kernel\", not gVisor's" ;;
 esac
+profile="$(kc get pod proof-kubectl -o jsonpath='{.spec.securityContext.seccompProfile.type}' 2>&1)"
+filter="$(kc exec proof-kubectl -c sandbox -- grep Seccomp: /proc/self/status 2>&1 | tr -s ' \t' ' ')"
+userns="$(kc exec proof-kubectl -c sandbox -- unshare -U true 2>&1 | head -n 1)"
+# The default filter refuses a new user namespace; without it, gVisor allows one.
+case "$userns" in *"not permitted"*) refused=yes ;; *) refused=no ;; esac
+if [ "$profile" = RuntimeDefault ] && [ "$filter" = "Seccomp: 2" ] && [ "$refused" = yes ]; then
+	pass "its pod has the seccomp profile $profile, and gVisor applies it: $filter, unshare -U gives \"$userns\""
+else
+	bad "the seccomp profile: \"$profile\", \"$filter\", unshare -U gives \"$userns\""
+fi
 
 echo "== c. the Python SDK through the API service"
 id="$(sdk create 2>"$T/err")"
@@ -163,6 +197,8 @@ if [ -n "$id" ]; then
 	pass "Sandbox.create gave $id, the Sandbox $name"
 	pod_class="$(kc get pod "$name" -o jsonpath='{.status.phase} {.spec.runtimeClassName}' 2>&1)"
 	[ "$pod_class" = "Running gvisor" ] && pass "its pod $name is Running under gvisor" || bad "its pod: \"$pod_class\""
+	rel="$(kc get sandbox "$name" -o jsonpath='{.metadata.labels.boxfork\.dev/release}' 2>&1)"
+	[ "$rel" = "$RELEASE" ] && pass "the Sandbox carries the label boxfork.dev/release=$rel" || bad "the Sandbox's release label is \"$rel\""
 	out="$(sdk run "$id" uname -r 2>&1)"
 	case "$out" in
 	*-gvisor) pass "run(\"uname -r\") gives $out" ;;
@@ -199,17 +235,43 @@ esac
 
 echo "== e. the network"
 ip_api="$(kc get pod -l app.kubernetes.io/component=api -o jsonpath='{.items[0].status.podIP}')"
+ip_op="$(kc get pod -l app.kubernetes.io/component=operator -o jsonpath='{.items[0].status.podIP}')"
+svc_api="$(kc get service "$RELEASE-api" -o jsonpath='{.spec.clusterIP}'):7070"
+svc_k8s="$(kubectl -n default get service kubernetes -o jsonpath='{.spec.clusterIP}'):443"
+kubelet="$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}'):10250"
+# A pod that is not a sandbox, for the controls: what it reaches, a sandbox
+# is kept from by the policy, not by chance.
+kc run proof-control --image="localhost/boxfork-helper:$TAG" --restart=Never --command -- sleep 900 >/dev/null
+kc wait pod/proof-control --for=condition=Ready --timeout=2m >/dev/null 2>&1
 a="$(sdk create 2>"$T/err")"
 b="$(sdk create 2>>"$T/err")"
+# cut_off <what> <address>: the control reaches it, sandbox A does not. An
+# address in reach answers at once, if only "connection refused"; one that is
+# cut off answers nothing.
+cut_off() {
+	out="$(kc exec proof-control -- /boxfork-guest dial "$2" 2>&1 | head -n 1)"
+	case "$out" in
+	OK* | *"connection refused"*) pass "control: a pod that is not a sandbox reaches $1 at $2 ($out)" ;;
+	*) bad "control: a pod that is not a sandbox does not reach $1 at $2: $out" ;;
+	esac
+	out="$(sdk run "$a" /.boxfork/guest dial "$2" 2>&1)"
+	case "$out" in
+	*"i/o timeout"*) pass "A cannot reach $1 at $2 ($out)" ;;
+	*) bad "A reaches $1 at $2: $out" ;;
+	esac
+}
 if [ -n "$a" ] && [ -n "$b" ]; then
 	ip_b="$(kc get sandbox "$(name_of "$b")" -o jsonpath='{.status.podIP}')"
-	note "sandbox A $a, sandbox B $b at $ip_b, the API pod at $ip_api"
-	# Port 1 is closed everywhere: an address in reach answers "connection
-	# refused" at once, one that is cut off answers nothing.
-	out="$(sdk run "$a" /.boxfork/guest dial "$ip_api:1" 2>&1)"
+	note "sandbox A $a, sandbox B $b at $ip_b, the API pod at $ip_api, the operator's at $ip_op"
+	out="$(sdk run "$a" /.boxfork/guest dial "$INTERNET" 2>&1)"
 	case "$out" in
-	*"connection refused"*) pass "control: A reaches a pod that is not a sandbox ($out)" ;;
-	*) bad "control: A does not reach the API pod: $out" ;;
+	OK*) pass "control: A reaches the internet at $INTERNET ($out)" ;;
+	*) bad "A does not reach the internet at $INTERNET: $out" ;;
+	esac
+	out="$(sdk run "$a" getent hosts kubernetes.default.svc.cluster.local 2>&1)"
+	case "$out" in
+	"${svc_k8s%:*} "*) pass "A looks names up at the cluster's name servers ($out)" ;;
+	*) bad "A does not look names up: $out" ;;
 	esac
 	out="$(sdk run "$a" /.boxfork/guest dial "$ip_b:1" 2>&1)"
 	case "$out" in
@@ -217,40 +279,54 @@ if [ -n "$a" ] && [ -n "$b" ]; then
 	*) bad "A reaches B's pod IP $ip_b: $out" ;;
 	esac
 	# Something must answer at the metadata address for its block to show:
-	# each node gets the address, and a pod that is not a sandbox reaches it.
+	# each node gets the address on its loopback device.
 	for node in $(nodes); do
 		$ENGINE exec "$node" ip addr add "$METADATA/32" dev lo 2>/dev/null
 	done
-	kc run proof-control --image="localhost/boxfork-helper:$TAG" --restart=Never --command -- sleep 600 >/dev/null
-	kc wait pod/proof-control --for=condition=Ready --timeout=2m >/dev/null 2>&1
-	out="$(kc exec proof-control -- /boxfork-guest dial "$METADATA:80" 2>"$T/err")"
+	cut_off "the metadata address" "$METADATA:80"
+	cut_off "the API service" "$svc_api"
+	cut_off "the Kubernetes API server" "$svc_k8s"
+	cut_off "a kubelet" "$kubelet"
+	# No pod reaches the operator; its node does.
+	node="$(nodes | head -n 1)"
+	code="$($ENGINE exec "$node" curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://$ip_op:8081/healthz" 2>&1)"
+	[ "$code" = 200 ] && pass "control: the node reaches the operator at $ip_op:8081 (HTTP $code)" || bad "control: the node does not reach the operator: $code"
+	out="$(sdk run "$a" /.boxfork/guest dial "$ip_op:8081" 2>&1)"
 	case "$out" in
-	*"connection refused"* | OK*) pass "control: a pod that is not a sandbox reaches $METADATA ($out)" ;;
-	*) bad "control: a pod that is not a sandbox does not reach $METADATA: $out $(cat "$T/err")" ;;
+	*"i/o timeout"*) pass "A cannot reach the operator at $ip_op:8081 ($out)" ;;
+	*) bad "A reaches the operator at $ip_op:8081: $out" ;;
 	esac
-	out="$(sdk run "$a" /.boxfork/guest dial "$METADATA:80" 2>&1)"
+	out="$(kc exec proof-control -- /boxfork-guest dial "$ip_op:8081" 2>&1 | head -n 1)"
 	case "$out" in
-	*"i/o timeout"*) pass "A cannot reach $METADATA ($out)" ;;
-	*) bad "A reaches $METADATA: $out" ;;
+	*"i/o timeout"*) pass "nor does a pod that is not a sandbox ($out)" ;;
+	*) bad "a pod reaches the operator at $ip_op:8081: $out" ;;
 	esac
 	sdk kill "$a" >/dev/null 2>&1
 	sdk kill "$b" >/dev/null 2>&1
 else
 	bad "could not make two sandboxes: $(cat "$T/err")"
 fi
-# A sandbox made with network=False reaches nothing, not even the pod that
-# A reached above, from its first command on. A network plugin can apply a
-# policy to a new pod some time after the pod runs, more so while other pods
-# come and go, as A and B just did: the API service hands out a sandbox only
-# once the operator saw the policy in effect on its pod.
+# A sandbox made with network=False runs under gVisor with no network: it
+# has no network device but lo, whatever the network plugin does, and
+# reaches nothing from its first command on.
 c="$(sdk create --no-network 2>"$T/err")"
 if [ -n "$c" ]; then
-	out="$(sdk run "$c" /.boxfork/guest dial "$ip_api:1" 2>&1)"
+	name_c="$(name_of "$c")"
+	class="$(kc get pod "$name_c" -o jsonpath='{.spec.runtimeClassName}' 2>&1)"
+	[ "$class" = gvisor-offline ] && pass "a sandbox without network runs with the RuntimeClass $class" || bad "a sandbox without network runs with the RuntimeClass \"$class\""
+	links="$(sdk run "$c" cat /proc/net/dev 2>&1 | sed -n 's/^ *\([^:]*\):.*/\1/p' | tr '\n' ' ')"
+	[ "$links" = "lo " ] && pass "its network devices, from /proc/net/dev: $links" || bad "its network devices are \"$links\", not only lo"
+	out="$(sdk run "$c" /.boxfork/guest dial "$INTERNET" 2>&1)"
 	case "$out" in
-	*"i/o timeout"* | *"unreachable"*) pass "a sandbox without network cannot reach the API pod, at its first command ($out)" ;;
-	*) bad "a sandbox without network reaches the API pod: $out" ;;
+	*"unreachable"* | *"i/o timeout"*) pass "it cannot reach the internet ($out)" ;;
+	*) bad "it reaches the internet: $out" ;;
 	esac
-	note "its conditions: $(kc get sandbox "$(name_of "$c")" -o jsonpath='{range .status.conditions[*]}{.type}={.status} {end}')"
+	out="$(sdk run "$c" /.boxfork/guest dial "$svc_api" 2>&1)"
+	case "$out" in
+	*"unreachable"* | *"i/o timeout"*) pass "nor the API service ($out)" ;;
+	*) bad "it reaches the API service: $out" ;;
+	esac
+	note "its conditions: $(kc get sandbox "$name_c" -o jsonpath='{range .status.conditions[*]}{.type}={.status} {end}')"
 	sdk kill "$c" >/dev/null 2>&1
 else
 	bad "could not make a sandbox without network: $(cat "$T/err")"
