@@ -11,6 +11,7 @@ All pages follow the writing rules in [STYLE.md](STYLE.md).
 | Learn boxfork step by step | [tutorial.md](tutorial.md) |
 | Install boxfork and use it | [../README.md](../README.md), [install.md](install.md), [guide.md](guide.md), [reference/cli.md](reference/cli.md) |
 | Install it on a cloud machine | [aws.md](aws.md) or [gcp.md](gcp.md), then [install.md](install.md) |
+| Run it on a few Linux machines with Kubernetes | [k3s.md](k3s.md) |
 | Put many hosts behind one address | [clusters.md](clusters.md) |
 | Use it from Python | [reference/python-sdk.md](reference/python-sdk.md) |
 | Give a sandbox to a model or to an agent | [reference/mcp-and-tools.md](reference/mcp-and-tools.md) |
@@ -33,6 +34,7 @@ All pages follow the writing rules in [STYLE.md](STYLE.md).
 | [clusters.md](clusters.md) | The control service: many daemons behind one address, placement, what stops when it stops |
 | [aws.md](aws.md) | A guide for a machine on AWS |
 | [gcp.md](gcp.md) | A guide for a machine on Google Cloud |
+| [k3s.md](k3s.md) | A guide for a cluster of three Linux machines with k3s |
 | [troubleshooting.md](troubleshooting.md) | Problems and their solutions |
 | [security.md](security.md) | What boxfork protects and what it does not protect |
 

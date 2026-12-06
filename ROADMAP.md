@@ -16,7 +16,7 @@ If you want to work on an item, write a comment on its issue first. See [CONTRIB
 | Version 1 | A GPU sandbox that works on one machine | Built. The proof on real hardware is not complete. |
 | Proof of version 1 | Run version 1 on real hardware and real cloud accounts, and measure it | Open |
 | Version 2 | Faster and complete | Started. The speed work is built. |
-| Version 3 | Clusters: Kubernetes, and more than one cluster or cloud | In progress. Steps 1, 2, 4 and 5 are built. Next: step 3. |
+| Version 3 | Clusters: Kubernetes, and more than one cluster or cloud | In progress. Steps 1 to 5 are built. Step 3 ran on real machines with k3s. |
 | Later | A microVM backend, a hosted service, CI/CD | Not started |
 
 ## Version 1: a GPU sandbox that works on one machine
@@ -146,7 +146,7 @@ These items make the project easy to contribute to and safe to publish.
 ## Version 3: clusters and Kubernetes
 
 Versions 1 and 2 run on one machine.
-Steps 1, 2, 4 and 5 of version 3 are built: [internals/kubernetes.md](docs/internals/kubernetes.md) describes it.
+Steps 1 to 5 of version 3 are built: [internals/kubernetes.md](docs/internals/kubernetes.md) describes it. [k3s.md](docs/k3s.md) runs it on a few plain Linux machines.
 Version 3 runs boxfork on Kubernetes, and joins more than one cluster or cloud.
 The mode with one machine stays as it is: one binary, no database, no Kubernetes.
 [Decision 17](docs/decisions.md#17-clusters-run-on-kubernetes-with-boxfork-resources-of-their-own) gives the design.
@@ -155,7 +155,7 @@ The mode with one machine stays as it is: one binary, no database, no Kubernetes
 |---|---|---|
 | 1 | The operator and the `Sandbox` resource: each sandbox is a gVisor pod with CPU and GPUs ([#71](https://github.com/mvplab-ai/boxfork/issues/71)) | Built. An independent review found 10 defects. All are fixed, each with a test. 38 live checks pass on one kind cluster with gVisor. GPUs on a real node are not proven. |
 | 2 | Snapshots, forks and pools on Kubernetes: `SandboxSnapshot` and a node agent; pools stay in the manager ([#74](https://github.com/mvplab-ai/boxfork/issues/74)) | Built. An independent review found 9 defects. All are fixed, each with a test. 56 live checks pass on a kind cluster with two worker nodes. Not proven: a real or cloud cluster, large snapshots, network plugins other than kindnet. |
-| 3 | A guide for a few plain machines with k3s ([#75](https://github.com/mvplab-ai/boxfork/issues/75)) | Open. Needs machines. |
+| 3 | A guide for a few plain machines with k3s ([#75](https://github.com/mvplab-ai/boxfork/issues/75)) | Written: [docs/k3s.md](docs/k3s.md). On 6 December 2026, all its steps ran on 3 Google Cloud VMs with k3s 1.37, and 46 live checks passed: gVisor on each node, the network policies of kube-router, a fork onto 3 nodes, and a drain that moved 2 sandboxes with their files. The run found two defects, both fixed: the network check took a rejected connection for a reached one, and flannel sends the pulls of the registry from tunnel addresses. Not proven: a run by a person other than the author, GPU nodes, arm64 nodes, other network plugins. |
 | 4 | More than one cluster or cloud under one control service, with one SQLite file ([#38](https://github.com/mvplab-ai/boxfork/issues/38)) | Built: `boxfork-control`, the join of a daemon or of the API service of a Kubernetes cluster, `placement` ([docs/clusters.md](docs/clusters.md)). An independent review of the part for daemons found 8 defects, and a review of the join of a cluster found 5. All are fixed, each with a test. 21 checks pass with test servers. 32 checks pass with two kind clusters and a test server, all on one computer. Not proven: two machines, a real network, a cloud cluster, GPUs. The API service of a cluster reports no GPUs. |
 | 5 | The operator keeps sandboxes safe through node drains, upgrades and changes to GPU node pools ([#76](https://github.com/mvplab-ai/boxfork/issues/76)) | Built: a budget for each sandbox, and the operator moves the sandboxes of a cordoned node with their files ([decision 20](docs/decisions.md#20-a-drain-moves-the-sandboxes-of-a-node-a-budget-refuses-the-eviction-and-the-operator-moves-each-sandbox-when-the-node-is-marked)). Two independent reviews found 13 defects. All are fixed, each with a test. 60 live checks pass on a kind cluster with two worker nodes: `kubectl drain` moved 4 sandboxes in 15 seconds, and no write that the client saw succeed was lost. Not proven: a cloud cluster, the cluster autoscaler, Karpenter, GPU nodes, volumes, large sandboxes. |
 

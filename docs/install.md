@@ -301,6 +301,7 @@ On a Kubernetes cluster, boxfork is a Helm chart with these parts:
 
 Thus the SDKs, the CLI and the MCP server work with no change.
 A team can also create sandboxes with `kubectl` and GitOps.
+For a few Linux machines without Kubernetes, see [k3s.md](k3s.md). It makes a cluster with k3s and installs boxfork on it.
 [internals/kubernetes.md](internals/kubernetes.md) describes how the parts work, and what is not proven.
 
 **What we tried.** We ran each step of this section on kind clusters with gVisor: arm64, Kubernetes 1.37.0, on Podman.
@@ -436,6 +437,11 @@ docker network inspect kind | grep Subnet
 
 On a cloud cluster, get the ranges from the settings of the cluster and of its network.
 A list can contain IPv4 and IPv6 ranges.
+
+Some network plugins send pod traffic between nodes through a tunnel, for example flannel with VXLAN in k3s.
+Then a node reaches the registry on a different node from the address of its tunnel, which is in the range of the pods.
+Add the tunnel address of each node to `networkPolicy.nodeCIDRs`. If not, a fork or a move to a different node fails with `ErrImagePull`.
+[k3s.md](k3s.md#4-install-the-chart) shows how to find these addresses with flannel.
 With empty values, a sandbox can reach the cluster. The API service then reports the network as not isolated.
 
 ### If the network plugin ignores network policies
