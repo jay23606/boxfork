@@ -317,7 +317,9 @@ func serve(args []string) error {
 		log.Info("joining a control service", "control", joinConf.Control.Redacted(), "cluster", joinConf.Cluster, "labels", joinConf.Labels)
 		go func() {
 			defer close(joined)
-			join.Serve(ctx, *joinConf, srv.TrustedHandler())
+			if err := join.Serve(ctx, *joinConf, srv.TrustedHandler()); err != nil {
+				log.Error("the join to the control service stopped", "error", err)
+			}
 		}()
 	} else {
 		close(joined)

@@ -56,7 +56,9 @@ func main() {
 		}
 		go func() {
 			defer close(joined)
-			join.Serve(ctx, *joinConf, d.Server.TrustedHandler())
+			if err := join.Serve(ctx, *joinConf, d.Server.TrustedHandler()); err != nil {
+				joinConf.Log.Error("the join to the control service stopped", "error", err)
+			}
 		}()
 	} else {
 		close(joined)
