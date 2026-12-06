@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -20,6 +21,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"boxfork/operator/api/v1alpha1"
 )
@@ -319,5 +321,40 @@ func TestTheContainerRunsAfterItsFilesAreRead(t *testing.T) {
 		if after, calls := task.state(); after != containerd.Running {
 			t.Errorf("%s: the task is %s after the read (%v)", tc.name, after, calls)
 		}
+	}
+}
+
+// The agent's own write of Pending brings the SandboxSnapshot back to it
+// after the save, and its cache can still hold that Pending copy, with one
+// attempt, then. The write of Failed from that old copy is refused, and
+// the agent logs no failure: the save ended, and the snapshot is Ready.
+func TestAnOldCopyOfASavedSnapshotIsNoFailure(t *testing.T) {
+	b := newBed(t, append(running("sbx", "node-a", "c1"), snapshotOf("snap-a", "sbx", nil))...)
+	b.reconcile(b.agent("node-a"), "snap-a")
+	ready := b.snapshot("snap-a")
+	if ready.Status.Phase != v1alpha1.SnapshotReady {
+		t.Fatalf("the save: %+v", ready.Status)
+	}
+	old := ready.DeepCopy()
+	old.Status.Phase, old.Status.Image = v1alpha1.SnapshotPending, ""
+	old.ResourceVersion = "1"
+	cached := interceptor.NewClient(b.c.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if s, ok := obj.(*v1alpha1.SandboxSnapshot); ok {
+				old.DeepCopyInto(s)
+				return nil
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	var logged bytes.Buffer
+	a := b.agent("node-a")
+	a.Client, a.Log = cached, slog.New(slog.NewTextHandler(&logged, nil))
+	b.reconcile(a, "snap-a")
+	if s := b.snapshot("snap-a"); s.Status.Phase != v1alpha1.SnapshotReady || s.Status.Image == "" {
+		t.Errorf("after the old copy: %+v", s.Status)
+	}
+	if strings.Contains(logged.String(), "failed") {
+		t.Errorf("the agent logged a failure: %s", logged.String())
 	}
 }

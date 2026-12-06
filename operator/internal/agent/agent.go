@@ -253,13 +253,14 @@ func (a *Agent) finish(ctx context.Context, snap *v1alpha1.SandboxSnapshot, phas
 		return nil
 	}
 	snap.Status.Phase, snap.Status.Message = next, msg
-	if phase == v1alpha1.SnapshotFailed {
-		a.Log.Warn("snapshot failed", "snapshot", snap.Namespace+"/"+snap.Name, "why", msg)
-	}
 	err := a.Client.Status().Update(ctx, snap)
 	if apierrors.IsConflict(err) || apierrors.IsNotFound(err) {
-		// Someone else wrote it meanwhile; the next run sees what.
+		// Someone else wrote it meanwhile, or the copy was old, as the
+		// cache's can be; the next run sees what.
 		return nil
+	}
+	if err == nil && phase == v1alpha1.SnapshotFailed {
+		a.Log.Warn("snapshot failed", "snapshot", snap.Namespace+"/"+snap.Name, "why", msg)
 	}
 	return err
 }
