@@ -123,6 +123,7 @@ func runOperator(args []string) error {
 	moves := fl.Bool("move-on-drain", false, "move each running sandbox off a node that is cordoned or that an autoscaler marks to be removed: the node agent saves its files, and its next pod starts from them on another node; each Sandbox gets a PodDisruptionBudget that refuses the eviction of its pod meanwhile (needs the node agent). Off, the operator deletes the budgets it made and ends each move under way")
 	saveTimeout := fl.Duration("move-save-timeout", 5*time.Minute, "the longest a move waits for the node agent to save the files of a sandbox; then the move fails and the sandbox stays")
 	startTimeout := fl.Duration("move-start-timeout", 5*time.Minute, "the longest a move waits for the next pod of a sandbox to run; then the next pod is deleted, the move fails and the sandbox stays")
+	leaderElect := fl.Bool("leader-elect", false, "reconcile only while this operator holds the lease <release>-boxfork-operator in the namespace: one operator runs at a time, also in a rollout")
 	agentNamespace := fl.String("agent-namespace", "", "the namespace of the node agents: a move off a node where no agent runs fails at once, and says so (empty: no check)")
 	if err := parse(fl, args); err != nil {
 		return err
@@ -148,12 +149,7 @@ func runOperator(args []string) error {
 	if err != nil {
 		return err
 	}
-	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
-		Scheme:                 scheme,
-		Cache:                  cache.Options{DefaultNamespaces: map[string]cache.Config{*namespace: {}}},
-		HealthProbeBindAddress: *health,
-		Metrics:                metricsserver.Options{BindAddress: "0"},
-	})
+	mgr, err := ctrl.NewManager(cfg, operatorOptions(scheme, *namespace, *health, *release, *leaderElect))
 	if err != nil {
 		return err
 	}
@@ -201,6 +197,23 @@ func runOperator(args []string) error {
 	log.Info("boxfork-operator is reconciling Sandboxes", "namespace", *namespace, "helper_image", *helperImage,
 		"network_policy_check", *policyCheck, "pod_security_check", *podSecurity, "move_on_drain", *moves, "version", version)
 	return mgr.Start(ctx)
+}
+
+// operatorOptions are the options of the operator's manager. With
+// leaderElect, it reconciles only while it holds the lease of its release,
+// and lets the lease go when it stops, so that the next operator need not
+// wait for the lease to expire.
+func operatorOptions(scheme *runtime.Scheme, namespace, health, release string, leaderElect bool) ctrl.Options {
+	return ctrl.Options{
+		Scheme:                        scheme,
+		Cache:                         cache.Options{DefaultNamespaces: map[string]cache.Config{namespace: {}}},
+		HealthProbeBindAddress:        health,
+		Metrics:                       metricsserver.Options{BindAddress: "0"},
+		LeaderElection:                leaderElect,
+		LeaderElectionID:              strings.TrimPrefix(release+"-boxfork-operator", "-"),
+		LeaderElectionNamespace:       namespace,
+		LeaderElectionReleaseOnCancel: true,
+	}
 }
 
 // hostPort is the host:port of a server's address, such as the API server's
@@ -292,6 +305,26 @@ func runAPI(args []string) error {
 	if err != nil {
 		return err
 	}
+	// Each open command looks at its Sandbox each poll, for a move: in a
+	// cache that a watch keeps, not on the API server.
+	sandboxes, err := cache.New(cfg, cache.Options{Scheme: scheme, DefaultNamespaces: map[string]cache.Config{*namespace: {}}})
+	if err != nil {
+		return err
+	}
+	go func() {
+		if err := sandboxes.Start(ctx); err != nil {
+			log.Error("the watch of the Sandboxes stopped", "error", err)
+		}
+	}()
+	watchCtx, cancelWatch := context.WithTimeout(ctx, time.Minute)
+	_, err = sandboxes.GetInformer(watchCtx, &v1alpha1.Sandbox{})
+	if err == nil && !sandboxes.WaitForCacheSync(watchCtx) {
+		err = errors.New("the watch did not start in a minute")
+	}
+	cancelWatch()
+	if err != nil {
+		return fmt.Errorf("watching the Sandboxes of namespace %s: %w", *namespace, err)
+	}
 	kubeVersion := ""
 	if v, err := clientset.Discovery().ServerVersion(); err == nil {
 		kubeVersion = v.GitVersion
@@ -301,7 +334,7 @@ func runAPI(args []string) error {
 		return fmt.Errorf("the address of the Kubernetes API server: %w", err)
 	}
 	eng, err := kubeengine.New(kubeengine.Config{
-		Client: c, Namespace: *namespace, Release: *release,
+		Client: c, Sandboxes: sandboxes, Namespace: *namespace, Release: *release,
 		Exec:        kubeengine.RemoteExec{Config: cfg, REST: clientset.CoreV1().RESTClient()},
 		GVisorClass: *runtimeClass, OfflineClass: *offlineClass, NetworkPolicy: *policy, ProbeImage: *image, APIServer: apiServer,
 		ServerVersion: kubeVersion, StartTimeout: *startTimeout,

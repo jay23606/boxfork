@@ -390,6 +390,7 @@ The node agent of decision 19 can save these files, and a pod can start from the
 **Decision.**
 
 - Each Sandbox object gets a PodDisruptionBudget with `minAvailable: 1` for its pod. The eviction API then refuses the eviction of a pod that runs, with the status 429.
+  The budget does not count the next pod of a move until the move ends in it.
   `kubectl drain` tries again each 5 seconds.
 - The operator watches the nodes. A marked node is cordoned, or it has the taint of the cluster autoscaler or of Karpenter for a node to remove.
 - The operator moves each running sandbox off a marked node:
@@ -398,6 +399,7 @@ The node agent of decision 19 can save these files, and a pod can start from the
   3. When the next pod runs under the network policy, the operator deletes the pod that leaves. The drain then finds no pod of the sandbox on the node.
 - A move that cannot end goes back: the operator deletes the next pod, and the agent resumes the sandbox in the pod that leaves.
   The move is then `Failed`, and the drain waits. Limits of time end a save or a start that does not end.
+  A failed move starts again 3 times while the node stays marked.
 - The Sandbox object, and thus the ID of the sandbox, does not change. The API service holds a command until the move ends.
   It stops each command in the pod that a move holds, so the client sees the failure.
 - The processes of the sandbox do not move. As with snapshots, forks and suspensions, only the files move. See decision 7.
@@ -411,6 +413,8 @@ The node agent of decision 19 can save these files, and a pod can start from the
 - The phase of the Sandbox stays `Running`. The node agent, the engine and `Manager.Adopt` see one sandbox through the move.
 - The sandbox is paused from the save to the end of the move, so no write that a client saw end is lost.
 - The pod that leaves goes only when the next pod runs. Thus a move never leaves the sandbox without a pod.
+- The budget counts only the pod that the sandbox runs in. With two healthy pods in the budget, a drain can evict the pod that leaves before the move ends.
+- One operator runs at a time, with the strategy `Recreate` and a lease. Two operators can each delete one of the two pods of a move.
 - The next pod gets a new name because `kubectl drain` evicts a pod by its name, with no UID.
   A next pod with the old name on a different node gets the same eviction, and its budget refuses it for ever. We read the eviction loop in `k8s.io/kubectl/pkg/drain` to find this.
 
@@ -439,4 +443,5 @@ The node agent of decision 19 can save these files, and a pod can start from the
   A sandbox with a `ReadWriteOnce` volume cannot move: the next pod cannot attach the volume while the pod that leaves uses it.
 - The node agent must run on each node where sandboxes run. A move off a node without an agent fails.
 - Each move keeps a SandboxSnapshot, and its image in the registry, until the Sandbox is deleted.
-- A command waits while the sandbox moves, for a maximum of `--start-timeout`. A command that runs when the move starts fails, and the client must run it again.
+- A command waits while the sandbox moves, for a maximum of `--start-timeout`. A command that runs when the move starts fails.
+  Its process continues if the move fails, so the client must run it again only if that is safe.

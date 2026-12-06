@@ -6,9 +6,12 @@ metadata:
     {{- include "boxfork.labels" . | nindent 4 }}
     app.kubernetes.io/component: operator
 spec:
-  # One at a time: what it does is safe to do twice, but there is nothing to
-  # gain from a second one.
+  # One at a time. Two operators that disagree about a move could each
+  # delete one of the two pods of a sandbox: the old pod stops before the
+  # new one starts, and each operator also waits for the lease of its
+  # release (--leader-elect).
   replicas: 1
+  strategy: {type: Recreate}
   selector:
     matchLabels:
       {{- include "boxfork.selector" . | nindent 6 }}
@@ -32,6 +35,7 @@ spec:
             - operator
             - --namespace=$(POD_NAMESPACE)
             - --release={{ .Release.Name }}
+            - --leader-elect
             - --helper-image={{ .Values.helperImage.repository }}:{{ .Values.helperImage.tag | default .Chart.AppVersion }}
             {{- if .Values.networkPolicy.enabled }}
             # The API service hands out a sandbox only once this check saw

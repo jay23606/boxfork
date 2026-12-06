@@ -18,8 +18,10 @@ automountServiceAccountToken: true
 # The operator reads Sandboxes, writes their status, and makes their pods.
 # A pod goes with its Sandbox, by the garbage collector. The operator also
 # deletes the pod that a moved sandbox left, once its next pod runs, and the
-# next pod of a move that fails. It deletes the budgets it made when moves
-# are off: a budget left behind holds up each drain.
+# next pod of a move that fails. It takes the label of the next pod off a
+# pod once a move ends in it, so that the budget counts the pod. It deletes
+# the budgets it made when moves are off: a budget left behind holds up each
+# drain.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -39,7 +41,19 @@ rules:
     verbs: [update]
   - apiGroups: [""]
     resources: [pods]
-    verbs: [get, list, watch, create, delete]
+    verbs: [get, list, watch, create, patch, delete]
+  # The lease of the release: one operator reconciles at a time.
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [create]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    resourceNames: [{{ .Release.Name }}-boxfork-operator]
+    verbs: [get, update]
+  # The events of the lease, as when an operator takes it.
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create, patch]
   {{- if $moves }}
   # Each Sandbox's budget refuses the eviction of its pod while the
   # operator moves it.
@@ -73,7 +87,8 @@ subjects:
 # The API service makes and deletes Sandboxes and volumes, runs commands in
 # sandbox pods, and reads the network policy it reports on. It reads a pod
 # only to check that its Sandbox controls it before it runs a command in it,
-# and never changes one.
+# and never changes one. It watches the Sandboxes: each open command looks
+# for a move of its sandbox in that cache.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -82,7 +97,7 @@ metadata:
 rules:
   - apiGroups: [boxfork.dev]
     resources: [sandboxes]
-    verbs: [get, list, create, delete]
+    verbs: [get, list, watch, create, delete]
   {{- if .Values.snapshots.enabled }}
   # A snapshot is a SandboxSnapshot; the node agent saves its files.
   - apiGroups: [boxfork.dev]

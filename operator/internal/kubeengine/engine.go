@@ -44,6 +44,10 @@ type Config struct {
 	// Client reads and writes Sandboxes and PersistentVolumeClaims. Its
 	// scheme knows v1alpha1 and the core and node APIs.
 	Client client.Client
+	// Sandboxes, when set, reads Sandboxes from a cache that a watch keeps:
+	// each open command looks at its Sandbox each Poll, and reads it there,
+	// not from the API server. Unset: Client.
+	Sandboxes client.Reader
 	// Namespace is where the engine's Sandboxes and volumes are.
 	Namespace string
 	// Exec runs processes in pods.

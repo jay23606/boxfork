@@ -20,6 +20,13 @@
 #   j. a next pod that cannot start, as a pod of a different owner has its
 #      name, or no node takes it: the move goes back, the old pod stays and
 #      is paused only while the next pod waits, and the sandbox works on;
+#   k. while the next pod of a move runs and the move waits for the network
+#      policy, kubectl drain does not evict the pod that leaves: the budget
+#      counts only that pod;
+#   l. a pod that the Sandbox controls and does not use, with the name of
+#      the next pod and older files, is deleted, and a move does not end in
+#      it: the move waits until it is gone, and ends in a next pod of its
+#      own save;
 #   e. a node agent told to stop in a save ends the save first, and its
 #      snapshot is Ready;
 #   f. an upgrade of the node agents replaces one at a time;
@@ -64,6 +71,8 @@ T="$(mktemp -d)"
 FAILS=0
 PF=""
 CORDONED=""
+POLICY_PATCHED=""
+STRAY=""
 pass() { echo "PASS  $*"; }
 bad() { echo "FAIL  $*"; FAILS=$((FAILS + 1)); }
 note() { echo "      $*"; }
@@ -95,6 +104,12 @@ cleanup() {
 		wait "$PF" 2>/dev/null
 	fi
 	kc delete sandbox proof-drain proof-gpu --ignore-not-found --wait=false >/dev/null 2>&1
+	if [ -n "$POLICY_PATCHED" ]; then
+		kc patch networkpolicy "$RELEASE-sandboxes" --type=json -p '[{"op":"remove","path":"/spec/podSelector/matchExpressions/2"}]' >/dev/null 2>&1
+	fi
+	if [ -n "$STRAY" ]; then
+		kc patch pod "$STRAY" --type=json -p '[{"op":"remove","path":"/metadata/finalizers"}]' >/dev/null 2>&1
+	fi
 	if [ -n "${INFRA:-}" ]; then
 		kubectl taint node "$INFRA" proof.boxfork.dev/block- >/dev/null 2>&1
 		ks patch ds "$RELEASE-agent" --type=json -p '[{"op":"remove","path":"/spec/template/spec/affinity"}]' >/dev/null 2>&1
@@ -185,6 +200,17 @@ case "$(kc logs "deploy/$RELEASE-operator" 2>&1 | grep -m 1 'reconciling Sandbox
 *'"move_on_drain":true'*) pass "the operator moves the sandboxes of a drained node (--move-on-drain)" ;;
 *) bad "the operator does not move sandboxes: $(kc logs "deploy/$RELEASE-operator" 2>&1 | grep -m 1 'reconciling')" ;;
 esac
+# One operator reconciles at a time: it holds the lease of the release.
+opod="$(kc get pods -l app.kubernetes.io/component=operator -o jsonpath='{.items[0].metadata.name}')"
+k=0
+until holder="$(kc get lease "$RELEASE-boxfork-operator" -o jsonpath='{.spec.holderIdentity}' 2>&1)" && [ "${holder%%_*}" = "$opod" ] || [ "$k" -ge 30 ]; do
+	sleep 1
+	k=$((k + 1))
+done
+[ "${holder%%_*}" = "$opod" ] && pass "the operator $opod holds the lease $RELEASE-boxfork-operator: one operator reconciles at a time" ||
+	bad "the lease $RELEASE-boxfork-operator: \"$holder\", the operator pod $opod"
+[ "$(kc get deploy "$RELEASE-operator" -o jsonpath='{.spec.strategy.type}')" = Recreate ] && pass "the operator's Deployment has the strategy Recreate" ||
+	bad "the operator's Deployment: strategy $(kc get deploy "$RELEASE-operator" -o jsonpath='{.spec.strategy}')"
 for w in $(workers); do
 	[ "$w" = "$INFRA" ] || uncordon "$w"
 done
@@ -350,10 +376,11 @@ if [ -n "$w" ] && [ "$(sbx "$w" '{.status.nodeName}')" = "$TARGET" ]; then
 			while [ ! -e "$T/wstop" ]; do
 				i=$((i + 1))
 				step="$(sbx "$w" '{.status.move.step}')"
+				sent="$(now)"
 				if sdk run "$w" sh -c "echo w$c$i >>/work/writes" >/dev/null 2>>"$T/werr"; then
-					echo "w$c$i ok ${step:-none}" >>"$T/wlog"
+					echo "w$c$i ok ${step:-none} $sent $(now)" >>"$T/wlog"
 				else
-					echo "w$c$i failed ${step:-none}" >>"$T/wlog"
+					echo "w$c$i failed ${step:-none} $sent $(now)" >>"$T/wlog"
 				fi
 			done
 		) &
@@ -363,7 +390,9 @@ if [ -n "$w" ] && [ "$(sbx "$w" '{.status.nodeName}')" = "$TARGET" ]; then
 	start="$(now)"
 	cordon "$TARGET"
 	step_is "$w" Saving 30
-	if step_is "$w" "" 300 && [ "$(sbx "$w" '{.status.moves} {.status.nodeName}')" = "1 $INFRA" ]; then
+	step_is "$w" "" 300 && moved=yes || moved=no
+	ended="$(now)"
+	if [ "$moved" = yes ] && [ "$(sbx "$w" '{.status.moves} {.status.nodeName}')" = "1 $INFRA" ]; then
 		pass "$w moved to $INFRA in $(since "$start") s while a client wrote to it"
 	else
 		bad "$w did not move: $(sbx "$w" '{.status}')"
@@ -380,9 +409,12 @@ if [ -n "$w" ] && [ "$(sbx "$w" '{.status.nodeName}')" = "$TARGET" ]; then
 	done
 	ok="$(awk '$2 == "ok"' "$T/wlog" | wc -l | tr -d ' ')"
 	failed="$(awk '$2 == "failed"' "$T/wlog" | wc -l | tr -d ' ')"
-	in_move="$(awk '$3 != "none"' "$T/wlog" | wc -l | tr -d ' ')"
+	# A write is in the move if the step it read was a step of the move, or
+	# if the time from its send to its answer overlaps the move: a write that
+	# the move holds reads no step before it and none after it.
+	in_move="$(awk -v a="$start" -v b="$ended" '$3 != "none" || ($4 < b && $5 > a)' "$T/wlog" | wc -l | tr -d ' ')"
 	if [ -z "$lost" ] && [ "$ok" -gt 0 ] && [ "$in_move" -gt 0 ]; then
-		pass "of $((ok + failed)) writes, $in_move sent in the move: $ok ended and are each in the next pod, $failed failed and the client saw it ($(awk '{ print $2 "/" $3 }' "$T/wlog" | sort | uniq -c | tr -s ' ' | tr '\n' ',' ))"
+		pass "of $((ok + failed)) writes, $in_move in the move: $ok ended and are each in the next pod, $failed failed and the client saw it ($(awk '{ print $2 "/" $3 }' "$T/wlog" | sort | uniq -c | tr -s ' ' | tr '\n' ',' ))"
 	else
 		bad "writes lost:${lost:- none}; $ok ended, $failed failed, $in_move in the move: $(tr '\n' ' ' <"$T/wlog")"
 	fi
@@ -522,6 +554,133 @@ EOF
 	sdk kill "$v" >/dev/null 2>&1
 else
 	bad "could not make a sandbox on $TARGET: $(cat "$T/err") $v"
+fi
+
+echo "== k. kubectl drain does not evict the pod that leaves while the next pod runs"
+u="$(on_target)"
+if [ -n "$u" ] && [ "$(sbx "$u" '{.status.nodeName}')" = "$TARGET" ]; then
+	name="$(name_of "$u")"
+	sdk run "$u" sh -c 'mkdir -p /work && echo kept >/work/note' >/dev/null 2>"$T/err" || bad "could not write in $u: $(cat "$T/err")"
+	uid="$(kc get pod "$name" -o jsonpath='{.metadata.uid}')"
+	# For a time the network policy does not apply to a next pod: the move
+	# waits in the step Starting while its next pod runs.
+	kc patch networkpolicy "$RELEASE-sandboxes" --type=json \
+		-p '[{"op":"add","path":"/spec/podSelector/matchExpressions/-","value":{"key":"boxfork.dev/move","operator":"DoesNotExist"}}]' >/dev/null &&
+		POLICY_PATCHED=yes
+	start="$(now)"
+	kubectl drain "$TARGET" --ignore-daemonsets --delete-emptydir-data --timeout=5m >"$T/drain-k" 2>&1 &
+	drain_pid=$!
+	CORDONED="$CORDONED $TARGET"
+	k=0
+	until { [ "$(kc get pod "$name-m1" -o jsonpath='{.status.phase}' 2>/dev/null)" = Running ] && [ "$(sbx "$u" '{.status.move.step}')" = Starting ]; } || [ "$k" -ge 600 ]; do
+		sleep 0.2
+		k=$((k + 1))
+	done
+	if [ "$(sbx "$u" '{.status.move.step}')" = Starting ]; then
+		ran="$(since "$start")"
+		# More than two tries of kubectl drain, one each 5 s.
+		sleep 12
+		budget="$(kc get pdb "$name" -o jsonpath='{.status.currentHealthy} {.status.disruptionsAllowed}' 2>&1)"
+		printf '{"apiVersion":"policy/v1","kind":"Eviction","metadata":{"name":"%s","namespace":"%s"}}' "$name" "$NS" >"$T/eviction-k.json"
+		out="$(kubectl create --raw "/api/v1/namespaces/$NS/pods/$name/eviction" -f "$T/eviction-k.json" 2>&1)"
+		st="$(kc get pod "$name" -o jsonpath='{.metadata.uid} {.metadata.deletionTimestamp}{.status.conditions[?(@.type=="DisruptionTarget")].reason}' 2>&1)"
+		# The API server leaves out moves while it is 0.
+		step="$(sbx "$u" '{.status.move.step} {.status.moves}')"
+		step="${step% }"
+		tries="$(grep "pods/\"$name\"" "$T/drain-k" | grep -c 'will retry after')"
+		case "$budget|$st|$step|$out" in
+		"1 0|$uid |Starting|"*"disruption budget"*)
+			pass "the next pod $name-m1 ran $ran s after the drain started, and the move waits for the network policy: the budget counts 1 pod and allows 0 disruptions" &&
+				pass "12 s later the pod that leaves is not evicted ($tries evictions of it refused), and one more eviction is refused: $(echo "$out" | sed 's/^Error from server (TooManyRequests): //' | cut -c 1-80)" ;;
+		*) bad "while the next pod runs: budget \"$budget\", the pod that leaves \"$st\" (uid $uid), move $step, eviction: $out" ;;
+		esac
+	else
+		bad "the move of $u did not get to a next pod that runs: $(sbx "$u" '{.status.move}')"
+	fi
+	kc patch networkpolicy "$RELEASE-sandboxes" --type=json -p '[{"op":"remove","path":"/spec/podSelector/matchExpressions/2"}]' >/dev/null &&
+		POLICY_PATCHED=""
+	if wait "$drain_pid"; then
+		pass "kubectl drain $TARGET ended $(since "$start") s after it started, once the network policy applied and the move ended"
+	else
+		bad "kubectl drain $TARGET: $(tail -n 5 "$T/drain-k")"
+	fi
+	got="$(sdk run "$u" cat /work/note 2>&1)"
+	st="$(sbx "$u" '{.status.moves} {.status.nodeName} {.status.podName}')"
+	policy="$(sbx "$u" '{.status.conditions[?(@.type=="NetworkPolicy")].status}')"
+	[ "$got" = kept ] && [ "$st" = "1 $INFRA $name-m1" ] && [ "$policy" = True ] &&
+		pass "$u moved to $INFRA with its files, under the network policy: \"$got\"" || bad "$u after the drain: \"$got\", $st, policy $policy"
+	uncordon "$TARGET"
+	sdk kill "$u" >/dev/null 2>&1
+else
+	bad "could not make a sandbox on $TARGET: $(cat "$T/err") $u"
+fi
+
+echo "== l. a pod of the name of the next pod, with older files: deleted, and no move ends in it"
+x="$(on_target)"
+if [ -n "$x" ] && [ "$(sbx "$x" '{.status.nodeName}')" = "$TARGET" ]; then
+	name="$(name_of "$x")"
+	sdk run "$x" sh -c 'mkdir -p /work && echo kept >/work/note' >/dev/null 2>"$T/err" || bad "could not write in $x: $(cat "$T/err")"
+	# A copy of the pod of the sandbox from its first image, without the
+	# file, as an earlier move could leave: the name of the next pod, the
+	# Sandbox as its controller, and the label of an earlier save. A
+	# finalizer keeps it while it goes.
+	kc get pod "$name" -o json | python3 -I -c '
+import json, sys
+p = json.load(sys.stdin)
+m = p["metadata"]
+meta = {"name": m["name"] + "-m1", "namespace": m["namespace"], "labels": m["labels"],
+        "ownerReferences": m["ownerReferences"], "finalizers": ["proof.boxfork.dev/hold"]}
+meta["labels"]["boxfork.dev/move"] = m["name"] + "-move0"
+spec = p["spec"]
+spec.pop("nodeName", None)
+print(json.dumps({"apiVersion": "v1", "kind": "Pod", "metadata": meta, "spec": spec}))' >"$T/stray.json"
+	start="$(now)"
+	if stray="$(kc create -f "$T/stray.json" -o jsonpath='{.metadata.uid}' 2>"$T/err")"; then
+		STRAY="$name-m1"
+		k=0
+		until [ -n "$(kc get pod "$name-m1" -o jsonpath='{.metadata.deletionTimestamp}' 2>/dev/null)" ] || [ "$k" -ge 150 ]; do
+			sleep 0.2
+			k=$((k + 1))
+		done
+		[ -n "$(kc get pod "$name-m1" -o jsonpath='{.metadata.deletionTimestamp}' 2>/dev/null)" ] &&
+			pass "the operator deleted the pod $name-m1 that the Sandbox controls and does not use, $(since "$start") s after it was made" ||
+			bad "the pod $name-m1 that the Sandbox does not use is not deleted: $(kc get pod "$name-m1" -o jsonpath='{.metadata}' 2>&1)"
+		start="$(now)"
+		cordon "$TARGET"
+		if step_is "$x" Starting 120; then
+			sleep 8
+			# The API server leaves out moves while it is 0.
+			m="$(sbx "$x" '{.status.moves}')"
+			st="$(sbx "$x" '{.status.move.step}') ${m:-0} $(sbx "$x" '{.status.podName}')"
+			msg="$(sbx "$x" '{.status.move.message}')"
+			case "$st:$msg" in
+			"Starting 0 $name:"*"earlier move"*) pass "the move of $x waits in Starting while $name-m1 of the earlier save goes: \"$msg\"" ;;
+			*) bad "the move of $x with $name-m1 of an earlier save there: $st: $msg" ;;
+			esac
+		else
+			bad "the move of $x did not get to Starting: $(sbx "$x" '{.status.move}')"
+		fi
+		kc patch pod "$name-m1" --type=json -p '[{"op":"remove","path":"/metadata/finalizers"}]' >/dev/null && STRAY=""
+		if step_is "$x" "" 120; then
+			final="$(kc get pod "$name-m1" -o jsonpath='{.metadata.uid} {.spec.containers[?(@.name=="sandbox")].image}' 2>&1)"
+			image="$(sbx "$x" '{.status.image}')"
+			got="$(sdk run "$x" cat /work/note 2>&1)"
+			st="$(sbx "$x" '{.status.moves} {.status.nodeName}')"
+			if [ "$final" = "${final#"$stray "}" ] && [ "$final" = "${final%% *} $image" ] && [ "$got" = kept ] && [ "$st" = "1 $INFRA" ]; then
+				pass "$x moved in $(since "$start") s to a next pod of its own save (image ${image##*:}), not to the pod of the earlier save: \"$got\""
+			else
+				bad "$x after the move: pod $final (the earlier one $stray), status.image $image, \"$got\", $st"
+			fi
+		else
+			bad "the move of $x did not end: $(sbx "$x" '{.status.move}')"
+		fi
+	else
+		bad "could not make the pod $name-m1: $(cat "$T/err")"
+	fi
+	uncordon "$TARGET"
+	sdk kill "$x" >/dev/null 2>&1
+else
+	bad "could not make a sandbox on $TARGET: $(cat "$T/err") $x"
 fi
 
 echo "== e. a node agent told to stop in a save ends the save first"

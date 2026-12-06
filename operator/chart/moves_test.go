@@ -46,7 +46,7 @@ func TestTheOperatorMovesTheSandboxesOfADrainedNode(t *testing.T) {
 			}
 			got := rules(t, objs, release+"-operator")
 			for _, want := range []string{
-				"/pods:get,list,watch,create,delete",
+				"/pods:get,list,watch,create,patch,delete",
 				"policy/poddisruptionbudgets:get,list,watch,create,delete",
 				"boxfork.dev/sandboxsnapshots:get,list,watch,create",
 			} {
@@ -81,7 +81,7 @@ func TestTheOperatorMovesTheSandboxesOfADrainedNode(t *testing.T) {
 				// It deletes the budgets it made, and the next pod of a move
 				// under way: a budget left behind holds up each drain.
 				got := rules(t, objs, release+"-operator")
-				for _, want := range []string{"/pods:get,list,watch,create,delete", "policy/poddisruptionbudgets:get,list,watch,delete"} {
+				for _, want := range []string{"/pods:get,list,watch,create,patch,delete", "policy/poddisruptionbudgets:get,list,watch,delete"} {
 					if !slices.Contains(got, want) {
 						t.Errorf("%s: operator rights %v lack %s", values, got, want)
 					}
