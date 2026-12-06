@@ -17,13 +17,13 @@ import RLLoop from '../../../components/RLLoop.astro';
 | Fork: many copies of one sandbox | <span class="bf-status" data-s="built">built</span> |
 | Pool of a snapshot: copies kept started, a create in 1.6 ms | <span class="bf-status" data-s="built">built</span> |
 | A whole GPU for each sandbox | <span class="bf-status" data-s="built">built</span> |
-| Reset a sandbox to a snapshot, with the same ID ([#13](https://github.com/mvplab-ai/boxfork/issues/13)) | <span class="bf-status" data-s="review">in progress</span> |
+| Reset a sandbox to a snapshot, with the same ID ([#13](https://github.com/mvplab-ai/boxfork/issues/13)): on a daemon, not on Kubernetes | <span class="bf-status" data-s="built">built</span> |
 | Async Python SDK ([#14](https://github.com/mvplab-ai/boxfork/issues/14)) | <span class="bf-status" data-s="planned">planned</span> |
 | Environment wrapper with `reset()` and `step()` ([#15](https://github.com/mvplab-ai/boxfork/issues/15)) | <span class="bf-status" data-s="planned">planned</span> |
 | A "trusted" isolation level for your own code ([#16](https://github.com/mvplab-ai/boxfork/issues/16)) | <span class="bf-status" data-s="planned">planned</span> |
 | Shared-GPU mode for trusted sandboxes ([#17](https://github.com/mvplab-ai/boxfork/issues/17)) | <span class="bf-status" data-s="planned">planned</span> |
 
-The `reset()` in the diagram is the planned call of [#13](https://github.com/mvplab-ai/boxfork/issues/13). The code below uses only calls that exist today.
+The `reset()` in the diagram is `sandbox.reset(snapshot)`. On a daemon, a reset took a median of 167.9 ms, and 63.9 ms from a pool of the snapshot. See [Reset](/concepts/reset/). The loop below creates a sandbox for each episode instead: it also works on Kubernetes.
 
 ## The loop today
 

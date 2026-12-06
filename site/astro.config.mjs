@@ -37,7 +37,7 @@ export default defineConfig({
 							items: [
 								{ label: 'Sandbox', link: '/concepts/sandbox/' },
 								{ label: 'Snapshot and fork', link: '/concepts/snapshot-and-fork/' },
-								{ label: 'Reset', link: '/concepts/reset/', badge: { text: 'soon', variant: 'caution' } },
+								{ label: 'Reset', link: '/concepts/reset/' },
 								{ label: 'Warm pool', link: '/concepts/pools/' },
 								{ label: 'Suspend and wake', link: '/concepts/suspend/' },
 								{ label: 'Volumes', link: '/concepts/volumes/' },

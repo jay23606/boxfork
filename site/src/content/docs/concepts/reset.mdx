@@ -1,50 +1,78 @@
 ---
 title: Reset
-description: A reset puts a sandbox back to the state of a snapshot and keeps its ID. It is not built yet. This page gives the plan and what to use today.
+description: A reset puts a sandbox back to the files of a snapshot and keeps its ID. Use it to start each episode from the same state.
 ---
 
 import { Aside } from '@astrojs/starlight/components';
 
-<p class="bf-lede">A reset puts a sandbox back to the files of a snapshot, and the sandbox keeps its ID. <span class="bf-status" data-s="planned">coming soon</span></p>
-
-<Aside type="caution" title="Not built yet">
-Reset is issue [#13](https://github.com/mvplab-ai/boxfork/issues/13). The work is in progress, and the API can change. The documentation in the repository describes a reset when it is merged.
-</Aside>
+<p class="bf-lede">A reset puts a sandbox back to the files of a snapshot. The sandbox keeps its ID, so one sandbox can start many episodes from the same state.</p>
 
 ## Why a reset
 
 An episode in reinforcement learning starts from the same state each time.
-Without a reset, the client kills the sandbox and creates a new one, and the ID changes.
+Without a reset, the client kills the sandbox and creates a new one from the snapshot, and the ID changes.
 With a reset, the client keeps one sandbox and one ID for many episodes.
 
-## The plan in issue #13
-
-- `sandbox.reset(snapshot)` gives the files of the snapshot under the same ID.
-- A command that runs at the moment of the reset gets a clear error.
-- The time of a reset is measured and recorded.
-
-The issue also asks what a reset keeps: the ID, the timeout, the volumes and the GPU.
-It also asks what a reset drops: the files, the processes and the kept connection.
-
-## What to use today
-
-Create a new sandbox from the snapshot for each episode. A pool of the snapshot keeps copies started, so the create is fast:
+## Reset a sandbox
 
 ```python
-from boxfork import Pool, Sandbox
+from boxfork import Sandbox
 
-snap = env.snapshot()                         # the start state, one time
-Pool.create(snapshot=snap, size=8).wait()     # eight copies kept ready
-
-for episode in range(100):
-    with Sandbox.create(snapshot=snap) as sbx:   # from the pool
-        ...                                      # steps of the episode
+with Sandbox.create("python:3.12") as env:
+    env.run("pip install -q numpy", check=True)
+    start = env.snapshot()
+    for episode in range(10):
+        env.reset(start)  # the same ID, the files of the start
+        env.run("python3 /work/episode.py")
 ```
 
-On the test machine, a create from the pool of a snapshot took a median of 1.6 ms, and 124 ms without a pool ([performance](/performance/)).
+From the CLI:
+
+```sh
+boxfork reset <sandbox> <snapshot>
+```
+
+The HTTP API has `POST /v1/sandboxes/{id}/reset`. An agent has the MCP tool `sandbox_reset`.
+The snapshot can be a snapshot of a different sandbox.
+
+## What stays and what goes
+
+| Stays | Goes |
+|---|---|
+| The ID | The files outside the volumes: they become those of the snapshot |
+| The timeout: a reset does not start it again | The processes: all of them stop |
+| The settings and the metadata | The kept connection: the next command opens a new one |
+| The volumes and the files in them | |
+| The GPUs | |
+
+A command that runs at the moment of the reset fails with the code `sandbox_reset`.
+A command that arrives during the reset waits, and then runs in the new container.
+If the reset fails, the sandbox stays as it was. A paused sandbox is not reset: resume it first.
+
+## How fast
+
+On the test machine, with 1 CPU and 512 MiB for each sandbox, 30 rounds each:
+
+| Operation | Median |
+|---|---|
+| Reset, no pool | 167.9 ms |
+| Reset, from a pool of the snapshot | 63.9 ms |
+
+A reset makes a new container from the snapshot, and then removes the old container before it answers.
+Thus no process of the old container continues after the reset.
+A pool of the snapshot has a container ready, so the removal is almost all of the time.
+A reset takes a container from a pool only when the request has no `env` and the sandbox has no GPU.
+The [performance page](/performance/#reset-a-sandbox) gives all the numbers and the steps.
+
+<Aside type="caution" title="Not on Kubernetes">
+A reset works on a daemon. On Kubernetes, the API service refuses a reset with 501 and `unsupported`.
+There, kill the sandbox and create a sandbox from the snapshot.
+A reset with a GPU, with a large snapshot, or with many resets at the same time is not measured yet.
+</Aside>
 
 ## Read more
 
-- [RL with boxfork](/use/rl/): the loop, and what is built and planned
+- [RL with boxfork](/use/rl/): the episode loop
 - [Snapshot and fork](/concepts/snapshot-and-fork/)
 - [Warm pool](/concepts/pools/)
+- [Internals: reset](/internals/reset/): each step, and what fails

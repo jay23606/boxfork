@@ -12,7 +12,7 @@ import ToolLoop from '../../../components/ToolLoop.astro';
 
 | Your model or app | How it gets a sandbox | What boxfork gives |
 |---|---|---|
-| An agent app that speaks MCP, for example Claude Code, Codex or Cursor | The app starts `boxfork mcp` | Nine tools over MCP |
+| An agent app that speaks MCP, for example Claude Code, Codex or Cursor | The app starts `boxfork mcp` | Ten tools over MCP |
 | A model API with tool calls: OpenAI-compatible APIs such as GLM and DeepSeek, Claude, Gemini | Your loop sends the tools, and runs each tool call | `Toolkit.tools()` and `Toolkit.run_tool_call()` |
 | A model without tool calls | The model writes code blocks in its text | `Toolkit.run_code_blocks()` |
 
@@ -70,7 +70,7 @@ with Toolkit(image="python:3.12-slim") as kit:
 </TabItem>
 </Tabs>
 
-## The nine tools
+## The ten tools
 
 | Tool | What it does |
 |---|---|
@@ -80,6 +80,7 @@ with Toolkit(image="python:3.12-slim") as kit:
 | `sandbox_write_file` | Write a file. |
 | `sandbox_snapshot` | Save the files of a sandbox. |
 | `sandbox_fork` | Make copies of a sandbox. |
+| `sandbox_reset` | Put a sandbox back to the files of a snapshot, under the same ID. |
 | `sandbox_list` | List the sandboxes. |
 | `sandbox_kill` | Remove a sandbox. |
 | `gpu_list` | List the GPUs and who has them. |
