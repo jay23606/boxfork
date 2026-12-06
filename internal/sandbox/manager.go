@@ -975,12 +975,14 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (Sandbox, error
 	return out, nil
 }
 
-// owned counts the sandboxes that are somebody's, or are being copied for
-// somebody: all but those waiting in pools. The caller holds m.mu.
+// owned counts the sandboxes the daemon made that are somebody's, or are
+// being copied for somebody: all but those waiting in pools and those made
+// outside the daemon and taken in, which the limit does not cover. The
+// caller holds m.mu.
 func (m *Manager) owned() int {
 	n := 0
 	for _, rec := range m.boxes {
-		if rec.Pool == "" {
+		if rec.Pool == "" && !rec.Adopted {
 			n++
 		}
 	}

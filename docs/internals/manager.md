@@ -88,7 +88,7 @@ The column "Flag" gives the flag of `boxfork serve` that sets the field, in [cmd
 | `DefaultCPUs` | 2 | none | The CPU limit of a sandbox that gives none. |
 | `DefaultMemoryMB` | 1024 | none | The memory limit of a sandbox that gives none. |
 | `PidsLimit` | 4096 | none | The maximum number of processes in each container. |
-| `MaxSandboxes` | 0 | `--max-sandboxes` | The maximum number of sandboxes. Zero means no maximum. Waiting sandboxes are not in the count. |
+| `MaxSandboxes` | 0 | `--max-sandboxes` | The maximum number of sandboxes. Zero means no maximum. Waiting sandboxes and adopted sandboxes are not in the count. |
 | `MaxSnapshots` | 0 | `--max-snapshots` | The maximum number of kept snapshots. Zero means no maximum. Temporary snapshots are not in the count. |
 | `MaxPooled` | 64 (`DefaultMaxPooled`) | `--max-pooled` | The maximum number of waiting sandboxes in all pools. A negative value means none. |
 | `Version` | empty | none | The name of the build of the daemon. It is part of the `setup` mark. |

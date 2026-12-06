@@ -187,3 +187,20 @@ func TestAdoptUnderGVisorTakesInOnlySandboxesUnderGVisor(t *testing.T) {
 		t.Fatalf("container isolation: %v", added)
 	}
 }
+
+// A sandbox made outside the daemon and taken in does not count against
+// MaxSandboxes: the limit is on what the daemon makes, and someone with
+// kubectl would otherwise use up the API's sandboxes.
+func TestAdoptedSandboxesDoNotCountAgainstTheLimit(t *testing.T) {
+	e := setup(t, 0, func(c *Config) { c.MaxSandboxes = 1 })
+	ctx := context.Background()
+	f := foreign(t, e, true)
+	if added, _ := e.m.Adopt(ctx, []Found{f}); len(added) != 1 {
+		t.Fatalf("adopt: %v", added)
+	}
+	mustCreate(t, e.m, CreateRequest{})
+	var lim *LimitError
+	if _, err := e.m.Create(ctx, CreateRequest{}); !errors.As(err, &lim) {
+		t.Errorf("a second create: %v, want the limit", err)
+	}
+}

@@ -988,7 +988,7 @@ Source: [internal/sandbox](../internal/sandbox).
 | Default memory | `Config.DefaultMemoryMB` | 1024 MB, and 8192 MB for a sandbox with a GPU |
 | Processes in one sandbox | `Config.PidsLimit` | 4096 |
 | Size of `/dev/shm` | `ShmMB` in `boot` | Half of the memory |
-| Maximum number of sandboxes | `Config.MaxSandboxes`, `--max-sandboxes` | 0: no limit. Waiting sandboxes do not count. |
+| Maximum number of sandboxes | `Config.MaxSandboxes`, `--max-sandboxes` | 0: no limit. Waiting sandboxes and adopted sandboxes do not count. |
 | Maximum number of kept snapshots | `Config.MaxSnapshots`, `--max-snapshots` | 0: no limit. Temporary snapshots do not count. |
 | Maximum number of volumes | `Config.MaxVolumes`, `--max-volumes` | 0: no limit |
 | Waiting sandboxes in all pools | `DefaultMaxPooled`, `--max-pooled` | 64. The flag value 0 means that the daemon keeps none. |
