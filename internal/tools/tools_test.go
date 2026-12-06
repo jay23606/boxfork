@@ -5,12 +5,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"boxfork/internal/apitest"
 	"boxfork/internal/gpu"
@@ -298,6 +300,26 @@ func TestTheCutNeverSplitsACharacter(t *testing.T) {
 	}
 	if raw, _ := json.Marshal(shown); strings.Contains(string(raw), `\ufffd`) {
 		t.Fatal("the cut output is not valid text")
+	}
+}
+
+func TestTheCutReportsOmittedCharacterCount(t *testing.T) {
+	k := newKit(t, 0)
+	id := k.create()
+	const totalRunes = 9000
+	res := k.ok("sandbox_exec", obj{"sandbox_id": id, "command": `i=0; while [ $i -lt 9000 ]; do printf '€'; i=$((i+1)); done`})
+	shown := data(t, res)["stdout"].(string)
+	head, rest, ok := strings.Cut(shown, "\n[... ")
+	if !ok {
+		t.Fatalf("missing omitted marker in %q", shown)
+	}
+	marker, tail, ok := strings.Cut(rest, " characters left out here ...]\n")
+	if !ok {
+		t.Fatalf("unexpected marker format in %q", shown)
+	}
+	wantOmitted := totalRunes - utf8.RuneCountInString(head) - utf8.RuneCountInString(tail)
+	if marker != fmt.Sprintf("%d", wantOmitted) {
+		t.Fatalf("omitted count = %s, want %d (bytes would be %d)", marker, wantOmitted, wantOmitted*3)
 	}
 }
 
