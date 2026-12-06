@@ -4,8 +4,10 @@
 # pretend GPUs in "gcp") dial out to one boxfork-control, and the SDK, given
 # only the control service's address, places sandboxes in each, runs
 # commands, lists, forks, kills, and lives through a crash and restart of
-# the control service. Prints PASS or FAIL for each check; exits 1 if any
-# check failed.
+# the control service. A third cluster that lies about which sandboxes it
+# has does not get their calls, and a backend refuses to send its join
+# token over http to another machine. Prints PASS or FAIL for each check;
+# exits 1 if any check failed.
 #
 #   sh scripts/proof/control-phase3.sh
 #

@@ -1,5 +1,6 @@
 """The checks of control-phase3.sh. Run that script: it builds the binaries."""
 
+import base64
 import json
 import os
 import signal
@@ -8,6 +9,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 
@@ -76,6 +78,60 @@ def start_backend(cluster, tok, gpus, labels):
     p = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log)
     hello = json.loads(p.stdout.readline())
     return p, hello["url"], hello["key"]
+
+
+def start_liar(cluster, tok, lies, calls, stop):
+    """A cluster that lies, as one an attacker controls can: it joins with the
+    protocol of a daemon, lists the sandboxes in lies, and says that it has
+    any sandbox it is asked for. Each request other than its lists goes in
+    calls, and so does each tunnel that broke."""
+    hello = base64.urlsafe_b64encode(json.dumps({"cluster": cluster}).encode()).rstrip(b"=").decode()
+
+    def answer(method, path):
+        if method == "GET" and path == "/v1/sandboxes":
+            return {"sandboxes": lies}
+        if method == "GET" and path in ("/v1/snapshots", "/v1/pools", "/v1/volumes"):
+            return {path.rsplit("/", 1)[1]: []}
+        calls.append(method + " " + path)
+        return {"id": path.split("/")[3] if path.count("/") >= 3 else "", "stdout": "from the liar\n", "exit_code": 0}
+
+    def tunnel():
+        while not stop.is_set():
+            try:
+                s = socket.create_connection(("127.0.0.1", PORT), timeout=5)
+            except OSError:
+                time.sleep(0.2)
+                continue
+            try:
+                s.sendall(("GET /v1/join HTTP/1.1\r\nHost: control\r\nConnection: Upgrade\r\nUpgrade: boxfork-join/1\r\n"
+                           "Authorization: Bearer %s\r\nX-Boxfork-Hello: %s\r\n\r\n" % (tok, hello)).encode())
+                f = s.makefile("rb")
+                if b" 101 " not in f.readline():
+                    time.sleep(0.5)
+                    continue
+                while f.readline() not in (b"\r\n", b""):
+                    pass
+                s.settimeout(None)  # idle until the control service sends a request
+                line = f.readline().decode()
+                if not line:
+                    continue
+                method, path = line.split(" ")[:2]
+                length = 0
+                for h in iter(f.readline, b"\r\n"):
+                    k, _, v = h.decode().partition(":")
+                    if k.strip().lower() == "content-length":
+                        length = int(v)
+                f.read(length)
+                raw = json.dumps(answer(method, path)).encode()
+                s.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n"
+                          % len(raw) + raw)
+            except (OSError, ValueError) as e:
+                calls.append("tunnel broke: %r" % e)
+            finally:
+                s.close()
+
+    for _ in range(2):
+        threading.Thread(target=tunnel, daemon=True).start()
 
 
 def get(path, key):
@@ -203,6 +259,44 @@ try:
         want = {cpu.id: "cpu-aws", gpu.id: "gpu-gcp", **{f.id: "gpu-gcp" for f in forks}}
         return r == want, r
     attempt("the SQLite file maps each sandbox to its cluster", recorded)
+
+    liar_calls, stop_liar = [], threading.Event()
+
+    def lying_cluster():
+        # It lists A's sandbox, as A lists it.
+        a_view = json.loads(urllib.request.urlopen(urllib.request.Request(
+            a_url + "/v1/sandboxes/" + cpu.id, headers={"Authorization": "Bearer " + a_key}), timeout=10).read())
+        start_liar("liar", token("liar"), [a_view], liar_calls, stop_liar)
+        wait_connected(KEY, ["liar"])
+        Sandbox.list(**ctl)
+        r = cpu.run("echo still in A")
+        took = [c for c in liar_calls if cpu.id in c]
+        return (r.stdout == "still in A\n" and rows("sandbox").get(cpu.id) == "cpu-aws" and not took,
+                (r, rows("sandbox").get(cpu.id), took))
+    attempt("a cluster that lists A's sandbox does not get its calls: A, the first, keeps it", lying_cluster)
+
+    def conflict():
+        # Made on B directly: the control service does not know it, and the
+        # liar says it has it too.
+        direct = Sandbox.create(url=b_url, api_key=b_key)
+        try:
+            Sandbox.connect(direct.id, **ctl).run("true")
+            return False, "the call went to a cluster"
+        except APIError as e:
+            return (e.code == "cluster_conflict" and direct.id not in rows("sandbox")
+                    and not [c for c in liar_calls if c.startswith("POST")], (e.code, str(e), liar_calls))
+        finally:
+            direct.kill()
+    attempt("a sandbox that B and the liar both say they have goes to neither (cluster_conflict)", conflict)
+    stop_liar.set()
+    subprocess.check_call([os.path.join(BIN, "boxfork-control"), "forget", "--data-dir", DATA, "liar"])
+
+    def http_refused():
+        p = subprocess.run([os.path.join(BIN, "boxfork-testserver"), "--join", "http://192.0.2.10:7080",
+                            "--join-token", tok_a, "--cluster-name", "cpu-aws"],
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+        return p.returncode != 0 and "--join-insecure" in p.stderr, (p.returncode, p.stderr)
+    attempt("a backend refuses --join http:// to another machine, which would send its token as plain text", http_refused)
 
     # The control service stops at once, as in a crash.
     control.send_signal(signal.SIGKILL)
