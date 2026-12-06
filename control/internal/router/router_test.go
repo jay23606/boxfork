@@ -459,7 +459,13 @@ func TestTheControlServiceRestarts(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 
 	again := startControl(t, dir, ctl.addr, options{})
-	// At once: the daemons have not dialled the new one yet.
+	// At once: the daemons have not dialled the new one yet. Each tried
+	// about 250 ms after the stop, and tries next about 500 ms after that.
+	for _, c := range []string{"a", "b"} {
+		if s := again.hub.State(c); s.Open != 0 {
+			t.Fatalf("%s dialled the new control service before the call: %+v", c, s)
+		}
+	}
 	res, err := again.api.Exec(bg, inB.ID, client.ExecOptions{Cmd: "echo still here"})
 	if err != nil || res.Stdout != "still here\n" {
 		t.Fatalf("exec in b after the restart: %+v %v", res, err)
