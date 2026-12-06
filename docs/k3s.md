@@ -454,7 +454,9 @@ The first runs found two problems. We corrected them before the run above:
 - The API service and the registry stay on one node, because `local-path` keeps a volume on one node. If that node stops, the cluster has no API service and no snapshots until it starts again.
 - A sandbox with a volume cannot move to a different node: `local-path` keeps the volume on its node. Thus a drain waits for such a sandbox.
 - No GPUs. The API service on Kubernetes refuses a sandbox with a GPU.
-- On k3s, the probe of the operator got a timeout from each sandbox pod, as it must. A plain pod got "connection refused" from the same pods. We think that the policy of the operator pod drops the ICMP error of kube-router, but we did not prove it.
+- The probe of the operator counts only a timeout as the policy. On k3s, it got a timeout from each sandbox pod. A plain pod got "connection refused" from the same pods.
+- We do not know why the operator got a timeout. We think that the policy of the operator pod drops the ICMP error of kube-router, but we did not prove it.
+  If a different setup of k3s gives the operator "connection refused", `network_isolated` stays `false`. See [internals/kubernetes.md](internals/kubernetes.md#the-start-of-a-pod).
 
 Not proven:
 
