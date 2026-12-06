@@ -26,6 +26,10 @@ type SandboxReconciler struct {
 	// HelperImage is the image the init container of each sandbox pod runs
 	// to put the boxfork helper in it.
 	HelperImage string
+	// APIReader reads from the API server, past the cache Client reads
+	// from. Before a pod is made, the Sandbox is read again through it: the
+	// cache may not have the operator's own write of Running yet.
+	APIReader client.Reader
 	// Release, when set, is the release of the chart the operator is part
 	// of. It runs the Sandboxes labelled LabelRelease for it, and those
 	// without that label, and leaves those of other releases alone.
@@ -76,10 +80,26 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 
 	var pod corev1.Pod
 	err := r.Client.Get(ctx, req.NamespacedName, &pod)
+	notRun := func(sb *v1alpha1.Sandbox) bool {
+		return sb.Status.Phase == "" || sb.Status.Phase == v1alpha1.PhasePending
+	}
+	if apierrors.IsNotFound(err) && notRun(&sb) && r.APIReader != nil {
+		// No pod, and it has not run as far as the cache knows. A pod that
+		// ran and was deleted before the cache saw Running must not be made
+		// again: ask the API server.
+		var fresh v1alpha1.Sandbox
+		if err := r.APIReader.Get(ctx, req.NamespacedName, &fresh); err != nil {
+			return ctrl.Result{}, client.IgnoreNotFound(err)
+		}
+		if !fresh.DeletionTimestamp.IsZero() {
+			return ctrl.Result{}, nil
+		}
+		sb = fresh
+	}
 	var s seen
 	var owned *corev1.Pod
 	switch {
-	case apierrors.IsNotFound(err) && (sb.Status.Phase == "" || sb.Status.Phase == v1alpha1.PhasePending):
+	case apierrors.IsNotFound(err) && notRun(&sb):
 		want := podFor(&sb, r.HelperImage)
 		if err := controllerutil.SetControllerReference(&sb, want, r.Scheme); err != nil {
 			return ctrl.Result{}, err

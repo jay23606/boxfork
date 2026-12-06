@@ -18,6 +18,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"boxfork/internal/guest"
 	"boxfork/operator/api/v1alpha1"
@@ -435,5 +436,43 @@ func TestTheOperatorRunsOnlyItsReleasesSandboxes(t *testing.T) {
 	}
 	if st := b.sandbox("theirs").Status; st.Phase != "" {
 		t.Errorf("the other release's Sandbox was given a status: %+v", st)
+	}
+}
+
+// The operator reads Sandboxes from its cache, which can lag behind what it
+// wrote. A pod deleted after the operator wrote Running, before the cache
+// had that, is a pod that ran: no second pod is made under its name.
+func TestAPodThatRanIsNotMadeAgainWhileTheCacheLags(t *testing.T) {
+	sb := newSandbox("box", nil)
+	sb.Status = v1alpha1.SandboxStatus{Phase: v1alpha1.PhaseRunning, PodName: "box", NodeName: "node-1", Runtime: "gvisor"}
+	s := newScheme(t)
+	server := fake.NewClientBuilder().WithScheme(s).WithObjects(sb).WithStatusSubresource(&v1alpha1.Sandbox{}).Build()
+	cache := interceptor.NewClient(server, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		if err := c.Get(ctx, key, obj, opts...); err != nil {
+			return err
+		}
+		if sb, ok := obj.(*v1alpha1.Sandbox); ok {
+			// What the cache held before the operator's write of Running.
+			sb.Status.Phase = v1alpha1.PhasePending
+		}
+		return nil
+	}})
+	b := &bed{t: t, c: server, r: &SandboxReconciler{Client: cache, APIReader: server, Scheme: s, HelperImage: helper}}
+	b.reconcile("box")
+	if pods := b.pods(); len(pods) != 0 {
+		t.Fatalf("a second pod was made: %s", pods[0].Name)
+	}
+	if st := b.sandbox("box").Status; st.Phase != v1alpha1.PhaseFailed || !strings.Contains(st.Message, "deleted") {
+		t.Errorf("status: %+v", st)
+	}
+
+	// A Sandbox that did not run yet gets its pod, as ever.
+	pending := newSandbox("new", nil)
+	if err := server.Create(context.Background(), pending); err != nil {
+		t.Fatal(err)
+	}
+	b.reconcile("new")
+	if pods := b.pods(); len(pods) != 1 || pods[0].Name != "new" {
+		t.Errorf("pods: %v", pods)
 	}
 }

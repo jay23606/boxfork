@@ -138,7 +138,7 @@ func runOperator(args []string) error {
 		return err
 	}
 	ctx := ctrl.SetupSignalHandler()
-	r := &controller.SandboxReconciler{Client: mgr.GetClient(), Scheme: scheme, HelperImage: *helperImage, Release: *release}
+	r := &controller.SandboxReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Scheme: scheme, HelperImage: *helperImage, Release: *release}
 	if *policyCheck {
 		own := types.NamespacedName{Namespace: *namespace, Name: os.Getenv("POD_NAME")}
 		if own.Name == "" {
