@@ -114,6 +114,10 @@ The join token and the certificate authority come from Secrets. No value of the 
 The cluster needs no open port and no Ingress for the control service. The API service opens the connections, and its network policy does not limit what goes out.
 The API service reports no GPUs. Thus the control service sends a sandbox with a GPU only to a daemon. [internals/kubernetes.md](internals/kubernetes.md#the-gpus-that-the-api-service-reports) gives the reason.
 
+A drain of a node in a joined cluster moves the sandboxes of the node to a different node of the same cluster. See [install.md](install.md#drain-a-node-and-upgrade-boxfork).
+The ID of a sandbox does not change, so the control service continues to send its requests to the same cluster.
+A command waits while its sandbox moves. We did not try a drain through a control service.
+
 ## Make sure that a cluster joined
 
 Ask the control service for its clusters:

@@ -28,6 +28,7 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 17 | Clusters run on Kubernetes, with boxfork resources of their own | Accepted on 5 December 2026. Step 1 is built: the operator, `Sandbox` and the API service. Decision 19 changes the pools. |
 | 18 | The control service: connections that the daemons open, and a module of its own | Accepted on 5 December 2026 |
 | 19 | Snapshots on Kubernetes: a node agent and a registry. Pools stay in the API service | Accepted on 5 December 2026. Changed on 5 December 2026: a namespace for the agent, two logins of the registry. |
+| 20 | A drain moves the sandboxes of a node: a budget refuses the eviction, and the operator moves each sandbox when the node is marked | Accepted on 5 December 2026 |
 
 ## 1. Sandboxes for agents first, open source, on your own machine
 
@@ -378,3 +379,51 @@ On Kubernetes, containerd keeps the files of a container on its node only. A pod
 - `kubectl` cannot make a pool.
 - The registry pod has two containers. The node port is open on each address of each node: keep it from outside the cluster with a firewall.
 - A cluster administrator must label the namespace of the release with the Pod Security level `baseline` before the install.
+
+## 20. A drain moves the sandboxes of a node: a budget refuses the eviction, and the operator moves each sandbox when the node is marked
+
+**Context.** Kubernetes empties a node for an upgrade, a repair, or a smaller node pool.
+`kubectl drain`, the cluster autoscaler and Karpenter first mark the node: they cordon it, or they give it a taint.
+Then they evict each pod through the eviction API. A sandbox pod that Kubernetes evicts loses the files of the sandbox.
+The node agent of decision 19 can save these files, and a pod can start from them on a different node.
+
+**Decision.**
+
+- Each Sandbox object gets a PodDisruptionBudget with `minAvailable: 1` for its pod. The eviction API then refuses the eviction of a pod that runs, with the status 429.
+  `kubectl drain` tries again each 5 seconds.
+- The operator watches the nodes. A marked node is cordoned, or it has the taint of the cluster autoscaler or of Karpenter for a node to remove.
+- The operator moves each running sandbox off a marked node:
+  1. It makes a SandboxSnapshot, and the node agent saves the files of the sandbox.
+  2. It deletes the pod that leaves, and makes the next pod from the saved files. The next pod has the name `<sandbox>-m<moves>`.
+  3. The move ends when the next pod runs under the network policy. The drain then finds no pod of the sandbox on the node.
+- The Sandbox object, and thus the ID of the sandbox, does not change. The API service holds a command until the move ends.
+- The processes of the sandbox do not move. As with snapshots, forks and suspensions, only the files move. See decision 7.
+- With `snapshots.enabled=false` or `snapshots.moveOnDrain=false`, the operator makes no budget and moves nothing.
+
+**Reason.**
+
+- The budget uses only what Kubernetes has. Each tool that empties a node uses the eviction API, and each one obeys a budget.
+- Each of these tools marks the node before the first eviction. Thus the operator sees the drain in the node object, with a right to read nodes.
+- The phase of the Sandbox stays `Running`. The node agent, the engine and `Manager.Adopt` see one sandbox through the move.
+- The next pod gets a new name because `kubectl drain` evicts a pod by its name, with no UID.
+  A next pod with the old name on a different node gets the same eviction, and its budget refuses it for ever. We read the eviction loop in `k8s.io/kubectl/pkg/drain` to find this.
+
+**Other choices.**
+
+- A validating admission webhook on `pods/eviction`. It starts a move and refuses the eviction until the move ends.
+  Not selected: the webhook needs a TLS certificate, a Service and a port on the operator, and the API server must reach that port.
+  If the webhook does not answer, either each eviction of the namespace fails, or the sandboxes lose their files.
+- The same name for the next pod. Not selected: see the reasons above.
+- A move in the API service, with a suspension and a wake. Not selected: the manager has no record of a Sandbox object that kubectl made, and a wake makes a new Sandbox object.
+- One budget for all sandbox pods. Not selected: for the pods of an owner that is not a workload, Kubernetes accepts only an integer `minAvailable`. That integer must then follow the number of sandboxes.
+
+**Cost.**
+
+- A cordon alone also moves the sandboxes of the node, and the sandboxes lose their processes. There is no cordon that keeps them where they are.
+- A drain waits for the operator and the node agent. If the operator does not run, or the save fails 3 times, the drain waits until a person acts.
+  `kubectl drain --disable-eviction` deletes the pods past the budget, and the sandboxes lose their files.
+- The operator gets more rights: delete pods and make PodDisruptionBudgets and SandboxSnapshots in the namespace of the release, and read nodes.
+- The cluster autoscaler does not remove a node with a sandbox: the budget blocks it. A GPU node with an idle sandbox stays until the sandbox ends or a person drains the node.
+- Each move keeps a SandboxSnapshot, and its image in the registry, until the Sandbox is deleted.
+- A command waits while the sandbox moves, for a maximum of `--start-timeout`. A command that runs when the move starts stops with its process.
+- While the node agent saves the files, a command over the kept connection still runs in the old pod. A file that it writes after the save is lost.

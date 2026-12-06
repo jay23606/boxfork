@@ -2,9 +2,11 @@
 
 This page describes boxfork on Kubernetes: the `Sandbox` resource, the operator, the Kubernetes engine and the API service.
 It also describes phase 2: snapshots, forks and pools, with the `SandboxSnapshot` resource, the node agent and the registry.
+And it describes phase 4: the moves of sandboxes off a node that Kubernetes empties, the upgrades of the node agent, and GPU node pools.
 It is for a contributor who changes the code in `operator/`.
 After you read this page, you know how a request becomes a pod, what each part must guarantee, and what is not proven.
-Decisions 17 and 19 in [decisions.md](../decisions.md) give the reasons for this design.
+
+Decisions 17, 19 and 20 in [decisions.md](../decisions.md) give the reasons for this design.
 The steps to install the chart are in [install.md](../install.md#on-kubernetes).
 
 This page uses more names:
@@ -31,6 +33,8 @@ The module uses the core packages through `replace boxfork => ../`.
 | [operator/internal/controller/sandbox.go](../../operator/internal/controller/sandbox.go) | `SandboxReconciler`: the operator. |
 | [operator/internal/controller/pod.go](../../operator/internal/controller/pod.go) | `podFor`: the pod of a Sandbox object. |
 | [operator/internal/controller/status.go](../../operator/internal/controller/status.go) | `observe` and `apply`: the status of a Sandbox object from its pod. |
+| [operator/internal/controller/move.go](../../operator/internal/controller/move.go) | The move of a sandbox off a node that Kubernetes empties, and the PodDisruptionBudget of each Sandbox object. |
+| [operator/api/v1alpha1/move.go](../../operator/api/v1alpha1/move.go) | The steps of a move, and `PodName`: the name of the pod after each move. |
 | [operator/internal/controller/podsecurity.go](../../operator/internal/controller/podsecurity.go) | `CheckPodSecurity`: the check of the namespace at the start of the operator. |
 | [operator/internal/kubeengine/engine.go](../../operator/internal/kubeengine/engine.go) | The Kubernetes engine: create, start, remove, inspect, list. |
 | [operator/internal/kubeengine/exec.go](../../operator/internal/kubeengine/exec.go) | `Exec` through the subresource `pods/exec`. |
@@ -48,7 +52,7 @@ The module uses the core packages through `replace boxfork => ../`.
 | [operator/chart](../../operator/chart) | The Helm chart. |
 | [operator/Dockerfile](../../operator/Dockerfile), [operator/helper.Dockerfile](../../operator/helper.Dockerfile) | The image of `boxfork-operator` and the helper image. |
 | [scripts/kind-gvisor.sh](../../scripts/kind-gvisor.sh) | A kind cluster with gVisor on each node. `WORKERS=2` gives two worker nodes. |
-| [scripts/proof/k8s-phase1.sh](../../scripts/proof/k8s-phase1.sh), [scripts/proof/k8s-phase2.sh](../../scripts/proof/k8s-phase2.sh) | The proof scripts of the two phases. |
+| [scripts/proof/k8s-phase1.sh](../../scripts/proof/k8s-phase1.sh), [scripts/proof/k8s-phase2.sh](../../scripts/proof/k8s-phase2.sh), [scripts/proof/k8s-phase4.sh](../../scripts/proof/k8s-phase4.sh) | The proof scripts of phases 1, 2 and 4. |
 | [scripts/proof/control-k8s.sh](../../scripts/proof/control-k8s.sh) | The proof script of the join of two clusters to one control service. |
 
 ## How the parts connect
@@ -99,6 +103,7 @@ The reason is that a pod cannot change its image, its runtime or its resources.
 
 The name of a Sandbox object has a maximum of 63 characters, because the pod gets the same name.
 The status gives `phase`, `podName`, `nodeName`, `podIP`, `runtime` (the RuntimeClass) and `message`.
+It also gives `moves`, `saves`, `image` and `move` for the moves in "Moves off a node that Kubernetes empties".
 It also gives the conditions `Scheduled`, `Ready` and `NetworkPolicy`. See "The network" for `NetworkPolicy`.
 `kubectl get sandboxes` shows the phase, the node, the address and the runtime.
 
@@ -120,6 +125,8 @@ A phase moves only forward. `Phase.Next` refuses a move back.
 When the pod of a Sandbox object that ran is lost, the operator sets `Failed` and does not make a new pod.
 The reason is that a new pod has no files of the old pod. A client that sees `Running` expects its files.
 
+A move to a different node is the one exception. The node agent saved the files first, and the phase stays `Running` while the next pod starts from them.
+
 The message tells why a sandbox does not run.
 For a pod that the scheduler cannot place, the message starts with `not scheduled:` and gives the text of the scheduler.
 For a container that waits, it gives the reason and the text of the kubelet, for example `ErrImagePull`.
@@ -138,7 +145,10 @@ For each change, `SandboxReconciler.Reconcile` does these steps:
 3. If the object has no pod after it ran, it sets `Failed` with the message "the sandbox's pod was deleted".
 4. If a pod with the same name has a different owner, it does not touch that pod. The phase stays `Pending`, and the message names the pod.
 5. If the pod runs, and `--network-policy-check` is set, it checks that the network policy applies to the pod. See "The network".
-6. It writes the status only when the status changed.
+6. With `--move-on-drain`, it makes the PodDisruptionBudget of the object, and it does the next step of a move. See "Moves off a node that Kubernetes empties".
+7. It writes the status only when the status changed.
+
+The pod has the name of the object. After a move, the name also has the number of moves: see `PodName`.
 
 A second run with no change writes nothing. The tests in [operator/internal/controller/sandbox_test.go](../../operator/internal/controller/sandbox_test.go) prove this with the fake client of controller-runtime.
 
@@ -152,7 +162,7 @@ At its start, with `--pod-security-check` (on in the chart), the operator does t
 If one of the two results is wrong, the operator stops with the reason, and does not start again until you correct the namespace.
 The check holds for each cause of the refusal: the label of the namespace, the default level of the cluster, or a different admission policy.
 
-The operator deletes nothing.
+The operator deletes only the pod that a moved sandbox left, after the node agent saved its files.
 When a client deletes a Sandbox object, the garbage collector of Kubernetes deletes the pod through the owner reference.
 The owner reference has `blockOwnerDeletion`, so a deletion in the foreground waits for the pod.
 
@@ -474,6 +484,130 @@ A pool of a snapshot works, because `LocalImage` finds the snapshot.
 A suspension also saves the files through `Commit`, so `--snapshots` turns it on.
 The suspension deletes the Sandbox object. The next call makes a new Sandbox object from the saved files, on any node.
 
+## Moves off a node that Kubernetes empties
+
+Kubernetes empties a node for an upgrade, a repair, or a smaller node pool.
+With `--move-on-drain`, the operator moves each running sandbox off such a node to a different node.
+The files of the sandbox go with it. Its processes do not, as with a snapshot. See decision 7.
+
+The Sandbox object, and thus the ID of the sandbox, does not change. Decision 20 gives the reasons and the cost.
+The chart sets `--move-on-drain` with `snapshots.moveOnDrain`, `true` by default, when `snapshots.enabled` is `true`.
+
+### The budget of each sandbox
+
+`kubectl drain`, the cluster autoscaler and Karpenter evict pods through the eviction API.
+The operator gives each Sandbox object a PodDisruptionBudget with the same name, `minAvailable: 1`, and the selector `boxfork.dev/sandbox=<name>`.
+Thus the eviction API refuses the eviction of a sandbox pod that runs, with the status 429.
+`kubectl drain` tries again each 5 seconds, until the pod is gone.
+The budget has an owner reference to the Sandbox object, and goes with it.
+
+The eviction API does not use the budget for a pod that waits or that ended. Such a pod has no files to save, and Kubernetes evicts it at once.
+The operator then makes its pod again with the same name, because the sandbox did not run yet. The scheduler puts it on a different node.
+
+### The marked nodes
+
+The operator watches the nodes. A node is marked when one of these items is true:
+
+| Item | Who sets it |
+|---|---|
+| `spec.unschedulable` | `kubectl cordon` and `kubectl drain` |
+| The taint `node.kubernetes.io/unschedulable` | Kubernetes, for a cordon |
+| The taint `ToBeDeletedByClusterAutoscaler` | The cluster autoscaler, before it removes the node |
+| The taint `karpenter.sh/disrupted` | Karpenter, before it removes the node |
+
+Only a taint with the effect `NoSchedule` or `NoExecute` counts. The table is `leavingTaints` in [move.go](../../operator/internal/controller/move.go).
+A node that does not answer is not marked: its agent cannot save the files.
+The scheduler already keeps new pods off a marked node, so no new sandbox goes there.
+
+### The steps of a move
+
+```mermaid
+stateDiagram-v2
+  [*] --> Saving: the pod runs on a marked node
+  Saving --> Starting: the SandboxSnapshot is Ready
+  Saving --> Saving: the save failed, and the node is still marked (3 tries)
+  Saving --> Failed: 3 saves failed
+  Saving --> [*]: the save failed, and the node is not marked now
+  Starting --> [*]: the next pod runs, under the network policy
+  Failed --> [*]: the node is not marked now
+```
+
+`status.move` holds the move that is under way:
+
+- `step`: `Saving`, `Starting` or `Failed`
+- `from`, `pod` and `podUID`: the node that the sandbox leaves, and the pod that leaves
+- `snapshot`: the SandboxSnapshot of the move
+- `attempts`, `started` and `message`
+
+The operator does one step in each run, from what exists, so a run after a crash comes to the same end:
+
+1. **Saving.** The operator makes a SandboxSnapshot of the sandbox with the name `<name>-move<saves>`. The node agent of the old node saves the files as in "The save".
+   The SandboxSnapshot has the label `boxfork.dev/created-by=operator` and an owner reference to the Sandbox object, without `blockOwnerDeletion`.
+2. When the SandboxSnapshot is `Ready`, the operator adds 1 to `status.moves` and writes the image of the snapshot in `status.image`. It writes the status before it changes a pod.
+3. **Starting.** The operator deletes the pod that leaves, with the UID of that pod as a precondition. It makes the next pod with the image of `status.image`.
+   The next pod has the name `<name>-m<moves>`, but the host name of the sandbox stays `<name>`.
+4. When the next pod runs, and the operator saw the network policy in effect on it, the operator removes `status.move`. The drain then finds no pod of the sandbox on the node.
+
+The next pod gets a new name because `kubectl drain` evicts a pod by its name, with no UID.
+A next pod with the old name on a different node gets the same eviction, and its budget refuses it for ever.
+The engine, the node agent and the operator find the pod with `Sandbox.Pod`, from the name and `status.moves`. They also check that the Sandbox object controls the pod.
+
+If a save fails while the node is still marked, the operator makes a new SandboxSnapshot, for a maximum of 3 tries.
+After 3 failed saves, the step is `Failed`, and the message tells why. The sandbox continues to run on its node, and the drain waits.
+To let the sandbox stay, uncordon the node. The operator then removes the failed move.
+`saves` counts each SandboxSnapshot of a move, so a later move never gets the name of a SandboxSnapshot that failed.
+
+The phase stays `Running` through the move. A sandbox that ends while its files are saved is not moved.
+The SandboxSnapshots of the moves stay until the Sandbox object is deleted, because a later move saves on top of their images.
+
+### The API service during a move
+
+`Engine.Exec` holds a new process while `status.move` is in the step `Saving` or `Starting`.
+It waits until the move ends, for a maximum of `--start-timeout`, and starts the process in the next pod.
+If the move does not end in that time, the error gives the node and the message of the move.
+A command that runs when the move starts stops when its pod is deleted, with its process.
+
+The manager sends most commands over the kept connection of the sandbox (decision 13): a process in the pod that leaves.
+Thus in the step `Saving`, a command can still run in the pod that leaves. A file that it writes after the save does not move.
+In the step `Starting`, the operator deletes that pod, and the kept connection ends. The next command opens a new connection through `Engine.Exec`, and waits.
+
+To close this gap, the save must wait until the API service stops to use the pod that leaves. This is not built.
+
+`Engine.Inspect` and `Engine.List` give the sandbox as running, so the manager does not remove it.
+`Engine.Found` continues to give `Manager.Adopt` a Sandbox object that kubectl made while it moves, also before the policy applies to the next pod.
+A snapshot that a client asks for during the step `Starting` waits for the next pod.
+
+### Upgrades of the node agent
+
+The DaemonSet of the agent has the strategy `RollingUpdate` with `maxUnavailable: 1` and `maxSurge: 0`.
+Thus an upgrade replaces the agent of one node at a time. The saves on the other nodes continue.
+A save on that node waits for its next agent, because the SandboxSnapshot has no node until an agent takes it.
+
+A stopped agent ends the save that it is in. The save does not use the context of the agent process, and the manager of controller-runtime waits for each run of `Agent.Reconcile`.
+`snapshots.agent.stopGracePeriodSeconds`, 330 by default, is the grace period of the pod and `--stop-grace` of the agent.
+The agent stops to wait 5 seconds before the end of that time, and the kubelet then kills it.
+A save that the kubelet kills fails as in "The node agent", and the move makes a new SandboxSnapshot.
+
+The operator and the API service are Deployments with one replica. A move continues after a restart of the operator, from `status.move`.
+
+### GPU node pools
+
+The API service refuses a sandbox with a GPU in this version. See "The GPUs that the API service reports". A Sandbox object that kubectl made can ask for GPUs with `gpus`.
+These items are ready for GPU sandboxes:
+
+- A sandbox that waits for a GPU has a pod in the phase `Pending` with a request of `nvidia.com/gpu`. The condition `PodScheduled` of the pod is `False`, with the reason `Unschedulable`.
+  The cluster autoscaler adds a node to a node group for such a pod. boxfork needs nothing more for this.
+- The pod tolerates the taint `nvidia.com/gpu` with the effect `NoSchedule`, as GPU node pools often have.
+- For a node group that can scale from zero, the template of the node group must give `nvidia.com/gpu`. Each cloud provider of the cluster autoscaler has a way to give it.
+  The node also needs gVisor before the pod starts. See "gVisor on the nodes".
+- The cluster autoscaler does not remove a node with a sandbox, because the budget blocks the eviction.
+  To remove a GPU node, cordon or drain it. The operator moves each GPU sandbox. If no other GPU node is free, the next pod waits, and the cluster autoscaler adds one.
+  The files are in the registry while the pod waits. When the node is empty, the cluster autoscaler or a person removes it.
+- Karpenter marks a node with `karpenter.sh/disrupted` before it removes it, so the operator moves the sandboxes first.
+
+The engine waits for a start for a maximum of `--start-timeout`, 3 minutes in the chart. A new GPU node can take longer.
+When the API service accepts GPU sandboxes, it must wait longer for them.
+
 ## Sandbox objects that kubectl made
 
 The API service takes in a Sandbox object that does not have the label `boxfork.dev/created-by=api`.
@@ -605,11 +739,14 @@ For other network plugins, this is not proven.
 | Service account | Rights | Scope |
 |---|---|---|
 | `<release>-operator` | `get`, `list`, `watch` Sandbox objects. `update` their status and their finalizers. `get`, `list`, `watch`, `create` pods. It also connects to port 1 of sandbox pods and of its control pod. | The namespace of the release |
+| `<release>-operator`, with `snapshots.moveOnDrain` | Also `delete` pods. `get`, `list`, `watch`, `create` PodDisruptionBudgets and SandboxSnapshot objects. | The namespace of the release |
+| `<release>-operator`, with `snapshots.moveOnDrain` | `get`, `list`, `watch` nodes, through the ClusterRole `<namespace>-<release>-operator-nodes` | The cluster |
 | `<release>-api` | `get`, `list`, `create`, `delete` Sandbox objects and claims. `get`, `create`, `delete` SandboxSnapshot objects. `get` pods. `get`, `create` on `pods/exec`. `get` the network policy of the sandboxes. | The namespace of the release |
 | `<release>-agent`, in the namespace of the agent | `get`, `list`, `watch`, `update` SandboxSnapshot objects. `update` their status. `get` Sandbox objects and pods. | The namespace of the release |
 | `<release>-api` | `get` the RuntimeClasses `gvisor` and `gvisor-offline` only | The cluster |
 
-The operator cannot delete or change a pod. The API service cannot change a pod.
+The operator cannot change a pod. With `snapshots.moveOnDrain`, it deletes only the pod that a move leaves, after the save. The delete has the UID of that pod as a precondition.
+The API service cannot change a pod.
 It reads a pod only to check that a Sandbox object controls it, before it runs a process in it.
 
 The node agent and the registry run in a namespace of their own: `snapshots.namespace.name`, by default `<namespace>-<release>-system`.
@@ -648,6 +785,7 @@ What the agent takes in, and the protection for each item:
 | The registry of the image | The name of the registry, or the realm of its login, points the agent to an address in the cluster or on the node. | The fetch of a missing layer connects only to public addresses. See "The save". |
 | The registry | A different pod reads the files of a snapshot, or puts an image there. | Each registry needs its login. The node port gives only the read-only registry, with a login that only reads. The push registry lets in only the agent pods. A sandbox cannot reach the node port when the values give `nodeCIDRs`. |
 | The API service | A person who controls the API service runs a process in the agent pod. | The agent is in a namespace of its own. The right of the API service on `pods/exec` is in the namespace of the release only. |
+| A move | A SandboxSnapshot with the name of the next save of a move, made before the operator makes it, puts a different image in the next pod. | The operator uses a SandboxSnapshot for a move only when the Sandbox object owns it and its `spec.sandbox` names that object. Else the save counts as failed. The API service can still make such a SandboxSnapshot, but it can already run processes in each sandbox pod. |
 | The namespace of the release | The operator, or a person with its rights, makes a pod with a `hostPath` there. | The namespace has the Pod Security level `baseline`. The chart refuses a namespace without that label, and the operator checks it at its start. |
 
 What the protections do not cover:
@@ -710,6 +848,11 @@ Snapshots on Kubernetes need this, as on one machine. See [snapshots-and-forks.m
   - `Commit`, `LocalImage`, `RemoveImage` and the create from a snapshot, with a fake agent
   - the join: the API service serves its API through the connections of a control service, without the API key, and reports no GPUs. Its start refuses a join over plain HTTP to a different machine.
   - the join values of the chart: the flags, the token and the certificate authority from Secrets, and network policies that do not change
+  - the moves: the budget, the marked nodes, and each step of a move
+  - a move with saves that fail, with a sandbox that ends in the save, and with a cache that is late
+  - a command and a snapshot during a move, and a Sandbox from `kubectl` that the engine finds while it moves
+  - the stop of an agent in a save
+  - the chart with and without `snapshots.moveOnDrain`, and the strategy of the upgrade of the agent
 - The CRD test fails when `go generate` was not run after a change to the types.
 - [scripts/proof/k8s-phase1.sh](../../scripts/proof/k8s-phase1.sh) installs the chart again on a kind cluster and does the checks of phase 1. It prints `PASS` or `FAIL` for each check.
 - [scripts/proof/k8s-phase2.sh](../../scripts/proof/k8s-phase2.sh) does the same for phase 2, on a cluster with two worker nodes.
@@ -717,6 +860,11 @@ Snapshots on Kubernetes need this, as on one machine. See [snapshots-and-forks.m
   It also checks a pool, the registry and its two logins, a suspension, and the namespaces with `kubectl auth can-i`.
   It kills an agent while a sandbox is paused for its save.
   It also moves the tag of the image of a sandbox on its node before a save.
+- [scripts/proof/k8s-phase4.sh](../../scripts/proof/k8s-phase4.sh) does the checks of phase 4, on a cluster with two worker nodes:
+  - a cordon, the budget of each sandbox, and an eviction that the budget refuses
+  - `kubectl drain` of the node of 4 sandboxes, 3 from the SDK and 1 from `kubectl`. Each sandbox must have its files and its ID on the other node, and no process of before the drain.
+  - a command while a sandbox moves, and the stop of an agent in a save of 512 MB
+  - a rolling upgrade of the agents, and the pod of a sandbox that waits for a GPU
 - [scripts/proof/control-k8s.sh](../../scripts/proof/control-k8s.sh) installs the chart with the join values on two kind clusters, and starts one control service and one test server on the computer.
   Through the control service, the SDK puts a sandbox on each cluster by its labels, and `kubectl` finds it there.
   It checks commands, files, a snapshot and a fork on a cluster, the merged list, and a kill of the control service.
@@ -744,5 +892,11 @@ Snapshots on Kubernetes need this, as on one machine. See [snapshots-and-forks.m
 - The join to a control service ran only with two kind clusters and the control service on one computer, through the network of Podman. It used a certificate authority of the proof, not a public one.
 - The API service reports no GPUs to a control service. See "The GPUs that the API service reports".
 - A volume is a claim with the access mode `ReadWriteOnce` by default. Two sandboxes on different nodes cannot mount it at the same time.
+- A move keeps the files, not the processes. A command that runs at the start of a move stops.
+- A command in the step `Saving` can run in the pod that leaves, over the kept connection. A file that it writes after the save is lost. See "The API service during a move".
+- A sandbox with a volume on storage that is bound to one node, such as `local-path`, cannot move. Its next pod waits until the node is in use again.
+  The proof of phase 4 did not move a sandbox with a volume. A move with storage that a different node can attach is not proven.
+- The moves ran only with `kubectl drain` and `kubectl cordon`. The taints of the cluster autoscaler and of Karpenter are checked only in the unit tests.
+- The proof of phase 4 moved 4 sandboxes with 20 MB of files each. A move of a large sandbox, or of many sandboxes at one time, was not measured.
 - There are no published images. Build the two images from this repository.
   The chart's registry uses the public image `registry:3`.
