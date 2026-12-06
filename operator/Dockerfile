@@ -1,6 +1,6 @@
-# The image of boxfork-operator: the operator and the API service, one
-# binary in two modes. Build it from the root of the repository, because the
-# operator module uses the core module beside it:
+# The image of boxfork-operator: the operator, the API service and the node
+# agent, one binary in three modes. Build it from the root of the
+# repository, because the operator module uses the core module beside it:
 #
 #   docker build -f operator/Dockerfile -t boxfork-operator:dev .
 FROM golang:1.26 AS build
@@ -16,6 +16,8 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
     CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /boxfork-operator ./cmd/boxfork-operator
 
 FROM scratch
+# The node agent fetches layers from public registries over TLS.
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /boxfork-operator /usr/local/bin/boxfork-operator
 COPY LICENSE /LICENSE
 USER 65532:65532
