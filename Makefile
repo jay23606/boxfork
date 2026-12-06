@@ -12,7 +12,7 @@ RELEASE ?=
 # it. The two kinds of tar spell the owner differently.
 TAR_PLAIN := --no-xattrs $(shell tar --version 2>/dev/null | grep -q bsdtar && echo "--no-mac-metadata --uid 0 --gid 0 --uname root --gname root" || echo "--owner=root --group=root")
 
-.PHONY: all guest build control dist test test-go test-control test-python test-typescript test-install testserver docs-check clean
+.PHONY: all guest build control dist test test-go test-control test-operator test-python test-typescript test-install testserver docs-check clean
 
 all: build
 
@@ -67,7 +67,7 @@ dist: guest
 	rm -rf dist/amd64 dist/arm64
 	ls -l dist
 
-test: test-go test-control test-python test-typescript test-install
+test: test-go test-control test-operator test-python test-typescript test-install
 
 test-go: guest
 	go vet ./...
@@ -75,6 +75,11 @@ test-go: guest
 
 test-control: guest
 	cd control && go vet ./... && go test -race -count=1 ./...
+
+# The Kubernetes operator, a module of its own. Its tests use fake clients
+# and a fake containerd; they need no cluster.
+test-operator: guest
+	cd operator && go vet ./... && go test -race -count=1 ./...
 
 # The daemon's real API on an in-memory engine, for the SDK tests. Its
 # sandboxes are not isolated; it is for tests only.

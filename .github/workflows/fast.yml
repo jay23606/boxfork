@@ -1,0 +1,83 @@
+# Tier 1: the tests that need no container engine, on each push and each
+# pull request. docs/testing.md, "What CI runs", tells what each job proves.
+name: fast
+
+on:
+  push:
+  pull_request:
+
+# No run is cancelled by a newer push: each pushed head gets its result.
+permissions:
+  contents: read
+
+jobs:
+  # The parts of "make test", read from the Makefile, so that CI runs the
+  # same list as "make test" on your computer.
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      targets: ${{ steps.targets.outputs.targets }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: targets
+        run: |
+          targets="$(sed -n 's/^test: *//p' Makefile | jq -Rc 'split(" ") | map(select(length > 0))')"
+          echo "make test runs: $targets"
+          [ "$targets" != "[]" ] && [ -n "$targets" ]
+          echo "targets=$targets" >>"$GITHUB_OUTPUT"
+
+  test:
+    needs: plan
+    name: make ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.plan.outputs.targets) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            control/go.sum
+            operator/go.sum
+      # The oldest Python that sdk/python/pyproject.toml accepts.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.9"
+      # The version that wrote sdk/typescript/bun.lock.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.3.11
+      - run: make ${{ matrix.target }}
+
+  docs:
+    name: docs and site
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      # Astro in site/package-lock.json needs Node 22.23.4 or later.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - name: make docs-check
+        run: make docs-check
+      - name: build the site and check its links and diagrams
+        working-directory: site
+        # The diagrams come from site/src/mermaid/. A diagram that changed
+        # stops the build here: draw it with Chrome on your computer.
+        env:
+          BOXFORK_MERMAID_CACHE_ONLY: "1"
+        run: |
+          npm ci
+          npm run build

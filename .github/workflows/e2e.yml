@@ -1,0 +1,135 @@
+# Tier 2: a real release on a real engine. Each step does what a user does,
+# through the HTTP API, the CLI, the Python SDK, MCP or the tool kit, and
+# checks what the user sees. docs/testing.md, "What CI runs", tells what each
+# step proves.
+name: e2e
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  daemon:
+    name: one daemon, end to end
+    # x86_64. Docker is installed on this image; the installer adds gVisor.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      LOGS: ${{ github.workspace }}/proof-logs
+      URL: http://127.0.0.1:7070
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: build a release
+        run: |
+          mkdir -p "$LOGS"
+          make dist VERSION="ci-${GITHUB_SHA::12}"
+
+      # As docs/install.md tells a user, with gVisor required: if gVisor
+      # does not work on this machine, the install fails here.
+      - name: install the release with scripts/install.sh
+        id: install
+        run: |
+          sudo sh dist/install.sh --from dist/boxfork-linux-amd64.tar.gz \
+            --isolation gvisor --require-daemon 2>&1 | tee "$LOGS/install.log"
+
+      # The key is in the logs as *** if a script prints it.
+      - name: hide the API key in the logs
+        run: echo "::add-mask::$(sudo cat /var/lib/boxfork/api-key)"
+
+      # The evidence that gVisor works on this runner, before boxfork uses it.
+      - name: gVisor runs a container on this runner
+        if: ${{ !cancelled() }}
+        run: |
+          sudo docker info --format '{{json .Runtimes}}' | tee "$LOGS/gvisor.log"
+          sudo docker run --rm --runtime=runsc ubuntu:24.04 dmesg 2>&1 | tee -a "$LOGS/gvisor.log"
+          grep -q gVisor "$LOGS/gvisor.log"
+
+      - name: "journey: the CLI and the Python SDK (scripts/proof/journey.sh)"
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          sudo env URL="$URL" ISOLATION=gvisor sh -c 'KEY="$(cat /var/lib/boxfork/api-key)" exec sh scripts/proof/journey.sh' 2>&1 | tee "$LOGS/journey.log"
+
+      - name: "MCP over stdio (scripts/proof/mcp_e2e.py)"
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          BOXFORK_API_KEY="$(sudo cat /var/lib/boxfork/api-key)" BOXFORK_URL="$URL" \
+            python3 -I scripts/proof/mcp_e2e.py 2>&1 | tee "$LOGS/mcp.log"
+
+      - name: "tool kit with a scripted model (scripts/proof/toolkit_e2e.py)"
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          BOXFORK_API_KEY="$(sudo cat /var/lib/boxfork/api-key)" BOXFORK_URL="$URL" \
+            python3 -I scripts/proof/toolkit_e2e.py 2>&1 | tee "$LOGS/toolkit.log"
+
+      - name: "warm pool (scripts/proof/pool.sh)"
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          sudo env URL="$URL" sh -c 'KEY="$(cat /var/lib/boxfork/api-key)" exec sh scripts/proof/pool.sh' 2>&1 | tee "$LOGS/pool.log"
+
+      - name: "kept connection (scripts/proof/conn.sh)"
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          sudo env URL="$URL" sh -c 'KEY="$(cat /var/lib/boxfork/api-key)" exec sh scripts/proof/conn.sh' 2>&1 | tee "$LOGS/conn.log"
+
+      - name: "reset (scripts/proof/reset.sh)"
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          sudo env URL="$URL" sh -c 'KEY="$(cat /var/lib/boxfork/api-key)" exec sh scripts/proof/reset.sh' 2>&1 | tee "$LOGS/reset.log"
+
+      - name: "reset when the engine fails (scripts/proof/reset-faults.sh)"
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/faultproxy" ./scripts/proof/faultproxy
+          sudo env URL="$URL" PROXY="$RUNNER_TEMP/faultproxy" sh scripts/proof/reset-faults.sh 2>&1 | tee "$LOGS/reset-faults.log"
+
+      - name: nothing of boxfork is left
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          left="$(sudo docker ps -aq --filter label=boxfork.managed=true)"
+          if [ -n "$left" ]; then
+            echo "containers of boxfork are left:"
+            sudo docker ps -a --filter label=boxfork.managed=true
+            exit 1
+          fi
+          echo "no container of boxfork is left"
+
+      - name: collect the daemon's log
+        if: ${{ failure() }}
+        run: |
+          sudo journalctl -u boxfork --no-pager 2>&1 | tee "$LOGS/daemon.log" >/dev/null || true
+          sudo docker ps -a 2>&1 | tee "$LOGS/docker-ps.log" >/dev/null || true
+          sudo docker info 2>&1 | tee "$LOGS/docker-info.log" >/dev/null || true
+          sudo cat /etc/boxfork/boxfork.env 2>&1 | tee "$LOGS/boxfork.env" >/dev/null || true
+          sudo cat /etc/docker/daemon.json 2>&1 | tee "$LOGS/docker-daemon.json" >/dev/null || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ failure() }}
+        with:
+          name: proof-logs
+          path: proof-logs/
+
+  clusters:
+    name: control service with two daemons
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            control/go.sum
+      - name: "clusters (scripts/proof/control-phase3.sh)"
+        run: sh scripts/proof/control-phase3.sh
