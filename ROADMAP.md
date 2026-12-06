@@ -116,7 +116,7 @@ These items make the project easy to contribute to and safe to publish.
 | Item | State |
 |---|---|
 | CI: run the tests and the documentation check for each pull request ([#26](https://github.com/mvplab-ai/boxfork/issues/26)) | Open |
-| Publish releases: where the archives live, and how a user verifies them ([#27](https://github.com/mvplab-ai/boxfork/issues/27)) | Open. Needs a decision. |
+| Publish releases: where the archives live, and how a user verifies them ([#27](https://github.com/mvplab-ai/boxfork/issues/27)) | Built, not published. A tag gives a GitHub Release, the images on GHCR and Sigstore attestations (decision 23, [docs/releasing.md](docs/releasing.md)). No release is published yet. |
 | Choose the final name of the project ([#28](https://github.com/mvplab-ai/boxfork/issues/28)) | Done. The name is boxfork (decision 16 in [docs/decisions.md](docs/decisions.md)). |
 | Make the repository public ([#29](https://github.com/mvplab-ai/boxfork/issues/29)) | Done on 5 December 2026. The project board is also public. |
 | Keep the lists of break-it checks in the repository ([#30](https://github.com/mvplab-ai/boxfork/issues/30)) | Open |

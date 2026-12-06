@@ -2,7 +2,7 @@
 
 This page is for you if you have one Linux machine (x86_64 or arm64) and want sandboxes on it.
 At the end, the daemon runs as a service that starts at boot, a test sandbox passed, and you have the API key.
-It takes about 15 minutes, with the build of the release.
+It takes about 10 minutes. If you build the release yourself, it takes some minutes more.
 The page also tells you how to change the settings, serve the API to other machines, and remove boxfork.
 
 For a Kubernetes cluster, read [On Kubernetes](#on-kubernetes).
@@ -11,8 +11,8 @@ For a cloud machine, the [AWS](aws.md) and [Google Cloud](gcp.md) guides add the
 
 ## In short
 
-- Build a release with `make dist`, because there is no published release at this time.
-- Run `install.sh` on the machine. It installs Docker if it is missing, gVisor, the NVIDIA Container Toolkit on a GPU machine, the `boxfork` binary and a service.
+- Install a release from [GitHub Releases](https://github.com/mvplab-ai/boxfork/releases) with one command, or build a release with `make dist`.
+- The installer installs Docker if it is missing, gVisor, the NVIDIA Container Toolkit on a GPU machine, the `boxfork` binary and a service.
 - The API listens only on the machine itself. Reach it through an SSH tunnel with the key in `/var/lib/boxfork/api-key`.
 - Run the installer again to upgrade boxfork or to change a setting. Run it with `--uninstall` to remove boxfork.
 
@@ -23,33 +23,99 @@ You need these items:
 - a virtual machine or a physical machine with Linux, x86_64 or arm64, and `sudo` on it (see [What cannot host it](#what-cannot-host-it))
 - Docker Engine from docker.com as the systemd service `docker.service`, or no Docker: then the installer installs it
 - on a GPU machine, the NVIDIA driver: start from a machine image that includes it
-- a computer with Go 1.26 or later, to build the release
+- a computer with Go 1.26 or later, only if you build the release yourself
 
 [What we tested](#what-we-tested) tells you on which systems these steps ran.
 
 ## 1. Get a release
 
-There is no published release at this time, so you must build one.
+Each release is on the page [GitHub Releases](https://github.com/mvplab-ai/boxfork/releases) of the repository.
+A release contains these files:
+
+| File | What it is |
+|---|---|
+| `boxfork-linux-amd64.tar.gz`, `boxfork-linux-arm64.tar.gz` | the daemon, for each chip type |
+| `install.sh` | the installer. It contains the address of its release. |
+| `cloud-startup.sh` | a script for a cloud's "run at first boot" field, with the address and the checksums of this release in it |
+| `*.sha256`, `SHA256SUMS` | the checksum of each file |
+| `boxfork-<version>.sigstore.json` | the attestation of the files, signed with Sigstore |
+
+### Install the latest release with one command
+
+Run this command on the machine:
+
+```sh
+curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install.sh | sudo sh
+```
+
+The installer downloads the archive of its release for the chip type of the machine.
+It gets the checksum of the archive from the release over HTTPS, and it installs only an archive with that checksum.
+Then it does the steps of [2. Install](#2-install).
+
+To give options to the installer, put them after `sh -s --`, for example `| sudo sh -s -- --isolation gvisor`.
+To install a specific release, replace `latest/download` with `download/<tag>`, for example `download/v0.1.0`.
+
+If the page GitHub Releases has no release, build a release yourself, as [Build a release yourself](#build-a-release-yourself) tells.
+
+### Verify a release
+
+The command above runs the installer before you can read it.
+To make sure that the files are the files that the project built, download them and verify them first.
+
+1. Download the files for the machine:
+
+   ```sh
+   TAG=v0.1.0
+   for f in install.sh boxfork-linux-amd64.tar.gz SHA256SUMS; do
+     curl -fsSLO "https://github.com/mvplab-ai/boxfork/releases/download/$TAG/$f"
+   done
+   ```
+
+2. Make sure that the checksums match:
+
+   ```sh
+   sha256sum -c SHA256SUMS --ignore-missing
+   ```
+
+3. Make sure that the release workflow of `mvplab-ai/boxfork` built each file, with the [GitHub CLI](https://cli.github.com):
+
+   ```sh
+   gh attestation verify boxfork-linux-amd64.tar.gz --repo mvplab-ai/boxfork
+   gh attestation verify install.sh --repo mvplab-ai/boxfork
+   ```
+
+   The command shows the workflow and the commit that built the file. It fails for a file that the workflow did not build.
+4. Install from the files that you verified:
+
+   ```sh
+   sudo sh install.sh --from ./boxfork-linux-amd64.tar.gz
+   ```
+
+Step 3 reads the attestations from GitHub. To use the attestation file of the release, download `boxfork-<version>.sigstore.json` and add `--bundle boxfork-<version>.sigstore.json` to the command.
+The images on GHCR have attestations too:
+
+```sh
+gh attestation verify oci://ghcr.io/mvplab-ai/boxfork-operator:0.1.0 --repo mvplab-ai/boxfork
+```
+
+### Build a release yourself
+
 Run this command on a computer that has Go 1.26 or later:
 
 ```sh
 make dist VERSION=0.1.0
 ```
 
-Then `dist/` contains all that a machine needs:
+Then `dist/` contains all that a machine needs: the same files as a release, without `SHA256SUMS` and the attestation.
 
-| File | What it is |
-|---|---|
-| `boxfork-linux-amd64.tar.gz`, `boxfork-linux-arm64.tar.gz` | the daemon, for each chip type |
-| `install.sh` | the installer |
-| `cloud-startup.sh` | a script for a cloud's "run at first boot" field, with this release's checksums written into it |
-| `*.sha256` | the checksum of the installer and of each archive |
-
-If you plan to serve the release from an address for the first-boot script, give the address.
-The build then writes it into that script too:
+If you plan to serve the release from an address, give the address.
+The build then writes it into `install.sh` and `cloud-startup.sh`:
 `make dist VERSION=0.1.0 RELEASE=https://example.com/boxfork/0.1.0`.
 
 ## 2. Install
+
+If you used the command of [Install the latest release with one command](#install-the-latest-release-with-one-command), the installer did these steps already.
+To install from files on the machine:
 
 1. Copy the installer and the archive for the chip type of the machine to the machine.
 2. Run the installer on the machine:

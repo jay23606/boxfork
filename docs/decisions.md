@@ -31,6 +31,7 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 20 | A drain moves the sandboxes of a node: a budget refuses the eviction, and the operator moves each sandbox when the node is marked | Accepted on 5 December 2026 |
 | 21 | A reset gives a sandbox a new container from the snapshot, under the same ID | Accepted on 6 December 2026. Built on a daemon, not on Kubernetes. |
 | 22 | The async Python client has its own HTTP code on asyncio and the standard library. Both clients get their requests and answers from one module | Accepted on 6 December 2026 |
+| 23 | Releases on GitHub Releases and GHCR, attested with the artifact attestations of GitHub | Accepted on 6 December 2026. No release is published yet. |
 
 ## 1. Sandboxes for agents first, open source, on your own machine
 
@@ -541,3 +542,43 @@ The SDK uses only the standard library of Python. It has no dependencies.
 - A call on a connection that the daemon closes at the same time fails with `DaemonUnreachable`. The client does not send it again, because a second create or a second command is not safe. The daemon closes a connection after 2 minutes without a request.
 - An `AsyncToolkit` is not built. An async program uses `asyncio.to_thread` for the tool kit.
 - The tests of the sync client also run against the async client, through a bridge in [sdk/python/tests/clients.py](../sdk/python/tests/clients.py). The bridge is test code that we must keep.
+
+## 23. Releases on GitHub Releases and GHCR, attested with the artifact attestations of GitHub
+
+**Context.** `make dist` builds the archives, the installer and their checksums, but no public address had them.
+Thus the install in the guides needed a build first (issue [#27](https://github.com/mvplab-ai/boxfork/issues/27)).
+A user must be able to make sure that a file is the file that the project built.
+A checksum from the address of the file does not prove this. A person who can change the file can also change the checksum.
+
+**Decision.**
+
+- A tag `vMAJOR.MINOR.PATCH` on `main` starts [.github/workflows/release.yml](../.github/workflows/release.yml). [releasing.md](releasing.md) gives the steps.
+- The files go to a GitHub Release of the tag: the two archives, `install.sh`, `cloud-startup.sh`, a `.sha256` file for each, `SHA256SUMS` and the attestation bundle.
+- The images go to GHCR as `ghcr.io/mvplab-ai/<name>:<version>`, for amd64 and arm64: `boxfork`, `boxfork-operator`, `boxfork-helper` and `boxfork-control`.
+- Each file and each image gets a provenance attestation from [actions/attest-build-provenance](https://github.com/actions/attest-build-provenance).
+  The attestation is signed keyless with Sigstore: the certificate names the workflow, the commit and the tag. It goes to the public transparency log.
+- The workflow tests before it publishes. It runs `fast` and `e2e`, it installs each archive on a runner of its chip type, and it runs each image.
+- The workflow publishes the files and images that it tested: it pushes the image file that the build wrote, and it does not build again.
+- A dry run builds and tests the same files and publishes nothing.
+
+**Reason.**
+
+- GitHub Releases and GHCR are free for a public repository, and they need no service of our own. The address of a file is fixed by its tag.
+- An attestation says more than a signature. It names the repository, the workflow, the commit and the run that built the file. A signature with `cosign sign-blob` says only that the workflow signed it.
+- One action attests the files and the images. `cosign` needs a second tool in the workflow and a second set of steps for the images.
+- A user verifies with one command, `gh attestation verify`. The bundle in the release is a Sigstore bundle, so other Sigstore tools such as `cosign` can also verify it.
+- The release copy of `install.sh` contains the address of its own release. Thus `curl .../install.sh | sudo sh` installs the archive of the same version, and it gets the checksum over HTTPS from GitHub.
+
+**Other choices.**
+
+- `cosign sign-blob` with a `.sig` and a `.pem` for each file. Not selected: see the reasons above.
+- A GPG key of the project. Not selected: a key is a secret that we must keep, turn over and publish. Keyless signing has no key to lose.
+- Our own server for the files, behind boxfork.dev. Not selected: it is one more service to run, and it gives no more trust than GitHub.
+- A default release address in `scripts/install.sh` itself. Not selected: the installer in the repository has no release of its own. Its tests require that it asks for `--from`. `make dist RELEASE=...` writes the address into the copy in the release.
+
+**Cost.**
+
+- The trust is in GitHub and in Sigstore. A user who does not trust GitHub must build from the source.
+- A dry run does not sign, so the steps that push and attest run only for a real release. The dry run pushes each image to a registry on the runner with the same `skopeo copy`, but not to GHCR.
+- Only `vMAJOR.MINOR.PATCH` is a release. A tag such as `v1.0.0-rc.1` stops the workflow. A pre-release needs a change to the workflow.
+- The workflow also runs `fast` and `e2e` for the tag. Thus a release cannot be faster than `e2e`. A dry run took 6 minutes on 6 December 2026.
