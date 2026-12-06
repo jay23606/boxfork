@@ -1,8 +1,21 @@
 {{- if .Values.networkPolicy.enabled }}
+{{- $np := .Values.networkPolicy }}
+{{- /* What sandboxes never reach, by family: the metadata services and the
+       cluster's own ranges. And the ranges of the cluster's pods alone. */}}
+{{- $out4 := $np.blockedIPv4 }}
+{{- $out6 := $np.blockedIPv6 }}
+{{- range concat $np.podCIDRs $np.serviceCIDRs $np.nodeCIDRs }}
+{{- if contains ":" . }}{{ $out6 = append $out6 . }}{{ else }}{{ $out4 = append $out4 . }}{{ end }}
+{{- end }}
+{{- $pods4 := list }}
+{{- $pods6 := list }}
+{{- range $np.podCIDRs }}
+{{- if contains ":" . }}{{ $pods6 = append $pods6 . }}{{ else }}{{ $pods4 = append $pods4 . }}{{ end }}
+{{- end }}
 # Sandboxes with a network: nothing reaches them but the API service (for
-# its network check), and they reach anything but the clouds' metadata
-# services. Another sandbox's pod is in reach of their egress, but its
-# ingress is closed to them.
+# its network check). They reach the internet, but not the clouds' metadata
+# services, and not the cluster's own pods, services and nodes as far as
+# the values name their ranges.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -24,21 +37,31 @@ spec:
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0
-            except: {{- toYaml .Values.networkPolicy.blockedIPv4 | nindent 14 }}
+            except: {{- toYaml $out4 | nindent 14 }}
         - ipBlock:
             cidr: ::/0
-            except: {{- toYaml .Values.networkPolicy.blockedIPv6 | nindent 14 }}
-    # DNS stays open at those addresses, as on one machine: some clusters
-    # keep their DNS cache at a link-local address.
+            except: {{- toYaml $out6 | nindent 14 }}
+    # DNS stays open at the metadata addresses, as on one machine: some
+    # clusters keep their DNS cache at a link-local address.
     - to:
-        {{- range concat .Values.networkPolicy.blockedIPv4 .Values.networkPolicy.blockedIPv6 }}
+        {{- range concat $np.blockedIPv4 $np.blockedIPv6 }}
         - ipBlock: {cidr: {{ . | quote }}}
         {{- end }}
       ports:
         - {protocol: UDP, port: 53}
         - {protocol: TCP, port: 53}
+    # And at the cluster's name servers, which are among its pods.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $np.dns.namespace }}
+          podSelector:
+            matchLabels: {{- toYaml $np.dns.podLabels | nindent 14 }}
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
 ---
-# Sandboxes without a network: nothing in, nothing out.
+# Sandboxes without network: nothing in, nothing out.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -49,4 +72,50 @@ spec:
     matchLabels:
       boxfork.dev/network: none
   policyTypes: [Ingress, Egress]
+---
+# The API service: any pod but a sandbox calls it, and so does what is not
+# a pod, such as a load balancer, where the values name the pods' ranges.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-api
+  labels: {{- include "boxfork.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "boxfork.selector" . | nindent 6 }}
+      app.kubernetes.io/component: api
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: {}
+          podSelector:
+            matchExpressions:
+              - {key: boxfork.dev/sandbox, operator: DoesNotExist}
+        {{- if $pods4 }}
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: {{- toYaml $pods4 | nindent 14 }}
+        {{- end }}
+        {{- if $pods6 }}
+        - ipBlock:
+            cidr: ::/0
+            except: {{- toYaml $pods6 | nindent 14 }}
+        {{- end }}
+      ports:
+        - {protocol: TCP, port: 7070}
+---
+# The operator: nothing comes in from a pod. The kubelet's probes come from
+# the node, which network policies do not hold back.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-operator
+  labels: {{- include "boxfork.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "boxfork.selector" . | nindent 6 }}
+      app.kubernetes.io/component: operator
+  policyTypes: [Ingress]
 {{- end }}

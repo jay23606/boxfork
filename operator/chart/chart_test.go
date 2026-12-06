@@ -95,70 +95,144 @@ func args(objs []map[string]any, deployment string) []string {
 }
 
 // TestEveryNetworkPolicyOfTheChart renders the chart and checks what each
-// network policy selects, and the addresses it keeps sandboxes from.
+// network policy selects, what it lets in, and the addresses it keeps
+// sandboxes from: the metadata services always, and the cluster's own pods,
+// services and nodes as far as the values name them.
 func TestEveryNetworkPolicyOfTheChart(t *testing.T) {
-	for _, r := range renderers() {
-		t.Run(r.name, func(t *testing.T) {
-			objs := r.render(t, "")
-			nps := policies(t, objs)
-			if len(nps) != 2 {
-				t.Fatalf("network policies: %v", nps)
-			}
-
-			sb, ok := nps[release+"-sandboxes"]
-			if !ok {
-				t.Fatalf("no policy %s-sandboxes: %v", release, nps)
-			}
-			sel := sb.Spec.PodSelector
-			if len(sel.MatchLabels) != 0 || len(sel.MatchExpressions) != 2 ||
-				sel.MatchExpressions[0].Key != v1alpha1.LabelSandbox || sel.MatchExpressions[0].Operator != metav1.LabelSelectorOpExists ||
-				sel.MatchExpressions[1].Key != v1alpha1.LabelNetwork || sel.MatchExpressions[1].Operator != metav1.LabelSelectorOpNotIn ||
-				!slices.Equal(sel.MatchExpressions[1].Values, []string{string(v1alpha1.NetworkNone)}) {
-				t.Errorf("sandboxes: selects %+v", sel)
-			}
-			if !slices.Equal(sb.Spec.PolicyTypes, []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress}) {
-				t.Errorf("sandboxes: policy types %v", sb.Spec.PolicyTypes)
-			}
-			if in := sb.Spec.Ingress; len(in) != 1 || len(in[0].From) != 1 || in[0].From[0].IPBlock != nil || in[0].From[0].NamespaceSelector != nil ||
-				!maps.Equal(in[0].From[0].PodSelector.MatchLabels, map[string]string{
-					"app.kubernetes.io/name": "boxfork", "app.kubernetes.io/instance": release, "app.kubernetes.io/component": "api",
-				}) {
-				t.Errorf("sandboxes: let in %+v, want only the API service's pods", in)
-			}
-			eg := sb.Spec.Egress
-			if len(eg) != 2 {
-				t.Fatalf("sandboxes: egress %+v", eg)
-			}
-			if got := ipBlocks(eg[0].To); len(got) != 2 || !slices.Equal(got["0.0.0.0/0"], hostfw.Blocked) || !slices.Equal(got["::/0"], hostfw.Blocked6) || len(eg[0].Ports) != 0 {
-				t.Errorf("sandboxes: let out to %v on %v", got, eg[0].Ports)
-			}
-			dns := ipBlocks(eg[1].To)
-			for _, a := range append(slices.Clone(hostfw.Blocked), hostfw.Blocked6...) {
-				if except, ok := dns[a]; !ok || len(except) != 0 {
-					t.Errorf("sandboxes: no name lookups at %s: %v", a, dns)
+	cluster := `networkPolicy:
+  podCIDRs: [10.244.0.0/16, "fd00:10:244::/56"]
+  serviceCIDRs: [10.96.0.0/16]
+  nodeCIDRs: [10.89.0.0/24, "fc00:f853:ccd:e793::/64"]
+`
+	for _, v := range []struct {
+		name, values string
+		cluster4     []string
+		cluster6     []string
+		pods4, pods6 []string
+	}{
+		{"defaults", "", nil, nil, nil, nil},
+		{"the cluster's ranges", cluster, []string{"10.244.0.0/16", "10.96.0.0/16", "10.89.0.0/24"},
+			[]string{"fd00:10:244::/56", "fc00:f853:ccd:e793::/64"}, []string{"10.244.0.0/16"}, []string{"fd00:10:244::/56"}},
+	} {
+		for _, r := range renderers() {
+			t.Run(v.name+"/"+r.name, func(t *testing.T) {
+				objs := r.render(t, v.values)
+				nps := policies(t, objs)
+				if len(nps) != 4 {
+					t.Fatalf("network policies: %v", slices.Collect(maps.Keys(nps)))
 				}
-			}
-			if len(dns) != len(hostfw.Blocked)+len(hostfw.Blocked6) || len(eg[1].Ports) != 2 || eg[1].Ports[0].Port.IntValue() != 53 || eg[1].Ports[1].Port.IntValue() != 53 {
-				t.Errorf("sandboxes: name lookups %v on %v", dns, eg[1].Ports)
-			}
+				checkSandboxes(t, nps[release+"-sandboxes"], append(slices.Clone(hostfw.Blocked), v.cluster4...), append(slices.Clone(hostfw.Blocked6), v.cluster6...))
+				checkOffline(t, nps[release+"-sandboxes-offline"])
+				checkAPI(t, nps[release+"-api"], v.pods4, v.pods6)
+				checkOperator(t, nps[release+"-operator"])
+				if a := args(objs, release+"-api"); !slices.Contains(a, "--network-policy="+release+"-sandboxes") {
+					t.Errorf("the API service does not check the policy: %v", a)
+				}
+				if a := args(objs, release+"-operator"); !slices.Contains(a, "--network-policy-check") {
+					t.Errorf("the operator does not probe the policy: %v", a)
+				}
+			})
+		}
+	}
+}
 
-			off, ok := nps[release+"-sandboxes-offline"]
-			if !ok {
-				t.Fatalf("no policy %s-sandboxes-offline: %v", release, nps)
-			}
-			if !maps.Equal(off.Spec.PodSelector.MatchLabels, map[string]string{v1alpha1.LabelNetwork: string(v1alpha1.NetworkNone)}) ||
-				len(off.Spec.PodSelector.MatchExpressions) != 0 || len(off.Spec.Ingress)+len(off.Spec.Egress) != 0 ||
-				!slices.Equal(off.Spec.PolicyTypes, []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress}) {
-				t.Errorf("sandboxes without network: %+v", off.Spec)
-			}
+var (
+	ingressOnly = []networkingv1.PolicyType{networkingv1.PolicyTypeIngress}
+	both        = []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress}
+)
 
-			if a := args(objs, release+"-api"); !slices.Contains(a, "--network-policy="+release+"-sandboxes") {
-				t.Errorf("the API service does not check the policy: %v", a)
-			}
-			if a := args(objs, release+"-operator"); !slices.Contains(a, "--network-policy-check") {
-				t.Errorf("the operator does not probe the policy: %v", a)
-			}
-		})
+func component(c string) map[string]string {
+	return map[string]string{"app.kubernetes.io/name": "boxfork", "app.kubernetes.io/instance": release, "app.kubernetes.io/component": c}
+}
+
+func checkSandboxes(t *testing.T, sb networkingv1.NetworkPolicy, except4, except6 []string) {
+	t.Helper()
+	sel := sb.Spec.PodSelector
+	if len(sel.MatchLabels) != 0 || len(sel.MatchExpressions) != 2 ||
+		sel.MatchExpressions[0].Key != v1alpha1.LabelSandbox || sel.MatchExpressions[0].Operator != metav1.LabelSelectorOpExists ||
+		sel.MatchExpressions[1].Key != v1alpha1.LabelNetwork || sel.MatchExpressions[1].Operator != metav1.LabelSelectorOpNotIn ||
+		!slices.Equal(sel.MatchExpressions[1].Values, []string{string(v1alpha1.NetworkNone)}) {
+		t.Errorf("sandboxes: selects %+v", sel)
+	}
+	if !slices.Equal(sb.Spec.PolicyTypes, both) {
+		t.Errorf("sandboxes: policy types %v", sb.Spec.PolicyTypes)
+	}
+	if in := sb.Spec.Ingress; len(in) != 1 || len(in[0].From) != 1 || in[0].From[0].IPBlock != nil || in[0].From[0].NamespaceSelector != nil ||
+		in[0].From[0].PodSelector == nil || !maps.Equal(in[0].From[0].PodSelector.MatchLabels, component("api")) {
+		t.Errorf("sandboxes: let in %+v, want only the API service's pods", in)
+	}
+	eg := sb.Spec.Egress
+	if len(eg) != 3 {
+		t.Fatalf("sandboxes: egress %+v", eg)
+	}
+	if got := ipBlocks(eg[0].To); len(got) != 2 || !slices.Equal(got["0.0.0.0/0"], except4) || !slices.Equal(got["::/0"], except6) || len(eg[0].Ports) != 0 {
+		t.Errorf("sandboxes: let out to %v on %v, want all but %v and %v", got, eg[0].Ports, except4, except6)
+	}
+	dns := ipBlocks(eg[1].To)
+	for _, a := range append(slices.Clone(hostfw.Blocked), hostfw.Blocked6...) {
+		if except, ok := dns[a]; !ok || len(except) != 0 {
+			t.Errorf("sandboxes: no name lookups at %s: %v", a, dns)
+		}
+	}
+	if len(dns) != len(hostfw.Blocked)+len(hostfw.Blocked6) || !port53(eg[1].Ports) {
+		t.Errorf("sandboxes: name lookups %v on %v", dns, eg[1].Ports)
+	}
+	// The cluster's name servers, which are among its pods.
+	if to := eg[2].To; len(to) != 1 || to[0].IPBlock != nil ||
+		to[0].NamespaceSelector == nil || !maps.Equal(to[0].NamespaceSelector.MatchLabels, map[string]string{"kubernetes.io/metadata.name": "kube-system"}) ||
+		to[0].PodSelector == nil || !maps.Equal(to[0].PodSelector.MatchLabels, map[string]string{"k8s-app": "kube-dns"}) || !port53(eg[2].Ports) {
+		t.Errorf("sandboxes: the cluster's name servers: %+v on %v", to, eg[2].Ports)
+	}
+}
+
+func port53(ports []networkingv1.NetworkPolicyPort) bool {
+	return len(ports) == 2 && *ports[0].Protocol == "UDP" && ports[0].Port.IntValue() == 53 && *ports[1].Protocol == "TCP" && ports[1].Port.IntValue() == 53
+}
+
+func checkOffline(t *testing.T, off networkingv1.NetworkPolicy) {
+	t.Helper()
+	if !maps.Equal(off.Spec.PodSelector.MatchLabels, map[string]string{v1alpha1.LabelNetwork: string(v1alpha1.NetworkNone)}) ||
+		len(off.Spec.PodSelector.MatchExpressions) != 0 || len(off.Spec.Ingress)+len(off.Spec.Egress) != 0 || !slices.Equal(off.Spec.PolicyTypes, both) {
+		t.Errorf("sandboxes without network: %+v", off.Spec)
+	}
+}
+
+// The API service takes calls on its port from any pod but a sandbox, and
+// from outside the cluster's pods: a load balancer, say.
+func checkAPI(t *testing.T, api networkingv1.NetworkPolicy, pods4, pods6 []string) {
+	t.Helper()
+	if !maps.Equal(api.Spec.PodSelector.MatchLabels, component("api")) || !slices.Equal(api.Spec.PolicyTypes, ingressOnly) {
+		t.Errorf("api: selects %+v, types %v", api.Spec.PodSelector, api.Spec.PolicyTypes)
+	}
+	in := api.Spec.Ingress
+	if len(in) != 1 || len(in[0].Ports) != 1 || *in[0].Ports[0].Protocol != "TCP" || in[0].Ports[0].Port.IntValue() != 7070 {
+		t.Fatalf("api: let in %+v", in)
+	}
+	from := in[0].From
+	notSandbox := from[0]
+	if notSandbox.IPBlock != nil || notSandbox.NamespaceSelector == nil || len(notSandbox.NamespaceSelector.MatchLabels)+len(notSandbox.NamespaceSelector.MatchExpressions) != 0 ||
+		notSandbox.PodSelector == nil || len(notSandbox.PodSelector.MatchLabels) != 0 || len(notSandbox.PodSelector.MatchExpressions) != 1 ||
+		notSandbox.PodSelector.MatchExpressions[0].Key != v1alpha1.LabelSandbox || notSandbox.PodSelector.MatchExpressions[0].Operator != metav1.LabelSelectorOpDoesNotExist {
+		t.Errorf("api: let in %+v, want every pod but sandboxes", notSandbox)
+	}
+	want := map[string][]string{}
+	if len(pods4) > 0 {
+		want["0.0.0.0/0"] = pods4
+	}
+	if len(pods6) > 0 {
+		want["::/0"] = pods6
+	}
+	if got := ipBlocks(from[1:]); len(from) != 1+len(want) || !maps.EqualFunc(got, want, slices.Equal) {
+		t.Errorf("api: let in from %v, want all but the pods' ranges %v", got, want)
+	}
+}
+
+// Nothing comes in to the operator from a pod. The kubelet's probes come
+// from the node, which network policies do not hold back.
+func checkOperator(t *testing.T, op networkingv1.NetworkPolicy) {
+	t.Helper()
+	if !maps.Equal(op.Spec.PodSelector.MatchLabels, component("operator")) || !slices.Equal(op.Spec.PolicyTypes, ingressOnly) || len(op.Spec.Ingress) != 0 {
+		t.Errorf("operator: %+v", op.Spec)
 	}
 }
 

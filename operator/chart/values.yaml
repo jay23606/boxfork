@@ -80,3 +80,21 @@ networkPolicy:
     - fd00:ec2::254/128
     - fd20:ce::254/128
     - fd00:42::42/128
+  # The cluster's own address ranges, which sandboxes never reach either:
+  # its pods (the API service, the operator, and pods of other namespaces),
+  # its services (their cluster IPs, the Kubernetes API server's among them)
+  # and its nodes (each kubelet, and the API server's own address). IPv4 and
+  # IPv6 ranges can be mixed. Left empty, sandboxes reach all of these, and
+  # the API service reports the network as not keeping sandboxes apart: its
+  # check sees a sandbox reach the Kubernetes API server. On kind:
+  #   podCIDRs: [10.244.0.0/16]
+  #   serviceCIDRs: [10.96.0.0/16]
+  #   nodeCIDRs: the IPv4 range of the network "kind" of Docker or Podman
+  #     (docker network inspect kind), such as 172.18.0.0/16
+  podCIDRs: []
+  serviceCIDRs: []
+  nodeCIDRs: []
+  # The cluster's name servers. Sandboxes look names up there, on port 53.
+  dns:
+    namespace: kube-system
+    podLabels: {k8s-app: kube-dns}

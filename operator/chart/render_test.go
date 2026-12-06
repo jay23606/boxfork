@@ -134,6 +134,11 @@ func funcs(tpl *template.Template) template.FuncMap {
 			}
 			return all
 		},
+		"list": func(v ...any) []any { return v },
+		"append": func(l any, v any) []any {
+			return append(append([]any{}, asList(l)...), v)
+		},
+		"contains": func(sub, s string) bool { return strings.Contains(s, sub) },
 		"default": func(d any, given ...any) any {
 			if len(given) == 0 || isEmpty(given[0]) {
 				return d
