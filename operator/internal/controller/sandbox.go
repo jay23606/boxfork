@@ -11,10 +11,13 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"boxfork/operator/api/v1alpha1"
 )
@@ -47,6 +50,12 @@ type SandboxReconciler struct {
 	// condition NetworkPolicy of each running Sandbox. Unset: no network
 	// policy, and no such condition.
 	ProbeNetwork func(ctx context.Context, ip string) bool
+	// Moves, when set, moves each running sandbox off a node that is to be
+	// emptied, such as one that kubectl drain cordoned: the node agent saves
+	// its files, and its next pod starts from them on another node, under
+	// the same Sandbox. Each Sandbox gets a PodDisruptionBudget that refuses
+	// the eviction of its pod meanwhile. It needs the node agent.
+	Moves bool
 }
 
 // Before a Sandbox's NetworkPolicy condition is true, its pod is probed again
@@ -58,14 +67,27 @@ const (
 	policyRetrySlow = 10 * time.Second
 )
 
-// SetupWithManager runs the reconciler on Sandboxes and on the pods they own.
-// A probe waits for no answer, so several Sandboxes are reconciled at once.
+// SetupWithManager runs the reconciler on Sandboxes and on the pods they own;
+// with moves, also on the SandboxSnapshots of moves and on the nodes. A
+// probe waits for no answer, so several Sandboxes are reconciled at once.
 func (r *SandboxReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	b := ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha1.Sandbox{}).
 		Owns(&corev1.Pod{}).
-		WithOptions(controller.Options{MaxConcurrentReconciles: 8}).
-		Complete(r)
+		WithOptions(controller.Options{MaxConcurrentReconciles: 8})
+	if r.Moves {
+		b = b.Watches(&v1alpha1.SandboxSnapshot{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
+			snap := obj.(*v1alpha1.SandboxSnapshot)
+			if snap.Labels[v1alpha1.LabelCreatedBy] != v1alpha1.CreatedByOperator {
+				return nil
+			}
+			return []reconcile.Request{{NamespacedName: types.NamespacedName{Namespace: snap.Namespace, Name: snap.Spec.Sandbox}}}
+		})).
+			Watches(&corev1.Node{}, handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
+				return r.sandboxesOn(ctx, obj.(*corev1.Node))
+			}))
+	}
+	return b.Complete(r)
 }
 
 // Reconcile works from what exists, so running it again, or after a crash at
@@ -86,15 +108,28 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return ctrl.Result{}, nil
 	}
 
-	var pod corev1.Pod
-	err := r.Client.Get(ctx, req.NamespacedName, &pod)
-	notRun := func(sb *v1alpha1.Sandbox) bool {
-		return sb.Status.Phase == "" || sb.Status.Phase == v1alpha1.PhasePending
+	if r.Moves && !sb.Status.Phase.Terminal() {
+		if err := r.ensureBudget(ctx, &sb); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
-	if apierrors.IsNotFound(err) && notRun(&sb) && r.APIReader != nil {
-		// No pod, and it has not run as far as the cache knows. A pod that
-		// ran and was deleted before the cache saw Running must not be made
-		// again: ask the API server.
+
+	var pod corev1.Pod
+	getPod := func() error {
+		return r.Client.Get(ctx, types.NamespacedName{Namespace: sb.Namespace, Name: sb.Pod()}, &pod)
+	}
+	err := getPod()
+	// A pod is made only for a Sandbox that has not run yet, or for one that
+	// moves and whose files are saved.
+	makesPod := func(sb *v1alpha1.Sandbox) bool {
+		return sb.Status.Phase == "" || sb.Status.Phase == v1alpha1.PhasePending ||
+			(sb.Status.Move != nil && sb.Status.Move.Step == v1alpha1.MoveStarting)
+	}
+	if apierrors.IsNotFound(err) && r.APIReader != nil {
+		// No pod. The cache can lag behind what the operator wrote: a pod
+		// that ran and was deleted before the cache saw Running must not be
+		// made again, and the pod of a move is named after the moves the
+		// cache may not have yet. Ask the API server.
 		var fresh v1alpha1.Sandbox
 		if err := r.APIReader.Get(ctx, req.NamespacedName, &fresh); err != nil {
 			return ctrl.Result{}, client.IgnoreNotFound(err)
@@ -102,12 +137,16 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		if !fresh.DeletionTimestamp.IsZero() {
 			return ctrl.Result{}, nil
 		}
+		renamed := fresh.Pod() != sb.Pod()
 		sb = fresh
+		if renamed {
+			err = getPod()
+		}
 	}
 	var s seen
 	var owned *corev1.Pod
 	switch {
-	case apierrors.IsNotFound(err) && notRun(&sb):
+	case apierrors.IsNotFound(err) && makesPod(&sb):
 		want := podFor(&sb, r.HelperImage, r.PullSecret, r.EphemeralStorage)
 		if err := controllerutil.SetControllerReference(&sb, want, r.Scheme); err != nil {
 			return ctrl.Result{}, err
@@ -148,6 +187,14 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		}
 		result.RequeueAfter = again
 	}
+	before := sb.Status.Move.DeepCopy()
+	if r.Moves {
+		moved, err := r.move(ctx, &sb, owned)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		changed = changed || moved
+	}
 	if !changed {
 		return result, nil
 	}
@@ -157,6 +204,9 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 			return ctrl.Result{RequeueAfter: time.Second}, nil
 		}
 		return ctrl.Result{}, err
+	}
+	if r.Moves {
+		logMove(ctx, before, &sb)
 	}
 	return result, nil
 }

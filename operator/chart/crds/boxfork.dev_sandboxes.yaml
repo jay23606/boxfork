@@ -34,6 +34,14 @@ spec:
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
+    - jsonPath: .status.moves
+      name: Moves
+      priority: 1
+      type: integer
+    - jsonPath: .status.move.step
+      name: Move
+      priority: 1
+      type: string
     - jsonPath: .status.message
       name: Message
       priority: 1
@@ -233,10 +241,75 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              image:
+                description: |-
+                  Image is the image the pod runs in place of spec.image after a move:
+                  the files the sandbox had when it last moved, as the image of a
+                  SandboxSnapshot, by digest.
+                type: string
               message:
                 description: Message says why the sandbox is not running, when it
                   is not.
                 type: string
+              move:
+                description: Move is the move to another node that is under way, if
+                  one is.
+                properties:
+                  attempts:
+                    description: Attempts is how many SandboxSnapshots this move made.
+                    format: int32
+                    type: integer
+                  from:
+                    description: From is the node the sandbox leaves.
+                    type: string
+                  message:
+                    description: Message says what the move waits for, or why it failed.
+                    type: string
+                  pod:
+                    description: |-
+                      Pod is the pod that leaves, and PodUID its UID: only that pod is
+                      deleted.
+                    type: string
+                  podUID:
+                    description: |-
+                      UID is a type that holds unique ID values, including UUIDs.  Because we
+                      don't ONLY use UUIDs, this is an alias to string.  Being a type captures
+                      intent and helps make sure that UIDs and names do not get conflated.
+                    type: string
+                  snapshot:
+                    description: Snapshot is the SandboxSnapshot that saves the files.
+                    type: string
+                  started:
+                    description: Started is when the move started.
+                    format: date-time
+                    type: string
+                  step:
+                    description: "MoveStep is where the move of a sandbox to another
+                      node is:\n\n\tSaving -> Starting -> (done: the move is removed
+                      from the status)\n\tSaving -> Failed\n\nThe operator moves a
+                      running sandbox off a node that is to be emptied,\nsuch as one
+                      that kubectl drain cordoned. The files go with it; the\nprocesses
+                      do not."
+                    enum:
+                    - Saving
+                    - Starting
+                    - Failed
+                    type: string
+                required:
+                - attempts
+                - from
+                - pod
+                - podUID
+                - snapshot
+                - started
+                - step
+                type: object
+              moves:
+                description: |-
+                  Moves is how many times the sandbox moved to another node. Its pod
+                  has a new name after each move: see PodName.
+                format: int32
+                type: integer
               nodeName:
                 type: string
               phase:
@@ -256,6 +329,12 @@ spec:
                   Runtime is the RuntimeClass the pod runs with; empty is the node's
                   default runtime.
                 type: string
+              saves:
+                description: |-
+                  Saves is how many SandboxSnapshots the operator made to move the
+                  sandbox, the failed ones too. Each has a name of its own from it.
+                format: int32
+                type: integer
             type: object
         required:
         - spec
