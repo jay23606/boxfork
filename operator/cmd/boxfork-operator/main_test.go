@@ -265,3 +265,20 @@ func TestServeReturnsAfterTheJoinStopped(t *testing.T) {
 		})
 	}
 }
+
+// With --leader-elect, an operator reconciles only while it holds the lease
+// of its release: in a rollout, the new operator waits until the old one
+// stops, and two releases in one namespace each have a lease of their own.
+func TestTheOperatorWaitsForTheLeaseOfItsRelease(t *testing.T) {
+	o := operatorOptions(nil, "boxfork", ":8081", "bf", true)
+	if !o.LeaderElection || o.LeaderElectionID != "bf-boxfork-operator" || o.LeaderElectionNamespace != "boxfork" || !o.LeaderElectionReleaseOnCancel {
+		t.Errorf("with --leader-elect: election %v, lease %s/%s, released at the stop %v",
+			o.LeaderElection, o.LeaderElectionNamespace, o.LeaderElectionID, o.LeaderElectionReleaseOnCancel)
+	}
+	if other := operatorOptions(nil, "boxfork", ":8081", "bf2", true); other.LeaderElectionID == o.LeaderElectionID {
+		t.Errorf("two releases share the lease %s", o.LeaderElectionID)
+	}
+	if off := operatorOptions(nil, "boxfork", ":8081", "bf", false); off.LeaderElection {
+		t.Error("without --leader-elect the operator waits for a lease")
+	}
+}

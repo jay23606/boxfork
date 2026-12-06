@@ -123,6 +123,7 @@ func runOperator(args []string) error {
 	moves := fl.Bool("move-on-drain", false, "move each running sandbox off a node that is cordoned or that an autoscaler marks to be removed: the node agent saves its files, and its next pod starts from them on another node; each Sandbox gets a PodDisruptionBudget that refuses the eviction of its pod meanwhile (needs the node agent). Off, the operator deletes the budgets it made and ends each move under way")
 	saveTimeout := fl.Duration("move-save-timeout", 5*time.Minute, "the longest a move waits for the node agent to save the files of a sandbox; then the move fails and the sandbox stays")
 	startTimeout := fl.Duration("move-start-timeout", 5*time.Minute, "the longest a move waits for the next pod of a sandbox to run; then the next pod is deleted, the move fails and the sandbox stays")
+	leaderElect := fl.Bool("leader-elect", false, "reconcile only while this operator holds the lease <release>-boxfork-operator in the namespace: one operator runs at a time, also in a rollout")
 	agentNamespace := fl.String("agent-namespace", "", "the namespace of the node agents: a move off a node where no agent runs fails at once, and says so (empty: no check)")
 	if err := parse(fl, args); err != nil {
 		return err
@@ -148,12 +149,7 @@ func runOperator(args []string) error {
 	if err != nil {
 		return err
 	}
-	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
-		Scheme:                 scheme,
-		Cache:                  cache.Options{DefaultNamespaces: map[string]cache.Config{*namespace: {}}},
-		HealthProbeBindAddress: *health,
-		Metrics:                metricsserver.Options{BindAddress: "0"},
-	})
+	mgr, err := ctrl.NewManager(cfg, operatorOptions(scheme, *namespace, *health, *release, *leaderElect))
 	if err != nil {
 		return err
 	}
@@ -201,6 +197,23 @@ func runOperator(args []string) error {
 	log.Info("boxfork-operator is reconciling Sandboxes", "namespace", *namespace, "helper_image", *helperImage,
 		"network_policy_check", *policyCheck, "pod_security_check", *podSecurity, "move_on_drain", *moves, "version", version)
 	return mgr.Start(ctx)
+}
+
+// operatorOptions are the options of the operator's manager. With
+// leaderElect, it reconciles only while it holds the lease of its release,
+// and lets the lease go when it stops, so that the next operator need not
+// wait for the lease to expire.
+func operatorOptions(scheme *runtime.Scheme, namespace, health, release string, leaderElect bool) ctrl.Options {
+	return ctrl.Options{
+		Scheme:                        scheme,
+		Cache:                         cache.Options{DefaultNamespaces: map[string]cache.Config{namespace: {}}},
+		HealthProbeBindAddress:        health,
+		Metrics:                       metricsserver.Options{BindAddress: "0"},
+		LeaderElection:                leaderElect,
+		LeaderElectionID:              strings.TrimPrefix(release+"-boxfork-operator", "-"),
+		LeaderElectionNamespace:       namespace,
+		LeaderElectionReleaseOnCancel: true,
+	}
 }
 
 // hostPort is the host:port of a server's address, such as the API server's

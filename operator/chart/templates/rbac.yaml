@@ -42,6 +42,18 @@ rules:
   - apiGroups: [""]
     resources: [pods]
     verbs: [get, list, watch, create, patch, delete]
+  # The lease of the release: one operator reconciles at a time.
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [create]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    resourceNames: [{{ .Release.Name }}-boxfork-operator]
+    verbs: [get, update]
+  # The events of the lease, as when an operator takes it.
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create, patch]
   {{- if $moves }}
   # Each Sandbox's budget refuses the eviction of its pod while the
   # operator moves it.
