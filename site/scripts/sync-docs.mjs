@@ -88,8 +88,9 @@ for (const page of pages) {
     const label = labelOf(whole, offset, source, title);
     const w = naturalWidth(svg);
     // A wide diagram keeps 70% of its size at least, and the reader scrolls it sideways.
+    // A very wide diagram fits the column, so the reader sees all of it, and opens it at full size to read it.
     const big = w > 760 ? `<a class="bf-mermaid-full" href="/diagrams/${mermaidKey(source)}.svg">Open the diagram at full size</a>` : "";
-    return `${indent}<figure class="bf-mermaid" style="--w:${w}px"><div class="bf-mermaid-scroll" role="img" aria-label="${escapeAttr(label)}" tabindex="0">${svg}</div>${big}</figure>`;
+    return `${indent}<figure class="bf-mermaid" style="--w:${w > 1600 ? 0 : w}px"><div class="bf-mermaid-scroll" role="img" aria-label="${escapeAttr(label)}" tabindex="0">${svg}</div>${big}</figure>`;
   });
   // Links: the roadmap is one level up from docs/.
   const linkBase = page.root ? "../" : "";

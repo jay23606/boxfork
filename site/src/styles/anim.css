@@ -17,6 +17,18 @@
   overflow: visible;
   font-family: var(--sl-font-mono);
 }
+/* On a phone, a diagram keeps a readable size and scrolls sideways. */
+.bf-anim-scroll {
+  overflow-x: auto;
+}
+@media (max-width: 40rem) {
+  .bf-anim {
+    padding-inline: 0.75rem;
+  }
+  .bf-anim svg {
+    min-width: 36rem;
+  }
+}
 .bf-anim figcaption {
   margin-top: 0.75rem;
   font-size: var(--sl-text-sm);

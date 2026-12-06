@@ -10,9 +10,11 @@ const { label, viewBox, class: cls } = Astro.props;
 ---
 
 <figure class:list={['bf-anim', 'not-content', cls]}>
-	<svg viewBox={viewBox} role="img" aria-label={label} xmlns="http://www.w3.org/2000/svg">
-		<slot />
-	</svg>
+	<div class="bf-anim-scroll">
+		<svg viewBox={viewBox} role="img" aria-label={label} xmlns="http://www.w3.org/2000/svg">
+			<slot />
+		</svg>
+	</div>
 	<figcaption><slot name="caption" /></figcaption>
 	<button class="bf-anim-toggle" type="button">Pause</button>
 </figure>
