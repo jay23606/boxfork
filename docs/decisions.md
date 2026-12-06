@@ -25,7 +25,8 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 14 | Version 1 and version 2, with a proof between them | Accepted |
 | 15 | Documentation in Simplified Technical English, in the repository | Accepted |
 | 16 | The name is boxfork | Accepted on 5 December 2026 |
-| 17 | Clusters run on Kubernetes, with boxfork resources of their own | Accepted on 5 December 2026. Step 1 is built: the operator, `Sandbox` and the API service. |
+| 17 | Clusters run on Kubernetes, with boxfork resources of their own | Accepted on 5 December 2026. Step 1 is built: the operator, `Sandbox` and the API service. Decision 19 changes the pools. |
+| 19 | Snapshots on Kubernetes: a node agent and a registry. Pools stay in the API service | Accepted on 5 December 2026 |
 
 ## 1. Sandboxes for agents first, open source, on your own machine
 
@@ -327,3 +328,43 @@ SQLite in a module of its own keeps the core binary without dependencies and wit
 - The control service writes the report of a cluster for each new connection: one small write for each request.
 - A program with a join token can take the place of its cluster and get the requests for that cluster.
 - The control service has one instance and one file.
+
+## 19. Snapshots on Kubernetes: a node agent and a registry. Pools stay in the API service
+
+**Context.** Decision 17 gives a node agent, the resource `SandboxSnapshot` and the resource `SandboxPool`.
+The manager already does snapshots, forks, suspensions and pools through the engine interface: `Commit`, `LocalImage`, `RemoveImage` and `Create`.
+On Kubernetes, containerd keeps the files of a container on its node only. A pod from a snapshot can start on a different node.
+
+**Decision.**
+
+- A `SandboxSnapshot` object holds the files of one sandbox. The Kubernetes engine implements `Commit`, `LocalImage` and `RemoveImage` with these objects, so the manager does not change.
+- The node agent is the mode `agent` of `boxfork-operator`, in a DaemonSet. It watches `SandboxSnapshot` objects and opens no port.
+- The agent on the node of the pod saves the files through the socket of containerd. It pauses the container, gets the difference from containerd, and resumes the container.
+- The agent puts the difference on the image of the container as one more layer, and pushes the image to a registry. A pod pulls it by digest on any node.
+- The chart runs a registry, `registry:3` of the CNCF Distribution project, with a login of its own. The nodes pull from `localhost` and its node port. A user can give a registry of their own.
+- Pools stay in the manager of the API service, on the Kubernetes engine. There is no `SandboxPool` resource.
+
+**Reason.**
+
+- The manager owns the state of each pool: which creates it serves, the limit for all pools, the refill and the record.
+  A `SandboxPool` resource puts a second owner of the same state in a different process.
+- The API service has one replica (decision 8), so one owner in it is sufficient.
+- The agent has the socket of containerd, which is equal to root on the node. A watch needs no open port, so nothing on the network can call the agent.
+- containerd pulls from `localhost` without TLS and without a change to the configuration of the node.
+- containerd makes the difference itself. The agent needs no tool on the node, such as `nerdctl`, and no shell.
+
+**Other choices.**
+
+- A `SandboxPool` resource with a controller that keeps Sandbox objects ready. Not selected: two owners of the state of the pools, and a create through the HTTP API still goes through the manager.
+- An agent with an HTTP port that the API service calls. Not selected: an open port on the part with the most rights.
+- A copy of the files from node to node without a registry. Not selected: each agent then needs a port, and the kubelet pulls images only from a registry.
+- `nerdctl commit` on the node, as in the spike of phase 2. Not selected: each node then needs `nerdctl`.
+
+**Cost.**
+
+- The cluster needs a registry and storage for it. The registry does not free the space of deleted layers by itself.
+- The agent can do all that containerd can do on its node. A fault in the agent is a fault with root rights.
+- Some nodes delete the layers of an image after they unpack them (`discard_unpacked_layers`, as on kind).
+  The agent then gets these layers again from the registry of the image. That needs an image that the agent can pull without a login.
+- The pull from `localhost` needs node ports on `localhost`. The `iptables` mode of kube-proxy gives them by default.
+- `kubectl` cannot make a pool.

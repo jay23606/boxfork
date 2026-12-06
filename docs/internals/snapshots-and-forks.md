@@ -19,6 +19,10 @@ After the commit the sandbox continues, with its processes.
 The name of the image is `boxfork-snapshot:<id>`, where `<id>` is the snapshot id without the prefix `snap_`.
 The function `snapshotRef` makes this name. The constant `snapshotRepo` is the first part.
 
+On Kubernetes, the same code runs on the Kubernetes engine. That engine keeps each snapshot as a `SandboxSnapshot` object.
+The node agent saves its files as an image in a registry, so a sandbox from it can start on any node.
+See "Snapshots and forks" in [kubernetes.md](kubernetes.md).
+
 The daemon keeps one `snapRecord` for each snapshot, in `Manager.snaps` and in the state file.
 
 | Field | JSON name | Meaning |
