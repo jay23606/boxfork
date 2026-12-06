@@ -242,6 +242,7 @@ The [tutorial](docs/tutorial.md) gives a full loop for a model, and a recorded r
 | [docs/tutorial.md](docs/tutorial.md) | A tutorial, step by step: the first sandbox, snapshot and fork, Python, and a sandbox for an LLM |
 | [docs/guide.md](docs/guide.md) | How to use pools, volumes, GPUs, agents and the network of a sandbox |
 | [docs/install.md](docs/install.md) | How to install, upgrade and remove boxfork, and how to use HTTPS |
+| [docs/k3s.md](docs/k3s.md) | How to run boxfork on three Linux machines with k3s |
 | [docs/reference/cli.md](docs/reference/cli.md) | Each command and flag of the CLI |
 | [docs/reference/python-sdk.md](docs/reference/python-sdk.md) | Each call of the Python SDK |
 | [docs/reference/http-api.md](docs/reference/http-api.md) | Each route, field and error code of the HTTP API |

@@ -110,7 +110,7 @@ The join token and the certificate authority come from Secrets. No value of the 
 
 5. Find the line "joined the control service" in the log of the API service: `kubectl -n boxfork logs deploy/bf-api | grep joined`.
 
-[install.md](install.md#on-kubernetes) tells how to install the chart. [internals/kubernetes.md](internals/kubernetes.md#join-a-control-service) gives each value.
+[install.md](install.md#on-kubernetes) tells how to install the chart. [k3s.md](k3s.md) makes a cluster from a few Linux machines. [internals/kubernetes.md](internals/kubernetes.md#join-a-control-service) gives each value.
 The cluster needs no open port and no Ingress for the control service. The API service opens the connections, and its network policy does not limit what goes out.
 The API service reports no GPUs. Thus the control service sends a sandbox with a GPU only to a daemon. [internals/kubernetes.md](internals/kubernetes.md#the-gpus-that-the-api-service-reports) gives the reason.
 

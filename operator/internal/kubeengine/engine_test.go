@@ -87,8 +87,9 @@ type bed struct {
 	nuid int
 	// For the network check: what a sandbox gets when it dials the
 	// Kubernetes API server, and what this process gets.
-	apiSees string
-	apiErr  error
+	apiSees    string
+	apiErr     error
+	listenSays string
 }
 
 func newBed(t *testing.T, ex execFunc, objs ...client.Object) *bed {
@@ -669,20 +670,26 @@ func TestVolumesAreClaims(t *testing.T) {
 	}
 }
 
-// network is a cluster for the network check: this process can connect to
-// a sandbox, and what a sandbox gets when it does depends on enforced.
+// network is a cluster for the network check: the helper of a sandbox
+// listens, this process connects to it unless controlErr, and a sandbox gets
+// sandboxSees when it tries the same.
 func network(t *testing.T, sandboxSees string, controlErr error) *bed {
 	np := &networkingv1.NetworkPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "boxfork-sandboxes", Namespace: ns},
 		Spec:       networkingv1.NetworkPolicySpec{PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress}},
 	}
 	var b *bed
-	b = newBed(t, func(_ context.Context, _ string, argv []string, _ io.Reader, stdout, _ io.Writer) error {
+	b = newBed(t, func(_ context.Context, _ string, argv []string, stdin io.Reader, stdout, _ io.Writer) error {
+		if len(argv) == 3 && argv[0] == guest.Path && argv[1] == "listen" && argv[2] == "2" {
+			fmt.Fprintln(stdout, b.listenSays)
+			io.Copy(io.Discard, stdin)
+			return nil
+		}
 		if len(argv) != 3 || argv[0] != guest.Path || argv[1] != "dial" {
 			return fmt.Errorf("unexpected probe %v", argv)
 		}
 		switch argv[2] {
-		case "10.244.0.9:1":
+		case "10.244.0.9:2":
 			fmt.Fprintln(stdout, sandboxSees)
 		case apiServer:
 			fmt.Fprintln(stdout, b.apiSees)
@@ -692,11 +699,17 @@ func network(t *testing.T, sandboxSees string, controlErr error) *bed {
 		return nil
 	}, np)
 	b.op = guarded
+	b.listenSays = "OK"
 	b.apiSees = "ERR dial tcp " + apiServer + ": i/o timeout"
 	b.e.cfg.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		switch addr {
-		case "10.244.0.9:1":
-			return nil, controlErr
+		case "10.244.0.9:2":
+			if controlErr != nil {
+				return nil, controlErr
+			}
+			ours, theirs := net.Pipe()
+			theirs.Close()
+			return ours, nil
 		case apiServer:
 			if b.apiErr != nil {
 				return nil, b.apiErr
@@ -713,7 +726,7 @@ func network(t *testing.T, sandboxSees string, controlErr error) *bed {
 const apiServer = "10.96.0.1:443"
 
 // The policy keeps sandboxes from the Kubernetes API server, which this
-// process reaches. A sandbox that gets no answer from it shows that the
+// process reaches. A sandbox that does not connect to it shows that the
 // network enforces what goes out of a sandbox, not only what comes in: only
 // then are sandboxes kept from the metadata service.
 func TestNetworkCheckProvesWhatGoesOutToo(t *testing.T) {
@@ -725,12 +738,11 @@ func TestNetworkCheckProvesWhatGoesOutToo(t *testing.T) {
 		why     string
 	}{
 		{"the sandbox reaches it", "OK", nil, apiServer, "reached the Kubernetes API server"},
-		{"the sandbox is refused", "ERR dial tcp " + apiServer + ": connect: connection refused", nil, apiServer, "reached the Kubernetes API server"},
 		{"no route", "ERR dial tcp " + apiServer + ": connect: no route to host", nil, apiServer, "does not show the policy"},
 		{"this process does not reach it", "ERR dial tcp " + apiServer + ": i/o timeout", errors.New("i/o timeout"), apiServer, "could not reach the Kubernetes API server"},
 		{"no address to check with", "", nil, "", "no address"},
 	} {
-		b := network(t, "ERR dial tcp 10.244.0.9:1: i/o timeout", refused)
+		b := network(t, "ERR dial tcp 10.244.0.9:2: i/o timeout", nil)
 		b.apiSees, b.apiErr, b.e.cfg.APIServer = c.sees, c.err, c.apiAddr
 		ok, why := b.e.proveEnforced(ctx)
 		if ok || !strings.Contains(why, c.why) {
@@ -742,7 +754,7 @@ func TestNetworkCheckProvesWhatGoesOutToo(t *testing.T) {
 var refused = &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
 
 func TestNetworkCheckSeesAnEnforcedPolicy(t *testing.T) {
-	b := network(t, "ERR dial tcp 10.244.0.9:1: i/o timeout", refused)
+	b := network(t, "ERR dial tcp 10.244.0.9:2: i/o timeout", nil)
 	ok, err := b.e.EnsureNetwork(ctx, "boxfork")
 	if err != nil || !ok {
 		t.Fatalf("got %v %v", ok, err)
@@ -757,21 +769,33 @@ func TestNetworkCheckSeesAnEnforcedPolicy(t *testing.T) {
 	}
 }
 
+// Some network plugins, such as kube-router in k3s, reject what a policy
+// denies with an ICMP error. The sandbox then sees "connection refused"
+// from an address that this process reached, so the refusal is the
+// network's, not the target's.
+func TestNetworkCheckCountsARejectAsKeptApart(t *testing.T) {
+	b := network(t, "ERR dial tcp 10.244.0.9:2: connect: connection refused", nil)
+	b.apiSees = "ERR dial tcp " + apiServer + ": connect: connection refused"
+	if ok, why := b.e.proveEnforced(ctx); !ok {
+		t.Fatalf("a policy that rejects: got %v %q", ok, why)
+	}
+}
+
 func TestNetworkCheckSeesAPolicyNotEnforced(t *testing.T) {
-	b := network(t, "ERR dial tcp 10.244.0.9:1: connect: connection refused", refused)
+	b := network(t, "OK", nil)
 	if ok, err := b.e.EnsureNetwork(ctx, "boxfork"); err != nil || ok {
 		t.Fatalf("got %v %v", ok, err)
 	}
 }
 
-// Only no answer in time shows the policy. A sandbox with no route to the
-// other has shown nothing about it.
-func TestNetworkCheckCountsOnlyNoAnswerInTime(t *testing.T) {
+// Only no answer in time or a refusal shows the policy. A sandbox with no
+// route to the other has shown nothing about it.
+func TestNetworkCheckCountsOnlyNoAnswerOrARefusal(t *testing.T) {
 	for _, line := range []string{
-		"ERR dial tcp 10.244.0.9:1: connect: no route to host",
-		"ERR dial tcp 10.244.0.9:1: connect: network is unreachable",
+		"ERR dial tcp 10.244.0.9:2: connect: no route to host",
+		"ERR dial tcp 10.244.0.9:2: connect: network is unreachable",
 	} {
-		b := network(t, line, refused)
+		b := network(t, line, nil)
 		if ok, why := b.e.proveEnforced(ctx); ok || !strings.Contains(why, line) {
 			t.Errorf("%s: got %v %q", line, ok, why)
 		}
@@ -779,11 +803,22 @@ func TestNetworkCheckCountsOnlyNoAnswerInTime(t *testing.T) {
 }
 
 func TestNetworkCheckThatCannotTellSaysNo(t *testing.T) {
-	b := network(t, "ERR dial tcp 10.244.0.9:1: i/o timeout", errors.New("i/o timeout"))
+	b := network(t, "ERR dial tcp 10.244.0.9:2: i/o timeout", errors.New("i/o timeout"))
 	if ok, err := b.e.EnsureNetwork(ctx, "boxfork"); err != nil || ok {
 		t.Fatalf("control unreachable: got %v %v", ok, err)
 	}
-	b = network(t, "", refused)
+	// A refusal to this process: the listener is not there, so a refusal to
+	// the sandbox shows nothing.
+	b = network(t, "ERR dial tcp 10.244.0.9:2: connect: connection refused", refused)
+	if ok, why := b.e.proveEnforced(ctx); ok || !strings.Contains(why, "could not connect to a sandbox's pod") {
+		t.Fatalf("control refused: got %v %q", ok, why)
+	}
+	b = network(t, "ERR dial tcp 10.244.0.9:2: i/o timeout", nil)
+	b.listenSays = "ERR listen tcp :2: bind: address already in use"
+	if ok, why := b.e.proveEnforced(ctx); ok || !strings.Contains(why, "listener did not start") {
+		t.Fatalf("no listener: got %v %q", ok, why)
+	}
+	b = network(t, "", nil)
 	b.op = func(sb *v1alpha1.Sandbox) { sb.Status.Phase, sb.Status.Message = v1alpha1.PhaseFailed, "gone" }
 	if ok, err := b.e.EnsureNetwork(ctx, "boxfork"); err != nil || ok {
 		t.Fatalf("sandboxes that do not start: got %v %v", ok, err)
@@ -799,7 +834,7 @@ func TestNetworkCheckWaitsForThePolicyOnThePodsOfItsSandboxes(t *testing.T) {
 		{"the pods answer the operator", func(sb *v1alpha1.Sandbox) { runs(sb); policy(sb, false) }, "does not enforce network policies"},
 		{"the operator does not probe", runs, "--network-policy-check"},
 	} {
-		b := network(t, "ERR dial tcp 10.244.0.9:1: i/o timeout", refused)
+		b := network(t, "ERR dial tcp 10.244.0.9:2: i/o timeout", nil)
 		b.op = c.op
 		if ok, why := b.e.proveEnforced(ctx); ok || !strings.Contains(why, c.why) {
 			t.Errorf("%s: got %v %q, want %q", c.name, ok, why, c.why)
@@ -814,7 +849,7 @@ func TestOnceThePolicyIsProvenASandboxWaitsForItOnItsPod(t *testing.T) {
 		t.Fatalf("before the network check, a running pod is enough: %v", err)
 	}
 
-	b = network(t, "ERR dial tcp 10.244.0.9:1: i/o timeout", refused)
+	b = network(t, "ERR dial tcp 10.244.0.9:2: i/o timeout", nil)
 	if ok, err := b.e.EnsureNetwork(ctx, "boxfork"); !ok || err != nil {
 		t.Fatalf("network check: %v %v", ok, err)
 	}

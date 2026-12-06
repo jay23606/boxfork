@@ -476,6 +476,59 @@ func TestDialPipesToAPortAndReportsRefusal(t *testing.T) {
 	}
 }
 
+// listen takes connections on a port until its input ends, so another party
+// can show that it reaches the port.
+func TestListenTakesConnectionsUntilItsInputEnds(t *testing.T) {
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := strconv.Itoa(free.Addr().(*net.TCPAddr).Port)
+	free.Close()
+
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	done := make(chan int, 1)
+	go func() { done <- Main([]string{"listen", port}, inR, outW, io.Discard); outW.Close() }()
+	if line, _ := bufio.NewReader(outR).ReadString('\n'); line != "OK\n" {
+		t.Fatalf("status line %q", line)
+	}
+	for range 2 {
+		c, err := net.DialTimeout("tcp", "127.0.0.1:"+port, 5*time.Second)
+		if err != nil {
+			t.Fatalf("the port does not take a connection: %v", err)
+		}
+		c.Close()
+	}
+	inW.Close()
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("exit code %d", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("listen did not end when its input ended")
+	}
+	if c, err := net.DialTimeout("tcp", "127.0.0.1:"+port, time.Second); err == nil {
+		c.Close()
+		t.Fatal("the port still takes connections after listen ended")
+	}
+
+	var out bytes.Buffer
+	if code := Main([]string{"listen", "notaport"}, strings.NewReader(""), &out, io.Discard); code == 0 || !strings.HasPrefix(out.String(), "ERR invalid port") {
+		t.Fatalf("bad port: code=%d out=%q", code, out.String())
+	}
+	taken, err := net.Listen("tcp", ":0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer taken.Close()
+	out.Reset()
+	if code := Main([]string{"listen", strconv.Itoa(taken.Addr().(*net.TCPAddr).Port)}, strings.NewReader(""), &out, io.Discard); code == 0 || !strings.HasPrefix(out.String(), "ERR ") {
+		t.Fatalf("a port in use: code=%d out=%q", code, out.String())
+	}
+}
+
 // Reading something that is not a file must fail at once: opening a pipe
 // nobody writes to would wait forever, with the daemon waiting behind it.
 func TestFSReadRefusesWhatIsNotARegularFile(t *testing.T) {

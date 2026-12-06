@@ -237,6 +237,9 @@ networkPolicy:
   #   serviceCIDRs: [10.96.0.0/16]
   #   nodeCIDRs: the IPv4 range of the network "kind" of Docker or Podman
   #     (docker network inspect kind), such as 172.18.0.0/16
+  # With a tunnel between the nodes, such as flannel with VXLAN in k3s, add
+  # the tunnel address of each node to nodeCIDRs: a node pulls from the
+  # registry on another node from that address. See docs/k3s.md.
   podCIDRs: []
   serviceCIDRs: []
   nodeCIDRs: []

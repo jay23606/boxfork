@@ -782,15 +782,23 @@ A network policy has an effect only when the network plugin of the cluster enfor
 Thus `EnsureNetwork` does a test at the start, with two test sandboxes A and B:
 
 1. It waits until the operator sees the policy in effect on the pods of A and B. See "The start of a pod" below.
-2. The API service connects to port 1 of A. The answer "connection refused" proves that A is in reach.
-3. B connects to port 1 of A with the helper. Only a timeout proves that the policy blocks B.
-4. The API service connects to the Kubernetes API server. This proves that the address is in reach.
-5. B connects to the Kubernetes API server. Only a timeout proves that the policy blocks the traffic out of B.
+2. The helper in A listens on port 2: `guest listen 2`.
+3. The API service connects to port 2 of A. This proves that A is in reach and that the port takes connections.
+4. B connects to port 2 of A with the helper. A timeout or "connection refused" proves that the policy blocks B.
+5. The API service connects to the Kubernetes API server. This proves that the address is in reach.
+6. B connects to the Kubernetes API server. A timeout or "connection refused" proves that the policy blocks the traffic out of B.
+
+Some network plugins drop the traffic that a policy blocks. Then B gets a timeout.
+Other network plugins reject it with an ICMP error, as kube-router in k3s does. Then B gets "connection refused".
+The two addresses take connections from the API service. Thus a refusal comes from the network, not from the address.
 
 Any other answer, such as "no route to host", does not prove the policy. The check then fails.
+The source is [operator/internal/kubeengine/network.go](../../operator/internal/kubeengine/network.go).
+
 The result goes to `network_isolated` and `metadata_blocked` in `GET /v1/info`.
 If the check fails, the API service starts and logs a warning.
 On kind version 0.33, kindnet enforces network policies. The proof script shows this.
+On k3s 1.37, kube-router enforces them and rejects the blocked traffic. [k3s.md](../k3s.md#what-ran-on-real-machines) gives the record.
 
 ### A network plugin that does not enforce network policies
 
