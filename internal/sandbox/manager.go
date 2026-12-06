@@ -129,6 +129,9 @@ type record struct {
 	// Pool is set on a sandbox that waits in a pool to be handed out. Like
 	// an unfinished copy it is nobody's yet and is not listed.
 	Pool string `json:"pool,omitempty"`
+	// Adopted is set on a sandbox the daemon did not make but took in; see
+	// Adopt. Adopt alone decides when the daemon lets go of it.
+	Adopted bool `json:"adopted,omitempty"`
 	// draining is set on a waiting sandbox its pool no longer keeps, from
 	// the moment that is decided until it is removed: it is not handed out
 	// in between.
@@ -580,6 +583,12 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 			continue
 		}
 		rec.lastUsed = now
+		if rec.Adopted {
+			// Not the daemon's: the engine's list of the daemon's containers
+			// never has it, and it is not removed for that. The next Adopt
+			// takes it in again if it still runs.
+			continue
+		}
 		if rec.ContainerID == "" {
 			// Suspended: its files are in a snapshot, and it holds no GPUs.
 			if rec.State != StateSuspended {
@@ -1748,8 +1757,10 @@ func (m *Manager) Reconcile(ctx context.Context) []string {
 	var drifted []string
 	for _, rec := range m.boxes {
 		switch {
-		case rec.dying, rec.ContainerID == "":
+		case rec.dying, rec.ContainerID == "", rec.Adopted:
 			// Being removed, or suspended: no container to compare with.
+			// Or not the daemon's: Adopt follows it, and its container is
+			// not the daemon's to remove when it ends.
 		case !alive[rec.ContainerID]:
 			dead = append(dead, lost{rec, rec.ContainerID})
 		case paused[rec.ContainerID] != (rec.State == StatePaused):

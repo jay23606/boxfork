@@ -1,0 +1,47 @@
+package kubeengine
+
+import (
+	"context"
+
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/selection"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"boxfork/internal/sandbox"
+	"boxfork/operator/api/v1alpha1"
+)
+
+// Found lists the Sandboxes made some other way than by the engine, such as
+// with kubectl, that run now and are not being deleted: what the manager's
+// Adopt takes in.
+func (e *Engine) Found(ctx context.Context) ([]sandbox.Found, error) {
+	notOurs, err := labels.NewRequirement(v1alpha1.LabelCreatedBy, selection.NotEquals, []string{v1alpha1.CreatedByAPI})
+	if err != nil {
+		return nil, err
+	}
+	var list v1alpha1.SandboxList
+	if err := e.cfg.Client.List(ctx, &list, client.InNamespace(e.cfg.Namespace),
+		client.MatchingLabelsSelector{Selector: labels.NewSelector().Add(*notOurs)}); err != nil {
+		return nil, err
+	}
+	var out []sandbox.Found
+	for i := range list.Items {
+		sb := &list.Items[i]
+		if sb.Labels[v1alpha1.LabelCreatedBy] == v1alpha1.CreatedByAPI || !sb.DeletionTimestamp.IsZero() || sb.Status.Phase != v1alpha1.PhaseRunning {
+			continue
+		}
+		f := sandbox.Found{
+			ContainerID: sb.Name, Image: sb.Spec.Image, MemoryMB: int(sb.Spec.MemoryMB),
+			Network: sb.NetworkMode() != v1alpha1.NetworkNone, Isolation: sandbox.IsolationContainer,
+			CreatedAt: sb.CreationTimestamp.Time,
+		}
+		if sb.Spec.CPU != nil {
+			f.CPUs = float64(sb.Spec.CPU.MilliValue()) / 1000
+		}
+		if sb.Status.Runtime == e.cfg.GVisorClass {
+			f.Isolation = sandbox.IsolationGVisor
+		}
+		out = append(out, f)
+	}
+	return out, nil
+}

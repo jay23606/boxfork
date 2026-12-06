@@ -1,0 +1,69 @@
+package kubeengine
+
+import (
+	"testing"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	"boxfork/internal/sandbox"
+	"boxfork/operator/api/v1alpha1"
+)
+
+func TestFoundListsRunningSandboxesMadeOutsideTheEngine(t *testing.T) {
+	cpu := resource.MustParse("500m")
+	made := metav1.NewTime(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+	byHand := func(name string, f func(*v1alpha1.Sandbox)) *v1alpha1.Sandbox {
+		sb := &v1alpha1.Sandbox{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, CreationTimestamp: made},
+			Spec:       v1alpha1.SandboxSpec{Image: "python:3.12", CPU: &cpu, MemoryMB: 512},
+			Status:     v1alpha1.SandboxStatus{Phase: v1alpha1.PhaseRunning, Runtime: "gvisor"},
+		}
+		if f != nil {
+			f(sb)
+		}
+		return sb
+	}
+	b := newBed(t, nil,
+		byHand("demo", nil),
+		byHand("plain", func(sb *v1alpha1.Sandbox) {
+			sb.Status.Runtime = ""
+			sb.Spec.Network = v1alpha1.NetworkNone
+			sb.Labels = map[string]string{v1alpha1.LabelCreatedBy: "someone-else"}
+		}),
+		byHand("waiting", func(sb *v1alpha1.Sandbox) { sb.Status.Phase = v1alpha1.PhasePending }),
+		byHand("ended", func(sb *v1alpha1.Sandbox) { sb.Status.Phase = v1alpha1.PhaseSucceeded }),
+		byHand("going", func(sb *v1alpha1.Sandbox) {
+			now := metav1.Now()
+			sb.DeletionTimestamp, sb.Finalizers = &now, []string{"test/hold"}
+		}),
+	)
+	own, err := b.e.Create(ctx, spec("boxfork-sbx_abc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	found, err := b.e.Found(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]sandbox.Found{}
+	for _, f := range found {
+		got[f.ContainerID] = f
+	}
+	if len(got) != 2 {
+		t.Fatalf("found %+v, want demo and plain", found)
+	}
+	demo := got["demo"]
+	if demo.Image != "python:3.12" || demo.CPUs != 0.5 || demo.MemoryMB != 512 || !demo.Network ||
+		demo.Isolation != sandbox.IsolationGVisor || !demo.CreatedAt.Equal(made.Time) {
+		t.Errorf("demo: %+v", demo)
+	}
+	if plain := got["plain"]; plain.Isolation != sandbox.IsolationContainer || plain.Network {
+		t.Errorf("plain: %+v", plain)
+	}
+	if _, ok := got[own]; ok {
+		t.Error("the engine's own Sandbox is among those found")
+	}
+}
