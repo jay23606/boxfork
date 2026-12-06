@@ -388,3 +388,20 @@ type failingCreate struct{ client.Client }
 func (f failingCreate) Create(ctx context.Context, obj client.Object, opts ...client.CreateOption) error {
 	return apierrors.NewForbidden(corev1.Resource("pods"), obj.GetName(), errors.New("exceeded quota: pods"))
 }
+
+// Every container of a sandbox's pod runs under the runtime's default
+// syscall filter, and the sandbox's own gains no privileges after its start.
+func TestASandboxPodRunsUnderTheDefaultSyscallFilter(t *testing.T) {
+	b := newBed(t, newSandbox("box", nil))
+	b.reconcile("box")
+	p := b.pods()[0]
+	if sc := p.Spec.SecurityContext; sc == nil || sc.SeccompProfile == nil || sc.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault {
+		t.Errorf("pod security context: %+v", sc)
+	}
+	for _, c := range append(p.Spec.InitContainers, p.Spec.Containers...) {
+		if sc := c.SecurityContext; sc == nil || sc.AllowPrivilegeEscalation == nil || *sc.AllowPrivilegeEscalation ||
+			(sc.SeccompProfile != nil && sc.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault) {
+			t.Errorf("container %s: %+v", c.Name, sc)
+		}
+	}
+}

@@ -1,6 +1,7 @@
 package kubeengine
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -150,3 +151,48 @@ func TestFoundSaysNoNetworkOnlyWhereItHolds(t *testing.T) {
 		t.Errorf("under a policy seen enforced: %+v", p)
 	}
 }
+
+// A Sandbox runs under gVisor only where its pod was made with a gVisor
+// RuntimeClass and the Sandbox asks for one: its status alone, which others
+// can write, does not make it so.
+func TestFoundSaysGVisorOnlyWhereTheSandboxAsksForIt(t *testing.T) {
+	runc := "runc"
+	b := newBed(t, nil,
+		running("gvisor", nil),
+		running("offline", func(sb *v1alpha1.Sandbox) {
+			sb.Spec.RuntimeClassName, sb.Status.Runtime = ptr(v1alpha1.OfflineRuntimeClass), v1alpha1.OfflineRuntimeClass
+		}),
+		running("says-gvisor", func(sb *v1alpha1.Sandbox) { sb.Spec.RuntimeClassName = &runc }),
+		running("runc", func(sb *v1alpha1.Sandbox) { sb.Spec.RuntimeClassName, sb.Status.Runtime = &runc, runc }),
+		running("node", func(sb *v1alpha1.Sandbox) { sb.Spec.RuntimeClassName, sb.Status.Runtime = ptr(""), "" }),
+	)
+	found, err := b.e.Found(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, f := range found {
+		got[f.ContainerID] = f.Isolation
+	}
+	want := map[string]string{
+		"gvisor": sandbox.IsolationGVisor, "offline": sandbox.IsolationGVisor,
+		"says-gvisor": sandbox.IsolationContainer, "runc": sandbox.IsolationContainer, "node": sandbox.IsolationContainer,
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("isolation: %v, want %v", got, want)
+	}
+}
+
+func running(name string, f func(*v1alpha1.Sandbox)) *v1alpha1.Sandbox {
+	sb := &v1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+		Spec:       v1alpha1.SandboxSpec{Image: "python:3.12"},
+		Status:     v1alpha1.SandboxStatus{Phase: v1alpha1.PhaseRunning, Runtime: v1alpha1.DefaultRuntimeClass},
+	}
+	if f != nil {
+		f(sb)
+	}
+	return sb
+}
+
+func ptr(s string) *string { return &s }

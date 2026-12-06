@@ -160,3 +160,30 @@ func TestAdoptNeverTakesTheIDOfTheDaemonsOwnSandbox(t *testing.T) {
 		t.Fatalf("the daemon's own sandbox changed: %+v %v", sb, err)
 	}
 }
+
+// A daemon whose sandboxes run under gVisor takes in no sandbox that does
+// not: it would list one with less isolation than the rest.
+func TestAdoptUnderGVisorTakesInOnlySandboxesUnderGVisor(t *testing.T) {
+	e := setup(t, 0, func(c *Config) { c.Isolation, c.Runtime = IsolationGVisor, RuntimeGVisor })
+	ctx := context.Background()
+	f := foreign(t, e, true)
+	f.Isolation = IsolationContainer
+	if added, _ := e.m.Adopt(ctx, []Found{f}); len(added) != 0 {
+		t.Fatalf("took in a sandbox without gVisor: %v", added)
+	}
+	if _, err := e.m.Get(f.ContainerID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("it is listed: %v", err)
+	}
+	f.Isolation = IsolationGVisor
+	if added, _ := e.m.Adopt(ctx, []Found{f}); !slices.Equal(added, []string{f.ContainerID}) {
+		t.Fatalf("a sandbox under gVisor: %v", added)
+	}
+
+	// A daemon without gVisor takes in either.
+	e = setup(t, 0, nil)
+	f = foreign(t, e, true)
+	f.Isolation = IsolationContainer
+	if added, _ := e.m.Adopt(ctx, []Found{f}); len(added) != 1 {
+		t.Fatalf("container isolation: %v", added)
+	}
+}

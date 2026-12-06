@@ -26,16 +26,25 @@ type Found struct {
 // with found, which is every such sandbox that runs now. Each one in found
 // whose helper answers is taken in, with no timeout and no metadata: its
 // owner decides when it ends. Each one taken in earlier that is no longer in
-// found is let go. Adopt never removes a container: what the daemon did not
-// make is not its to remove, unless a kill is asked for through the API.
+// found is let go. A daemon whose sandboxes run under gVisor takes in only
+// those that do too. Adopt never removes a container: what the daemon did
+// not make is not its to remove, unless a kill is asked for through the API.
 // Running it again with the same list changes nothing. It returns the ids it
 // took in and the ids it let go.
 func (m *Manager) Adopt(ctx context.Context, found []Found) (added, dropped []string) {
 	seen := make(map[string]bool, len(found))
 	var todo []Found
 	m.mu.Lock()
+	refused := map[string]bool{}
 	for _, f := range found {
 		if f.ContainerID == "" {
+			continue
+		}
+		if m.cfg.Isolation == IsolationGVisor && f.Isolation != IsolationGVisor {
+			refused[f.ContainerID] = true
+			if !m.notGVisor[f.ContainerID] {
+				m.cfg.Log.Warn("a sandbox made outside boxfork does not run under gVisor, as every sandbox here does; it is not taken in", "id", f.ContainerID)
+			}
 			continue
 		}
 		seen[f.ContainerID] = true
@@ -43,6 +52,7 @@ func (m *Manager) Adopt(ctx context.Context, found []Found) (added, dropped []st
 			todo = append(todo, f)
 		}
 	}
+	m.notGVisor = refused
 	for id, rec := range m.boxes {
 		if rec.Adopted && !rec.dying && !seen[id] {
 			dropped = append(dropped, id)

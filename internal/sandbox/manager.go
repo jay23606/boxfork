@@ -485,6 +485,9 @@ type Manager struct {
 	// dnsWarned makes the warning about name servers that cannot be set for
 	// any sandbox appear once, not once a sandbox.
 	dnsWarned sync.Once
+	// notGVisor are the sandboxes made outside the daemon that Adopt leaves
+	// out for running without gVisor, so that it says so once for each.
+	notGVisor map[string]bool
 	// helloWait is how long a sandbox's helper has to answer when its
 	// connection for commands is opened, stall how long it may leave
 	// untaken what is sent down it, and openRetry how long after a failed

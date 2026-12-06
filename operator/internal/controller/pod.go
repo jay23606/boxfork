@@ -102,6 +102,12 @@ func podFor(sb *v1alpha1.Sandbox, helperImage string) *corev1.Pod {
 			EnableServiceLinks:            &no,
 			TerminationGracePeriodSeconds: &grace,
 			Tolerations:                   tolerations,
+			// The runtime's default syscall filter for every container, as
+			// on Docker. runc applies it, and so does gVisor inside the
+			// sandbox (runsc's --oci-seccomp, on by default).
+			SecurityContext: &corev1.PodSecurityContext{
+				SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+			},
 			InitContainers: []corev1.Container{{
 				Name:            "boxfork-helper",
 				Image:           helperImage,

@@ -47,7 +47,9 @@ func (e *Engine) Found(ctx context.Context) ([]sandbox.Found, error) {
 		if sb.Spec.CPU != nil {
 			f.CPUs = float64(sb.Spec.CPU.MilliValue()) / 1000
 		}
-		if e.isGVisor(sb.Status.Runtime) {
+		// Under gVisor where its pod was made with a gVisor RuntimeClass, and
+		// the Sandbox asks for one: the status alone can be written by others.
+		if class := sb.RuntimeClass(); class != nil && e.isGVisor(*class) && e.isGVisor(sb.Status.Runtime) {
 			f.Isolation = sandbox.IsolationGVisor
 		}
 		out = append(out, f)
