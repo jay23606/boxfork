@@ -10,7 +10,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, BinaryIO, Mapping, Optional, Tuple, Union
 
-from ._api import Request, api_error, redirect_refused, sandbox_path, unreachable_message
+from ._api import REDIRECTS, Request, api_error, redirect_refused, sandbox_path, unreachable_message
 from .errors import BoxforkError, DaemonUnreachable
 
 DEFAULT_URL = "http://127.0.0.1:7070"
@@ -101,6 +101,8 @@ class Connection:
         except urllib.error.HTTPError as e:
             with e:  # an error answer is a response too, and is closed like one
                 raw = e.read(1 << 20)
+            if e.code in REDIRECTS:  # urllib before Python 3.11 does not give a 308 to _NoRedirect
+                raise redirect_refused(e.code, req.full_url, e.headers.get("Location", "")) from None
             raise api_error(e.code, e.reason, raw) from None
         except (urllib.error.URLError, OSError) as e:
             raise DaemonUnreachable(unreachable_message(self.url, getattr(e, "reason", e))) from None

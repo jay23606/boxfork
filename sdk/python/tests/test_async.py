@@ -1,0 +1,314 @@
+"""Tests of what only the async client has: one thread with many sandboxes,
+cancellation and the limit of connections; and that it has every call of the
+sync client.
+
+The calls both clients have are tested in test_sdk.py, against each client.
+"""
+
+import asyncio
+import contextlib
+import gc
+import inspect
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+import unittest
+import warnings
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+
+import boxfork
+from boxfork import aio, sandbox
+from boxfork import AsyncSandbox, Sandbox
+from boxfork._ahttp import DEFAULT_MAX_CONNECTIONS
+from relay import Relay
+
+SERVER = None
+DIR = ""
+
+
+def setUpModule():
+    global SERVER, DIR
+    binary = os.environ.get("BOXFORK_TESTSERVER") or os.path.join(
+        os.path.dirname(__file__), "..", "..", "..", "bin", "boxfork-testserver")
+    SERVER = subprocess.Popen([binary, "--gpus", "0"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    hello = json.loads(SERVER.stdout.readline())
+    os.environ["BOXFORK_URL"], os.environ["BOXFORK_API_KEY"] = hello["url"], hello["key"]
+    DIR = hello["dir"]
+
+
+def tearDownModule():
+    SERVER.stdin.close()
+    SERVER.wait(timeout=10)
+    SERVER.stdout.close()
+
+
+#: Sync and async twins, and the calls of each that take no time on the daemon.
+TWINS = [
+    (sandbox.Sandbox, aio.AsyncSandbox), (sandbox.Commands, aio.AsyncCommands), (sandbox.Files, aio.AsyncFiles),
+    (sandbox.Snapshot, aio.AsyncSnapshot), (sandbox.Volume, aio.AsyncVolume), (sandbox.Pool, aio.AsyncPool),
+]
+NOT_AWAITED = {"Volume.at"}
+
+
+def public(cls):
+    return {name for name in dir(cls) if not name.startswith("_")}
+
+
+def parameters(fn):
+    return [(p.name, p.kind, p.default) for p in inspect.signature(fn).parameters.values()]
+
+
+class TestParity(unittest.TestCase):
+    def test_each_call_of_the_sync_client_is_in_the_async_client(self):
+        for sync, async_ in TWINS:
+            self.assertEqual(public(sync), public(async_), sync.__name__)
+            for name in public(sync):
+                where = f"{sync.__name__}.{name}"
+                one, other = inspect.getattr_static(sync, name), inspect.getattr_static(async_, name)
+                if isinstance(one, property):
+                    self.assertIsInstance(other, property, where)
+                    continue
+                one, other = getattr(sync, name), getattr(async_, name)
+                if not callable(one):
+                    self.assertEqual(one, other, where)
+                    continue
+                self.assertEqual(parameters(one), parameters(other), where)
+                if where in NOT_AWAITED:
+                    self.assertIs(one.__func__ if hasattr(one, "__func__") else one, other, where)
+                elif where != "Sandbox.create":  # it returns an awaitable that is also an async with block
+                    self.assertTrue(inspect.iscoroutinefunction(other), where)
+            if hasattr(sync, "__enter__"):
+                self.assertTrue(hasattr(async_, "__aenter__") and hasattr(async_, "__aexit__"), sync.__name__)
+        for name in ("gpus", "host_info"):
+            self.assertEqual(parameters(getattr(sandbox, name)), parameters(getattr(aio, name)), name)
+            self.assertTrue(inspect.iscoroutinefunction(getattr(aio, name)), name)
+        for name in ("AsyncSandbox", "AsyncPool", "AsyncSnapshot", "AsyncVolume"):
+            self.assertIn(name, boxfork.__all__)
+
+    def test_values_are_the_same_classes(self):
+        """What a call returns is the same class from both clients, so code that reads it works with either."""
+        for name in ("SandboxInfo", "CommandResult", "Entry", "Mount", "GPU"):
+            self.assertIs(getattr(sandbox, name), getattr(aio, name), name)
+
+
+def run(main):
+    """Run a test's coroutine as a program does, and fail on any connection left open."""
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        result = asyncio.run(main())
+        gc.collect()
+    leaks = [str(w.message) for w in seen if issubclass(w.category, ResourceWarning)]
+    if leaks:
+        raise AssertionError("left open: %s" % leaks)
+    return result
+
+
+@contextlib.contextmanager
+def max_connections(n):
+    saved = os.environ.get("BOXFORK_MAX_CONNECTIONS")
+    os.environ["BOXFORK_MAX_CONNECTIONS"] = str(n)
+    try:
+        yield
+    finally:
+        if saved is None:
+            os.environ.pop("BOXFORK_MAX_CONNECTIONS")
+        else:
+            os.environ["BOXFORK_MAX_CONNECTIONS"] = saved
+
+
+def closed(relay, within=2.0):
+    """True once the relay has no connection open: it sees a close a moment after the client makes it."""
+    deadline = time.monotonic() + within
+    while relay.open and time.monotonic() < deadline:
+        time.sleep(0.02)
+    return relay.open == 0
+
+
+def gone(pid, within=10.0):
+    deadline = time.monotonic() + within
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.02)
+    return False
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.addCleanup(self.remove_everything)
+
+    def remove_everything(self):
+        for info in Sandbox.list():
+            Sandbox.connect(info.id).kill()
+
+
+class TestManyAtOnce(Base):
+    def test_120_sandboxes_from_one_thread(self):
+        relay = Relay(self)
+        threads = set(threading.enumerate())
+        n = 120
+
+        async def one(i):
+            async with AsyncSandbox.create(url=relay.url, metadata={"n": str(i)}) as sbx:
+                r = await sbx.run(f"echo {i}; sleep 0.5")
+                f = os.path.join(DIR, f"many-{i}.txt")
+                await sbx.files.write(f, f"file {i}")
+                return r.stdout, await sbx.files.read(f), (await sbx.info).metadata["n"]
+
+        async def main():
+            began = time.monotonic()
+            results = await asyncio.gather(*(one(i) for i in range(n)))
+            return results, time.monotonic() - began
+
+        results, took = run(main)
+        self.assertEqual(results, [(f"{i}\n", f"file {i}", str(i)) for i in range(n)])
+        # At the same time, not one after the other: in a row it is a minute of sleep alone.
+        self.assertLess(took, 20)
+        self.assertEqual(set(threading.enumerate()), threads)
+        self.assertEqual(Sandbox.list(), [])
+        # 720 requests over at most 100 connections, used again and again, and none left open.
+        self.assertLessEqual(relay.most, DEFAULT_MAX_CONNECTIONS)
+        self.assertLess(relay.accepted, 360)
+        self.assertTrue(closed(relay))
+
+    def test_the_limit_of_connections(self):
+        relay = Relay(self)
+
+        async def main():
+            sbx = await AsyncSandbox.create(url=relay.url)
+            began = time.monotonic()
+            streamed = {"on_stdout": lambda _t: None}
+            results = await asyncio.gather(*(sbx.run("sleep 0.2; echo done", **(streamed if i % 2 else {}))
+                                             for i in range(24)))
+            took = time.monotonic() - began
+            await sbx.kill()
+            return results, took
+
+        with max_connections(4):
+            results, took = run(main)
+        self.assertEqual([r.stdout for r in results], ["done\n"] * 24)
+        # Six connections in all: one for the create, the same four for the 24
+        # commands, streamed or not, and one for the kill. (The relay sees a
+        # close a moment late, so it is the count of all, not of those open at
+        # one time, that is exact.)
+        self.assertLessEqual(relay.accepted, 6)
+        # Four at a time: 24 commands are six rounds of 0.2 seconds.
+        self.assertGreaterEqual(took, 1.1)
+        for bad in ("0", "many"):
+            with max_connections(bad), self.assertRaises(boxfork.BoxforkError) as raised:
+                asyncio.run(AsyncSandbox.list())
+            self.assertIn("BOXFORK_MAX_CONNECTIONS", str(raised.exception))
+
+
+class TestCancel(Base):
+    def test_a_cancelled_command_is_stopped(self):
+        for streamed in (False, True):
+            pidfile = os.path.join(DIR, f"pid-{streamed}")
+            options = {"on_stdout": lambda _t: None} if streamed else {}
+
+            async def main():
+                sbx = await AsyncSandbox.create()
+                began = time.monotonic()
+                with self.assertRaises(asyncio.TimeoutError):
+                    await asyncio.wait_for(sbx.run(f"echo $$ > {pidfile}; echo started; exec sleep 300", **options), 1)
+                self.assertLess(time.monotonic() - began, 5)
+                # Its connection went back: with one connection allowed, the next call has it.
+                after = await asyncio.wait_for(sbx.run("echo after"), 10)
+                await sbx.kill()
+                return after
+
+            with max_connections(1):
+                after = run(main)
+            self.assertEqual(after.stdout, "after\n")
+            with open(pidfile) as f:
+                pid = int(f.read())
+            # The daemon saw the connection close and stopped the command.
+            self.assertTrue(gone(pid), f"streamed={streamed}: process {pid} still runs")
+
+    def test_a_call_cancelled_while_it_waits_for_a_connection(self):
+        never = os.path.join(DIR, "never-ran")
+        relay = Relay(self)
+
+        async def main():
+            sbx = await AsyncSandbox.create(url=relay.url)
+            first = asyncio.ensure_future(sbx.run("sleep 0.5; echo first"))
+            await asyncio.sleep(0.1)
+            second = asyncio.ensure_future(sbx.run(f"touch {never}"))
+            await asyncio.sleep(0.1)
+            second.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await second
+            got = (await first).stdout
+            third = await asyncio.wait_for(sbx.run("echo third"), 10)
+            await sbx.kill()
+            return got, third.stdout
+
+        with max_connections(1):
+            self.assertEqual(run(main), ("first\n", "third\n"))
+        self.assertFalse(os.path.exists(never))
+        # Once nothing is under way, no connection is left open.
+        self.assertTrue(closed(relay))
+
+
+class TestAsyncOnly(Base):
+    def test_async_with_and_async_callbacks(self):
+        async def main():
+            seen = []
+
+            async def note(text):
+                await asyncio.sleep(0)
+                seen.append(text)
+            async with AsyncSandbox.create(metadata={"k": "v"}) as sbx:
+                sid = sbx.id
+                r = await sbx.run("echo one; echo two >&2", on_stdout=note, on_stderr=seen.append)
+                self.assertEqual((await sbx.info).metadata, {"k": "v"})
+                async with await AsyncSandbox.connect(sid) as again:
+                    self.assertEqual(again.id, sid)
+            return r, sorted(seen), await AsyncSandbox.list()
+
+        r, seen, left = run(main)
+        self.assertEqual((r.stdout, r.stderr, seen, left), ("one\n", "two\n", ["one\n", "two\n"], []))
+
+    def test_an_error_in_the_block_still_removes_the_sandbox(self):
+        async def main():
+            with self.assertRaises(ZeroDivisionError):
+                async with AsyncSandbox.create():
+                    1 / 0
+            return await AsyncSandbox.list()
+        self.assertEqual(run(main), [])
+
+    def test_nothing_is_left_open(self):
+        relay = Relay(self)
+
+        async def main():
+            sbx = await AsyncSandbox.create(url=relay.url)
+            await asyncio.gather(*(sbx.run("true") for _ in range(10)))
+            await sbx.files.write(os.path.join(DIR, "open.txt"), "x")
+            await sbx.kill()
+
+        run(main)  # fails on a ResourceWarning
+        self.assertTrue(closed(relay))
+
+    def test_calls_one_after_the_other_use_one_connection(self):
+        relay = Relay(self)
+
+        async def main():
+            sbx = await AsyncSandbox.create(url=relay.url)
+            for i in range(10):
+                await sbx.run(f"echo {i}")
+                await sbx.files.write(os.path.join(DIR, "row.txt"), str(i))
+            await sbx.kill()
+
+        run(main)
+        self.assertEqual(relay.accepted, 1)
+        self.assertTrue(closed(relay))
+
+
+if __name__ == "__main__":
+    unittest.main()

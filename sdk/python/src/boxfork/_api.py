@@ -66,6 +66,10 @@ def api_error(status: int, reason: str, raw: bytes) -> APIError:
     return from_response(status, code, message)
 
 
+#: The statuses of a redirect. The daemon never sends one, and no client follows one.
+REDIRECTS = (301, 302, 303, 307, 308)
+
+
 def redirect_refused(status: int, url: str, location: str) -> APIError:
     origin = "{0.scheme}://{0.netloc}".format(urllib.parse.urlsplit(url))
     return from_response(status, "http_error", (
