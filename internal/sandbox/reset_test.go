@@ -891,3 +891,126 @@ func TestAnOldContainerThatStaysAfterAResetIsRemovedLater(t *testing.T) {
 		t.Fatal("the sandbox does not run commands")
 	}
 }
+
+// A command that had its turn in the old container, and asks for the kept
+// connection only after the reset, does not end the kept connection of the
+// new container, over which another command runs.
+func TestALateCommandOfTheOldContainerLeavesTheNewConnectionAlone(t *testing.T) {
+	e := setup(t, 0, nil)
+	ctx := context.Background()
+	sb := mustCreate(t, e.m, CreateRequest{})
+	snap := mustSnapshot(t, e.m, sb.ID)
+
+	stale, err := e.m.use(ctx, sb.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustReset(t, e.m, sb.ID, ResetRequest{Snapshot: snap.ID})
+
+	dir := t.TempDir()
+	errs := make(chan error, 1)
+	go func() {
+		_, err := e.m.Run(ctx, sb.ID, guest.RunSpec{Cmd: "touch " + dir + "/started; sleep 2; echo done"}, nil, 1<<20)
+		errs <- err
+	}()
+	waitFor(t, filepath.Join(dir, "started"))
+
+	// The late command goes on, as runKept does after use.
+	if k := e.m.keptFor(ctx, sb.ID, stale.containerID); k != nil {
+		t.Fatal("a command of the old container got a connection")
+	}
+	stale.done()
+	select {
+	case err := <-errs:
+		if err != nil {
+			t.Fatalf("the command in the new container: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the command in the new container did not end")
+	}
+	if say(t, e.m, sb.ID, "echo next") != "next" {
+		t.Fatal("no command after it")
+	}
+}
+
+// A command that had its turn in the old container, and waited for the kept
+// connection while the reset ran, is told of the reset. It does not run in
+// the new container, which is to start from the snapshot alone.
+func TestACommandThatWaitedForTheConnectionDuringAResetDoesNotRunAfterIt(t *testing.T) {
+	e := setup(t, 0, nil)
+	ctx := context.Background()
+	sb := mustCreate(t, e.m, CreateRequest{})
+	snap := mustSnapshot(t, e.m, sb.ID)
+	say(t, e.m, sb.ID, "true")
+	e.m.mu.Lock()
+	rec := e.m.boxes[sb.ID]
+	gate := rec.connGate
+	e.m.mu.Unlock()
+	// Another command opens the connection now; this one waits for it.
+	gate <- struct{}{}
+	dir := t.TempDir()
+	errs := make(chan error, 1)
+	go func() {
+		_, err := e.m.Run(ctx, sb.ID, guest.RunSpec{Cmd: "touch " + dir + "/ran"}, nil, 1<<20)
+		errs <- err
+	}()
+	for range 500 {
+		e.m.mu.Lock()
+		n := len(rec.leases)
+		e.m.mu.Unlock()
+		if n == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	mustReset(t, e.m, sb.ID, ResetRequest{Snapshot: snap.ID})
+	<-gate
+	if err := <-errs; !errors.Is(err, ErrReset) {
+		t.Fatalf("the command got %v, want ErrReset", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "ran")); err == nil {
+		t.Fatal("the command of the old container ran after the reset")
+	}
+}
+
+// A snapshot asked for while a reset runs is taken after it, and says what
+// the new container is.
+func TestASnapshotAskedForDuringAResetSaysWhatTheNewContainerIs(t *testing.T) {
+	e := setup(t, 0, nil)
+	ctx := context.Background()
+	mustVolume(t, e.m, "data")
+	// This image keeps /cache in a volume of its own; the image the
+	// sandbox had keeps nothing so.
+	e.eng.SetImage("python:3.12", engine.Image{ID: "sha256:py", Arch: "arm64", OS: "linux", Volumes: []string{"/cache"}})
+	a := mustCreate(t, e.m, CreateRequest{Image: "python:3.12"})
+	b := mustCreate(t, e.m, CreateRequest{Volumes: []Mount{{Name: "data", Path: "/data"}}})
+	snapA := mustSnapshot(t, e.m, a.ID)
+	started, release := holdBoot(e)
+	defer release()
+	resets := make(chan error, 1)
+	go func() {
+		_, err := e.m.Reset(ctx, b.ID, ResetRequest{Snapshot: snapA.ID})
+		resets <- err
+	}()
+	<-started
+	snaps := make(chan Snapshot, 1)
+	go func() {
+		s, err := e.m.Snapshot(ctx, b.ID, nil)
+		if err != nil {
+			t.Error(err)
+		}
+		snaps <- s
+	}()
+	time.Sleep(100 * time.Millisecond)
+	release()
+	if err := <-resets; err != nil {
+		t.Fatal(err)
+	}
+	s := <-snaps
+	if s.Image != "python:3.12" {
+		t.Fatalf("the snapshot of the reset sandbox says it is of image %q", s.Image)
+	}
+	if !slices.Contains(s.ExcludedPaths, "/cache") || !slices.Contains(s.ExcludedPaths, "/data") {
+		t.Fatalf("the snapshot of the reset sandbox leaves out %v", s.ExcludedPaths)
+	}
+}

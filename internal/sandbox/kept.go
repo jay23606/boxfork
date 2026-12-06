@@ -454,6 +454,12 @@ func (m *Manager) keptFor(ctx context.Context, id, containerID string) *cmdConn 
 	}
 	defer func() { <-rec.connGate }()
 	m.mu.Lock()
+	if rec.ContainerID != containerID {
+		// The command had its turn in a container the sandbox no longer
+		// has. The connection is the new container's, and stays so.
+		m.mu.Unlock()
+		return nil
+	}
 	if rec.frozen > 0 {
 		// A frozen sandbox's helper cannot answer. The command gets a
 		// connection of its own, which the engine refuses as it always has.
@@ -468,8 +474,7 @@ func (m *Manager) keptFor(ctx context.Context, id, containerID string) *cmdConn 
 	switch {
 	case k == nil:
 	case k.container != containerID:
-		// It belongs to the container the sandbox had before it was
-		// suspended.
+		// It belongs to a container the sandbox had before.
 		rec.conn = nil
 		defer k.close()
 		k = nil
@@ -537,6 +542,9 @@ func (m *Manager) runKept(ctx context.Context, id string, spec guest.RunSpec, st
 	// A connection that ended between two commands is found out by the
 	// command that follows: that one gets a new connection.
 	for range 2 {
+		if l.wasCut() {
+			return Result{}, true, ErrReset
+		}
 		k := m.keptFor(ctx, id, l.containerID)
 		if k == nil {
 			if err := ctx.Err(); err != nil {
