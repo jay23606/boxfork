@@ -76,9 +76,8 @@ jobs:
           # The latest release on GitHub is the highest version, not the last
           # tag pushed: a fix to an older line does not become the latest.
           highest="$( { git tag -l 'v*.*.*'; echo "$tag"; } |
-            grep -Ex 'v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)' | sort -V | tail -n 1)"
-          latest=false
-          [ "$highest" = "$tag" ] && latest=true
+            { grep -Ex 'v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)' || true; } | sort -V | tail -n 1)"
+          if [ "$highest" = "$tag" ]; then latest=true; else latest=false; fi
           # The time of the commit, for the files in the images.
           epoch="$(git log -1 --format=%ct "$GITHUB_SHA")"
           printf 'version=%s\ntag=%s\npublish=%s\nlatest=%s\nepoch=%s\n' "$version" "$tag" "$publish" "$latest" "$epoch" >>"$GITHUB_OUTPUT"
