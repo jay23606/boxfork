@@ -162,6 +162,7 @@ var StuckReasons = map[string]bool{
 //
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
+// +kubebuilder:validation:XValidation:rule="size(self.metadata.name) <= 63",message="the name of a Sandbox has at most 63 characters: it is also its pod's host name and a label value"
 // +kubebuilder:resource:shortName=sbx,categories=boxfork
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="Node",type=string,JSONPath=`.status.nodeName`
