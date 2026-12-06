@@ -147,6 +147,40 @@ func TestTheLimitsOfDisk(t *testing.T) {
 	}
 }
 
+// The agent fetches a layer the node no longer keeps from the registry of
+// the image. It connects to no address of the cluster's ranges, nor of the
+// metadata services, the sandboxes' blocked addresses; a registry inside
+// the network is allowed by its name.
+func TestTheAgentFetchesNoLayerFromTheCluster(t *testing.T) {
+	values := `networkPolicy: {podCIDRs: [10.244.0.0/16], serviceCIDRs: [10.96.0.0/16], nodeCIDRs: ["172.18.0.0/16", "fc00:f853::/64"]}
+snapshots:
+  agent: {originAllow: [registry.corp.example, "10.1.2.3"]}
+`
+	for _, r := range renderers() {
+		t.Run(r.name, func(t *testing.T) {
+			a := args(r.render(t, values), release+"-agent")
+			var deny, allow string
+			for _, x := range a {
+				if v, ok := strings.CutPrefix(x, "--origin-deny="); ok {
+					deny = v
+				}
+				if v, ok := strings.CutPrefix(x, "--origin-allow="); ok {
+					allow = v
+				}
+			}
+			for _, want := range []string{"169.254.0.0/16", "168.63.129.16/32", "100.100.100.200/32", "fd00:ec2::254/128",
+				"10.244.0.0/16", "10.96.0.0/16", "172.18.0.0/16", "fc00:f853::/64"} {
+				if !slices.Contains(strings.Split(deny, ","), want) {
+					t.Errorf("--origin-deny=%s lacks %s", deny, want)
+				}
+			}
+			if allow != "registry.corp.example,10.1.2.3" {
+				t.Errorf("--origin-allow=%s", allow)
+			}
+		})
+	}
+}
+
 // The chart's registry has one login: the agent pushes with it, the nodes
 // pull with it, and the registry checks it against its hash.
 func TestTheRegistryHasOneLogin(t *testing.T) {

@@ -87,6 +87,12 @@ snapshots:
     # Room for the layers of the saves, until they are in the registry. The
     # agent saves two at once: give at least twice maxSize.
     tempSize: 10Gi
+    # The agent fetches a layer the node no longer keeps from the registry
+    # of the sandbox's image. It connects only to public addresses: not to
+    # loopback, private or link-local ones, nor to the ranges of
+    # networkPolicy (blocked, pods, services, nodes). Name here the hosts of
+    # registries inside your network, as the images name them.
+    originAllow: []
     nodeSelector: {}
     tolerations: []
     resources:

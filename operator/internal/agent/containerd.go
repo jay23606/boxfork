@@ -18,7 +18,6 @@ import (
 	"github.com/containerd/containerd/v2/core/images"
 	"github.com/containerd/containerd/v2/core/leases"
 	"github.com/containerd/containerd/v2/core/remotes"
-	"github.com/containerd/containerd/v2/core/remotes/docker"
 	"github.com/containerd/containerd/v2/core/snapshots"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/containerd/containerd/v2/pkg/rootfs"
@@ -101,13 +100,6 @@ func (l *locks) lock(key string) (unlock func()) {
 		}
 		l.mu.Unlock()
 	}
-}
-
-// NewOrigin is a resolver of public registries, without a login.
-func NewOrigin() remotes.Resolver {
-	return docker.NewResolver(docker.ResolverOptions{Hosts: docker.ConfigureDefaultRegistries(
-		docker.WithAuthorizer(docker.NewDockerAuthorizer()),
-	)})
 }
 
 // Save freezes the container while containerd writes the difference

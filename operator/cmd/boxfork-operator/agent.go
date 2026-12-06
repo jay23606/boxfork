@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/netip"
 	"os"
 	"strings"
 	"time"
@@ -32,6 +33,8 @@ func runAgent(args []string) error {
 	endpoint := fl.String("registry-endpoint", "", "the address the agent pushes to, such as http://registry.boxfork.svc:5000 (default: https:// and the host of --registry)")
 	tempDir := fl.String("temp-dir", os.TempDir(), "where each saved layer waits until it is in the registry")
 	maxSize := fl.String("max-size", "4Gi", "the most bytes a snapshot holds, its new layer compressed; a larger one fails (0: no limit)")
+	allow := fl.String("origin-allow", "", "hosts, by name and comma-separated, of the registries of images the agent fetches layers from at any address, such as a registry inside the network")
+	deny := fl.String("origin-deny", "", "address ranges, comma-separated, the agent fetches no layer from, besides loopback, private, link-local and shared ones: the cluster's and the metadata services'")
 	grace := fl.Duration("grace", 2*time.Minute, "how long the agent waits before it deletes the image of a SandboxSnapshot another node's agent saved, in case that agent is gone")
 	if err := parse(fl, args); err != nil {
 		return err
@@ -42,6 +45,23 @@ func runAgent(args []string) error {
 	limit, err := resource.ParseQuantity(*maxSize)
 	if err != nil {
 		return fmt.Errorf("--max-size: %w", err)
+	}
+	var denied []netip.Prefix
+	for _, c := range strings.Split(*deny, ",") {
+		if c = strings.TrimSpace(c); c == "" {
+			continue
+		}
+		p, err := netip.ParsePrefix(c)
+		if err != nil {
+			return fmt.Errorf("--origin-deny: %w", err)
+		}
+		denied = append(denied, p)
+	}
+	var allowed []string
+	for _, h := range strings.Split(*allow, ",") {
+		if h = strings.TrimSpace(h); h != "" {
+			allowed = append(allowed, h)
+		}
 	}
 	host, _, _ := strings.Cut(*pull, "/")
 	if *endpoint == "" {
@@ -79,7 +99,7 @@ func runAgent(args []string) error {
 	if err != nil {
 		return err
 	}
-	saver := &agent.Containerd{Client: cd, TempDir: *tempDir, Origin: agent.NewOrigin(), MaxSize: limit.Value()}
+	saver := &agent.Containerd{Client: cd, TempDir: *tempDir, Origin: agent.NewOrigin(allowed, denied), MaxSize: limit.Value()}
 	// An agent that died in a save left its sandbox paused. This one
 	// resumes it before it saves anything.
 	resumed, err := saver.ResumeSandboxes(context.Background(), *namespace)

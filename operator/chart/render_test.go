@@ -141,6 +141,13 @@ func funcs(tpl *template.Template) template.FuncMap {
 			return append(append([]any{}, asList(l)...), v)
 		},
 		"contains": func(sub, s string) bool { return strings.Contains(s, sub) },
+		"join": func(sep string, l any) string {
+			var parts []string
+			for _, v := range asList(l) {
+				parts = append(parts, fmt.Sprint(v))
+			}
+			return strings.Join(parts, sep)
+		},
 		"default": func(d any, given ...any) any {
 			if len(given) == 0 || isEmpty(given[0]) {
 				return d

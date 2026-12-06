@@ -222,6 +222,11 @@ spec:
             - --temp-dir=/tmp
             - --max-size={{ .Values.snapshots.maxSize }}
             - --grace={{ $agent.grace }}
+            {{- $np := .Values.networkPolicy }}
+            - --origin-deny={{ join "," (concat $np.blockedIPv4 $np.blockedIPv6 $np.podCIDRs $np.serviceCIDRs $np.nodeCIDRs) }}
+            {{- with $agent.originAllow }}
+            - --origin-allow={{ join "," . }}
+            {{- end }}
           env:
             - name: POD_NAMESPACE
               valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
