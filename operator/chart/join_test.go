@@ -2,16 +2,19 @@ package chart
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"sigs.k8s.io/yaml"
 )
 
 const joinValues = `join:
@@ -176,6 +179,169 @@ func TestTheJoinChangesNoNetworkPolicy(t *testing.T) {
 			}
 			if api := with[release+"-api"]; !slices.Equal(api.Spec.PolicyTypes, ingressOnly) || len(api.Spec.Egress) != 0 {
 				t.Errorf("the policy of the API service limits what goes out: %+v", api.Spec)
+			}
+		})
+	}
+}
+
+// upgrades are the helm upgrade commands of the docs, by file, each as the
+// values it gives with --set.
+func upgrades(t *testing.T) map[string][]string {
+	t.Helper()
+	out := map[string][]string{}
+	for _, file := range []string{"../../docs/clusters.md", "../../docs/install.md"} {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.ReplaceAll(string(raw), "\\\n", " "), "\n")
+		for i, line := range lines {
+			if !strings.Contains(line, "helm upgrade") {
+				continue
+			}
+			fields := strings.Fields(line)
+			sets := []string{}
+			for j, f := range fields {
+				if f == "--set" && j+1 < len(fields) {
+					sets = append(sets, fields[j+1])
+				}
+			}
+			out[fmt.Sprintf("%s:%d", filepath.Base(file), i+1)] = sets
+		}
+	}
+	if len(out) < 2 {
+		t.Fatalf("the docs have %d helm upgrade commands, want one in clusters.md and one in install.md", len(out))
+	}
+	return out
+}
+
+// setValues are the values of --set flags as a values file, typed as Helm
+// types them: true and false as booleans, a whole number as a number.
+func setValues(t *testing.T, sets []string) string {
+	t.Helper()
+	root := map[string]any{}
+	for _, s := range sets {
+		key, val, _ := strings.Cut(s, "=")
+		path := strings.Split(key, ".")
+		m := root
+		for _, k := range path[:len(path)-1] {
+			next, ok := m[k].(map[string]any)
+			if !ok {
+				next = map[string]any{}
+				m[k] = next
+			}
+			m = next
+		}
+		var v any = val
+		if n, err := strconv.ParseInt(val, 10, 64); err == nil && (val == "0" || val[0] != '0') {
+			v = n
+		} else if val == "true" || val == "false" {
+			v = val == "true"
+		}
+		m[path[len(path)-1]] = v
+	}
+	out, err := yaml.Marshal(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
+}
+
+// A release installed before the chart had join.* has none of those values,
+// and helm upgrade --reuse-values keeps the values of the release: the
+// defaults in values.yaml of this chart are not there. Each helm upgrade
+// command of the docs must still render the join it asks for, with the
+// defaults of values.yaml for what it does not give. An upgrade with no join
+// value must render too. Helm renders the templates and NOTES.txt here as
+// helm upgrade does, with the values of the old release as those of the chart.
+func TestTheDocsUpgradeAReleaseFromBeforeTheJoin(t *testing.T) {
+	var old map[string]any
+	read(t, "values.yaml", &old)
+	delete(old, "join")
+	oldYAML, err := yaml.Marshal(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmds := upgrades(t)
+	cmds["no join value"] = nil
+	for name, sets := range cmds {
+		t.Run(name, func(t *testing.T) {
+			given := map[string]string{}
+			for _, s := range sets {
+				k, v, _ := strings.Cut(s, "=")
+				given[k] = v
+			}
+			check := func(t *testing.T, objs []map[string]any) {
+				c := apiDeployment(t, objs).Containers[0]
+				var want []string
+				if control := given["join.control"]; control != "" {
+					want = append(want, "--join="+control, "--cluster-name="+given["join.clusterName"])
+					var labels []string
+					for k, v := range given {
+						if l, ok := strings.CutPrefix(k, "join.labels."); ok {
+							labels = append(labels, "--cluster-label="+l+"="+v)
+						}
+					}
+					slices.Sort(labels)
+					want = append(want, labels...)
+					if given["join.caSecret.name"] != "" {
+						want = append(want, "--join-ca=/etc/boxfork/join-ca/ca.crt")
+					}
+				}
+				if got := joinArgs(c.Args); !slices.Equal(got, want) {
+					t.Errorf("join arguments %q, want %q", got, want)
+				}
+				var ref *corev1.SecretKeySelector
+				for _, e := range c.Env {
+					if e.Name == "BOXFORK_JOIN_TOKEN" && e.ValueFrom != nil {
+						ref = e.ValueFrom.SecretKeyRef
+					}
+				}
+				switch name := given["join.tokenSecret.name"]; {
+				case name == "" && ref != nil:
+					t.Errorf("the join token comes from %+v, want no join token", ref)
+				case name != "" && (ref == nil || ref.Name != name || ref.Key != "token"):
+					t.Errorf("the join token comes from %+v, want the key token of the Secret %s", ref, name)
+				}
+			}
+
+			objs, err := renderGoOver(t, old, setValues(t, sets), nil)
+			if err != nil {
+				t.Fatalf("text/template: %v", err)
+			}
+			check(t, objs)
+
+			if _, err := exec.LookPath("helm"); err != nil {
+				return
+			}
+			dir := t.TempDir()
+			if err := os.CopyFS(dir, os.DirFS(".")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "values.yaml"), oldYAML, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{release, dir, "--namespace", namespace}
+			for _, s := range sets {
+				args = append(args, "--set", s)
+			}
+			var stderr bytes.Buffer
+			cmd := exec.Command("helm", append([]string{"template"}, args...)...)
+			cmd.Stderr = &stderr
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("helm template: %v\n%s", err, stderr.String())
+			}
+			check(t, objects(t, string(out)))
+			stderr.Reset()
+			cmd = exec.Command("helm", append([]string{"install", "--dry-run=client"}, args...)...)
+			cmd.Env = append(os.Environ(), "KUBECONFIG="+filepath.Join(dir, "no-kubeconfig"))
+			cmd.Stderr = &stderr
+			if out, err = cmd.Output(); err != nil {
+				t.Fatalf("helm install --dry-run=client, which renders NOTES.txt: %v\n%s", err, stderr.String())
+			}
+			if control := given["join.control"]; control != "" && !strings.Contains(string(out), "joins the control service at "+control) {
+				t.Errorf("the notes do not tell of the join to %s:\n%s", control, out)
 			}
 		})
 	}
