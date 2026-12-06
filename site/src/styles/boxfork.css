@@ -43,7 +43,7 @@
   --bf-ink: #ece5d8;
   --bf-paper: #1b1815;
   --bf-box: #2b2722;
-  --bf-box-fill: #8a6f4a; /* kraft, darker for the dark page */
+  --bf-box-fill: #54432e; /* kraft, darker for the dark page: #ece5d8 on it is 7.5:1 */
   --bf-tag-bg: #ece5d8;
   --bf-tag-fg: #1b1815;
   --bf-link: #ff7a45;
