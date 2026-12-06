@@ -143,7 +143,7 @@ sequenceDiagram
     participant H as Helper (serve mode)
     participant P as Command
     C->>M: Run(spec, stdin, limit)
-    M->>M: use(id): inUse + 1
+    M->>M: use(id): add a lease
     M->>K: keptFor: get or open the connection
     K->>K: take the next free number n, add runs[n]
     K->>H: FrameSpec, number n
@@ -158,7 +158,7 @@ sequenceDiagram
     H-->>K: FrameExit, number n
     Note over K: read removes runs[n] and closes done
     K-->>M: Result, started = true
-    M->>M: done(): inUse - 1
+    M->>M: done(): remove the lease
     M-->>C: Result
 ```
 
@@ -344,7 +344,7 @@ After a `started` error, `runKept` calls `cutOff`. If the sandbox is gone or `dy
 | Pause | Nothing. The helper is frozen with the other processes. | `use` refuses each new command with `ErrPaused`. No frame goes to the helper. The stall timers do not fire. See "Freezes". |
 | Snapshot or fork | Nothing. The engine freezes the container while it saves the files. | A new command uses its own engine exec, which the engine refuses during the freeze. The stall timers do not fire. |
 | Resume | Nothing. The next command uses the same connection, if the sweep did not close it. | None. |
-| Suspend | No code closes the connection. The engine ends the stream when the daemon removes the container. | None: the daemon suspends a sandbox only when `inUse` is zero. |
+| Suspend | No code closes the connection. The engine ends the stream when the daemon removes the container. | None: the daemon suspends a sandbox only when `leases` is empty. |
 | Wake | The sandbox gets a new container. `keptFor` sees a different container, closes the old connection and opens a new one. | None. |
 | Restart of the daemon | The connections are only in memory, thus they end with the process. The first command after the restart opens a new one. | The client lost its request with the daemon. |
 | Client stops the request | Nothing. | The daemon sends `FrameClose`. The helper kills that command only. |

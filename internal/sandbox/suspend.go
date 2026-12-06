@@ -25,50 +25,140 @@ import (
 // A job in the background keeps its sandbox, and its GPUs, for as long as it
 // runs.
 
-// use returns the container of a sandbox that can run things, bringing the
-// sandbox back first if it was suspended. The caller calls done when what it
-// started there has ended; until then the sandbox is not idle.
-func (m *Manager) use(ctx context.Context, id string) (containerID string, done func(), err error) {
+// use returns a lease on the container of a sandbox that can run things,
+// bringing the sandbox back first if it was suspended, and waiting for a
+// reset under way. The caller calls done when what it started there has
+// ended; until then the sandbox is not idle.
+func (m *Manager) use(ctx context.Context, id string) (*lease, error) {
 	for {
 		m.mu.Lock()
 		rec, ok := m.boxes[id]
 		if !ok || rec.hidden() {
 			m.mu.Unlock()
-			return "", nil, ErrNotFound
+			return nil, ErrNotFound
+		}
+		if wait := rec.resetDone; wait != nil {
+			// What it runs is for the sandbox the reset makes.
+			m.mu.Unlock()
+			select {
+			case <-wait:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			continue
 		}
 		if rec.State == StatePaused {
 			m.mu.Unlock()
-			return "", nil, ErrPaused
+			return nil, ErrPaused
 		}
 		if rec.State == StateSuspended {
 			m.mu.Unlock()
 			if err := m.wake(ctx, rec); err != nil {
-				return "", nil, err
+				return nil, err
 			}
 			continue
 		}
-		rec.inUse++
-		containerID = rec.ContainerID
+		l := &lease{m: m, rec: rec, containerID: rec.ContainerID}
+		if rec.leases == nil {
+			rec.leases = map[*lease]struct{}{}
+		}
+		rec.leases[l] = struct{}{}
 		m.mu.Unlock()
-		var once sync.Once
-		return containerID, func() {
-			once.Do(func() {
-				m.mu.Lock()
-				rec.inUse--
-				rec.lastUsed = m.cfg.Now()
-				m.mu.Unlock()
-			})
-		}, nil
+		return l, nil
 	}
 }
 
-// released makes closing a stream end the use of the sandbox it runs in.
-func released(stream *engine.ExecStream, done func()) {
+// A lease is one command or file operation under way in a sandbox, from use
+// to done. A reset that gives the sandbox a new container cuts each lease on
+// the old one: it closes the lease's stream, and what the lease did fails
+// with ErrReset. A client is never told that something worked that ran in
+// a container the sandbox no longer has.
+type lease struct {
+	m           *Manager
+	rec         *record
+	containerID string
+	once        sync.Once
+	// stream and cut are guarded by m.mu.
+	stream *engine.ExecStream
+	cut    bool
+}
+
+// done ends the lease.
+func (l *lease) done() {
+	l.once.Do(func() {
+		l.m.mu.Lock()
+		delete(l.rec.leases, l)
+		l.rec.lastUsed = l.m.cfg.Now()
+		l.m.mu.Unlock()
+	})
+}
+
+// wasCut reports whether a reset took the lease's container away.
+func (l *lease) wasCut() bool {
+	l.m.mu.Lock()
+	defer l.m.mu.Unlock()
+	return l.cut
+}
+
+// attach ties a stream to the lease: closing the stream ends the lease, a
+// reset closes the stream, and the stream then fails with ErrReset.
+func (l *lease) attach(stream *engine.ExecStream) {
 	inner := stream.Closer
 	stream.Closer = closerFunc(func() error {
-		defer done()
+		defer l.done()
 		return inner.Close()
 	})
+	stream.Stdout = cutReader{stream.Stdout, l}
+	stream.Stdin = cutWriter{stream.Stdin, l}
+	l.m.mu.Lock()
+	l.stream = stream
+	cut := l.cut
+	l.m.mu.Unlock()
+	if cut {
+		stream.Close()
+	}
+}
+
+// cutLocked cuts every lease of a sandbox and returns the streams to close.
+// The caller holds m.mu.
+func (rec *record) cutLocked() []*engine.ExecStream {
+	var streams []*engine.ExecStream
+	for l := range rec.leases {
+		l.cut = true
+		if l.stream != nil {
+			streams = append(streams, l.stream)
+		}
+	}
+	return streams
+}
+
+// cutReader is a stream's output that reads as ErrReset once a reset has cut
+// the stream short.
+type cutReader struct {
+	r io.Reader
+	l *lease
+}
+
+func (c cutReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	if err != nil && c.l.wasCut() {
+		err = ErrReset
+	}
+	return n, err
+}
+
+// cutWriter is cutReader for a stream's input.
+type cutWriter struct {
+	w io.Writer
+	l *lease
+}
+
+func (c cutWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	if err != nil && c.l.wasCut() {
+		err = ErrReset
+	}
+	return n, err
 }
 
 type closerFunc func() error
@@ -115,7 +205,7 @@ func (m *Manager) wakeLocked(ctx context.Context, rec *record) error {
 	// leave a container that nothing knows of.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
 	defer cancel()
-	l, err := m.boot(ctx, rec, snapshotRef(disk), true, nil, want)
+	l, err := m.boot(ctx, rec, bootSpec{source: snapshotRef(disk), saved: true, want: want})
 	if err != nil {
 		var noGPU *gpu.ErrUnavailable
 		switch {
@@ -165,7 +255,7 @@ func (m *Manager) idle(rec *record, now time.Time) bool {
 	after := time.Duration(rec.SuspendAfterSeconds) * time.Second
 	// A suspension would not save what is in a volume of the image's, and
 	// would delete it with the container.
-	return after > 0 && len(rec.UnsavedPaths) == 0 && rec.State == StateRunning && !rec.hidden() && rec.inUse == 0 && now.Sub(rec.lastUsed) >= after
+	return after > 0 && len(rec.UnsavedPaths) == 0 && rec.State == StateRunning && !rec.hidden() && len(rec.leases) == 0 && now.Sub(rec.lastUsed) >= after
 }
 
 // Reclaim suspends the sandboxes that have sat idle for as long as they

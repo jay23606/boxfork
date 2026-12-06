@@ -82,6 +82,41 @@ An earlier run on the same machine gave these first numbers. The machine was bus
 
 A fork is now the slowest common operation. The roadmap has an item to measure it again and to decrease it.
 
+### Reset a sandbox
+
+[scripts/proof/reset.sh](../scripts/proof/reset.sh) measured these times on 6 December 2026, with the build `0.1.0-reset2`.
+Each sandbox had 1 CPU and 512 MiB. The snapshot had the files of `ubuntu:24.04` and one small file.
+All 69 checks of that run passed. The load average of the test machine was below 1.3 during the run.
+
+| Operation | Median | 95th percentile | Maximum | Rounds |
+|---|---|---|---|---|
+| Reset, no pool | 167.9 ms | 183.9 ms | 193.1 ms | 30 |
+| Reset, from a pool of the snapshot | 63.9 ms | 73.1 ms | 76.2 ms | 30 |
+| Create from the snapshot, no pool | 107.2 ms | 128.0 ms | 138.8 ms | 30 |
+| Kill, which removes one container | 63.0 ms | 74.4 ms | 76.3 ms | 30 |
+
+The earlier runs with the build `0.1.0-reset` measured the four rows at different times on a busy machine. Thus their rows did not add up. Compare the rows of one run only.
+
+[scripts/proof/reset-phases.sh](../scripts/proof/reset-phases.sh) divides each operation into the steps that Docker reports in its events.
+It ran directly after the run above, with 30 rounds. The table gives the median time of each event, in milliseconds from the start of the request.
+
+| Operation | Answer | Create of the new container | Start | First command of the helper | Kill of the old container | Removal of the old container |
+|---|---|---|---|---|---|---|
+| Reset, no pool | 184.3 | 23.2 | 87.9 | 88.4 | 125.5 | 182.6 |
+| Reset, from a pool | 66.6 | (refill of the pool) | | | 12.4 | 64.7 |
+| Create from the snapshot | 120.3 | 23.3 | 90.2 | 90.8 | | |
+| Kill | 67.5 | | | | 10.0 | 65.4 |
+
+What limits the time:
+
+- Two engine steps use most of the time. The start of a gVisor container takes about 65 ms, from the create to the start. The removal of a gVisor container takes about 55 ms, from the kill to the removal.
+- A reset with no pool does these steps one after the other: the new container starts, the helper answers, and then the old container goes. Thus it costs one create from the snapshot plus one removal: 107.2 + 63.0 = 170.2 ms, and the reset took 167.9 ms.
+- A reset from a pool does not start a container. The removal of the old container is almost all of its time. Its median (63.9 ms) is the median of a kill (63.0 ms).
+- The daemon removes the old container before it answers. That is the decision: no process of the old container continues after the reset. See decision 21 in [decisions.md](decisions.md).
+- Thus a faster reset needs a faster start and removal of a gVisor container, or a removal after the answer. The second choice gives up the guarantee above.
+
+**Not proven:** We did not measure a reset with a GPU, with a large snapshot, or with many resets at the same time.
+
 ## On Kubernetes
 
 These numbers come from a different machine: a kind cluster on Podman, on a laptop with an arm64 chip.
@@ -153,7 +188,7 @@ They need a Linux machine on which the installer put the daemon, and they need r
 
 1. Install the daemon with [`scripts/install.sh`](../scripts/install.sh). See [install.md](install.md).
 2. Make sure that no sandbox of boxfork runs: `boxfork ls`.
-3. Copy `scripts/proof/pool.sh` and `scripts/proof/conn.sh` to the machine.
+3. Copy `scripts/proof/pool.sh`, `scripts/proof/conn.sh`, `scripts/proof/reset.sh` and `scripts/proof/reset-phases.sh` to the machine.
 4. Run the pool script as root:
 
    ```sh
@@ -166,8 +201,15 @@ They need a Linux machine on which the installer put the daemon, and they need r
    KEY="$(cat /var/lib/boxfork/api-key)" N=30 sh conn.sh
    ```
 
-6. Read the last lines. Each script prints `== done, 0 failed` when all checks pass.
-7. Record the numbers on this page, with the machine and the build.
+6. Run the reset script as root:
+
+   ```sh
+   KEY="$(cat /var/lib/boxfork/api-key)" N=30 sh reset.sh
+   KEY="$(cat /var/lib/boxfork/api-key)" N=30 sh reset-phases.sh
+   ```
+
+7. Read the last lines. Each script prints `== done, 0 failed` when all checks pass. `reset-phases.sh` has no checks: it prints only a table of medians.
+8. Record the numbers on this page, with the machine and the build.
 
 Each script prints `PASS` or `FAIL` for each check, and then a table of times.
 A check that fails is more important than a time: correct the cause before you compare numbers.

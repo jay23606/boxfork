@@ -121,8 +121,8 @@ func TestTheListIsWellFormedAndStable(t *testing.T) {
 			t.Errorf("%s is both read-only and destructive", tool.Name)
 		}
 	}
-	if len(seen) != 9 {
-		t.Fatalf("%d tools, want 9", len(seen))
+	if len(seen) != 10 {
+		t.Fatalf("%d tools, want 10", len(seen))
 	}
 }
 
@@ -566,6 +566,8 @@ func TestNeedsSandbox(t *testing.T) {
 		{"sandbox_exec", `[1,2]`, false},
 		{"sandbox_exec", `"ls"`, false},
 		{"sandbox_fork", `{}`, true},
+		{"sandbox_reset", `{"snapshot_id":"snap_1"}`, true},
+		{"sandbox_reset", `{"snapshot_id":"snap_1","sandbox_id":"sbx_1"}`, false},
 		{"sandbox_kill", `{}`, false}, // never guessed: removing is asked for by name
 		{"sandbox_create", `{}`, false},
 		{"sandbox_list", `{}`, false},

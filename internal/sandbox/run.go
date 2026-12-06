@@ -44,16 +44,16 @@ func (m *Manager) Exec(ctx context.Context, id string, spec guest.RunSpec) (*Pro
 	if spec.TimeoutMS < 0 {
 		return nil, invalid("timeout cannot be negative")
 	}
-	containerID, done, err := m.use(ctx, id)
+	l, err := m.use(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	stream, err := m.cfg.Engine.Exec(ctx, containerID, engine.ExecSpec{Argv: []string{guest.Path, "run"}})
+	stream, err := m.cfg.Engine.Exec(ctx, l.containerID, engine.ExecSpec{Argv: []string{guest.Path, "run"}})
 	if err != nil {
-		done()
-		return nil, m.engineErr(id, err)
+		l.done()
+		return nil, m.leaseErr(l, err)
 	}
-	released(stream, done)
+	l.attach(stream)
 	p := &Process{stream: stream, in: guest.NewFrameWriter(stream.Stdin), out: bufio.NewReaderSize(stream.Stdout, 64<<10)}
 	b, _ := json.Marshal(spec)
 	if err := p.in.Write(guest.FrameSpec, b); err != nil {
@@ -66,6 +66,9 @@ func (m *Manager) Exec(ctx context.Context, id string, spec guest.RunSpec) (*Pro
 // lost explains a control stream that ended before the command's exit status
 // arrived: the sandbox was killed, or the helper could not run.
 func (p *Process) lost(err error) error {
+	if errors.Is(err, ErrReset) {
+		return ErrReset
+	}
 	msg := "the command's connection to the sandbox was lost"
 	if detail := p.stream.Stderr(); detail != "" {
 		msg += ": " + detail

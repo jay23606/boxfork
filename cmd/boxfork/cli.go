@@ -151,7 +151,7 @@ func secondsPtr(fl *flag.FlagSet, name string, d time.Duration) *float64 {
 var commands = map[string]*command{}
 
 // order is the order commands are listed in.
-var order = []string{"create", "ls", "exec", "cp", "kill", "pause", "resume", "snapshot", "snapshots", "rmsnapshot", "fork", "mkvolume", "volumes", "rmvolume", "pool", "pools", "rmpool", "gpus", "info"}
+var order = []string{"create", "ls", "exec", "cp", "kill", "pause", "resume", "snapshot", "snapshots", "rmsnapshot", "fork", "reset", "mkvolume", "volumes", "rmvolume", "pool", "pools", "rmpool", "gpus", "info"}
 
 func init() {
 	var parsed *flag.FlagSet
@@ -393,6 +393,27 @@ func init() {
 			for _, sb := range f.Sandboxes {
 				fmt.Println(sb.ID)
 			}
+			return nil
+		},
+	}
+	commands["reset"] = &command{
+		usage: "reset [flags] <sandbox> <snapshot>", most: 2, about: "give a sandbox the files of a snapshot under the same id; its processes stop",
+		flags: func(fl *flag.FlagSet) {
+			opt.env = envFlag{}
+			fl.Var(opt.env, "env", "environment variable NAME=value for the new container; may be repeated (default: the snapshot's)")
+		},
+		run: func(ctx context.Context, c *client.Client, args []string, asJSON bool) error {
+			if err := need(args, 2, "the sandbox id and the snapshot id"); err != nil {
+				return err
+			}
+			sb, err := c.Reset(ctx, args[0], client.ResetOptions{Snapshot: args[1], Env: opt.env})
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				return printJSON(sb)
+			}
+			fmt.Println(sb.ID)
 			return nil
 		},
 	}

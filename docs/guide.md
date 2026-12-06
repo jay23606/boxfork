@@ -281,7 +281,7 @@ with Toolkit() as kit:
 **With a model that cannot call tools.** `kit.run_code_blocks(reply_text)` runs the fenced code blocks in a reply.
 It returns the output of the blocks as text.
 
-These are the nine tools:
+These are the ten tools:
 
 - `sandbox_create`
 - `sandbox_exec`
@@ -289,6 +289,7 @@ These are the nine tools:
 - `sandbox_write_file`
 - `sandbox_snapshot`
 - `sandbox_fork`
+- `sandbox_reset`
 - `sandbox_list`
 - `sandbox_kill`
 - `gpu_list`

@@ -294,7 +294,7 @@ In the pull request, give the line, the defect and the name of the test that fai
 ## Proof scripts
 
 A proof script does checks on a real engine. It also measures times.
-The two scripts are [scripts/proof/pool.sh](../scripts/proof/pool.sh) and [scripts/proof/conn.sh](../scripts/proof/conn.sh).
+The three scripts are [scripts/proof/pool.sh](../scripts/proof/pool.sh), [scripts/proof/conn.sh](../scripts/proof/conn.sh) and [scripts/proof/reset.sh](../scripts/proof/reset.sh).
 Each script sends requests directly to the HTTP API with `curl`. Thus the start of the CLI is not in the times.
 
 The script [scripts/proof/control-phase3.sh](../scripts/proof/control-phase3.sh) is different: it needs no engine and runs on your computer.
@@ -324,20 +324,21 @@ Then compare the settings file with your settings and run `systemctl restart box
 2. Become root.
 3. Run `KEY=$(cat /var/lib/boxfork/api-key) N=20 sh pool.sh`.
 4. Run `KEY=$(cat /var/lib/boxfork/api-key) N=30 sh conn.sh`.
-5. Read each line that starts with `FAIL`. Read the last line, `== done, <number> failed`.
-6. Keep the full output. Put it in the pull request.
+5. Run `KEY=$(cat /var/lib/boxfork/api-key) N=30 sh reset.sh`.
+6. Read each line that starts with `FAIL`. Read the last line, `== done, <number> failed`.
+7. Keep the full output. Put it in the pull request.
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `KEY` | None. It is necessary. | The API key. |
 | `URL` | `http://127.0.0.1:7070` | The address of the daemon. |
-| `N` | 20 in `pool.sh`, 30 in `conn.sh` | The number of rounds for each time measurement. |
+| `N` | 20 in `pool.sh`, 30 in `conn.sh` and `reset.sh` | The number of rounds for each time measurement. |
 | `IMAGE` | `ubuntu:24.04` | The image of the sandboxes. |
 
 Each check prints one line that starts with `PASS` or `FAIL`.
 The section `== timings` at the end gives the median, the 90th percentile and the maximum of each measurement.
 
-The exit status of `conn.sh` is not zero if a check failed.
+The exit status of `conn.sh` and of `reset.sh` is not zero if a check failed.
 The exit status of `pool.sh` is zero also when a check failed. Read its last line.
 
 ### What `pool.sh` proves

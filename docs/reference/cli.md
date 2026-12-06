@@ -31,6 +31,7 @@ Source:
 | `boxfork snapshots` | List the snapshots. |
 | `boxfork rmsnapshot <snapshot>...` | Delete snapshots. |
 | `boxfork fork [flags] <sandbox>` | Fork a sandbox and print the identifiers of the forks. |
+| `boxfork reset [flags] <sandbox> <snapshot>` | Put a sandbox back to the files of a snapshot, under the same identifier. |
 | `boxfork mkvolume <name>` | Create a volume. |
 | `boxfork volumes` | List the volumes. |
 | `boxfork rmvolume <volume>...` | Delete volumes. |
@@ -373,6 +374,31 @@ sbx_w5z3k7nq2xm6c4ra
 
 With `--json`, the command prints the identifier of the temporary snapshot and the sandbox objects.
 If the daemon cannot create all forks, it creates none.
+
+### `boxfork reset`
+
+```
+boxfork reset [flags] <sandbox> <snapshot>
+```
+
+This command puts a sandbox back to the files of a snapshot. The sandbox keeps its identifier. The command prints the identifier.
+The snapshot can be a snapshot of a different sandbox.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--env NAME=value` | The variables that the snapshot holds | An environment variable for the new container, on top of those of the snapshot. You can give the flag more than one time. |
+
+```sh
+$ boxfork reset sbx_k3v7q2mzj5xw4n6a snap_d7k2m5xq4w6zr3pa
+sbx_k3v7q2mzj5xw4n6a
+```
+
+- All files outside the volumes become those of the snapshot. All processes stop.
+- A command that runs in the sandbox at that moment fails with `sandbox_reset`.
+- The timeout, the settings, the metadata, the volumes and the GPUs stay.
+- If the reset fails, the sandbox stays as it was.
+- A paused sandbox is not reset. Resume it first.
+- With `--json`, the command prints the sandbox object.
 
 ## Volumes
 

@@ -12,7 +12,7 @@ import { createInterface } from "node:readline";
 
 import {
   BoxforkError, APIError, CommandError, DaemonUnreachable, GPUUnavailable, gpus, hostInfo, NotFound, parseMount,
-  Sandbox, Snapshot, Toolkit, Unauthorized, Volume,
+  Sandbox, SandboxReset, Snapshot, Toolkit, Unauthorized, Volume,
 } from "../src/index.ts";
 
 let server: ChildProcessWithoutNullStreams;
@@ -399,6 +399,37 @@ describe("lifecycle", () => {
   });
 });
 
+describe("reset", () => {
+  test("a reset keeps the id", async () => {
+    const sbx = await Sandbox.create({ timeout: 600, metadata: { run: "1" } });
+    const expires = (await sbx.info()).expiresAt!.getTime();
+    const snap = await sbx.snapshot();
+    for (const to of [snap, snap.id]) { // the object or its id
+      await sbx.reset(to, { env: { EPISODE: "2" } });
+      const info = await sbx.info();
+      expect([info.id, info.snapshot, info.metadata, info.state, info.expiresAt!.getTime()])
+        .toEqual([sbx.id, snap.id, { run: "1" }, "running", expires]);
+      expect((await sbx.run("echo after")).stdout).toBe("after\n");
+    }
+    expect((await rejects(sbx.reset("snap_nope"), NotFound)).code).toBe("snapshot_not_found");
+  });
+
+  test("a command under way is told", async () => {
+    const sbx = await Sandbox.create();
+    const snap = await sbx.snapshot();
+    const plain = sbx.run(`touch ${p("ts-plain")}; sleep 30`).catch((e: unknown) => e);
+    const streamed = sbx.run(`touch ${p("ts-streamed")}; sleep 30`, { onStdout: () => {} }).catch((e: unknown) => e);
+    for (const name of ["ts-plain", "ts-streamed"]) {
+      for (let i = 0; i < 500 && !existsSync(p(name)); i++) await Bun.sleep(10);
+    }
+    await sbx.reset(snap);
+    for (const got of [await plain, await streamed]) {
+      expect(got).toBeInstanceOf(SandboxReset);
+      expect((got as SandboxReset).code).toBe("sandbox_reset");
+    }
+  });
+});
+
 describe("toolkit", () => {
   const kits: Toolkit[] = [];
   const kit = (options = {}) => {
@@ -415,7 +446,7 @@ describe("toolkit", () => {
     const k = kit();
     const raw = await k.tools("raw");
     const names = raw.map((t) => String(t.name));
-    expect(names).toEqual(["sandbox_create", "sandbox_exec", "sandbox_read_file", "sandbox_write_file", "sandbox_snapshot", "sandbox_fork", "sandbox_list", "sandbox_kill", "gpu_list"]);
+    expect(names).toEqual(["sandbox_create", "sandbox_exec", "sandbox_read_file", "sandbox_write_file", "sandbox_snapshot", "sandbox_fork", "sandbox_reset", "sandbox_list", "sandbox_kill", "gpu_list"]);
     const schema = raw[1]!.input_schema as Record<string, unknown>;
     expect([schema.type, schema.required]).toEqual(["object", ["command"]]);
 
@@ -645,7 +676,7 @@ describe("toolkit", () => {
       [],
     ];
     const messages: Record<string, unknown>[] = [{ role: "user", content: "What is six times seven? Use the sandbox." }];
-    expect((await k.tools("openai")).length).toBe(9);
+    expect((await k.tools("openai")).length).toBe(10);
     for (const calls of script) {
       messages.push({ role: "assistant", tool_calls: calls });
       for (const call of calls) messages.push((await k.runToolCall(call)).asOpenAIMessage());

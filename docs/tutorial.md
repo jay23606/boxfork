@@ -228,11 +228,11 @@ A model gets a sandbox in one of three ways:
 
 | The model or agent | How it gets the sandbox | What boxfork gives |
 |---|---|---|
-| An agent app that speaks MCP, for example Claude Code, Codex or Cursor | The app starts `boxfork mcp` | Nine tools over MCP |
+| An agent app that speaks MCP, for example Claude Code, Codex or Cursor | The app starts `boxfork mcp` | Ten tools over MCP |
 | A model API with tool calls, for example GLM, DeepSeek, an OpenAI-compatible API, Claude or Gemini | Your loop sends the tools, and runs each tool call that the model returns | `Toolkit.tools()` and `Toolkit.run_tool_call()` |
 | A model without tool calls | The model writes code blocks in its text | `Toolkit.run_code_blocks()` |
 
-The nine tools are `sandbox_create`, `sandbox_exec`, `sandbox_read_file`, `sandbox_write_file`, `sandbox_snapshot`, `sandbox_fork`, `sandbox_list`, `sandbox_kill` and `gpu_list`.
+The ten tools are `sandbox_create`, `sandbox_exec`, `sandbox_read_file`, `sandbox_write_file`, `sandbox_snapshot`, `sandbox_fork`, `sandbox_reset`, `sandbox_list`, `sandbox_kill` and `gpu_list`.
 [reference/mcp-and-tools.md](reference/mcp-and-tools.md) gives each tool and its fields.
 
 ### An agent app, through MCP
@@ -291,7 +291,7 @@ The next section gives the run that we did.
 On 5 December 2026 the model `z-ai/glm-5.4` did a task through OpenRouter.
 The tool kit ran each tool call on a daemon with Podman on a Mac.
 
-The model got the nine tools as text in its prompt, not in the `tools` field.
+The model got the ten tools as text in its prompt, not in the `tools` field.
 It sent each tool call as one JSON object, for example `{"name": "sandbox_fork", "arguments": {"count": 2}}`.
 The loop gave each object to `run_tool_call()` and sent the result back to the model.
 

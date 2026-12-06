@@ -109,6 +109,7 @@ func (s *Server) routes(auth func(http.HandlerFunc) http.Handler) http.Handler {
 	route("POST /v1/sandboxes/{id}/exec", s.exec)
 	route("POST /v1/sandboxes/{id}/snapshot", s.snapshot)
 	route("POST /v1/sandboxes/{id}/fork", s.fork)
+	route("POST /v1/sandboxes/{id}/reset", s.reset)
 	route("GET /v1/snapshots", s.listSnapshots)
 	route("GET /v1/snapshots/{id}", s.getSnapshot)
 	route("DELETE /v1/snapshots/{id}", s.deleteSnapshot)
@@ -207,6 +208,8 @@ func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 		WriteError(w, http.StatusNotFound, "sandbox_not_found", "no sandbox with that id; it may have timed out or been killed")
 	case errors.Is(err, sandbox.ErrPaused):
 		WriteError(w, http.StatusConflict, "sandbox_paused", "the sandbox is paused; resume it first")
+	case errors.Is(err, sandbox.ErrReset):
+		WriteError(w, http.StatusConflict, "sandbox_reset", err.Error())
 	case errors.As(err, &inv):
 		WriteError(w, http.StatusBadRequest, "invalid_request", inv.Msg)
 	case errors.As(err, &limit):
@@ -511,6 +514,25 @@ func (s *Server) fork(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+// reset gives a sandbox the files of a snapshot under the same id.
+func (s *Server) reset(w http.ResponseWriter, r *http.Request) error {
+	var body struct {
+		Snapshot string            `json:"snapshot"`
+		Env      map[string]string `json:"env"`
+	}
+	if err := decode(w, r, &body); err != nil {
+		return err
+	}
+	// A client that hangs up must not stop a reset half-way; the manager
+	// sees to that once the reset has started.
+	sb, err := s.Manager.Reset(r.Context(), r.PathValue("id"), sandbox.ResetRequest{Snapshot: body.Snapshot, Env: body.Env})
+	if err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, sb)
+	return nil
+}
+
 func (s *Server) listSnapshots(w http.ResponseWriter, _ *http.Request) error {
 	writeJSON(w, http.StatusOK, map[string]any{"snapshots": s.Manager.ListSnapshots()})
 	return nil
@@ -681,6 +703,8 @@ type event struct {
 	TimedOut bool   `json:"timed_out,omitempty"`
 	Error    string `json:"error,omitempty"`
 	Message  string `json:"message,omitempty"`
+	// Code is the API's error code of an "error" event, where it has one.
+	Code string `json:"code,omitempty"`
 }
 
 func (s *Server) exec(w http.ResponseWriter, r *http.Request) error {
@@ -755,7 +779,11 @@ func (s *Server) exec(w http.ResponseWriter, r *http.Request) error {
 		if err != nil {
 			if ctx.Err() == nil {
 				// The status line is already sent, so the failure is an event.
-				send(event{Type: "error", Message: err.Error()})
+				ev := event{Type: "error", Message: err.Error()}
+				if errors.Is(err, sandbox.ErrReset) {
+					ev.Code = "sandbox_reset"
+				}
+				send(ev)
 			}
 			return nil
 		}

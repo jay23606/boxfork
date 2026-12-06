@@ -47,7 +47,7 @@ const (
 )
 
 const instructions = "boxfork runs code in isolated Linux sandboxes on the user's own machine or server. " +
-	"sandbox_exec, sandbox_read_file, sandbox_write_file, sandbox_snapshot and sandbox_fork work with no sandbox_id: this session gets a sandbox of its own on first use. " +
+	"sandbox_exec, sandbox_read_file, sandbox_write_file, sandbox_snapshot, sandbox_fork and sandbox_reset work with no sandbox_id: this session gets a sandbox of its own on first use. " +
 	"Files stay between calls; shell state such as cd or exported variables does not. " +
 	"Sandboxes started in this session are removed when it ends or after they go unused for a while, so save what matters outside them."
 

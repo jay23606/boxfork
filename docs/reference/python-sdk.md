@@ -53,7 +53,7 @@ with Sandbox.create("python:3.12") as sbx:
 | `host_info` | function | Describe the daemon. |
 | `Toolkit` | class | Give the sandbox tools to a model. |
 | `ToolResult` | data class | The result of a tool call. |
-| `BoxforkError` and five more | exceptions | See [Exceptions](#exceptions). |
+| `BoxforkError` and six more | exceptions | See [Exceptions](#exceptions). |
 
 All data classes are frozen: you cannot change their fields.
 
@@ -182,6 +182,7 @@ for info in Sandbox.list():
 | `run(cmd, **options)` | `CommandResult` | Run a command. The same as `commands.run`. |
 | `snapshot(*, metadata=None)` | `Snapshot` | Save the files of the sandbox. The snapshot does not contain the processes. |
 | `fork(count=1, *, gpu=None, timeout=None, metadata=None)` | `List[Sandbox]` | Make new sandboxes with the same files. |
+| `reset(snapshot, *, env=None)` | `None` | Put the sandbox back to the files of a snapshot. The ID stays. |
 | `pause()` | `None` | Pause the sandbox. The timeout clock stops. |
 | `resume()` | `None` | Resume a paused sandbox. |
 | `set_timeout(seconds)` | `None` | Make the sandbox end this number of seconds from now. `0` means never. |
@@ -198,6 +199,30 @@ The parameters of `fork`:
 
 A fork is all or nothing. If the daemon cannot create one fork, it creates none and the method raises an exception.
 A fork has the files of the sandbox. It has none of its processes.
+
+The parameters of `reset`:
+
+| Parameter | Type | Default | Meaning |
+|---|---|---|---|
+| `snapshot` | `Union[str, Snapshot]` | Necessary | The snapshot, or its ID. It can be a snapshot of a different sandbox. |
+| `env` | `Optional[Mapping[str, str]]` | The variables that the snapshot holds | Environment variables for the new container, on top of those of the snapshot. |
+
+After `reset`, the files outside the volumes are those of the snapshot, and all processes are stopped.
+The ID, the timeout, the settings, the metadata, the volumes and the GPUs stay.
+A command or a file operation that runs at that moment raises `SandboxReset`.
+
+A download is different when its data started to arrive before the reset. The status of the download came before the reset, so the download raises `BoxforkError` with the message "cut short".
+If the reset fails, the sandbox stays as it was. A paused sandbox raises `APIError` with the code `sandbox_paused`.
+[internals/reset.md](../internals/reset.md) gives the full list of what stays and what goes.
+
+```python
+with Sandbox.create("python:3.12") as env:
+    env.run("pip install -q numpy", check=True)
+    start = env.snapshot()
+    for episode in range(10):
+        env.reset(start)  # the same id, the files of the start
+        env.run("python3 /work/episode.py")
+```
 
 ```python
 with Sandbox.create("python:3.12") as sbx:
@@ -543,7 +568,8 @@ BoxforkError
 ├── APIError
 │   ├── NotFound
 │   ├── Unauthorized
-│   └── GPUUnavailable
+│   ├── GPUUnavailable
+│   └── SandboxReset
 └── CommandError
 ```
 
@@ -555,6 +581,7 @@ BoxforkError
 | `NotFound` | The status is 404. A sandbox, a snapshot, a volume, a pool or a file does not exist. | The same as `APIError`. |
 | `Unauthorized` | The status is 401. The API key is missing or wrong. | The same as `APIError`. |
 | `GPUUnavailable` | The code is `gpu_unavailable`. | The same as `APIError`. |
+| `SandboxReset` | The code is `sandbox_reset`. A reset of the sandbox stopped the command or the file operation. Run it again if necessary. | The same as `APIError`. |
 | `CommandError` | A command with `check=True` failed. | `result` (`CommandResult`) |
 
 `code` is the error code of the HTTP API. [http-api.md](http-api.md) lists the codes.
@@ -594,7 +621,7 @@ A `Toolkit` gives a model the sandbox tools and does the tool calls of the model
 The tool kit does not call a model. It works with each model API that accepts tools as JSON Schema.
 
 The daemon has the tool definitions. The tool kit gets them from `GET /v1/tools` and does each call through `POST /v1/tools/{name}`.
-[mcp-and-tools.md](mcp-and-tools.md) describes the nine tools, their arguments and their answers.
+[mcp-and-tools.md](mcp-and-tools.md) describes the ten tools, their arguments and their answers.
 
 ### `Toolkit`
 

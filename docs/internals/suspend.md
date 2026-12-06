@@ -37,7 +37,7 @@ A value of zero in the request means "never", also on a host with a default. `Cr
 | The image has no unsaved path. | `len(UnsavedPaths) == 0` | A suspension does not save the volumes that the image makes for itself. The engine deletes them with the container. |
 | The sandbox runs. | `State == StateRunning` | A paused sandbox has frozen processes that must not be lost. |
 | A client owns the sandbox, and no kill is in progress. | `!hidden()` | A waiting sandbox and a copy of a fork in progress are not idle. |
-| No command and no file operation is in progress. | `inUse == 0` | See "The count of uses" in [manager.md](manager.md). |
+| No command and no file operation is in progress. | `len(leases) == 0` | See "The count of uses" in [manager.md](manager.md). |
 | The last use was a full idle time before now. | `now - lastUsed >= SuspendAfterSeconds` | |
 
 `idle` does not ask the sandbox. Three more checks in `suspend` come after it:
@@ -49,7 +49,7 @@ A value of zero in the request means "never", also on a host with a default. `Cr
 ### The `procs` question
 
 A command can start a process and return. The process continues, and the daemon has no connection to it.
-`inUse` is then zero, but the sandbox does work. Thus the daemon asks the helper.
+`leases` is then empty, but the sandbox does work. Thus the daemon asks the helper.
 
 `suspend` calls `m.ask(ctx, containerID, "procs", 30*time.Second)`. `ask` runs `/.boxfork/guest procs` in the container through `Engine.Exec`.
 The helper prints one number. The code is in [internal/guest/procs.go](../../internal/guest/procs.go).
@@ -283,7 +283,7 @@ From then on the sandbox runs while it is idle, and it keeps its GPUs. Commands,
 | Race | Guard |
 |---|---|
 | A pause, a resume or a snapshot is in progress when `Reclaim` looks. | `suspend` uses `opMu.TryLock` and stops if it fails. |
-| A command starts while the helper answers `procs`. | Step 6 examines `inUse` again under `m.mu`. |
+| A command starts while the helper answers `procs`. | Step 6 examines `leases` again under `m.mu`. |
 | A command starts and ends while the helper answers `procs`. | `done` changes `lastUsed`. Step 6 compares it with `seen`. |
 | A command comes after step 7. | `use` finds `suspended` and waits for `opMu` in `wake`. Then it wakes the sandbox. |
 | A command comes during a suspension that then fails. | `wakeLocked` finds the state `running` and returns nil. `use` continues in the old container. |

@@ -48,8 +48,11 @@ type Fake struct {
 	Runtimes []string
 	// Fail makes the named operation return an error: "Create", "CopyIn",
 	// "Start", "Remove", "Exec", "EnsureImage", "EnsureNetwork", "Pause",
-	// "Commit", "RemoveImage".
+	// "Commit", "RemoveImage", "Kill".
 	Fail map[string]error
+	// RefuseRemove, when set, is asked before each removal; an error it
+	// returns is the removal's answer, and the container stays.
+	RefuseRemove func(id string) error
 	// BrokenRuntimes are runtimes the engine lists but cannot start a
 	// container with.
 	BrokenRuntimes map[string]bool
@@ -362,6 +365,14 @@ func (f *Fake) Remove(ctx context.Context, id string) error {
 	if err := f.fail("Remove"); err != nil {
 		return err
 	}
+	f.mu.Lock()
+	refuse := f.RefuseRemove
+	f.mu.Unlock()
+	if refuse != nil {
+		if err := refuse(id); err != nil {
+			return err
+		}
+	}
 	// As a real engine: a request that was given up is not carried out.
 	if err := ctx.Err(); err != nil {
 		return err
@@ -391,6 +402,25 @@ func (f *Fake) Remove(ctx context.Context, id string) error {
 	}
 	return answer
 }
+
+// Kill stops every process of a container and leaves the container, as the
+// real engine's kill does.
+func (f *Fake) Kill(_ context.Context, id string) error {
+	if err := f.fail("Kill"); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c, err := f.get(id)
+	if err != nil {
+		return err
+	}
+	c.Running = false
+	f.endStreams(id)
+	return nil
+}
+
+var _ engine.Killer = (*Fake)(nil)
 
 func (f *Fake) setPaused(id string, paused bool) error {
 	if err := f.fail("Pause"); err != nil {
