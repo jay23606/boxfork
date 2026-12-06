@@ -275,15 +275,18 @@ func TestToolsList(t *testing.T) {
 			t.Errorf("tool %v carries the API's field names, not the protocol's", tool["name"])
 		}
 	}
-	want := "sandbox_create sandbox_exec sandbox_read_file sandbox_write_file sandbox_snapshot sandbox_fork sandbox_list sandbox_kill gpu_list"
+	want := "sandbox_create sandbox_exec sandbox_read_file sandbox_write_file sandbox_snapshot sandbox_fork sandbox_reset sandbox_list sandbox_kill gpu_list"
 	if strings.Join(names, " ") != want {
 		t.Fatalf("tools: %v", names)
 	}
-	ann := list[7].(obj)["annotations"].(obj)
+	ann := list[8].(obj)["annotations"].(obj)
 	if ann["destructiveHint"] != true || ann["readOnlyHint"] != false {
 		t.Fatalf("sandbox_kill is annotated %v", ann)
 	}
-	if ann := list[6].(obj)["annotations"].(obj); ann["readOnlyHint"] != true || ann["destructiveHint"] != false {
+	if ann := list[6].(obj)["annotations"].(obj); ann["destructiveHint"] != true || ann["readOnlyHint"] != false {
+		t.Fatalf("sandbox_reset is annotated %v", ann)
+	}
+	if ann := list[7].(obj)["annotations"].(obj); ann["readOnlyHint"] != true || ann["destructiveHint"] != false {
 		t.Fatalf("sandbox_list is annotated %v", ann)
 	}
 }
@@ -481,7 +484,7 @@ func TestTheOlderHandshake(t *testing.T) {
 		t.Fatalf("ping answered %v", res)
 	}
 	a.write(obj{"jsonrpc": "2.0", "id": "l", "method": "tools/list"})
-	if n := len(a.wait("l", 5*time.Second)["result"].(obj)["tools"].([]any)); n != 9 {
+	if n := len(a.wait("l", 5*time.Second)["result"].(obj)["tools"].([]any)); n != 10 {
 		t.Fatalf("%d tools listed to an old client", n)
 	}
 	a.write(obj{"jsonrpc": "2.0", "id": "c", "method": "tools/call", "params": obj{"name": "sandbox_exec", "arguments": obj{"command": "echo old client"}}})
@@ -693,7 +696,7 @@ func TestNoDaemon(t *testing.T) {
 	a := connect(t, func(s *mcp.Session) { s.Backend = c })
 	// The tools are still listed: an agent started before the daemon is not
 	// left with nothing.
-	if n := len(a.ask("tools/list", nil)["result"].(obj)["tools"].([]any)); n != 9 {
+	if n := len(a.ask("tools/list", nil)["result"].(obj)["tools"].([]any)); n != 10 {
 		t.Fatalf("%d tools listed with no daemon", n)
 	}
 	for _, call := range []struct {

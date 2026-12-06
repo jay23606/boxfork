@@ -82,6 +82,31 @@ An earlier run on the same machine gave these first numbers. The machine was bus
 
 A fork is now the slowest common operation. The roadmap has an item to measure it again and to decrease it.
 
+### Reset a sandbox
+
+[scripts/proof/reset.sh](../scripts/proof/reset.sh) measured these times on 6 December 2026, with the build `0.1.0-reset`.
+Each sandbox had 1 CPU and 512 MiB. The snapshot had the files of `ubuntu:24.04` and one small file.
+The table gives the third full run. All 66 checks of that run passed.
+
+| Operation | Median | 95th percentile | Maximum | Rounds |
+|---|---|---|---|---|
+| Reset, no pool | 157.6 ms | 186.7 ms | 205.8 ms | 30 |
+| Reset, from a pool of the snapshot | 60.5 ms | 112.2 ms | 137.2 ms | 30 |
+| Create from the snapshot, no pool | 136.2 ms | 224.8 ms | 238.9 ms | 30 |
+| Kill, which removes one container | 83.5 ms | 145.4 ms | 169.8 ms | 30 |
+
+The second run, on the same machine a few minutes before, gave these medians: 154.4 ms for a reset with no pool, 56.2 ms from a pool, 97.3 ms for a create and 57.1 ms for a kill.
+The machine was busier during the third run. Compare the rows of one run, not the runs.
+
+What limits the time:
+
+- A reset with no pool starts a container from the snapshot and then removes the old container. It thus costs about one create from the snapshot plus one removal.
+- A reset from a pool does not start a container. Its time is almost the time of the removal of the old container. The median of a reset from a pool is near the median of a kill.
+- The daemon removes the old container before it answers. That is the decision: no process of the old container continues after the reset. See decision 21 in [decisions.md](decisions.md).
+- Thus a faster reset from a pool needs a faster removal of a gVisor container, or a removal after the answer. The second choice gives up the guarantee above.
+
+**Not proven:** We did not measure a reset with a GPU, with a large snapshot, or with many resets at the same time.
+
 ## On Kubernetes
 
 These numbers come from a different machine: a kind cluster on Podman, on a laptop with an arm64 chip.
@@ -153,7 +178,7 @@ They need a Linux machine on which the installer put the daemon, and they need r
 
 1. Install the daemon with [`scripts/install.sh`](../scripts/install.sh). See [install.md](install.md).
 2. Make sure that no sandbox of boxfork runs: `boxfork ls`.
-3. Copy `scripts/proof/pool.sh` and `scripts/proof/conn.sh` to the machine.
+3. Copy `scripts/proof/pool.sh`, `scripts/proof/conn.sh` and `scripts/proof/reset.sh` to the machine.
 4. Run the pool script as root:
 
    ```sh
@@ -166,8 +191,14 @@ They need a Linux machine on which the installer put the daemon, and they need r
    KEY="$(cat /var/lib/boxfork/api-key)" N=30 sh conn.sh
    ```
 
-6. Read the last lines. Each script prints `== done, 0 failed` when all checks pass.
-7. Record the numbers on this page, with the machine and the build.
+6. Run the reset script as root:
+
+   ```sh
+   KEY="$(cat /var/lib/boxfork/api-key)" N=30 sh reset.sh
+   ```
+
+7. Read the last lines. Each script prints `== done, 0 failed` when all checks pass.
+8. Record the numbers on this page, with the machine and the build.
 
 Each script prints `PASS` or `FAIL` for each check, and then a table of times.
 A check that fails is more important than a time: correct the cause before you compare numbers.

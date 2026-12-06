@@ -5,7 +5,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
-import { BoxforkError, NotFound } from "./errors.js";
+import { BoxforkError, fromResponse, NotFound } from "./errors.js";
 import { Connection, type ConnectionOptions, sandboxPath } from "./http.js";
 
 /** A GPU of the host. */
@@ -123,7 +123,7 @@ interface RawVolume { name: string; created_at: string; sandboxes?: string[]; de
 interface RawEntry { name: string; path: string; type: Entry["type"]; size: number; mode: string; mtime: string }
 interface RawSnapshot { id: string; sandbox_id?: string; image?: string; metadata?: Record<string, string>; created_at: string; excluded_paths?: string[] }
 interface RawResult { stdout: string; stderr: string; exit_code: number; signal?: string; timed_out?: boolean; truncated?: boolean; error?: string }
-interface RawEvent { type: string; data?: string; exit_code?: number; signal?: string; timed_out?: boolean; error?: string; message?: string }
+interface RawEvent { type: string; data?: string; exit_code?: number; signal?: string; timed_out?: boolean; error?: string; message?: string; code?: string }
 
 function gpuOf(g: RawGPU, sandboxId = g.sandbox_id ?? ""): GPU {
   return { index: g.index, uuid: g.uuid, name: g.name, memoryMb: g.memory_mb, sandboxId, busy: g.busy ?? false, missing: g.missing ?? false, suspect: g.suspect ?? false };
@@ -255,6 +255,8 @@ export class Commands {
               exitCode: ev.exit_code ?? -1, signal: ev.signal ?? "", timedOut: ev.timed_out ?? false, truncated,
             });
           } else if (ev.type === "error") {
+            // The status said 200 before this happened; the code says what it was.
+            if (ev.code) throw fromResponse(200, ev.code, ev.message || "the command failed");
             throw new BoxforkError(ev.message || "the command failed");
           }
         }
@@ -620,6 +622,21 @@ export class Sandbox {
     if (options.metadata) body.metadata = options.metadata;
     const d = await this.connection.call<{ sandboxes: RawSandbox[] }>("POST", sandboxPath(this.id, "/fork"), undefined, body);
     return d.sandboxes.map((s) => new Sandbox(infoOf(s), this.connection));
+  }
+
+  /**
+   * Puts the sandbox back to the files of a snapshot. It keeps its id.
+   *
+   * Everything written since is lost, and every process stops: a command or
+   * file operation that runs at that moment throws {@link SandboxReset}. The
+   * id, timeout, metadata, network setting, volumes and GPUs stay. `env` sets
+   * environment variables of the new container; left out, those saved in
+   * the snapshot apply. A paused sandbox is not reset: resume it first.
+   */
+  async reset(snapshot: string | Snapshot, options: { env?: Record<string, string> } = {}): Promise<void> {
+    const body: Record<string, unknown> = { snapshot: typeof snapshot === "string" ? snapshot : snapshot.id };
+    if (options.env) body.env = options.env;
+    await this.connection.call("POST", sandboxPath(this.id, "/reset"), undefined, body);
   }
 
   /** Freezes every process. The timeout stops while it is paused. */

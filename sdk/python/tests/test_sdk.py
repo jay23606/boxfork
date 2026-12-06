@@ -567,6 +567,55 @@ class TestLifecycle(Base):
             os.environ.update(saved)
 
 
+class TestReset(Base):
+    def test_reset_keeps_the_id(self):
+        sbx = self.sandbox(timeout=600, metadata={"run": "1"})
+        expires = sbx.info.expires_at
+        snap = sbx.snapshot()
+        for to in (snap, snap.id):  # the object or its id
+            sbx.reset(to, env={"EPISODE": "2"})
+            info = sbx.info
+            self.assertEqual((info.id, info.snapshot, info.metadata, info.state, info.expires_at),
+                             (sbx.id, snap.id, {"run": "1"}, "running", expires))
+            self.assertEqual(sbx.run("echo after").stdout, "after\n")
+        with self.assertRaises(NotFound) as raised:
+            sbx.reset("snap_nope")
+        self.assertEqual(raised.exception.code, "snapshot_not_found")
+        # A snapshot that a sandbox came from cannot be deleted.
+        with self.assertRaises(APIError) as raised:
+            snap.delete()
+        self.assertEqual(raised.exception.code, "in_use")
+
+    def test_a_command_under_way_is_told(self):
+        sbx = self.sandbox()
+        snap = sbx.snapshot()
+        got = {}
+
+        def run(name, **options):
+            mark = path("started-" + name)
+            try:
+                sbx.run("touch " + mark + "; sleep 30", **options)
+            except boxfork.BoxforkError as e:
+                got[name] = e
+
+        threads = [threading.Thread(target=run, args=("plain",)),
+                   threading.Thread(target=run, args=("streamed",), kwargs={"on_stdout": lambda _: None})]
+        for t in threads:
+            t.start()
+        for name in ("plain", "streamed"):
+            for _ in range(500):
+                if os.path.exists(path("started-" + name)):
+                    break
+                time.sleep(0.01)
+        sbx.reset(snap)
+        for t in threads:
+            t.join(10)
+        for name in ("plain", "streamed"):
+            self.assertIsInstance(got.get(name), boxfork.SandboxReset, name)
+            self.assertEqual(got[name].code, "sandbox_reset")
+            self.assertIn("reset", str(got[name]))
+
+
 class TestToolkit(Base):
     def kit(self, **options):
         kit = Toolkit(**options)
@@ -578,7 +627,8 @@ class TestToolkit(Base):
         raw = kit.tools("raw")
         names = [t["name"] for t in raw]
         self.assertEqual(names, ["sandbox_create", "sandbox_exec", "sandbox_read_file", "sandbox_write_file",
-                                 "sandbox_snapshot", "sandbox_fork", "sandbox_list", "sandbox_kill", "gpu_list"])
+                                 "sandbox_snapshot", "sandbox_fork", "sandbox_reset", "sandbox_list", "sandbox_kill",
+                                 "gpu_list"])
         schema = raw[1]["input_schema"]
         self.assertEqual((schema["type"], schema["required"]), ("object", ["command"]))
 

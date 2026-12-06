@@ -181,6 +181,18 @@ var list = []Tool{
 		}),
 	},
 	{
+		Name:           "sandbox_reset",
+		SessionSandbox: true,
+		Destructive:    true,
+		Title:          "Reset a sandbox to a snapshot",
+		Description: "Put a sandbox back to the files of a snapshot from sandbox_snapshot. It keeps its sandbox_id, so the same id can be used again from that state, for example to try a task again from the same start. " +
+			"Everything written since is lost, and its running processes are stopped: a command still running in it at that moment fails.",
+		InputSchema: obj([]string{"snapshot_id"}, map[string]any{
+			"sandbox_id":  prop("string", sandboxIDDesc),
+			"snapshot_id": prop("string", "The snapshot whose files the sandbox gets."),
+		}),
+	},
+	{
 		Name:        "sandbox_list",
 		Title:       "List sandboxes",
 		Description: "List the sandboxes that exist on this host, with their image, state, GPUs and when they expire.",
@@ -277,6 +289,8 @@ func explain(err error) Result {
 		return fail("snapshot_not_found", "No snapshot has that id. It may have been deleted.")
 	case errors.Is(err, sandbox.ErrPaused):
 		return fail("sandbox_paused", "The sandbox is paused and cannot run anything until it is resumed.")
+	case errors.Is(err, sandbox.ErrReset):
+		return fail("sandbox_reset", "The sandbox was reset to a snapshot while this ran, and it was stopped. Its files are now those of the snapshot; run it again if it is still wanted.")
 	case errors.As(err, &inv):
 		return fail(CodeInvalid, "Invalid request: %s", inv.Msg)
 	case errors.As(err, &limit):
@@ -376,6 +390,8 @@ func (k *Kit) Call(ctx context.Context, name string, args json.RawMessage) (Resu
 		return k.snapshot(ctx, args), nil
 	case "sandbox_fork":
 		return k.fork(ctx, args), nil
+	case "sandbox_reset":
+		return k.reset(ctx, args), nil
 	case "sandbox_list":
 		return k.listSandboxes(args), nil
 	case "sandbox_kill":
@@ -692,6 +708,29 @@ func (k *Kit) fork(ctx context.Context, args json.RawMessage) Result {
 		b.WriteString(describe(sb) + "\n")
 	}
 	return Result{Text: strings.TrimRight(b.String(), "\n"), Data: map[string]any{"sandbox_ids": ids, "sandboxes": f.Sandboxes}, Created: ids}
+}
+
+func (k *Kit) reset(ctx context.Context, args json.RawMessage) Result {
+	var a struct {
+		SandboxID  string `json:"sandbox_id"`
+		SnapshotID string `json:"snapshot_id"`
+	}
+	if bad := decode(args, &a); bad != nil {
+		return *bad
+	}
+	if a.SandboxID == "" {
+		return fail(CodeInvalid, needID)
+	}
+	if a.SnapshotID == "" {
+		return fail(CodeInvalid, "Invalid arguments: snapshot_id is required. sandbox_snapshot makes one.")
+	}
+	if _, err := k.Manager.Reset(ctx, a.SandboxID, sandbox.ResetRequest{Snapshot: a.SnapshotID}); err != nil {
+		return explain(err)
+	}
+	return Result{
+		Text: fmt.Sprintf("Reset %s to snapshot %s: it has that snapshot's files, under the same id. Its processes were stopped, and nothing written since the snapshot is left.", a.SandboxID, a.SnapshotID),
+		Data: map[string]any{"sandbox_id": a.SandboxID, "snapshot_id": a.SnapshotID},
+	}
 }
 
 func (k *Kit) listSandboxes(args json.RawMessage) Result {

@@ -33,6 +33,13 @@ class GPUUnavailable(APIError):
     """The host has no free GPU of the kind asked for."""
 
 
+class SandboxReset(APIError):
+    """The sandbox was reset to a snapshot while the command or file operation ran, and it was stopped.
+
+    The sandbox now has the snapshot's files. Run the command again if it is still wanted.
+    """
+
+
 class CommandError(BoxforkError):
     """A command run with check=True ended with a non-zero exit code, a signal or a timeout."""
 
@@ -51,4 +58,6 @@ def from_response(status: int, code: str, message: str) -> APIError:
         return NotFound(status, code, message)
     if code == "gpu_unavailable":
         return GPUUnavailable(status, code, message)
+    if code == "sandbox_reset":
+        return SandboxReset(status, code, message)
     return APIError(status, code, message)

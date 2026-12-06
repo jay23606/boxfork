@@ -7,7 +7,7 @@
         print(sbx.run("python3 /work/hello.py").stdout)
 """
 
-from .errors import (BoxforkError, APIError, CommandError, DaemonUnreachable, GPUUnavailable, NotFound,
+from .errors import (BoxforkError, APIError, CommandError, DaemonUnreachable, GPUUnavailable, NotFound, SandboxReset,
                      Unauthorized)
 from .sandbox import (GPU, CommandResult, Entry, Mount, Pool, Sandbox, SandboxInfo, Snapshot, Volume, gpus,
                       host_info)
@@ -16,6 +16,7 @@ from .toolkit import Toolkit, ToolResult
 __all__ = [
     "Sandbox", "SandboxInfo", "Snapshot", "Volume", "Pool", "Mount", "CommandResult", "Entry", "GPU", "gpus", "host_info",
     "Toolkit", "ToolResult",
-    "BoxforkError", "APIError", "NotFound", "Unauthorized", "GPUUnavailable", "DaemonUnreachable", "CommandError",
+    "BoxforkError", "APIError", "NotFound", "Unauthorized", "GPUUnavailable", "SandboxReset", "DaemonUnreachable",
+    "CommandError",
 ]
 __version__ = "0.1.0"

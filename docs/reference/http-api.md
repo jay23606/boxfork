@@ -38,6 +38,7 @@ Source:
 | `POST /v1/sandboxes/{id}/files/rename` | Move a file or a directory. |
 | `POST /v1/sandboxes/{id}/snapshot` | Create a snapshot. |
 | `POST /v1/sandboxes/{id}/fork` | Fork a sandbox. |
+| `POST /v1/sandboxes/{id}/reset` | Put a sandbox back to the files of a snapshot. |
 | `GET /v1/snapshots` | List the snapshots. |
 | `GET /v1/snapshots/{id}` | Get one snapshot. |
 | `DELETE /v1/snapshots/{id}` | Delete a snapshot. |
@@ -132,6 +133,7 @@ An error answer has a status code of 400 or more and this body:
 | `volume_not_found` | 404 | No volume has that name. |
 | `unknown_tool` | 404 | No tool has that name. |
 | `sandbox_paused` | 409 | The sandbox is paused. Resume it first. |
+| `sandbox_reset` | 409 | A reset of the sandbox stopped the command or the file operation. The sandbox now has the files of the snapshot. Send the request again if necessary. |
 | `sandbox_stuck` | 409 | The sandbox is suspended and the daemon cannot wake it. The message tells you what to change. |
 | `already_exists` | 409 | A volume with that name exists. |
 | `in_use` | 409 | A sandbox or a pool uses the snapshot or the volume. |
@@ -480,6 +482,7 @@ Status codes:
 | 400 | `invalid_request` | A field is wrong. |
 | 404 | `sandbox_not_found` | The sandbox does not exist, or it ended while the command ran. |
 | 409 | `sandbox_paused` | The sandbox is paused. |
+| 409 | `sandbox_reset` | A reset of the sandbox stopped the command. |
 | 409 | `sandbox_stuck` | The sandbox is suspended and cannot wake. |
 | 409 | `gpu_unavailable` | The sandbox is suspended and no GPU is free for it. |
 
@@ -532,7 +535,7 @@ The answer also has the headers `Cache-Control: no-store` and `X-Accel-Buffering
 | `stdout` | `data` (string, base64) | A part of the standard output. |
 | `stderr` | `data` (string, base64) | A part of the standard error output. |
 | `exit` | `exit_code` (integer), `signal`, `timed_out`, `error` | The command ended. This is the last event. The fields have the same meaning as in the answer without a stream. |
-| `error` | `message` (string) | The daemon lost the connection to the sandbox. This is the last event. |
+| `error` | `message` (string), `code` (string) | The command did not end in the usual way. This is the last event. `code` is `sandbox_reset` when a reset stopped the command. In other cases `code` is absent: the daemon lost the connection to the sandbox. |
 
 Rules for the stream:
 
@@ -868,6 +871,47 @@ curl -X POST http://127.0.0.1:7070/v1/sandboxes/sbx_k3v7q2mzj5xw4n6a/fork \
     }
   ]
 }
+```
+
+### `POST /v1/sandboxes/{id}/reset`
+
+This route puts a sandbox back to the files of a snapshot. The sandbox keeps its ID.
+Use it to start each episode of reinforcement learning from the same state.
+
+| Field | Type | Default | Meaning and limits |
+|---|---|---|---|
+| `snapshot` | string | Necessary | The ID of the snapshot. It can be a snapshot of a different sandbox. |
+| `env` | object of strings | None | Environment variables for the new container, on top of those that the snapshot holds. The limits are the same as for `POST /v1/sandboxes`. |
+
+The daemon starts a new container from the snapshot. When it runs, the sandbox moves into it, and the daemon removes the old container.
+
+- These stay: the ID, the timeout and `expires_at`, `cpus`, `memory_mb`, `network`, `metadata`, `suspend_after_seconds`, the volumes and the files in them, and the GPUs.
+- These go: the files outside the volumes, all processes, and the kept connection.
+- `image` and `snapshot` change to those of the snapshot. `state` is `running`, also for a sandbox that was suspended.
+- A command or a file operation in progress fails with `sandbox_reset`. A streamed command ends with an `error` event with that code.
+- A command that arrives during the reset waits, and then runs in the new container.
+- The daemon removes the old container before it answers.
+- If the reset fails, the sandbox stays as it was, with its old container and its GPUs.
+- A pool of the snapshot can give its container. The pool must have the same `cpus`, `memory_mb`, `network` and volumes. The sandbox must have no GPU, and the request no `env`.
+- If the client closes the connection, the reset continues.
+
+Status codes:
+
+| Status | Code | Cause |
+|---|---|---|
+| 200 | | The sandbox runs on the snapshot. The answer is the sandbox object. |
+| 400 | `invalid_request` | `snapshot` is missing, or a field is wrong. |
+| 404 | `sandbox_not_found` | The sandbox does not exist. |
+| 404 | `snapshot_not_found` | The snapshot does not exist, or its files are gone. |
+| 409 | `sandbox_paused` | The sandbox is paused. Resume it first. |
+| 409 | `gpu_unavailable` | The sandbox was suspended and no GPU is free for it. It stays suspended. |
+| 409 | `sandbox_stuck` | A volume that the sandbox mounts is gone. |
+| 501 | `unsupported` | The host cannot reset a sandbox. A cluster on Kubernetes gives this answer. |
+
+```sh
+curl -X POST http://127.0.0.1:7070/v1/sandboxes/sbx_k3v7q2mzj5xw4n6a/reset \
+  -H "Authorization: Bearer $BOXFORK_API_KEY" \
+  -d '{"snapshot": "snap_d7k2m5xq4w6zr3pa"}'
 ```
 
 ### `GET /v1/snapshots`
@@ -1267,7 +1311,7 @@ curl -H "Authorization: Bearer $BOXFORK_API_KEY" http://127.0.0.1:7070/v1/tools
 }
 ```
 
-The example shows one of the nine tools.
+The example shows one of the ten tools.
 
 ### `POST /v1/tools/{name}`
 

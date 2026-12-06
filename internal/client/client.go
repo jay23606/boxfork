@@ -358,6 +358,8 @@ type Event struct {
 	TimedOut bool   `json:"timed_out"`
 	Error    string `json:"error"`
 	Message  string `json:"message"`
+	// Code is the API's error code of an "error" event, where it has one.
+	Code string `json:"code"`
 }
 
 // ErrCutShort means a streamed command's connection ended before the
@@ -389,6 +391,10 @@ func (c *Client) ExecStream(ctx context.Context, id string, opts ExecOptions, on
 			case "exit":
 				return ev, nil
 			case "error":
+				if ev.Code != "" {
+					// The status line said 200; the code says what happened.
+					return Event{}, &Error{Status: res.StatusCode, Code: ev.Code, Message: ev.Message}
+				}
 				return Event{}, errors.New(ev.Message)
 			}
 			if on != nil {
@@ -421,6 +427,19 @@ type ForkOptions struct {
 func (c *Client) Fork(ctx context.Context, id string, opts ForkOptions) (sandbox.Fork, error) {
 	var out sandbox.Fork
 	return out, c.call(ctx, "POST", sb(id)+"/fork", nil, opts, &out)
+}
+
+// ResetOptions describes a reset: the snapshot whose files the sandbox
+// gets, and environment variables for its new container.
+type ResetOptions struct {
+	Snapshot string            `json:"snapshot"`
+	Env      map[string]string `json:"env,omitempty"`
+}
+
+// Reset gives a sandbox the files of a snapshot under the same id.
+func (c *Client) Reset(ctx context.Context, id string, opts ResetOptions) (sandbox.Sandbox, error) {
+	var out sandbox.Sandbox
+	return out, c.call(ctx, "POST", sb(id)+"/reset", nil, opts, &out)
 }
 
 func (c *Client) ListSnapshots(ctx context.Context) ([]sandbox.Snapshot, error) {

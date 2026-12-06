@@ -149,7 +149,8 @@ The column "Saved" tells you if the field is in the state file.
 | `claimed` | no | True for a waiting sandbox while a create asks the engine about it. |
 | `suspendAsked` | no | True during a create if the client gave an idle time larger than zero. |
 | `tooDeep` | no | True after the daemon logged that it cannot suspend this sandbox again. |
-| `inUse` | no | The number of commands and file operations in progress. |
+| `leases` | no | The commands and file operations in progress. Each one is a `lease`. |
+| `resetDone` | no | Set while a reset is in progress. A command that arrives waits for it. |
 | `lastUsed` | no | The time of the last use. |
 | `conn`, `connGate`, `noConnIn`, `openFailed`, `frozen`, `thawedAt` | no | The kept connection and the freezes. See [kept-connection.md](kept-connection.md). |
 
@@ -533,7 +534,7 @@ A paused sandbox has these properties:
 - It holds its memory and its GPUs for an unlimited time.
 - `Kill` removes it as it removes each other sandbox.
 
-## The count of uses: `inUse` and `lastUsed`
+## The count of uses: `leases` and `lastUsed`
 
 The daemon must know if a sandbox does work. Idle suspension depends on the answer.
 Two fields of the record hold the answer. No field in the code has the name "busy".
@@ -541,11 +542,13 @@ Two fields of the record hold the answer. No field in the code has the name "bus
 `Manager.use` in [internal/sandbox/suspend.go](../../internal/sandbox/suspend.go) is the one entry point for work in a sandbox:
 
 - It returns `ErrNotFound` for a hidden record and `ErrPaused` for a paused sandbox.
+- It waits while a reset is in progress (`resetDone` is set), and then tries again. See [reset.md](reset.md).
 - It wakes a suspended sandbox and then tries again.
-- It adds 1 to `inUse` and returns the container ID and a function `done`.
+- It makes a `lease` with the container ID, adds it to `leases`, and returns it.
 
-`done` subtracts 1 from `inUse` and sets `lastUsed` to the current time. A `sync.Once` makes a second call of `done` do nothing.
-`released` connects `done` to the close of an `engine.ExecStream`. The use ends when the caller closes the stream.
+A lease is one command or one file operation. `lease.done` removes the lease from `leases` and sets `lastUsed` to the current time. A `sync.Once` makes a second call of `done` do nothing.
+`lease.attach` connects `done` to the close of an `engine.ExecStream`. The use ends when the caller closes the stream.
+A reset cuts each lease on the old container. [reset.md](reset.md) gives the details.
 
 | Caller of `use` | When the use ends |
 |---|---|
@@ -555,7 +558,7 @@ Two fields of the record hold the answer. No field in the code has the name "bus
 
 These places also set `lastUsed`: `Create`, `handOut`, `New`, `setPaused`, the start and the end of a snapshot, a wake, and a suspension that stops.
 
-Neither field is in the state file. After a restart, `inUse` is zero and `lastUsed` is the time of the start.
+Neither field is in the state file. After a restart, `leases` is empty and `lastUsed` is the time of the start.
 [suspend.md](suspend.md) describes how `idle` reads the two fields.
 
 ## Background loops

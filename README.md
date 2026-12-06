@@ -232,7 +232,7 @@ with Toolkit() as kit:
         messages.append(kit.run_tool_call(call).as_openai_message())
 ```
 
-The [user guide](docs/guide.md#give-it-to-an-agent) gives the nine tools and the rules for the sandboxes of an agent.
+The [user guide](docs/guide.md#give-it-to-an-agent) gives the ten tools and the rules for the sandboxes of an agent.
 The [tutorial](docs/tutorial.md) gives a full loop for a model, and a recorded run with GLM 5.4.
 
 ## Documentation

@@ -1016,6 +1016,7 @@ Snapshots on Kubernetes need this, as on one machine. See [snapshots-and-forks.m
 - The check of the traffic out of a sandbox uses one address, the Kubernetes API server. It does not prove the other blocked ranges.
 - `pidsLimit` is kept in the spec, but the pod does not apply it. Kubernetes sets the limit of processes for each node, with `podPidsLimit` of the kubelet.
 - Pause and resume are not available. The API gives `501 unsupported`.
+- A reset to a snapshot is not built. The engine has the method `NoReset`, and the API gives `501 unsupported`. Kill the sandbox and create one from the snapshot. See [reset.md](reset.md).
 - The proof of phase 2 checks one suspension and its wake on the same cluster. It does not check a suspension with volumes or with a pool.
 - The proof saved only small changes: one file written and one file deleted. It started a save of 1 GiB only to kill the agent in it. The time of a large save was not measured.
 - The agent saves only with containerd. A node with CRI-O gets `Failed`.

@@ -27,16 +27,16 @@ func (m *Manager) fsOp(ctx context.Context, id string, spec guest.FSSpec) (*engi
 	if spec.Path == "" {
 		return nil, nil, invalid("path is required")
 	}
-	containerID, done, err := m.use(ctx, id)
+	l, err := m.use(ctx, id)
 	if err != nil {
 		return nil, nil, err
 	}
-	stream, err := m.cfg.Engine.Exec(ctx, containerID, engine.ExecSpec{Argv: []string{guest.Path, "fs", guest.EncodeFSSpec(spec)}})
+	stream, err := m.cfg.Engine.Exec(ctx, l.containerID, engine.ExecSpec{Argv: []string{guest.Path, "fs", guest.EncodeFSSpec(spec)}})
 	if err != nil {
-		done()
-		return nil, nil, m.engineErr(id, err)
+		l.done()
+		return nil, nil, m.leaseErr(l, err)
 	}
-	released(stream, done)
+	l.attach(stream)
 	return stream, bufio.NewReaderSize(stream.Stdout, 64<<10), nil
 }
 
@@ -73,6 +73,9 @@ func answer(stream *engine.ExecStream, r *bufio.Reader) (guest.FSHeader, error) 
 	line, err := readLine(r, maxAnswer)
 	if err == errAnswerTooLarge {
 		return guest.FSHeader{}, &FSError{Code: CodeTooLarge, Message: fmt.Sprintf("the sandbox's answer is over %d MiB; a directory with that many entries cannot be listed in one call", maxAnswer>>20)}
+	}
+	if errors.Is(err, ErrReset) {
+		return guest.FSHeader{}, ErrReset
 	}
 	if err != nil {
 		msg := "the file operation's connection to the sandbox was lost"

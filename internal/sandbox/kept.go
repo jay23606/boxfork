@@ -529,18 +529,21 @@ func (m *Manager) runKept(ctx context.Context, id string, spec guest.RunSpec, st
 	if (spec.Cmd == "") == (len(spec.Argv) == 0) || spec.TimeoutMS < 0 {
 		return Result{}, false, nil // refused, with the reason, by the other way
 	}
-	containerID, done, err := m.use(ctx, id)
+	l, err := m.use(ctx, id)
 	if err != nil {
 		return Result{}, true, err
 	}
-	defer done()
+	defer l.done()
 	// A connection that ended between two commands is found out by the
 	// command that follows: that one gets a new connection.
 	for range 2 {
-		k := m.keptFor(ctx, id, containerID)
+		k := m.keptFor(ctx, id, l.containerID)
 		if k == nil {
 			if err := ctx.Err(); err != nil {
 				return Result{}, true, err
+			}
+			if l.wasCut() {
+				return Result{}, true, ErrReset
 			}
 			return Result{}, false, nil
 		}
@@ -548,11 +551,17 @@ func (m *Manager) runKept(ctx context.Context, id string, spec guest.RunSpec, st
 		if started {
 			if err != nil && ctx.Err() == nil {
 				err = m.cutOff(id, err)
+				if l.wasCut() {
+					err = ErrReset
+				}
 			}
 			return res, true, err
 		}
 		if err := ctx.Err(); err != nil {
 			return Result{}, true, err
+		}
+		if l.wasCut() {
+			return Result{}, true, ErrReset
 		}
 	}
 	return Result{}, false, nil

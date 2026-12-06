@@ -76,6 +76,7 @@ Read [architecture.md](architecture.md) first.
 | [internals/snapshots-and-forks.md](internals/snapshots-and-forks.md) | `internal/sandbox/snapshot.go` | Snapshots, sandboxes from a snapshot, forks |
 | [internals/pools.md](internals/pools.md) | `internal/sandbox/pool.go` | Pools of started sandboxes and the hand-out |
 | [internals/suspend.md](internals/suspend.md) | `internal/sandbox/suspend.go` | Idle suspend and wake |
+| [internals/reset.md](internals/reset.md) | `internal/sandbox/reset.go` | The reset of a sandbox to a snapshot under the same ID |
 | [internals/volumes.md](internals/volumes.md) | `internal/sandbox/volume.go` | Volumes and the model cache |
 | [internals/helper.md](internals/helper.md) | `internal/guest`, `cmd/boxfork-guest` | The helper in each sandbox and its protocol, byte by byte |
 | [internals/engine.md](internals/engine.md) | `internal/engine` | The engine interface, the Docker driver, the test engine, a new backend |
