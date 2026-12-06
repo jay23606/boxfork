@@ -1,14 +1,16 @@
 # The image of boxfork-operator. One image runs the operator and the API
-# service.
+# service. An empty tag means the appVersion of the chart, which is the
+# version of the release.
 image:
-  repository: boxfork-operator
-  tag: dev
+  repository: ghcr.io/mvplab-ai/boxfork-operator
+  tag: ""
   pullPolicy: IfNotPresent
 
-# The image that puts the boxfork helper in each sandbox pod.
+# The image that puts the boxfork helper in each sandbox pod. An empty tag
+# means the appVersion of the chart.
 helperImage:
-  repository: boxfork-helper
-  tag: dev
+  repository: ghcr.io/mvplab-ai/boxfork-helper
+  tag: ""
 
 # The RuntimeClasses of gVisor. Each node that runs sandboxes needs gVisor's
 # runsc and a containerd runtime for each handler. Set create to true to have

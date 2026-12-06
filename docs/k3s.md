@@ -43,7 +43,9 @@ Your computer needs:
 - Docker or Podman, to build the images
 - Python 3.9 or later, for the SDK
 
-There are no published images of boxfork at this time ([#27](https://github.com/mvplab-ai/boxfork/issues/27)), so step 3 builds them on your computer.
+Step 3 builds the images on your computer, as the recorded run did.
+Since version 0.1.0, each release also publishes the images on GHCR, and the chart uses them by default.
+This guide was not run with the published images.
 
 In the commands, replace these names with your values:
 
