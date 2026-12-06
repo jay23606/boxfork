@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -354,6 +355,19 @@ func (r *SandboxReconciler) starting(ctx context.Context, sb *v1alpha1.Sandbox, 
 	if !metav1.IsControlledBy(&next, sb) {
 		return true, 0, r.back(ctx, sb, stays, fmt.Sprintf("a pod named %s is in the way and is not this Sandbox's: delete it, and drain the node again", next.Name))
 	}
+	if !fromSnapshot(&next, mv) {
+		// The next pod of an earlier move, from other files. strays deletes
+		// it; this move waits until it is gone.
+		if stays && !now.Before(deadline) {
+			return true, 0, r.back(ctx, sb, stays, fmt.Sprintf("the next pod %s of an earlier move was not gone in %s", next.Name, r.startTimeout()))
+		}
+		msg := "the next pod of an earlier move is not gone yet"
+		if msg != mv.Message {
+			mv.Message = msg
+			return true, time.Second, nil
+		}
+		return false, time.Second, nil
+	}
 
 	policy := r.ProbeNetwork == nil || (next.Status.PodIP != "" && runs(&next) && r.ProbeNetwork(ctx, next.Status.PodIP))
 	if runs(&next) && policy {
@@ -405,6 +419,7 @@ func (r *SandboxReconciler) makeNext(ctx context.Context, sb *v1alpha1.Sandbox) 
 	at.Status.Moves++
 	at.Status.Image = sb.Status.Move.Image
 	want := podFor(at, r.HelperImage, r.PullSecret, r.EphemeralStorage)
+	want.Labels[v1alpha1.LabelMove] = sb.Status.Move.Snapshot
 	if err := controllerutil.SetControllerReference(sb, want, r.Scheme); err != nil {
 		return nil, err
 	}
@@ -448,10 +463,20 @@ func (r *SandboxReconciler) commit(ctx context.Context, sb *v1alpha1.Sandbox, ol
 // back to: the move is let go, and the sandbox has failed with its pod.
 func (r *SandboxReconciler) back(ctx context.Context, sb *v1alpha1.Sandbox, stays bool, why string) error {
 	mv := sb.Status.Move
+	// From the API server: a next pod made in the last run, or one whose
+	// Create failed after the API server kept it, is not in the cache yet.
 	var next corev1.Pod
-	err := r.Client.Get(ctx, types.NamespacedName{Namespace: sb.Namespace, Name: sb.Next()}, &next)
+	err := r.reader().Get(ctx, types.NamespacedName{Namespace: sb.Namespace, Name: sb.Next()}, &next)
 	switch {
 	case err == nil && metav1.IsControlledBy(&next, sb):
+		fresh, err := r.fresh(ctx, sb)
+		if err != nil {
+			return err
+		}
+		if fresh.Pod() == next.Name {
+			// The move ended in it, and the cache is behind.
+			return errBehind
+		}
 		uid := next.UID
 		if err := r.Client.Delete(ctx, &next, client.Preconditions{UID: &uid}); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
 			return fmt.Errorf("deleting the next pod %s of a move that went back: %w", next.Name, err)
@@ -466,6 +491,93 @@ func (r *SandboxReconciler) back(ctx context.Context, sb *v1alpha1.Sandbox, stay
 	mv.Step, mv.Since = v1alpha1.MoveFailed, metav1.NewTime(r.now())
 	mv.Message = fmt.Sprintf("%s. The sandbox runs on node %s, and a drain of the node waits. "+
 		"Uncordon the node to keep the sandbox there, or delete the Sandbox", why, mv.From)
+	return nil
+}
+
+// errBehind is returned when the cache is behind a change that the
+// operator made: the run does nothing, and the Sandbox is looked at again.
+var errBehind = errors.New("the cache is behind the API server")
+
+// reader reads from the API server where it can, past the cache.
+func (r *SandboxReconciler) reader() client.Reader {
+	if r.APIReader != nil {
+		return r.APIReader
+	}
+	return r.Client
+}
+
+// fresh is the Sandbox as the API server has it now.
+func (r *SandboxReconciler) fresh(ctx context.Context, sb *v1alpha1.Sandbox) (*v1alpha1.Sandbox, error) {
+	if r.APIReader == nil {
+		return sb, nil
+	}
+	var fresh v1alpha1.Sandbox
+	if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(sb), &fresh); err != nil {
+		return nil, err
+	}
+	return &fresh, nil
+}
+
+// imageOf is the image of the sandbox's container in a pod.
+func imageOf(p *corev1.Pod) string {
+	for _, c := range p.Spec.Containers {
+		if c.Name == v1alpha1.ContainerName {
+			return c.Image
+		}
+	}
+	return ""
+}
+
+// fromSnapshot reports whether a next pod starts from the files that the
+// move saved: a next pod that an earlier move left has other files.
+func fromSnapshot(p *corev1.Pod, mv *v1alpha1.SandboxMove) bool {
+	return p.Labels[v1alpha1.LabelMove] == mv.Snapshot && imageOf(p) == mv.Image
+}
+
+// needs reports whether the Sandbox needs a pod that it controls: its pod,
+// or the next pod of its move in the step Starting.
+func needs(sb *v1alpha1.Sandbox, p *corev1.Pod) bool {
+	if p.Name == sb.Pod() {
+		return true
+	}
+	mv := sb.Status.Move
+	return mv != nil && mv.Step == v1alpha1.MoveStarting && p.Name == sb.Next() && fromSnapshot(p, mv)
+}
+
+// strays deletes each pod that the Sandbox controls and does not need,
+// such as a next pod that a move left when the cache did not show it. Such
+// a pod has older files than the sandbox, and a later move must not end in
+// it; with the sandbox's pod, it is also a second healthy pod that lets a
+// drain evict one of them. What the cache shows can be behind the end of a
+// move, so the Sandbox is read again from the API server before a pod is
+// deleted.
+func (r *SandboxReconciler) strays(ctx context.Context, sb *v1alpha1.Sandbox) error {
+	var pods corev1.PodList
+	if err := r.Client.List(ctx, &pods, client.InNamespace(sb.Namespace), client.MatchingLabels{v1alpha1.LabelSandbox: sb.Name}); err != nil {
+		return err
+	}
+	var fresh *v1alpha1.Sandbox
+	for i := range pods.Items {
+		p := &pods.Items[i]
+		if !metav1.IsControlledBy(p, sb) || !p.DeletionTimestamp.IsZero() || needs(sb, p) {
+			continue
+		}
+		if fresh == nil {
+			f, err := r.fresh(ctx, sb)
+			if err != nil {
+				return client.IgnoreNotFound(err)
+			}
+			fresh = f
+		}
+		if fresh.UID != sb.UID || needs(fresh, p) {
+			continue
+		}
+		uid := p.UID
+		if err := r.Client.Delete(ctx, p, client.Preconditions{UID: &uid}); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+			return fmt.Errorf("deleting the pod %s, which Sandbox %s does not need: %w", p.Name, sb.Name, err)
+		}
+		log.FromContext(ctx).Info("deleted a pod that the sandbox does not need", "sandbox", sb.Name, "pod", p.Name)
+	}
 	return nil
 }
 

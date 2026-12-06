@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -121,6 +122,9 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	if err := r.syncBudget(ctx, &sb); err != nil {
 		return ctrl.Result{}, err
 	}
+	if err := r.strays(ctx, &sb); err != nil {
+		return ctrl.Result{}, err
+	}
 
 	var pod corev1.Pod
 	getPod := func() error {
@@ -208,6 +212,9 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	if r.Moves || sb.Status.Move != nil {
 		moved, after, err := r.move(ctx, &sb, owned)
 		if err != nil {
+			if errors.Is(err, errBehind) {
+				return ctrl.Result{RequeueAfter: time.Second}, nil
+			}
 			return ctrl.Result{}, err
 		}
 		changed = changed || moved

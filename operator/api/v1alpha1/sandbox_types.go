@@ -29,6 +29,11 @@ const (
 	// pods of one image, such as the copies of a fork, spread over the nodes
 	// by it.
 	LabelImageHash = "boxfork.dev/image-hash"
+	// LabelMove is on the next pod of a move, with the name of the
+	// SandboxSnapshot it starts from, until the move ends in it. A move
+	// ends only in a next pod of its own snapshot, and the budget of the
+	// Sandbox does not count a pod with this label.
+	LabelMove = "boxfork.dev/move"
 
 	// DefaultRuntimeClass is the RuntimeClass a Sandbox runs with when it
 	// names none: gVisor's.
