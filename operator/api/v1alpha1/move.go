@@ -50,8 +50,13 @@ type SandboxMove struct {
 	// from: the image of Snapshot, once it is Ready.
 	// +optional
 	Image string `json:"image,omitempty"`
-	// Attempts is how many SandboxSnapshots this move made.
+	// Attempts is how many SandboxSnapshots this move made since it
+	// started, or started again.
 	Attempts int32 `json:"attempts"`
+	// Retries is how many times the move started again after it failed,
+	// while the node stayed marked.
+	// +optional
+	Retries int32 `json:"retries,omitempty"`
 	// Started is when the move started.
 	Started metav1.Time `json:"started"`
 	// Since is when the move got to its step. A step that takes longer

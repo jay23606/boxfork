@@ -27,6 +27,9 @@ import (
 const (
 	// maxMoveAttempts is how many saves a move tries before it fails.
 	maxMoveAttempts = 3
+	// maxMoveRetries is how many times a move that failed starts again
+	// while its node stays marked, after retryWait.
+	maxMoveRetries = 3
 	// The longest a move waits for the node agent to save the files, and
 	// for the next pod to run, where the reconciler sets no other.
 	defaultSaveTimeout  = 5 * time.Minute
@@ -265,8 +268,39 @@ func (r *SandboxReconciler) move(ctx context.Context, sb *v1alpha1.Sandbox, old 
 		return r.saving(ctx, sb, stays, now)
 	case v1alpha1.MoveStarting:
 		return r.starting(ctx, sb, old, stays, now)
+	case v1alpha1.MoveFailed:
+		return r.retry(sb, old, stays, now)
 	}
 	return false, 0, nil
+}
+
+// retryWait is how long a move that failed waits before it starts again,
+// after it started again retries times: 30 seconds, then twice as long each
+// time.
+func retryWait(retries int32) time.Duration {
+	return 30 * time.Second << retries
+}
+
+// retry starts a move that failed again, from a new save, once it waited
+// retryWait, up to maxMoveRetries times: what failed, such as a full quota
+// or a short error, can pass. The sandbox runs on in the pod that was to
+// leave meanwhile.
+func (r *SandboxReconciler) retry(sb *v1alpha1.Sandbox, old *corev1.Pod, stays bool, now time.Time) (bool, time.Duration, error) {
+	mv := sb.Status.Move
+	if !stays || !runs(old) || sb.Status.Phase != v1alpha1.PhaseRunning || mv.Retries >= maxMoveRetries {
+		return false, 0, nil
+	}
+	at := mv.Since.Add(retryWait(mv.Retries))
+	if now.Before(at) {
+		return false, wake(now, at), nil
+	}
+	since := metav1.NewTime(now)
+	sb.Status.Move = &v1alpha1.SandboxMove{
+		Step: v1alpha1.MoveSaving, From: mv.From, Pod: old.Name, PodUID: old.UID,
+		Snapshot: nextSave(sb), Attempts: 1, Retries: mv.Retries + 1, Started: mv.Started, Since: since,
+		Message: "the move starts again: the node agent saves the files of the sandbox",
+	}
+	return true, time.Second, nil
 }
 
 func (r *SandboxReconciler) saveTimeout() time.Duration {
@@ -344,10 +378,22 @@ func (r *SandboxReconciler) starting(ctx context.Context, sb *v1alpha1.Sandbox, 
 	case apierrors.IsNotFound(err):
 		made, err := r.makeNext(ctx, sb)
 		if err != nil {
-			if stays {
+			if !stays {
+				return false, 0, err
+			}
+			if refused(err) || !now.Before(deadline) {
 				return true, 0, r.back(ctx, sb, stays, "the next pod could not be made: "+err.Error())
 			}
-			return false, 0, err
+			// A short error, such as a call that timed out: the pod is made
+			// again, less often as the step lasts, up to the limit.
+			log.FromContext(ctx).Error(err, "could not make the next pod of a move; trying again", "sandbox", sb.Name)
+			again := min(max(now.Sub(mv.Since.Time)/4, time.Second), 30*time.Second, wake(now, deadline))
+			msg := "the next pod could not be made yet, and is made again: " + err.Error()
+			if msg != mv.Message {
+				mv.Message = msg
+				return true, again, nil
+			}
+			return false, again, nil
 		}
 		if made == nil {
 			// The cache is behind the status: look again.
@@ -403,6 +449,13 @@ func (r *SandboxReconciler) starting(ctx context.Context, sb *v1alpha1.Sandbox, 
 		return true, after, nil
 	}
 	return false, after, nil
+}
+
+// refused reports whether the API server refused a request for what it
+// asks, such as a pod past a quota, and not for a short failure: the same
+// request is refused again.
+func refused(err error) bool {
+	return apierrors.IsForbidden(err) || apierrors.IsInvalid(err) || apierrors.IsBadRequest(err)
 }
 
 // makeNext makes the next pod of a move, from the saved files. It reads the
@@ -508,8 +561,12 @@ func (r *SandboxReconciler) back(ctx context.Context, sb *v1alpha1.Sandbox, stay
 		return nil
 	}
 	mv.Step, mv.Since = v1alpha1.MoveFailed, metav1.NewTime(r.now())
-	mv.Message = fmt.Sprintf("%s. The sandbox runs on node %s, and a drain of the node waits. "+
-		"Uncordon the node to keep the sandbox there, or delete the Sandbox", why, mv.From)
+	again := ""
+	if mv.Retries < maxMoveRetries {
+		again = fmt.Sprintf("The move starts again in %s while the node is marked. ", retryWait(mv.Retries))
+	}
+	mv.Message = fmt.Sprintf("%s. The sandbox runs on node %s, and a drain of the node waits. %s"+
+		"Uncordon the node to keep the sandbox there, or delete the Sandbox", why, mv.From, again)
 	return nil
 }
 
@@ -640,6 +697,8 @@ func logMove(ctx context.Context, before *v1alpha1.SandboxMove, moves int32, sb 
 	switch {
 	case before == nil && after != nil:
 		l.Info("moving a sandbox off a node that is to be emptied", "sandbox", sb.Name, "node", after.From)
+	case before != nil && after != nil && before.Step == v1alpha1.MoveFailed && after.Step == v1alpha1.MoveSaving:
+		l.Info("moving a sandbox again after its move failed", "sandbox", sb.Name, "node", after.From, "retries", after.Retries)
 	case before != nil && after != nil && before.Step != v1alpha1.MoveFailed && after.Step == v1alpha1.MoveFailed:
 		l.Info("a sandbox could not move", "sandbox", sb.Name, "node", after.From, "why", after.Message)
 	case before != nil && after == nil && sb.Status.Moves > moves:
