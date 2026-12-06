@@ -16,7 +16,7 @@ If you want to work on an item, write a comment on its issue first. See [CONTRIB
 | Version 1 | A GPU sandbox that works on one machine | Built. The proof on real hardware is not complete. |
 | Proof of version 1 | Run version 1 on real hardware and real cloud accounts, and measure it | Open |
 | Version 2 | Faster and complete | Started. The speed work is built. |
-| Version 3 | Clusters: Kubernetes, and more than one cluster or cloud | Designed (decision 17). Next. |
+| Version 3 | Clusters: Kubernetes, and more than one cluster or cloud | In progress. Steps 1 and 4 are built. Step 2 is next. |
 | Later | A microVM backend, a hosted service, CI/CD | Not started |
 
 ## Version 1: a GPU sandbox that works on one machine
@@ -153,10 +153,10 @@ The mode with one machine stays as it is: one binary, no database, no Kubernetes
 
 | Step | Item | State |
 |---|---|---|
-| 1 | The operator and the `Sandbox` resource: each sandbox is a gVisor pod with CPU and GPUs ([#71](https://github.com/mvplab-ai/boxfork/issues/71)) | Built. Proven on one kind cluster with gVisor. GPUs on a real node are not proven. |
+| 1 | The operator and the `Sandbox` resource: each sandbox is a gVisor pod with CPU and GPUs ([#71](https://github.com/mvplab-ai/boxfork/issues/71)) | Built. An independent review found 10 defects. All are fixed, each with a test. 38 live checks pass on one kind cluster with gVisor. GPUs on a real node are not proven. |
 | 2 | Snapshots, forks and pools on Kubernetes: `SandboxSnapshot`, `SandboxPool` and a node agent ([#74](https://github.com/mvplab-ai/boxfork/issues/74)) | Open |
 | 3 | A guide for a few plain machines with k3s ([#75](https://github.com/mvplab-ai/boxfork/issues/75)) | Open. Needs machines. |
-| 4 | More than one cluster or cloud under one control service, with one SQLite file ([#38](https://github.com/mvplab-ai/boxfork/issues/38)) | Built for daemons: `boxfork-control`, the join, `placement` ([docs/clusters.md](docs/clusters.md)). Proven only with test servers on one computer. Open: the API service of a Kubernetes cluster must join. |
+| 4 | More than one cluster or cloud under one control service, with one SQLite file ([#38](https://github.com/mvplab-ai/boxfork/issues/38)) | Built for daemons: `boxfork-control`, the join, `placement` ([docs/clusters.md](docs/clusters.md)). An independent review found 8 defects. All are fixed, each with a test. 21 checks pass, but only with test servers on one computer. Open: the API service of a Kubernetes cluster must join. |
 | 5 | The operator keeps sandboxes safe through node drains, upgrades and changes to GPU node pools ([#76](https://github.com/mvplab-ai/boxfork/issues/76)) | Open |
 
 ## Later

@@ -135,11 +135,13 @@ The six steps of version 1 are built, and tests show each of them:
 boxfork ran on Docker with gVisor on Ubuntu 24.04 (arm64) and on Podman on macOS.
 It did not run on a machine with an NVIDIA GPU, on x86_64 or on a cloud account.
 Thus nothing about GPUs is proven yet.
-The tool kit for models did not run with a live model yet.
+The tool kit for models ran with one live model, GLM 5.4. Other models are not tested yet.
 
 boxfork runs on one machine. The first step of Kubernetes support is built: a `Sandbox` resource, its operator and the API service.
 The proof ran on one kind cluster with gVisor. See [the Kubernetes section of install.md](docs/install.md#on-kubernetes).
-Version 3 of the roadmap adds snapshots on Kubernetes and more than one cluster.
+
+More than one boxfork daemon can join one control service, `boxfork-control`. You then use one address for all of them. See [clusters.md](docs/clusters.md).
+Version 3 of the roadmap adds snapshots on Kubernetes next.
 
 The work on version 2 started.
 Pools and the kept connection for commands are complete.
