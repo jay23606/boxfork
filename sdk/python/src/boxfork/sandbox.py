@@ -86,6 +86,15 @@ def _mounts(volumes: Optional[Iterable[Union[Mount, str]]]) -> List[Dict[str, An
     return out
 
 
+def _placement(placement: Mapping[str, str]) -> Dict[str, str]:
+    if not isinstance(placement, Mapping):
+        raise TypeError(f"placement is a mapping of labels, such as {{'region': 'eu-west-1'}}, not {type(placement).__name__}")
+    for k, v in placement.items():
+        if not isinstance(k, str) or not isinstance(v, str):
+            raise TypeError(f"a placement label and its value are strings, not {k!r}: {v!r}")
+    return dict(placement)
+
+
 @dataclass(frozen=True)
 class SandboxInfo:
     """What the daemon knows about a sandbox."""
@@ -436,12 +445,19 @@ class Volume:
                    default_path=d.get("default_path", ""), _conn=conn)
 
     @classmethod
-    def create(cls, name: str, *, url: Optional[str] = None, api_key: Optional[str] = None) -> "Volume":
+    def create(cls, name: str, *, placement: Optional[Mapping[str, str]] = None,
+               url: Optional[str] = None, api_key: Optional[str] = None) -> "Volume":
         """Make an empty volume. A name is lower-case letters, digits, '.',
         '_' and '-'; one that is taken raises :class:`APIError` with the
-        code ``"already_exists"``."""
+        code ``"already_exists"``.
+
+        ``placement`` is as for :meth:`Sandbox.create`. Through a control
+        service, the sandboxes that mount the volume start in its cluster."""
         conn = Connection(url, api_key)
-        return cls._from(conn.call("POST", "/v1/volumes", json_body={"name": name}), conn)
+        body: Dict[str, Any] = {"name": name}
+        if placement:
+            body["placement"] = _placement(placement)
+        return cls._from(conn.call("POST", "/v1/volumes", json_body=body), conn)
 
     @classmethod
     def list(cls, *, url: Optional[str] = None, api_key: Optional[str] = None) -> List["Volume"]:
@@ -510,6 +526,7 @@ class Pool:
     @classmethod
     def create(cls, image: Optional[str] = None, *, size: int, snapshot: Union[None, str, Snapshot] = None,
                cpus: Optional[float] = None, memory_mb: Optional[int] = None, network: bool = True,
+               placement: Optional[Mapping[str, str]] = None,
                url: Optional[str] = None, api_key: Optional[str] = None) -> "Pool":
         """Keep ``size`` sandboxes ready, of an image or a snapshot.
 
@@ -520,7 +537,9 @@ class Pool:
         create made with none.
 
         Asking again for a pool of the same kind does not make a second one:
-        it changes the size of the first.
+        it changes the size of the first. Through a control service that is
+        so only in the same cluster: ``placement`` (as for
+        :meth:`Sandbox.create`) picks it.
         """
         conn = Connection(url, api_key)
         body: Dict[str, Any] = {"size": int(size)}
@@ -534,6 +553,8 @@ class Pool:
             body["memory_mb"] = memory_mb
         if not network:
             body["network"] = False
+        if placement:
+            body["placement"] = _placement(placement)
         return cls._from(conn.call("POST", "/v1/pools", json_body=body), conn)
 
     @classmethod
@@ -600,6 +621,7 @@ class Sandbox:
                metadata: Optional[Mapping[str, str]] = None, network: bool = True,
                suspend_after: Optional[float] = None,
                volumes: Optional[Iterable[Union[Mount, str]]] = None,
+               placement: Optional[Mapping[str, str]] = None,
                url: Optional[str] = None, api_key: Optional[str] = None) -> "Sandbox":
         """Start a sandbox.
 
@@ -621,16 +643,23 @@ class Sandbox:
         :meth:`Volume.at`) or a string like ``"data:/data"`` or
         ``"models:/models:ro"``. A volume must exist: make it with
         :meth:`Volume.create`.
+
+        ``placement`` is for a control service in front of many hosts: the
+        labels of the cluster to start the sandbox in, such as
+        ``{"region": "eu-west-1", "cloud": "aws"}``. The cluster must have
+        all of them, and the GPUs asked for. No cluster that matches raises
+        :class:`APIError` with the code ``"no_cluster"``. A single host
+        ignores it.
         """
         conn = Connection(url, api_key)
         return cls._create(conn, image=image, snapshot=snapshot, gpu=gpu, cpus=cpus, memory_mb=memory_mb,
                            timeout=timeout, env=env, metadata=metadata, network=network,
-                           suspend_after=suspend_after, volumes=volumes)
+                           suspend_after=suspend_after, volumes=volumes, placement=placement)
 
     @classmethod
     def _create(cls, conn: Connection, *, image=None, snapshot=None, gpu=0, cpus=None, memory_mb=None,
                 timeout=None, env=None, metadata=None, network=True, suspend_after=None,
-                volumes=None) -> "Sandbox":
+                volumes=None, placement=None) -> "Sandbox":
         body: Dict[str, Any] = {}
         if image:
             body["image"] = image
@@ -654,6 +683,8 @@ class Sandbox:
             body["suspend_after_seconds"] = suspend_after
         if volumes:
             body["volumes"] = _mounts(volumes)
+        if placement:
+            body["placement"] = _placement(placement)
         return cls(SandboxInfo._from(conn.call("POST", "/v1/sandboxes", json_body=body)), conn)
 
     @classmethod

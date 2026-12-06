@@ -475,6 +475,30 @@ class TestLifecycle(Base):
         self.assertEqual(self.sandbox().gpus, [])
         self.assertEqual(boxfork.host_info()["gpus"], 1)
 
+    def test_placement(self):
+        """A control service picks a cluster by the placement; one host takes it and ignores it."""
+        sent = []
+        real = boxfork.sandbox.Connection.call
+
+        def call(conn, method, path, **kwargs):
+            if method == "POST":
+                sent.append((path, (kwargs.get("json_body") or {}).get("placement")))
+            return real(conn, method, path, **kwargs)
+        with mock.patch.object(boxfork.sandbox.Connection, "call", call):
+            sbx = self.sandbox(placement={"region": "eu-west-1", "cloud": "aws"})
+            Volume.create("placed", placement={"region": "eu-west-1"})
+            Pool.create(size=1, placement={"cloud": "aws"})
+            self.sandbox()
+        self.assertEqual(sbx.run("echo placed").stdout, "placed\n")
+        self.assertEqual(sent, [("/v1/sandboxes", {"region": "eu-west-1", "cloud": "aws"}),
+                                ("/v1/volumes", {"region": "eu-west-1"}),
+                                ("/v1/pools", {"cloud": "aws"}),
+                                ("/v1/sandboxes", None)])
+        for bad in ("eu-west-1", {"region": 1}, [("region", "eu")]):
+            with self.assertRaises(TypeError):
+                self.sandbox(placement=bad)
+        self.assertEqual(len(Sandbox.list()), 2)
+
     def test_pause_timeout_and_kill(self):
         sbx = self.sandbox(timeout=600)
         sbx.pause()

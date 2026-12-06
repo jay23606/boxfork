@@ -282,6 +282,9 @@ type CreateOptions struct {
 	SuspendAfterSeconds *float64 `json:"suspend_after_seconds,omitempty"`
 	// Volumes are volumes to mount, which must exist.
 	Volumes []sandbox.Mount `json:"volumes,omitempty"`
+	// Placement, through a control service, is the labels of the cluster to
+	// start it in, such as {"region": "eu-west-1"}. A daemon ignores it.
+	Placement map[string]string `json:"placement,omitempty"`
 }
 
 func (c *Client) Create(ctx context.Context, opts CreateOptions) (sandbox.Sandbox, error) {
@@ -460,6 +463,8 @@ type PoolOptions struct {
 	CPUs     float64 `json:"cpus,omitempty"`
 	MemoryMB int     `json:"memory_mb,omitempty"`
 	Network  *bool   `json:"network,omitempty"`
+	// Placement is as for CreateOptions.
+	Placement map[string]string `json:"placement,omitempty"`
 }
 
 // SetPool makes a pool, or changes the size of the one that exists for the

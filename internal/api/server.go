@@ -360,6 +360,10 @@ type createBody struct {
 	SuspendAfterSeconds *float64 `json:"suspend_after_seconds"`
 	// Volumes to mount, each {"name": ..., "path": ..., "read_only": ...}.
 	Volumes []sandbox.Mount `json:"volumes"`
+	// Placement is for a control service in front of many daemons: the
+	// labels of the cluster to start the sandbox in. A daemon takes it and
+	// does nothing with it, so that one client works with both.
+	Placement map[string]string `json:"placement"`
 }
 
 func (s *Server) create(w http.ResponseWriter, r *http.Request) error {
@@ -536,6 +540,8 @@ func (s *Server) setPool(w http.ResponseWriter, r *http.Request) error {
 		CPUs     float64 `json:"cpus"`
 		MemoryMB int     `json:"memory_mb"`
 		Network  *bool   `json:"network"`
+		// Placement is for a control service; see createBody.
+		Placement map[string]string `json:"placement"`
 	}
 	if err := decode(w, r, &body); err != nil {
 		return err
@@ -597,6 +603,8 @@ func (s *Server) deletePool(w http.ResponseWriter, r *http.Request) error {
 func (s *Server) createVolume(w http.ResponseWriter, r *http.Request) error {
 	var body struct {
 		Name string `json:"name"`
+		// Placement is for a control service; see createBody.
+		Placement map[string]string `json:"placement"`
 	}
 	if err := decode(w, r, &body); err != nil {
 		return err
