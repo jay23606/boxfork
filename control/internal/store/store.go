@@ -146,6 +146,17 @@ func (s *Store) CheckToken(cluster, token string) error {
 // permits.
 var ErrLabels = errors.New("the labels of the daemon are not the labels that boxfork-control token gave the cluster")
 
+// IsToken reports whether sum is the SHA-256 of the join token of the
+// cluster. It is false for a cluster the file does not know.
+func (s *Store) IsToken(cluster string, sum [32]byte) (bool, error) {
+	var want []byte
+	err := s.db.QueryRow(`SELECT token_hash FROM clusters WHERE name = ?`, cluster).Scan(&want)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && subtle.ConstantTimeCompare(sum[:], want) == 1, err
+}
+
 // Seen records what a cluster reported in its Hello, and when. It returns
 // ErrLabels, and records nothing, if the labels are not those the token
 // permits.

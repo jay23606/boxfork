@@ -104,6 +104,14 @@ To use a connection, `take` sets a read deadline in the past. The read of `watch
 `Hub.Transport` returns an `http.RoundTripper` around an `http.Transport` whose `DialContext` calls `take`. The host of the URL is the name of the cluster, for example `http://gpu-eu/v1/sandboxes`.
 The transport has keep-alives off and does not ask for compression. Thus it does not keep a used connection.
 
+#### The token of each connection
+
+The hub keeps the SHA-256 of the join token with each connection.
+Before `take` uses a connection, it calls `Hub.Valid`. The router sets `Valid` to compare the hash with the hash in the file (`Store.IsToken`).
+
+After `boxfork-control token` makes a new token, or after `forget`, the hashes are different. Then `take` closes the connection and uses a different one.
+`Sweep` calls `Hub.Prune` every 5 minutes. `Prune` closes each idle connection that `Valid` refuses.
+
 ### The wait for a connection
 
 If a cluster has no idle connection, `take` waits until a connection comes or until the end of the wait.
@@ -148,6 +156,7 @@ Each write gives the same rows if it occurs two times. Thus a retry after a cras
 |---|---|
 | `SetToken` | Add a cluster, or replace its token and its permitted labels. The labels and the GPUs of the last `Hello` stay. |
 | `CheckToken` | Compare the hash of a token with the hash in the file, in constant time. An unknown name takes the same time. |
+| `IsToken` | Compare a hash with the hash in the file. `Hub.Valid` calls it before each request. |
 | `Seen` | Write the `Hello` of a cluster and the time. The control service calls it for each new connection. If the token permits only some labels, and the `Hello` has different labels, `Seen` gives `ErrLabels` and writes nothing. |
 | `Put` | Record that an object is in a cluster. A sandbox, a snapshot or a pool is in one cluster only: the first cluster that has the id keeps it. `Put` for a different cluster gives `ErrClaimed`. A volume name can be in more than one cluster, because each daemon can have a default volume with the same name. |
 | `Owners` | The clusters of an object. The cluster that showed it last comes first. |
@@ -232,6 +241,7 @@ The router records the `created` and `removed` sandboxes of each result, and the
 | The file lost a record | `owner` asks each cluster and records the answer. |
 | A sandbox ended on its daemon | The next request for it, or the next list, removes the record. |
 | A wrong join token | The daemon gets `401`, logs it and tries again. The control service logs the name and the address. |
+| A new join token, or `forget`, while a daemon is connected | The connections of the old token get no request. `Sweep` closes them. The daemon then gets `401` until it has the new token. |
 | Two daemons with the same name and token | The control service treats them as one cluster and sends requests to the two. Do not do this. |
 | A cluster says that it has the object of a different cluster | The cluster in the file keeps the object. If the file has no cluster for the object, the request gets `cluster_conflict` with status 409. |
 | A cluster did not answer when `owner` looks for an object that the file does not have | The request gets `cluster_unavailable` with status 503, also if a different cluster has the object. Send the request again later. |

@@ -2,6 +2,7 @@ package join
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +21,10 @@ import (
 // that join and sends each request for a cluster down one of them.
 type Hub struct {
 	Log *slog.Logger
+	// Valid, if set, reports whether the join token whose SHA-256 is sum is
+	// still the one of the cluster. A tunnel opened with a token that is no
+	// longer valid, after a new token or a forget, is closed, not used.
+	Valid func(cluster string, sum [32]byte) bool
 
 	started time.Time
 	mu      sync.Mutex
@@ -46,6 +51,8 @@ type link struct {
 
 type idleConn struct {
 	net.Conn
+	// token is the SHA-256 of the join token that opened it.
+	token [32]byte
 	// taken is set, with the hub locked, by the request that takes it.
 	taken bool
 	// done is closed when the read that watches the connection returns,
@@ -111,7 +118,7 @@ func (h *Hub) Accept(w http.ResponseWriter, r *http.Request, allow func(hello He
 		conn.Close()
 		return
 	}
-	h.add(hello, conn)
+	h.add(hello, sha256.Sum256([]byte(token)), conn)
 }
 
 func hasToken(header, token string) bool {
@@ -136,8 +143,8 @@ func refuse(w http.ResponseWriter, status int, code, msg string) {
 	json.NewEncoder(w).Encode(body)
 }
 
-func (h *Hub) add(hello Hello, c net.Conn) {
-	ic := &idleConn{Conn: c, done: make(chan struct{})}
+func (h *Hub) add(hello Hello, token [32]byte, c net.Conn) {
+	ic := &idleConn{Conn: c, token: token, done: make(chan struct{})}
 	h.mu.Lock()
 	l := h.linkLocked(hello.Cluster)
 	if l.open == 0 {
@@ -226,7 +233,7 @@ func (h *Hub) take(ctx context.Context, name string, wait time.Duration) (net.Co
 			h.mu.Unlock()
 			ic.Conn.SetReadDeadline(time.Unix(1, 0))
 			<-ic.done
-			if ic.n == 0 && errors.Is(ic.err, os.ErrDeadlineExceeded) {
+			if ic.n == 0 && errors.Is(ic.err, os.ErrDeadlineExceeded) && h.valid(name, ic) {
 				ic.Conn.SetReadDeadline(time.Time{})
 				return &usedConn{Conn: ic.Conn, release: func() { h.drop(l, ic.Conn) }}, nil
 			}
@@ -253,6 +260,38 @@ func (h *Hub) take(ctx context.Context, name string, wait time.Duration) (net.Co
 			return nil, ctx.Err()
 		}
 		t.Stop()
+	}
+}
+
+// valid reports whether the token that opened the tunnel is still valid.
+func (h *Hub) valid(cluster string, ic *idleConn) bool {
+	if h.Valid == nil || h.Valid(cluster, ic.token) {
+		return true
+	}
+	h.Log.Warn("closed a tunnel opened with a join token that is no longer the cluster's", "cluster", cluster)
+	return false
+}
+
+// Prune closes the idle tunnels that Valid refuses, such as those of a
+// cluster that has a new token, or that was removed, since they opened.
+func (h *Hub) Prune() {
+	type tunnel struct {
+		cluster string
+		ic      *idleConn
+	}
+	var idle []tunnel
+	h.mu.Lock()
+	for name, l := range h.links {
+		for _, ic := range l.idle {
+			idle = append(idle, tunnel{name, ic})
+		}
+	}
+	h.mu.Unlock()
+	for _, t := range idle {
+		if !h.valid(t.cluster, t.ic) {
+			// The watch sees the close and counts the tunnel as gone.
+			t.ic.Conn.Close()
+		}
 	}
 }
 

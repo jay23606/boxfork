@@ -37,6 +37,7 @@ type control struct {
 	addr  string
 	store *store.Store
 	hub   *join.Hub
+	rt    *router.Server
 	srv   *httptest.Server
 	api   *client.Client
 	once  sync.Once
@@ -77,7 +78,7 @@ func startControl(t *testing.T, dir, addr string, o options) *control {
 	srv.Listener.Close()
 	srv.Listener = ln
 	srv.Start()
-	c := &control{t: t, dir: dir, addr: ln.Addr().String(), store: st, hub: hub, srv: srv,
+	c := &control{t: t, dir: dir, addr: ln.Addr().String(), store: st, hub: hub, rt: rt, srv: srv,
 		api: &client.Client{URL: srv.URL, Key: controlKey, HTTP: &http.Client{}}}
 	t.Cleanup(c.stop)
 	return c
@@ -603,6 +604,40 @@ func TestKeysAndTokens(t *testing.T) {
 	}
 	joinDaemon(t, ctl.addr, "eu", "tok-eu", 0, map[string]string{"region": "eu"})
 	ctl.waitJoined(t, "eu")
+}
+
+// A new token ends the tunnels opened with the old one, and so does a
+// forget: the daemon of the old token gets no more calls.
+func TestANewTokenEndsTheOldTunnels(t *testing.T) {
+	ctl, _, b := two(t, options{wait: 300 * time.Millisecond})
+	inB := ctl.create(t, map[string]any{"gpu": 1})
+	if err := ctl.store.SetToken("b", "tok-b-new", nil); err != nil {
+		t.Fatal(err)
+	}
+	status, body := ctl.do(t, "POST", "/v1/sandboxes/"+inB+"/exec", map[string]any{"cmd": "true"})
+	if status != http.StatusServiceUnavailable || errCode(body) != "cluster_unavailable" {
+		t.Fatalf("exec through a tunnel of the old token: %d %v", status, body)
+	}
+	joinAgain(t, b.Daemon, ctl.addr, "b", "tok-b-new", nil)
+	ctl.waitJoined(t, "b")
+	if res, err := ctl.api.Exec(bg, inB, client.ExecOptions{Cmd: "echo new"}); err != nil || res.Stdout != "new\n" {
+		t.Fatalf("exec with the new token: %+v %v", res, err)
+	}
+
+	// The sweep closes the idle tunnels of a cluster that was forgotten.
+	if was, err := ctl.store.Forget("a"); !was || err != nil {
+		t.Fatalf("forget: %v %v", was, err)
+	}
+	ctx, cancel := context.WithCancel(bg)
+	defer cancel()
+	go ctl.rt.Sweep(ctx, 20*time.Millisecond)
+	deadline := time.Now().Add(5 * time.Second)
+	for ctl.hub.State("a").Open != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("a forgotten cluster keeps its tunnels: %+v", ctl.hub.State("a"))
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 // A connection that breaks in the middle of a request is the cluster's

@@ -36,7 +36,9 @@ import (
 
 // Server serves the control service's API.
 type Server struct {
-	Store   *store.Store
+	Store *store.Store
+	// Hub takes the daemons' tunnels. The server sets its Valid, so that a
+	// tunnel opened with a token the store no longer has is not used.
 	Hub     *join.Hub
 	Key     string
 	Version string
@@ -73,6 +75,13 @@ func (s *Server) init() {
 	}
 	if s.ListWait == 0 {
 		s.ListWait = DefaultListWait
+	}
+	s.Hub.Valid = func(cluster string, sum [32]byte) bool {
+		ok, err := s.Store.IsToken(cluster, sum)
+		if err != nil {
+			s.Log.Error("could not read the join token of a cluster; its tunnel is not used", "cluster", cluster, "error", err)
+		}
+		return ok
 	}
 	tr := s.Hub.Transport()
 	s.client = &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -1078,6 +1087,7 @@ func (s *Server) Sweep(ctx context.Context, every time.Duration) {
 			return
 		case <-t.C:
 		}
+		s.Hub.Prune()
 		for _, kind := range []store.Kind{store.Sandbox, store.Snapshot, store.Pool, store.Volume} {
 			if _, _, err := s.gather(ctx, kind); err != nil && ctx.Err() == nil {
 				s.Log.Warn("the sweep could not read the lists of the clusters", "kind", kind, "error", err)

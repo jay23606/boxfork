@@ -176,7 +176,7 @@ The file can lose that record, for example after a power failure. Then the contr
 - The labels of a cluster select the cluster for a placement. If you did not give `--label` to `token`, the control service trusts the labels that the daemon reports. A daemon can then report the labels of a different cluster and get its new sandboxes. Give `--label` to prevent this.
 - The control service trusts the GPUs that a daemon reports. A daemon can report GPUs that it does not have, and then get the sandboxes that ask for a GPU. The control service uses the GPU report only to select a cluster.
 - A cluster cannot get the requests for a sandbox, a snapshot or a pool of a different cluster. The first cluster that has an id keeps it, also if a different cluster lists the id. If two clusters say that they have an unknown object, the answer is `cluster_conflict`. The request goes to neither.
-- A new join token for a cluster does not close the connections that are open. Stop the old daemon when you replace its token.
+- A new join token for a cluster, or `forget`, ends the connections that the old token opened. The control service does not send a request through them. It closes the idle connections in a maximum of 5 minutes.
 - With an `https` address, the daemon checks the certificate of the control service. `--join-ca` gives a certificate authority of your own.
 - The daemon refuses an `http://` address of `--join` on a different machine, because the join token goes across the network as plain text. Only `--join-insecure` permits it.
 
