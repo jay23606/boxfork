@@ -13,7 +13,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -39,6 +41,8 @@ const schema = `
 CREATE TABLE IF NOT EXISTS clusters (
 	name       TEXT PRIMARY KEY,
 	token_hash BLOB NOT NULL,
+	-- The labels the cluster may report, as JSON; NULL lets it report any.
+	permitted  TEXT,
 	labels     TEXT NOT NULL DEFAULT '{}',
 	gpus       TEXT NOT NULL DEFAULT '[]',
 	version    TEXT NOT NULL DEFAULT '',
@@ -83,14 +87,24 @@ func hash(token string) []byte {
 }
 
 // SetToken records the join token of a cluster, adding the cluster if it is
-// new. The file keeps only the token's hash. A new token replaces the old
-// one; what the cluster reported stays.
-func (s *Store) SetToken(cluster, token string) error {
-	if err := join.CheckName(cluster); err != nil {
+// new. The file keeps only the token's hash. labels, if not nil, are the
+// only labels the cluster may report in its Hello; nil lets it report any.
+// A new token replaces the old one and its labels; what the cluster
+// reported stays.
+func (s *Store) SetToken(cluster, token string, labels map[string]string) error {
+	if err := (join.Hello{Cluster: cluster, Labels: labels}).Check(); err != nil {
 		return err
 	}
-	_, err := s.db.Exec(`INSERT INTO clusters (name, token_hash) VALUES (?, ?)
-		ON CONFLICT (name) DO UPDATE SET token_hash = excluded.token_hash`, cluster, hash(token))
+	var permitted *string
+	if labels != nil {
+		raw, err := json.Marshal(labels)
+		if err != nil {
+			return err
+		}
+		permitted = new(string(raw))
+	}
+	_, err := s.db.Exec(`INSERT INTO clusters (name, token_hash, permitted) VALUES (?, ?, ?)
+		ON CONFLICT (name) DO UPDATE SET token_hash = excluded.token_hash, permitted = excluded.permitted`, cluster, hash(token), permitted)
 	return err
 }
 
@@ -128,8 +142,31 @@ func (s *Store) CheckToken(cluster, token string) error {
 	return nil
 }
 
-// Seen records what a cluster reported in its Hello, and when.
+// ErrLabels means a daemon reported labels other than those its token
+// permits.
+var ErrLabels = errors.New("the labels of the daemon are not the labels that boxfork-control token gave the cluster")
+
+// Seen records what a cluster reported in its Hello, and when. It returns
+// ErrLabels, and records nothing, if the labels are not those the token
+// permits.
 func (s *Store) Seen(h join.Hello, at time.Time) error {
+	var permitted sql.NullString
+	err := s.db.QueryRow(`SELECT permitted FROM clusters WHERE name = ?`, h.Cluster).Scan(&permitted)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrRefused
+	}
+	if err != nil {
+		return err
+	}
+	if permitted.Valid {
+		var want map[string]string
+		if err := json.Unmarshal([]byte(permitted.String), &want); err != nil {
+			return err
+		}
+		if !maps.Equal(want, nonNil(h.Labels)) {
+			return fmt.Errorf("%w: it reported %s; the token permits %s", ErrLabels, labelList(h.Labels), labelList(want))
+		}
+	}
 	labels, err := json.Marshal(nonNil(h.Labels))
 	if err != nil {
 		return err
@@ -147,6 +184,18 @@ func (s *Store) Seen(h join.Hello, at time.Time) error {
 		return ErrRefused
 	}
 	return nil
+}
+
+// labelList writes labels as k=v, k=v in the order of the keys.
+func labelList(m map[string]string) string {
+	if len(m) == 0 {
+		return "no labels"
+	}
+	var out []string
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		out = append(out, k+"="+m[k])
+	}
+	return strings.Join(out, ", ")
 }
 
 func nonNil(m map[string]string) map[string]string {

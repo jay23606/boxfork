@@ -22,7 +22,7 @@ func open(t *testing.T, path string) *Store {
 
 func TestTokens(t *testing.T) {
 	s := open(t, filepath.Join(t.TempDir(), "control.db"))
-	if err := s.SetToken("gpu-eu", "first"); err != nil {
+	if err := s.SetToken("gpu-eu", "first", nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.CheckToken("gpu-eu", "first"); err != nil {
@@ -35,14 +35,14 @@ func TestTokens(t *testing.T) {
 	}
 	// A new token replaces the old one; done twice it is the same.
 	for range 2 {
-		if err := s.SetToken("gpu-eu", "second"); err != nil {
+		if err := s.SetToken("gpu-eu", "second", nil); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if s.CheckToken("gpu-eu", "first") == nil || s.CheckToken("gpu-eu", "second") != nil {
 		t.Fatal("the new token did not replace the old one")
 	}
-	if err := s.SetToken("Not_A_Name", "t"); err == nil {
+	if err := s.SetToken("Not_A_Name", "t", nil); err == nil {
 		t.Fatal("a name that is not a DNS label was taken")
 	}
 }
@@ -52,8 +52,8 @@ func TestSeen(t *testing.T) {
 	if err := s.Seen(join.Hello{Cluster: "cpu"}, time.Now()); !errors.Is(err, ErrRefused) {
 		t.Fatalf("a cluster without a token: %v", err)
 	}
-	s.SetToken("cpu", "t")
-	s.SetToken("gpu", "t")
+	s.SetToken("cpu", "t", nil)
+	s.SetToken("gpu", "t", nil)
 	at := time.UnixMilli(1_700_000_000_000)
 	hello := join.Hello{Cluster: "gpu", Labels: map[string]string{"cloud": "gcp"}, Version: "1.2", GPUs: []join.GPU{{Name: "NVIDIA A100", MemoryMB: 40960, Free: true}}}
 	if err := s.Seen(hello, at); err != nil {
@@ -73,17 +73,56 @@ func TestSeen(t *testing.T) {
 		t.Fatalf("gpu cluster %+v", g)
 	}
 	// A new token keeps what the cluster reported.
-	s.SetToken("gpu", "new")
+	s.SetToken("gpu", "new", nil)
 	got, _ = s.Clusters()
 	if got[1].Labels["cloud"] != "gcp" {
 		t.Fatalf("after a new token: %+v", got[1])
 	}
 }
 
+// Labels given with the token are the only labels the cluster may report.
+// Without them, it reports what it likes.
+func TestFixedLabels(t *testing.T) {
+	s := open(t, filepath.Join(t.TempDir(), "control.db"))
+	if err := s.SetToken("eu", "t", map[string]string{"region": "eu"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetToken("free", "t", nil); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	for _, labels := range []map[string]string{nil, {"region": "us"}, {"region": "eu", "cloud": "aws"}} {
+		if err := s.Seen(join.Hello{Cluster: "eu", Labels: labels}, now); !errors.Is(err, ErrLabels) {
+			t.Errorf("eu reported %v: %v", labels, err)
+		}
+	}
+	if c, _ := s.Clusters(); !c[0].LastSeen.IsZero() || len(c[0].Labels) != 0 {
+		t.Fatalf("a refused Hello was recorded: %+v", c[0])
+	}
+	if err := s.Seen(join.Hello{Cluster: "eu", Labels: map[string]string{"region": "eu"}}, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Seen(join.Hello{Cluster: "free", Labels: map[string]string{"region": "us"}}, now); err != nil {
+		t.Fatal(err)
+	}
+	// A new token sets the labels again: none frees them, some fix them.
+	s.SetToken("eu", "t", nil)
+	s.SetToken("free", "t", map[string]string{"cloud": "aws"})
+	if err := s.Seen(join.Hello{Cluster: "eu", Labels: map[string]string{"region": "us"}}, now); err != nil {
+		t.Fatalf("eu after a token without labels: %v", err)
+	}
+	if err := s.Seen(join.Hello{Cluster: "free", Labels: map[string]string{"region": "us"}}, now); !errors.Is(err, ErrLabels) {
+		t.Fatalf("free after a token with labels: %v", err)
+	}
+	if err := s.SetToken("eu", "t", map[string]string{"a b": "c"}); err == nil {
+		t.Fatal("a label that is not permitted was taken")
+	}
+}
+
 func TestObjects(t *testing.T) {
 	s := open(t, filepath.Join(t.TempDir(), "control.db"))
-	s.SetToken("a", "t")
-	s.SetToken("b", "t")
+	s.SetToken("a", "t", nil)
+	s.SetToken("b", "t", nil)
 	now := time.Now()
 	owners := func(kind Kind, id string) []string {
 		t.Helper()
@@ -150,8 +189,8 @@ func TestObjects(t *testing.T) {
 
 func TestReconcile(t *testing.T) {
 	s := open(t, filepath.Join(t.TempDir(), "control.db"))
-	s.SetToken("a", "t")
-	s.SetToken("b", "t")
+	s.SetToken("a", "t", nil)
+	s.SetToken("b", "t", nil)
 	long := time.Now().Add(-time.Hour)
 	s.Put(Sandbox, "gone", "a", long)
 	s.Put(Sandbox, "kept", "a", long)
@@ -198,7 +237,7 @@ func TestTheFileOutlivesTheProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.SetToken("a", "tok")
+	s.SetToken("a", "tok", nil)
 	s.Seen(join.Hello{Cluster: "a", Labels: map[string]string{"region": "eu"}}, time.Now())
 	s.Put(Sandbox, "sbx_1", "a", time.Now())
 	s.Close()

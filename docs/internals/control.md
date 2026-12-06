@@ -71,7 +71,7 @@ The control service answers in one of these ways:
 |---|---|
 | `101 Switching Protocols` with `Upgrade: boxfork-join/1` | The token is the token of the cluster. The connection is now idle at the control service. |
 | `400` with the code `invalid_request` | The request is not a join request, or the `Hello` is wrong. |
-| `401` with the code `unauthorized` | The cluster is not known, or the token is not its token. |
+| `401` with the code `unauthorized` | The cluster is not known, or the token is not its token, or the labels of the `Hello` are not the labels that `boxfork-control token --label` gave. |
 
 The daemon logs a refusal and tries again. The wait between two tries starts at 250 ms and doubles to a maximum of 5 seconds.
 The daemon logs the same error only one time, to keep its log short. It logs again when the error changes or when the join works.
@@ -127,6 +127,7 @@ The store uses one connection. Thus the writes of one process wait in a queue in
 CREATE TABLE clusters (
 	name       TEXT PRIMARY KEY,
 	token_hash BLOB NOT NULL,              -- SHA-256 of the join token
+	permitted  TEXT,                       -- JSON, from token --label; NULL: all labels
 	labels     TEXT NOT NULL DEFAULT '{}', -- JSON, from the last Hello
 	gpus       TEXT NOT NULL DEFAULT '[]', -- JSON, from the last Hello
 	version    TEXT NOT NULL DEFAULT '',
@@ -145,9 +146,9 @@ Each write gives the same rows if it occurs two times. Thus a retry after a cras
 
 | Method | Function |
 |---|---|
-| `SetToken` | Add a cluster, or replace its token. The labels and the GPUs stay. |
+| `SetToken` | Add a cluster, or replace its token and its permitted labels. The labels and the GPUs of the last `Hello` stay. |
 | `CheckToken` | Compare the hash of a token with the hash in the file, in constant time. An unknown name takes the same time. |
-| `Seen` | Write the `Hello` of a cluster and the time. The control service calls it for each new connection. |
+| `Seen` | Write the `Hello` of a cluster and the time. The control service calls it for each new connection. If the token permits only some labels, and the `Hello` has different labels, `Seen` gives `ErrLabels` and writes nothing. |
 | `Put` | Record that an object is in a cluster. A sandbox, a snapshot or a pool is in one cluster only: the first cluster that has the id keeps it. `Put` for a different cluster gives `ErrClaimed`. A volume name can be in more than one cluster, because each daemon can have a default volume with the same name. |
 | `Owners` | The clusters of an object. The cluster that showed it last comes first. |
 | `Drop` | Forget that an object is in a cluster. |

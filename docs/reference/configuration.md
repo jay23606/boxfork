@@ -70,7 +70,7 @@ The daemon needs no open port for this. See [../clusters.md](../clusters.md).
 | `--join <url>` | none | The address of the control service, `https://...` or `http://...`. Without this flag, the daemon joins nothing. |
 | `--join-token <token>` | `BOXFORK_JOIN_TOKEN` | The join token that `boxfork-control token <name>` printed for this cluster. The environment variable keeps the token out of the process list. |
 | `--cluster-name <name>` | none | The name of the cluster: 1 to 63 lower-case letters, digits and `-`. It must be the name of the join token. |
-| `--cluster-label <key=value>` | none | A label of the cluster, for example `region=eu-west-1`. A create with a `placement` uses the labels. You can give this flag more than one time. |
+| `--cluster-label <key=value>` | none | A label of the cluster, for example `region=eu-west-1`. A create with a `placement` uses the labels. You can give this flag more than one time. If `boxfork-control token --label` fixed the labels of the cluster, give exactly those labels. |
 | `--join-ca <file>` | The certificates of the system | A PEM file of certificate authorities for an `https` control service with a certificate of its own. |
 
 ### Rules for the flags

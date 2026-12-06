@@ -67,7 +67,7 @@ func startControl(t *testing.T, dir, addr string, o options) *control {
 		t.Fatal(err)
 	}
 	for _, c := range []string{"a", "b"} {
-		if err := st.SetToken(c, "tok-"+c); err != nil {
+		if err := st.SetToken(c, "tok-"+c, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -546,8 +546,20 @@ func TestKeysAndTokens(t *testing.T) {
 	res.Body.Close()
 
 	// A daemon with the wrong token, or a name the control service does not
-	// know, does not join.
-	for _, c := range []struct{ cluster, token string }{{"a", "tok-b"}, {"c", "tok-a"}} {
+	// know, or labels other than those its token permits, does not join.
+	if err := ctl.store.SetToken("eu", "tok-eu", map[string]string{"region": "eu"}); err != nil {
+		t.Fatal(err)
+	}
+	const wrongToken = "no cluster of that name has that join token"
+	for _, c := range []struct {
+		cluster, token string
+		labels         map[string]string
+		want           string
+	}{
+		{"a", "tok-b", nil, wrongToken},
+		{"c", "tok-a", nil, wrongToken},
+		{"eu", "tok-eu", map[string]string{"region": "us"}, "not the labels that boxfork-control token gave"},
+	} {
 		d, err := apitest.New(t.TempDir(), 0)
 		if err != nil {
 			t.Fatal(err)
@@ -558,20 +570,20 @@ func TestKeysAndTokens(t *testing.T) {
 		done := make(chan error, 1)
 		go func() {
 			done <- join.Serve(ctx, join.Config{
-				Control: &url.URL{Scheme: "http", Host: ctl.addr}, Token: c.token, Cluster: c.cluster,
+				Control: &url.URL{Scheme: "http", Host: ctl.addr}, Token: c.token, Cluster: c.cluster, Labels: c.labels,
 				Log: slog.New(slog.NewTextHandler(lockedWriter{&mu, &logs}, nil)),
 			}, d.Server.TrustedHandler())
 		}()
 		deadline := time.Now().Add(5 * time.Second)
 		for {
 			mu.Lock()
-			refused := strings.Contains(logs.String(), "no cluster of that name has that join token")
+			refused := strings.Contains(logs.String(), c.want)
 			mu.Unlock()
 			if refused {
 				break
 			}
 			if time.Now().After(deadline) {
-				t.Fatalf("%s with %s was not refused: %s", c.cluster, c.token, logs.String())
+				t.Fatalf("%s with %s and %v was not refused: %s", c.cluster, c.token, c.labels, logs.String())
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
@@ -586,6 +598,11 @@ func TestKeysAndTokens(t *testing.T) {
 	if s := ctl.hub.State("a"); s.Open != join.DefaultIdle {
 		t.Fatalf("a has %d tunnels: a wrong token added some", s.Open)
 	}
+	if s := ctl.hub.State("eu"); s.Open != 0 {
+		t.Fatalf("eu joined with labels its token does not permit: %+v", s)
+	}
+	joinDaemon(t, ctl.addr, "eu", "tok-eu", 0, map[string]string{"region": "eu"})
+	ctl.waitJoined(t, "eu")
 }
 
 // A connection that breaks in the middle of a request is the cluster's
@@ -616,7 +633,7 @@ func TestAConnectionThatBreaks(t *testing.T) {
 // that lies, to the control service.
 func serveAs(t *testing.T, ctl *control, cluster string, h http.Handler) {
 	t.Helper()
-	if err := ctl.store.SetToken(cluster, "tok-"+cluster); err != nil {
+	if err := ctl.store.SetToken(cluster, "tok-"+cluster, nil); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(bg)

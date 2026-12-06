@@ -143,11 +143,14 @@ func (s *Server) Handler() http.Handler {
 // what the daemon reported.
 func (s *Server) join(w http.ResponseWriter, r *http.Request) {
 	s.Hub.Accept(w, r, func(h join.Hello, token string) error {
-		if err := s.Store.CheckToken(h.Cluster, token); err != nil {
-			s.Log.Warn("a daemon was refused", "cluster", h.Cluster, "from", r.RemoteAddr, "error", err)
-			return err
+		err := s.Store.CheckToken(h.Cluster, token)
+		if err == nil {
+			err = s.Store.Seen(h, time.Now())
 		}
-		return s.Store.Seen(h, time.Now())
+		if err != nil {
+			s.Log.Warn("a daemon was refused", "cluster", h.Cluster, "from", r.RemoteAddr, "error", err)
+		}
+		return err
 	})
 }
 

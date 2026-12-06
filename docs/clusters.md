@@ -35,7 +35,7 @@ A list asks each cluster and merges the answers.
 ## Set up the control service
 
 1. Build the binary. `make control` writes `bin/boxfork-control`.
-2. Make a join token for each cluster: `boxfork-control token --data-dir /var/lib/boxfork-control cpu-aws`.
+2. Make a join token for each cluster: `boxfork-control token --data-dir /var/lib/boxfork-control --label cloud=aws --label region=eu-west-1 cpu-aws`.
 3. Keep the token that the command prints. The command shows it only one time. The file keeps only its hash.
 4. Start the service: `boxfork-control serve --listen 0.0.0.0:7443 --data-dir /var/lib/boxfork-control --tls-cert cert.pem --tls-key key.pem`.
 5. Read the API key of the control service from the file `api-key` in the data directory.
@@ -45,12 +45,15 @@ A list asks each cluster and merges the answers.
 The name of a cluster has 1 to 63 lower-case letters, digits and `-`.
 If you run `token` again for a cluster, the new token replaces the old token.
 
+Each `--label` gives a label that the daemon of the cluster must report. The daemon must report exactly these labels, or the control service refuses it.
+Without `--label`, the daemon can report all labels, and the control service trusts them. Each `token` command sets the labels again: a command without `--label` removes the rule.
+
 ### Commands of `boxfork-control`
 
 | Command | Function |
 |---|---|
 | `boxfork-control serve [flags]` | Run the control service. |
-| `boxfork-control token [--data-dir <dir>] <name>` | Make a join token for a cluster and print it. Add the cluster if it is new. |
+| `boxfork-control token [--data-dir <dir>] [--label <key=value>]... <name>` | Make a join token for a cluster and print it. Add the cluster if it is new. With `--label`, the daemon must report exactly these labels. |
 | `boxfork-control forget [--data-dir <dir>] <name>` | Remove a cluster and the records of its objects. Its daemon cannot join again. |
 | `boxfork-control version` | Print the version. |
 
@@ -170,6 +173,8 @@ The file can lose that record, for example after a power failure. Then the contr
 - A person with the API key of the control service can use all sandboxes of all clusters.
 - A request that comes through a connection of a daemon does not need the API key of that daemon. The join token made the connection trusted.
 - A program with the join token of a cluster can join in the place of that cluster. It then gets the requests for that cluster: commands, files and their contents. Keep each join token as secret as an API key.
+- The labels of a cluster select the cluster for a placement. If you did not give `--label` to `token`, the control service trusts the labels that the daemon reports. A daemon can then report the labels of a different cluster and get its new sandboxes. Give `--label` to prevent this.
+- The control service trusts the GPUs that a daemon reports. A daemon can report GPUs that it does not have, and then get the sandboxes that ask for a GPU. The control service uses the GPU report only to select a cluster.
 - A cluster cannot get the requests for a sandbox, a snapshot or a pool of a different cluster. The first cluster that has an id keeps it, also if a different cluster lists the id. If two clusters say that they have an unknown object, the answer is `cluster_conflict`. The request goes to neither.
 - A new join token for a cluster does not close the connections that are open. Stop the old daemon when you replace its token.
 - With an `https` address, the daemon checks the certificate of the control service. `--join-ca` gives a certificate authority of your own.

@@ -34,7 +34,8 @@ const usage = `boxfork-control serves the API of many boxfork daemons at one add
 
 Usage:
   boxfork-control serve [flags]           run the control service
-  boxfork-control token [flags] <name>    make a join token for a cluster and print it
+  boxfork-control token [flags] <name>    make a join token for a cluster and print it;
+                                          --label key=value fixes the labels it may report
   boxfork-control forget [flags] <name>   remove a cluster; its daemon can no longer join
   boxfork-control version                 print the version
 
@@ -175,13 +176,30 @@ func serve(args []string) error {
 func token(args []string) error {
 	fl := flag.NewFlagSet("boxfork-control token", flag.ContinueOnError)
 	dataDir := fl.String("data-dir", defaultDataDir(), "the data directory of the control service")
+	var labels map[string]string
+	fl.Func("label", "a label the cluster must report, as key=value, such as region=eu-west-1; may be repeated. With none, the daemon of the cluster reports the labels it likes", func(v string) error {
+		k, val, err := join.ParseLabel(v)
+		if err != nil {
+			return err
+		}
+		if labels == nil {
+			labels = map[string]string{}
+		}
+		labels[k] = val
+		return nil
+	})
 	if err := fl.Parse(args); err != nil {
 		return err
 	}
-	if fl.NArg() != 1 {
-		return errors.New("give the name of the cluster: boxfork-control token <name>")
+	// The flags can also come after the name.
+	name := fl.Arg(0)
+	if err := fl.Parse(fl.Args()[min(1, fl.NArg()):]); err != nil {
+		return err
 	}
-	tok, err := newToken(*dataDir, fl.Arg(0))
+	if name == "" || fl.NArg() > 0 {
+		return errors.New("give the name of the cluster, and flags only besides: boxfork-control token [--label key=value]... <name>")
+	}
+	tok, err := newToken(*dataDir, name, labels)
 	if err != nil {
 		return err
 	}
@@ -191,8 +209,9 @@ func token(args []string) error {
 }
 
 // newToken makes a join token for the cluster, adding the cluster if it is
-// new, and records its hash in the state file of dir.
-func newToken(dir, cluster string) (string, error) {
+// new, and records its hash and the labels it permits (nil: any) in the
+// state file of dir.
+func newToken(dir, cluster string, labels map[string]string) (string, error) {
 	st, err := openStore(dir)
 	if err != nil {
 		return "", err
@@ -203,7 +222,7 @@ func newToken(dir, cluster string) (string, error) {
 		return "", err
 	}
 	tok := "bfj_" + hex.EncodeToString(raw[:])
-	return tok, st.SetToken(cluster, tok)
+	return tok, st.SetToken(cluster, tok, labels)
 }
 
 func forget(args []string) error {
