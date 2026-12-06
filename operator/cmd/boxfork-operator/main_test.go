@@ -3,14 +3,18 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -105,19 +109,41 @@ func TestTheAPIServiceServesItsAPIThroughTheControlService(t *testing.T) {
 }
 
 // A join over plain HTTP to another machine is refused before the API
-// service does anything: here, before it looks for the Kubernetes API.
+// service does anything: here, before it calls the Kubernetes API. The
+// kubeconfig names a stand-in for that API, which refuses each call and
+// counts it. So the test reaches no real cluster, also inside a pod, where a
+// kubeconfig with no cluster would fall back to the pod's own cluster.
 func TestTheAPIServiceRefusesAJoinOverPlainHTTP(t *testing.T) {
-	t.Setenv("BOXFORK_API_KEY", apitest.Key)
-	t.Setenv("KUBECONFIG", filepath.Join(t.TempDir(), "no-kubeconfig"))
-	base := []string{"--namespace=boxfork", "--release=bf", "--join-token=tok-a", "--cluster-name=k8s-a"}
-	err := runAPI(append(base, "--join=http://192.0.2.10:7443"))
-	if err == nil || !strings.Contains(err.Error(), "plain text") {
-		t.Errorf("a join to http://192.0.2.10: %v, want a refusal of plain text", err)
+	var calls atomic.Int32
+	kube := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		io.WriteString(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","code":403}`)
+	}))
+	t.Cleanup(kube.Close)
+	kubeconfig := filepath.Join(t.TempDir(), "kubeconfig")
+	if err := os.WriteFile(kubeconfig, fmt.Appendf(nil, `apiVersion: v1
+kind: Config
+clusters: [{name: stand-in, cluster: {server: %q}}]
+contexts: [{name: stand-in, context: {cluster: stand-in}}]
+current-context: stand-in
+`, kube.URL), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	// With --join-insecure, the join is permitted: the start goes on, and
-	// fails only where the Kubernetes API is looked for.
-	err = runAPI(append(base, "--join=http://192.0.2.10:7443", "--join-insecure"))
-	if err == nil || strings.Contains(err.Error(), "plain text") {
-		t.Errorf("with --join-insecure: %v, want an error of the next step", err)
+	t.Setenv("KUBECONFIG", kubeconfig)
+	t.Setenv("BOXFORK_API_KEY", apitest.Key)
+	base := []string{"--namespace=boxfork", "--release=bf", "--join-token=tok-a", "--cluster-name=k8s-a",
+		"--state-dir=" + t.TempDir(), "--join=http://192.0.2.10:7443"}
+
+	err := runAPI(base)
+	if err == nil || !strings.Contains(err.Error(), "plain text") || calls.Load() != 0 {
+		t.Errorf("a join to http://192.0.2.10: %v after %d calls to the Kubernetes API, want a refusal of plain text before any call", err, calls.Load())
+	}
+	// With --join-insecure, the join is permitted: the start goes on to
+	// the Kubernetes API, which refuses it.
+	err = runAPI(append(base, "--join-insecure"))
+	if err == nil || strings.Contains(err.Error(), "plain text") || calls.Load() == 0 {
+		t.Errorf("with --join-insecure: %v after %d calls to the Kubernetes API, want the start to go on to that API", err, calls.Load())
 	}
 }
