@@ -243,6 +243,15 @@ jobs:
           build-args: VERSION=${{ env.VERSION }}
           provenance: mode=max
           outputs: type=oci,dest=${{ runner.temp }}/image.tar
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ env.VERSION }}
+            org.opencontainers.image.licenses=Apache-2.0
+          annotations: |
+            index:org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            index:org.opencontainers.image.revision=${{ github.sha }}
+            index:org.opencontainers.image.version=${{ env.VERSION }}
       - name: the image has both chip types, and it runs
         env:
           IMAGE: localhost:5000/${{ matrix.image }}:${{ env.VERSION }}
@@ -251,6 +260,8 @@ jobs:
           skopeo inspect --raw --tls-verify=false "docker://$IMAGE" | tee "$RUNNER_TEMP/index.json"
           platforms="$(jq -r '[.manifests[].platform | select(.os == "linux") | .architecture] | sort | join(",")' "$RUNNER_TEMP/index.json")"
           [ "$platforms" = "amd64,arm64" ] || { echo "the image has $platforms, not amd64,arm64"; exit 1; }
+          # GHCR links the package to the repository by this annotation.
+          jq -e '.annotations["org.opencontainers.image.source"] == "https://github.com/${{ github.repository }}"' "$RUNNER_TEMP/index.json"
           docker pull -q "$IMAGE"
           if [ "${{ matrix.image }}" = boxfork-helper ]; then
             docker run --rm --entrypoint ls "$IMAGE" -l /boxfork-guest
@@ -288,12 +299,15 @@ jobs:
         with:
           name: image-${{ matrix.image }}
           path: ${{ runner.temp }}
+      # skopeo and the attestation read the login from the Docker settings.
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
       - name: push the image
         id: push
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          echo "$GH_TOKEN" | skopeo login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           skopeo copy --all --digestfile "$RUNNER_TEMP/digest" "oci-archive:$RUNNER_TEMP/image.tar" "docker://$IMAGE:$VERSION"
           echo "digest=$(cat "$RUNNER_TEMP/digest")" >>"$GITHUB_OUTPUT"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
