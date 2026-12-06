@@ -588,7 +588,8 @@ The node agent saves the files of the sandbox, and the next pod starts from them
 The processes of the sandbox stop: a move keeps the files only, as a snapshot does.
 
 The sandbox is paused from the save to the end of the move. A command that runs at that time fails, and a new command waits for the move.
-Thus the client must run a command again when it fails because of a move. A write that the client saw end is not lost.
+A write that the client saw end is not lost.
+The process of a command that failed because of a move continues if the move fails. Thus the client must run such a command again only if that is safe.
 
 The operator starts a move when the node is cordoned, or when the cluster autoscaler or Karpenter marks the node to remove it.
 The budget of a sandbox stops the cluster autoscaler and Karpenter. They do not mark its node for a scale-down, a consolidation or a drift.
@@ -608,10 +609,14 @@ To drain a node, do these steps:
    kubectl -n boxfork get sandbox <name> -o jsonpath='{.status.move}'
    ```
 
-3. If a move has the step `Failed`, read its message. Then delete the sandbox, or uncordon the node to keep the sandbox there.
-   A move fails when the save fails 3 times, or takes more than `snapshots.saveTimeout`. It also fails when no node agent runs on the node.
-   A move also fails when the next pod does not run in `snapshots.moveStartTimeout`, 5 minutes by default. The sandbox then continues on its node.
-4. When the work on the node is done, uncordon it:
+3. If a move has the step `Failed`, read its message. A move fails for one of these reasons:
+   - The save fails 3 times, or takes more than `snapshots.saveTimeout`.
+   - No node agent runs on the node.
+   - The next pod does not run in `snapshots.moveStartTimeout`, 5 minutes by default.
+
+   The sandbox then continues on its node. While the node stays cordoned, the move starts again after 30 seconds, 1 minute and 2 minutes.
+4. If the move is still `Failed` after 3 tries, delete the sandbox, or uncordon the node to keep it there.
+5. When the work on the node is done, uncordon it:
 
    ```sh
    kubectl uncordon <node>
@@ -631,6 +636,9 @@ During a move, the next pod starts before the operator deletes the old pod. Thus
 
 The node agent must run on each node where sandboxes run. It tolerates the taint `nvidia.com/gpu`.
 If your nodes have other taints, add them to `snapshots.agent.tolerations`.
+
+**Caution:** Do not turn the snapshots off while a sandbox moves. The node agent then stops, and the sandbox that it holds paused stays paused.
+If this occurs, turn the snapshots on again. The node agent resumes the sandbox at its start.
 
 A `helm upgrade` replaces the node agent on one node at a time.
 A stopped agent ends the save that it is in, for a maximum of `snapshots.agent.stopGracePeriodSeconds`, 330 seconds by default.
