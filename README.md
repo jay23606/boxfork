@@ -160,6 +160,14 @@ On a Linux machine, one command installs gVisor and the service.
 On a GPU machine, the command also installs the NVIDIA Container Toolkit.
 
 ```sh
+curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install.sh | sudo sh
+```
+
+The command installs the latest release from [GitHub Releases](https://github.com/mvplab-ai/boxfork/releases).
+[Verify a release](docs/install.md#verify-a-release) tells you how to make sure that the files are the files that the project built.
+Until the first release is published, build a release from the source:
+
+```sh
 make dist VERSION=0.1.0     # on a computer with Go 1.26 or later
 scp dist/install.sh dist/boxfork-linux-amd64.tar.gz <user>@<machine>:
 ssh <user>@<machine> sudo sh install.sh --from ./boxfork-linux-amd64.tar.gz

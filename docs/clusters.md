@@ -50,6 +50,7 @@ A list asks each cluster and merges the answers.
 ## Set up the control service
 
 1. Build the binary. `make control` writes `bin/boxfork-control`.
+   To run it as a container, use the image `ghcr.io/mvplab-ai/boxfork-control:<version>` of a release, or build it with [control/Dockerfile](../control/Dockerfile). The file tells you how to run it.
 2. Make a join token for each cluster: `boxfork-control token --data-dir /var/lib/boxfork-control --label cloud=aws --label region=eu-west-1 cpu-aws`.
 3. Keep the token that the command prints. It shows the token only one time, and the file keeps only its hash.
 4. Start the service: `boxfork-control serve --listen 0.0.0.0:7443 --data-dir /var/lib/boxfork-control --tls-cert cert.pem --tls-key key.pem`.

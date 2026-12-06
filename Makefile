@@ -3,13 +3,18 @@ GUEST_FLAGS := -trimpath -ldflags "-s -w"
 # The version a build reports. A release sets it: make dist VERSION=0.1.0
 VERSION ?= dev
 # The https address the release will be served from. Given, it is written
-# into the first-boot script of the release, which then needs no editing:
+# into the installer and the first-boot script of the release, which then
+# need no --from and no editing:
 #   make dist VERSION=0.1.0 RELEASE=https://example.com/boxfork/0.1.0
 RELEASE ?=
 
 # Keeps the builder out of a release archive: no Mac file attributes, which
 # tar on Linux warns about, and root as the owner in place of whoever built
 # it. The two kinds of tar spell the owner differently.
+# The time of the files in a release archive: the time of the commit, so
+# that two builds of one commit give the same archive. Empty outside a git
+# checkout, and the files then keep the time of the build.
+SOURCE_DATE ?= $(shell TZ=UTC0 git log -1 --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ 2>/dev/null)
 TAR_PLAIN := --no-xattrs $(shell tar --version 2>/dev/null | grep -q bsdtar && echo "--no-mac-metadata --uid 0 --gid 0 --uname root --gname root" || echo "--owner=root --group=root")
 
 .PHONY: all guest build control dist test test-go test-control test-operator test-python test-typescript test-install testserver docs-check clean
@@ -41,9 +46,20 @@ dist: guest
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o dist/amd64/boxfork ./cmd/boxfork
 	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o dist/arm64/boxfork ./cmd/boxfork
 	cp LICENSE dist/amd64/ && cp LICENSE dist/arm64/
-	tar $(TAR_PLAIN) -czf dist/boxfork-linux-amd64.tar.gz -C dist/amd64 boxfork LICENSE
-	tar $(TAR_PLAIN) -czf dist/boxfork-linux-arm64.tar.gz -C dist/arm64 boxfork LICENSE
+	# Fixed modes and times, the files in a fixed order, and no time in the
+	# gzip header (gzip -n): the same commit gives the same archive.
+	chmod 755 dist/amd64/boxfork dist/arm64/boxfork && chmod 644 dist/amd64/LICENSE dist/arm64/LICENSE
+	if [ -n "$(SOURCE_DATE)" ]; then touch -d "$(SOURCE_DATE)" dist/amd64/boxfork dist/amd64/LICENSE dist/arm64/boxfork dist/arm64/LICENSE; fi
+	for a in amd64 arm64; do \
+		tar $(TAR_PLAIN) -cf dist/boxfork-linux-$$a.tar -C dist/$$a boxfork LICENSE && gzip -n dist/boxfork-linux-$$a.tar || exit 1; \
+	done
 	cp scripts/install.sh LICENSE dist/
+	# Given a release address, the installer of the release takes the archive
+	# from there when it is run without --from.
+	if [ -n "$(RELEASE)" ]; then \
+		awk -v rel="$(RELEASE)" '/^RELEASE_URL=/ { print "RELEASE_URL=\"$${BOXFORK_RELEASE_URL:-" rel "}\""; next } { print }' scripts/install.sh > dist/install.sh; \
+		grep -qxF 'RELEASE_URL="$${BOXFORK_RELEASE_URL:-$(RELEASE)}"' dist/install.sh; \
+	fi
 	cd dist && for f in boxfork-linux-amd64.tar.gz boxfork-linux-arm64.tar.gz install.sh; do \
 		if command -v sha256sum >/dev/null 2>&1; then sha256sum $$f; else shasum -a 256 $$f; fi > $$f.sha256; \
 	done

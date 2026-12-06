@@ -423,13 +423,17 @@ The script counts the processes `/.boxfork/guest serve` in a container. One such
 
 ## What CI runs
 
-GitHub Actions runs two workflows. Each check reads what a user sees: output, files, ids, exit codes and error codes.
-A pull request must pass both workflows before a merge.
+GitHub Actions runs three tiers of tests and two workflows that publish. Each check reads what a user sees: output, files, ids, exit codes and error codes.
+A pull request must pass `fast` and `e2e` before a merge. These two are the required checks.
+`k8s-e2e` is not a required check, because it runs only for some pull requests. When it runs for a pull request, read its result before the merge.
 
 | Workflow | When | Machine |
 |---|---|---|
 | [fast](../.github/workflows/fast.yml) | Each push to a branch, and each pull request | A GitHub-hosted `ubuntu-24.04` runner. No container engine is used. |
 | [e2e](../.github/workflows/e2e.yml) | Each pull request, and each push to `main` | A GitHub-hosted `ubuntu-24.04` runner, x86_64, with Docker and gVisor |
+| [k8s-e2e](../.github/workflows/k8s-e2e.yml) | Each night, a run by hand, and each pull request that changes the operator, the control service, the chart, the Kubernetes proof scripts or the core module (`cmd/`, `internal/`, `go.mod`) | GitHub-hosted `ubuntu-24.04` runners, x86_64, with kind clusters on Docker and gVisor in the nodes |
+| [release](../.github/workflows/release.yml) | Each tag `vMAJOR.MINOR.PATCH`, a run by hand, and each pull request that changes the workflow. A run by hand and a pull request are dry runs. | GitHub-hosted `ubuntu-24.04` runners, and an `ubuntu-24.04-arm` runner for the install on arm64 |
+| [deploy-site](../.github/workflows/deploy-site.yml) | Each push to `main` that changes `docs/`, `site/` or `ROADMAP.md`, and a run by hand | A GitHub-hosted `ubuntu-24.04` runner |
 
 ### The jobs of `fast`
 
@@ -477,6 +481,57 @@ In a sandbox, `uname -r` gave `4.19.0-gvisor`. The host kernel was `7.0.0-1020-a
 The daemon started with `--isolation gvisor`, and `journey.sh` makes sure that the engine runs each sandbox with `runsc`.
 The times on a runner are not the times of [performance.md](performance.md). The workflow does not compare them with a limit.
 
+### The jobs of `k8s-e2e`
+
+The workflow makes kind clusters with [scripts/kind-gvisor.sh](../scripts/kind-gvisor.sh). Then it runs the proof scripts for Kubernetes on them.
+kind 0.33.0 makes nodes with Kubernetes 1.37.0, the version of the runs by hand. The workflow checks the SHA-256 of kind, `kubectl` and Helm.
+
+| Job | What it runs |
+|---|---|
+| `chart, snapshots and drains on one cluster` | One cluster with a control plane and two workers. Then [k8s-phase1.sh](../scripts/proof/k8s-phase1.sh), [k8s-phase2.sh](../scripts/proof/k8s-phase2.sh) and [k8s-phase4.sh](../scripts/proof/k8s-phase4.sh), one after the other. Each script installs the chart again. |
+| `two clusters join a control service` | Two clusters: one node, and a control plane with one worker. Then [control-k8s.sh](../scripts/proof/control-k8s.sh). |
+
+If a job fails, it uploads the logs of the scripts and the state of the cluster as an artifact.
+
+The workflow gives the scripts three settings that the runner needs. None of them changes a check:
+
+1. `k8s-phase4.sh` gets `CPUS=0.5`. Each node of kind has the 4 CPUs of the runner. Check h moves a sandbox to the worker with the four sandboxes of check d. With 1 CPU for each sandbox, the scheduler said `1 Insufficient cpu`.
+2. `control-k8s.sh` gets `HOST`, the address of the bridge of the Docker network `kind` on the runner. A NAT rule sends the traffic for that address to `127.0.0.1` of the runner, as Docker Desktop and Podman do. The control service listens on `127.0.0.1`.
+3. The checkout has all the history, because check e of `k8s-phase2.sh` compares `sdk/python` with `origin/main`.
+
+gVisor works in the nodes of kind on the GitHub-hosted runner.
+On 6 December 2026, `kind-gvisor.sh` put gVisor `20261130.0` in each node. A pod with the RuntimeClass `gvisor` gave `uname -r` `4.19.0-gvisor`, and runsc ran with `--overlay2=none`.
+A pod with `gvisor-offline` had no network device but `lo`.
+In [run 47698319332](https://github.com/mvplab-ai/boxfork/actions/runs/47698319332), all checks passed: 38 of `k8s-phase1.sh`, 56 of `k8s-phase2.sh`, 60 of `k8s-phase4.sh` and 32 of `control-k8s.sh`.
+
+### The jobs of `release`
+
+The workflow makes a release from a tag. [releasing.md](releasing.md#what-the-workflow-does) gives each job and the steps of a maintainer.
+Before it publishes, it proves these items:
+
+- `fast` and `e2e` pass on the commit of the tag. The workflow calls them as they are.
+- On an x86_64 runner and on an arm64 runner, the archive of the chip type installs with `install.sh` from standard input and `--isolation gvisor`.
+  Then the CLI shows the version of the tag, and one sandbox runs a command under gVisor.
+- The copy of `install.sh` in the release contains the address of the release.
+- Two runs of `make dist` give the same files.
+- Each of the four images has amd64 and arm64. A push to a registry on the runner with `skopeo` keeps the digest that the build recorded.
+  The amd64 image runs on an x86_64 runner, and the arm64 image runs on an arm64 runner.
+
+A dry run proves the same items and publishes nothing.
+The jobs that push to GHCR, attest and make the release run only for a tag, in the environment `release`. A dry run cannot prove them.
+After the release, the job `install and verify the release as a user does` runs the install command of the release notes and `gh attestation verify`. It runs only for a tag, so a dry run cannot prove it either.
+
+A dry run on 6 December 2026 passed all jobs before the publication ([run 47694798997](https://github.com/mvplab-ai/boxfork/actions/runs/47694798997), and [run 47695251031](https://github.com/mvplab-ai/boxfork/actions/runs/47695251031) after a change of the image labels).
+In a sandbox, `uname -m; uname -r` gave `x86_64` and `4.19.0-gvisor` on the x86_64 runner, and `aarch64` and `4.19.0-gvisor` on the arm64 runner.
+Thus gVisor also works on the GitHub-hosted arm64 runner.
+
+### The jobs of `deploy-site`
+
+The job `build the site` writes the commit into `/version.txt` and runs `npm run build`. Then `cf deploy --dry-run` reads the settings of the Worker, without credentials.
+The job `deploy to boxfork.dev` runs only on `main`, in the environment `site`. If a newer commit of `main` changed the site, it deploys nothing ([releasing.md](releasing.md#the-site)).
+Else it deploys with `cf deploy`, then it reads `https://boxfork.dev/version.txt` until it shows the commit.
+It also makes sure that five pages of the site answer with 200.
+
 ### Which check proves which feature
 
 | Feature | The check in CI that proves it |
@@ -500,9 +555,9 @@ The times on a runner are not the times of [performance.md](performance.md). The
 | Pools through the SDK | `journey.sh` 9, and `make test-python`. |
 | The async Python client | `aio_e2e.py`: 8 sandboxes at the same time from one event loop, with streamed output, files, a snapshot, a reset and a kill. |
 | The connections of the async client | `aio_e2e.py`: a callback that calls the daemon while streamed commands hold all connections. A connection is used again after 15 seconds, and replaced after 135 seconds, when the daemon closed it. |
-| Kubernetes | Not in CI yet. `make test-operator` runs the operator against fake clients. A run on a cluster comes later, with kind. |
+| Kubernetes | `k8s-phase1.sh`: the chart, Sandbox objects under gVisor, the SDK through the API service, and the network policies. `k8s-phase2.sh`: snapshots, forks and pools across nodes, the registry, and suspensions. `make test-operator`: the operator against fake clients. |
 | Clusters | `control-phase3.sh`: two daemons join one control service, and the SDK places, runs, forks and kills through it. `make test-control`. |
-| Drains | Not in CI yet. A drain moves the sandboxes of a Kubernetes node. It comes with the run on a cluster. |
+| Drains | `k8s-phase4.sh`: a cordon, the budget of each sandbox, and `kubectl drain` of a node with four sandboxes. Each sandbox moves to the other worker with its files, and a client that writes during the move loses no write that it saw end. |
 
 ## The rule for a change
 
@@ -520,9 +575,11 @@ In the pull request, say what you ran and on which machine. Say what you did not
 ## Not proven
 
 - Nobody ran a test or a proof script on a machine with an NVIDIA GPU. All GPU tests use stand-ins.
+- No release is published yet. The jobs of `release` that push to GHCR, attest, make the release and verify it did not run. The deploy of the site from CI did not run, because it runs only on `main`.
 - On x86_64, only CI ran the tests and the proof scripts of one daemon: a GitHub-hosted runner with Docker and gVisor.
 - Nobody ran the guides for AWS and Google Cloud on a real account.
 - The runs on a real engine were on Docker with gVisor on arm64, in a nested virtual machine, on Podman, and in CI.
   A nested virtual machine changes the times. Do not compare its numbers with numbers from a different machine.
 - Nobody ran the installer on a system without `apt`. Nobody ran the tools with a live model.
-- CI has no GPU and no Kubernetes cluster. The proof scripts for GPUs and for Kubernetes run only by hand.
+- CI has no GPU. The proof scripts for GPUs run only by hand.
+- CI runs the proof scripts for Kubernetes only on kind clusters on one x86_64 runner, with Docker. Nobody ran them on a cloud cluster.
