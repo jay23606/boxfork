@@ -262,19 +262,30 @@ spec:
                   from:
                     description: From is the node the sandbox leaves.
                     type: string
+                  image:
+                    description: |-
+                      Image is the image of the saved files, which the next pod starts
+                      from: the image of Snapshot, once it is Ready.
+                    type: string
                   message:
                     description: Message says what the move waits for, or why it failed.
                     type: string
                   pod:
                     description: |-
                       Pod is the pod that leaves, and PodUID its UID: only that pod is
-                      deleted.
+                      deleted, and the node agent keeps only that pod frozen.
                     type: string
                   podUID:
                     description: |-
                       UID is a type that holds unique ID values, including UUIDs.  Because we
                       don't ONLY use UUIDs, this is an alias to string.  Being a type captures
                       intent and helps make sure that UIDs and names do not get conflated.
+                    type: string
+                  since:
+                    description: |-
+                      Since is when the move got to its step. A step that takes longer
+                      than its limit ends the move.
+                    format: date-time
                     type: string
                   snapshot:
                     description: Snapshot is the SandboxSnapshot that saves the files.
@@ -286,9 +297,9 @@ spec:
                   step:
                     description: "MoveStep is where the move of a sandbox to another
                       node is:\n\n\tSaving -> Starting -> (done: the move is removed
-                      from the status)\n\tSaving -> Failed\n\nThe operator moves a
-                      running sandbox off a node that is to be emptied,\nsuch as one
-                      that kubectl drain cordoned. The files go with it; the\nprocesses
+                      from the status)\n\tSaving -> Failed\n\tStarting -> Failed\n\nThe
+                      operator moves a running sandbox off a node that is to be emptied,\nsuch
+                      as one that kubectl drain cordoned. The files go with it; the\nprocesses
                       do not."
                     enum:
                     - Saving

@@ -20,6 +20,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
 
 	"boxfork/operator/api/v1alpha1"
 	"boxfork/operator/internal/registry"
@@ -30,6 +31,10 @@ type Saver interface {
 	// Save freezes the container while it reads its files, and returns them
 	// as an image: the one the container started from, and one layer more.
 	Save(ctx context.Context, req Request) (*Image, error)
+	// Thaw asks fate what becomes of each sandbox container of the
+	// namespace that a save left frozen, and does it. It returns the IDs of
+	// those it resumed or ended.
+	Thaw(ctx context.Context, namespace string, fate func(context.Context, PodRef) (Fate, error)) ([]string, error)
 }
 
 // Request is one save.
@@ -45,7 +50,31 @@ type Request struct {
 	// same image, and the registry keeps no manifest of the first that no
 	// tag names.
 	Created time.Time
+	// Hold keeps the container frozen after the read of its files: a move
+	// holds it until the move ends.
+	Hold bool
 }
+
+// PodRef names the pod of a container, from the labels the kubelet gives
+// the container.
+type PodRef struct {
+	Namespace, Name string
+	UID             types.UID
+}
+
+// Fate is what becomes of a sandbox container that a save left frozen.
+type Fate int
+
+const (
+	// Keep keeps it frozen: a move holds it.
+	Keep Fate = iota
+	// Resume lets it run on: nothing holds it.
+	Resume
+	// End kills it: its pod is deleted, and it must not run again.
+	End
+)
+
+func (f Fate) String() string { return [...]string{"keep", "resume", "end"}[f] }
 
 // Registry is where the saved images go.
 type Registry interface {
@@ -75,6 +104,8 @@ type Agent struct {
 	// APIReader reads Sandboxes and pods from the API server: the agent
 	// needs no cache of them, and only the right to get one.
 	APIReader client.Reader
+	// Namespace is the namespace of the Sandboxes and SandboxSnapshots.
+	Namespace string
 	// Node is the node the agent runs on. It saves only the sandboxes whose
 	// pod runs there.
 	Node   string
@@ -91,18 +122,87 @@ type Agent struct {
 	// SandboxSnapshot that the agent of another node saved: that agent does
 	// it at once, and this one only if that one is gone.
 	Grace time.Duration
-	Log   *slog.Logger
-	Now   func() time.Time
+	// ThawEvery is how often the agent looks again at the sandboxes that
+	// its saves left frozen.
+	ThawEvery time.Duration
+	Log       *slog.Logger
+	Now       func() time.Time
 }
 
 // SetupWithManager runs the agent on the SandboxSnapshots of the manager's
-// cache.
+// cache, and looks at the frozen sandboxes of the node each ThawEvery.
 func (a *Agent) SetupWithManager(mgr ctrl.Manager) error {
+	if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
+		tick := time.NewTicker(a.ThawEvery)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-tick.C:
+				a.Thaw(ctx)
+			}
+		}
+	})); err != nil {
+		return err
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		Named("sandboxsnapshot-agent").
 		For(&v1alpha1.SandboxSnapshot{}).
 		WithOptions(controller.Options{MaxConcurrentReconciles: 2}).
 		Complete(a)
+}
+
+// Thaw does what becomes of each sandbox of the node that a save left
+// frozen: a move holds it, its pod is deleted, or it runs on. The agent
+// calls it when it starts, before any save, and each ThawEvery after.
+func (a *Agent) Thaw(ctx context.Context) {
+	done, err := a.Saver.Thaw(ctx, a.Namespace, a.fate)
+	if len(done) > 0 {
+		a.Log.Info("resumed or ended sandboxes that no move holds frozen", "containers", done)
+	}
+	if err != nil {
+		// A sandbox it could not look at stays as it is, until the next look.
+		a.Log.Error("could not look at each frozen sandbox", "error", err)
+	}
+}
+
+// fate is what becomes of a frozen sandbox container. A move holds it
+// frozen from the save of its files until the move ends. A container whose
+// pod is deleted, as the pod that a move left, ends without running again:
+// what it would write is lost, and its client must not see it succeed.
+// Else it runs on, as after a move that failed, or after an agent died in
+// a save.
+func (a *Agent) fate(ctx context.Context, p PodRef) (Fate, error) {
+	var pod corev1.Pod
+	if err := a.APIReader.Get(ctx, types.NamespacedName{Namespace: p.Namespace, Name: p.Name}, &pod); err != nil {
+		if apierrors.IsNotFound(err) {
+			return End, nil
+		}
+		return Keep, err
+	}
+	if pod.UID != p.UID || !pod.DeletionTimestamp.IsZero() {
+		return End, nil
+	}
+	owner := metav1.GetControllerOf(&pod)
+	if owner == nil || owner.Kind != "Sandbox" {
+		return Resume, nil
+	}
+	var sb v1alpha1.Sandbox
+	if err := a.APIReader.Get(ctx, types.NamespacedName{Namespace: p.Namespace, Name: owner.Name}, &sb); err != nil {
+		if apierrors.IsNotFound(err) {
+			// The garbage collector deletes the pod next.
+			return End, nil
+		}
+		return Keep, err
+	}
+	if sb.UID != owner.UID {
+		return End, nil
+	}
+	if sb.Status.Move.Holds(pod.UID) {
+		return Keep, nil
+	}
+	return Resume, nil
 }
 
 // repo is the repository of a namespace's snapshots in the registry, and
@@ -251,7 +351,7 @@ func (a *Agent) podOf(ctx context.Context, snap *v1alpha1.SandboxSnapshot) (*cor
 		if runtime != "containerd" {
 			return nil, Request{}, "the node runs containers with " + runtime + "; the node agent saves them only with containerd", nil
 		}
-		return &pod, Request{Container: id, ImageID: cs.ImageID}, "", nil
+		return &pod, Request{Container: id, ImageID: cs.ImageID, Hold: sb.Status.Move.Holds(pod.UID)}, "", nil
 	}
 	return nil, Request{}, "", nil
 }

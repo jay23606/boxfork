@@ -38,6 +38,7 @@ func runAgent(args []string) error {
 	deny := fl.String("origin-deny", "", "address ranges, comma-separated, the agent fetches no layer from, besides loopback, private, link-local and shared ones: the cluster's and the metadata services'")
 	grace := fl.Duration("grace", 2*time.Minute, "how long the agent waits before it deletes the image of a SandboxSnapshot another node's agent saved, in case that agent is gone")
 	stopGrace := fl.Duration("stop-grace", 30*time.Second, "the grace period of the agent's pod: a stopped agent has until shortly before its end to end the saves it is in")
+	thawEvery := fl.Duration("thaw-every", 2*time.Second, "how often the agent looks at the sandboxes its saves left frozen for a move: it resumes one once no move holds it, and ends one whose pod is deleted")
 	if err := parse(fl, args); err != nil {
 		return err
 	}
@@ -106,20 +107,13 @@ func runAgent(args []string) error {
 		return err
 	}
 	saver := &agent.Containerd{Client: cd, TempDir: *tempDir, Origin: agent.NewOrigin(allowed, denied), MaxSize: limit.Value()}
-	// An agent that died in a save left its sandbox paused. This one
-	// resumes it before it saves anything.
-	resumed, err := saver.ResumeSandboxes(context.Background(), *namespace)
-	if len(resumed) > 0 {
-		log.Warn("resumed sandboxes that an earlier agent left paused in a save", "containers", resumed)
-	}
-	if err != nil {
-		// The agent still saves: a sandbox it could not look at stays as it is.
-		log.Error("could not resume each sandbox an earlier agent left paused", "error", err)
-	}
 	a := &agent.Agent{
-		Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Node: *node, Release: *release,
-		Saver: saver, Remote: reg, Pull: *pull, Grace: *grace, Log: log,
+		Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Namespace: *namespace, Node: *node, Release: *release,
+		Saver: saver, Remote: reg, Pull: *pull, Grace: *grace, ThawEvery: *thawEvery, Log: log,
 	}
+	// An agent that died in a save left its sandbox frozen. This one
+	// resumes it before it saves anything, unless a move holds it.
+	a.Thaw(context.Background())
 	if err := a.SetupWithManager(mgr); err != nil {
 		return err
 	}

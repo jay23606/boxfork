@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -18,6 +19,7 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/remotecommand"
 	utilexec "k8s.io/client-go/util/exec"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"boxfork/internal/engine"
 	"boxfork/operator/api/v1alpha1"
@@ -104,6 +106,29 @@ func (e *Engine) placed(ctx context.Context, id string) (*v1alpha1.Sandbox, erro
 	}
 }
 
+// leaves says why a command in the pod must end now: a move holds the pod,
+// or the sandbox is in another pod. The node agent saves the files of a pod
+// that a move holds, and keeps it frozen from then on; what a command
+// writes there after the save is not in the next pod. A command that is cut
+// ends with an error, and its client runs it again once the move ends. The
+// pod stays frozen until the API service has long seen the move: the agent
+// resumes it only to kill it, after the next pod runs, or after the move
+// failed.
+func (e *Engine) leaves(ctx context.Context, sb *v1alpha1.Sandbox, pod *corev1.Pod) error {
+	var now v1alpha1.Sandbox
+	if err := e.cfg.Client.Get(ctx, client.ObjectKeyFromObject(sb), &now); err != nil {
+		// Gone, or not read this time: the pod ends with its Sandbox.
+		return nil
+	}
+	if now.UID != sb.UID {
+		return nil
+	}
+	if now.Status.Move.Holds(pod.UID) || now.Pod() != pod.Name {
+		return fmt.Errorf("the sandbox moves to another node: the command ended in the pod %s that leaves node %s; run it again", pod.Name, pod.Spec.NodeName)
+	}
+	return nil
+}
+
 type closer func() error
 
 func (c closer) Close() error { return c() }
@@ -145,6 +170,24 @@ func (e *Engine) Exec(ctx context.Context, id string, spec engine.ExecSpec) (*en
 	// The process outlives ctx, as the engine's contract has it, and ends
 	// when the stream is closed.
 	sctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	var cut atomic.Pointer[error]
+	go func() {
+		// A move that holds the pod cuts the stream: see leaves.
+		tick := time.NewTicker(e.cfg.Poll)
+		defer tick.Stop()
+		for {
+			select {
+			case <-sctx.Done():
+				return
+			case <-tick.C:
+			}
+			if err := e.leaves(sctx, sb, &p); err != nil {
+				cut.Store(&err)
+				cancel()
+				return
+			}
+		}
+	}()
 	go func() {
 		err := e.cfg.Exec.Stream(sctx, e.cfg.Namespace, pod, v1alpha1.ContainerName, spec.Argv, inR, outW, errs)
 		var exited utilexec.ExitError
@@ -152,6 +195,9 @@ func (e *Engine) Exec(ctx context.Context, id string, spec engine.ExecSpec) (*en
 			// It ran and ended. Its output ends as it would on Docker; what
 			// it meant is in what it wrote.
 			err = nil
+		}
+		if c := cut.Load(); c != nil {
+			err = *c
 		}
 		outW.CloseWithError(err)
 		inR.CloseWithError(io.ErrClosedPipe)

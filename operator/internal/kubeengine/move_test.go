@@ -9,6 +9,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"boxfork/internal/engine"
 	"boxfork/operator/api/v1alpha1"
@@ -81,5 +82,59 @@ func TestACommandForAMoveThatDoesNotEndSaysWhy(t *testing.T) {
 	b.setStatus(id, func(st *v1alpha1.SandboxStatus) { st.Move.Step = v1alpha1.MoveFailed })
 	if _, err := b.e.Exec(ctx, id, engine.ExecSpec{Argv: []string{"true"}}); err != nil {
 		t.Errorf("after a failed move: %v", err)
+	}
+}
+
+// A command that runs in a pod when a move starts to hold that pod is cut:
+// the node agent may save the files before the command ends, and what the
+// command writes after the save is not in the next pod. Its client sees an
+// error, not a success, and runs it again once the sandbox is on the new
+// node.
+func TestACommandInAPodThatAMoveHoldsIsCut(t *testing.T) {
+	cut := make(chan struct{})
+	b := newBed(t, func(ctx context.Context, _ string, _ []string, _ io.Reader, _, _ io.Writer) error {
+		<-ctx.Done()
+		close(cut)
+		return ctx.Err()
+	})
+	id, err := b.e.Create(ctx, spec("boxfork-sbx_abc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pod corev1.Pod
+	if err := b.c.Get(ctx, types.NamespacedName{Namespace: ns, Name: id}, &pod); err != nil {
+		t.Fatal(err)
+	}
+	pod.UID = "uid-pod"
+	if err := b.c.Update(ctx, &pod); err != nil {
+		t.Fatal(err)
+	}
+	s, err := b.e.Exec(ctx, id, engine.ExecSpec{Argv: []string{"sh"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	read := make(chan error, 1)
+	go func() {
+		_, err := io.ReadAll(s.Stdout)
+		read <- err
+	}()
+	// A change that does not hold the pod leaves the command alone.
+	b.setStatus(id, func(st *v1alpha1.SandboxStatus) {
+		st.Move = &v1alpha1.SandboxMove{Step: v1alpha1.MoveSaving, From: "node-1", Pod: id, PodUID: "uid-earlier"}
+	})
+	select {
+	case <-cut:
+		t.Fatal("cut by a move of another pod")
+	case <-time.After(100 * time.Millisecond):
+	}
+	b.setStatus(id, func(st *v1alpha1.SandboxStatus) { st.Move.PodUID = "uid-pod" })
+	select {
+	case <-cut:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the command in the pod that a move holds was not cut")
+	}
+	if err := <-read; err == nil || !strings.Contains(err.Error(), "moves to another node") {
+		t.Errorf("the client read %v, want an error that says the sandbox moves", err)
 	}
 }

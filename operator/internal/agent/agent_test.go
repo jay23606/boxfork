@@ -51,6 +51,10 @@ func (s *fakeSaver) Save(_ context.Context, req Request) (*Image, error) {
 	}, nil
 }
 
+func (s *fakeSaver) Thaw(context.Context, string, func(context.Context, PodRef) (Fate, error)) ([]string, error) {
+	return nil, nil
+}
+
 type bed struct {
 	t     *testing.T
 	c     client.Client
@@ -305,7 +309,7 @@ func TestTheContainerRunsAfterItsFilesAreRead(t *testing.T) {
 	} {
 		task := &fakeTask{status: tc.status}
 		var during containerd.ProcessStatus
-		_, err := frozen(context.Background(), task, func() (int, error) {
+		_, err := frozen(context.Background(), task, false, func() (int, error) {
 			during, _ = task.state()
 			if tc.fail {
 				return 0, errors.New("diff failed")
