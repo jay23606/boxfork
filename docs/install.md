@@ -37,7 +37,8 @@ A release contains these files:
 | `boxfork-linux-amd64.tar.gz`, `boxfork-linux-arm64.tar.gz` | the daemon, for each chip type |
 | `install.sh` | the installer. It contains the address of its release. |
 | `cloud-startup.sh` | a script for a cloud's "run at first boot" field, with the address and the checksums of this release in it |
-| `*.sha256`, `SHA256SUMS` | the checksum of each file |
+| `*.sha256` | the checksum of each archive and of `install.sh`, one file for each |
+| `SHA256SUMS` | the checksums of the two archives, `install.sh` and `cloud-startup.sh` |
 | `boxfork-<version>.sigstore.json` | the attestation of the files, signed with Sigstore |
 
 ### Install the latest release with one command
@@ -77,14 +78,19 @@ To make sure that the files are the files that the project built, download them 
    sha256sum -c SHA256SUMS --ignore-missing
    ```
 
-3. Make sure that the release workflow of `mvplab-ai/boxfork` built each file, with the [GitHub CLI](https://cli.github.com):
+3. Make sure that the release workflow of `mvplab-ai/boxfork` built each file from the tag, with the [GitHub CLI](https://cli.github.com):
 
    ```sh
-   gh attestation verify boxfork-linux-amd64.tar.gz --repo mvplab-ai/boxfork
-   gh attestation verify install.sh --repo mvplab-ai/boxfork
+   for f in boxfork-linux-amd64.tar.gz install.sh; do
+     gh attestation verify "$f" --repo mvplab-ai/boxfork \
+       --signer-workflow mvplab-ai/boxfork/.github/workflows/release.yml \
+       --source-ref "refs/tags/$TAG"
+   done
    ```
 
-   The command shows the workflow and the commit that built the file. It fails for a file that the workflow did not build.
+   The command shows the workflow and the commit that built the file.
+   It fails if no attestation of the file comes from the workflow `.github/workflows/release.yml` of `mvplab-ai/boxfork`, in a run for the tag `$TAG`.
+   Keep the options `--signer-workflow` and `--source-ref`. Without them, the command also accepts an attestation from a different workflow of the repository, or from a run for a different branch or tag.
 4. Install from the files that you verified:
 
    ```sh
@@ -95,7 +101,9 @@ Step 3 reads the attestations from GitHub. To use the attestation file of the re
 The images on GHCR have attestations too:
 
 ```sh
-gh attestation verify oci://ghcr.io/mvplab-ai/boxfork-operator:0.1.0 --repo mvplab-ai/boxfork
+gh attestation verify oci://ghcr.io/mvplab-ai/boxfork-operator:0.1.0 --repo mvplab-ai/boxfork \
+  --signer-workflow mvplab-ai/boxfork/.github/workflows/release.yml \
+  --source-ref refs/tags/v0.1.0
 ```
 
 ### Build a release yourself

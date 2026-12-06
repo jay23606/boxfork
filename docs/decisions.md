@@ -553,12 +553,15 @@ A checksum from the address of the file does not prove this. A person who can ch
 **Decision.**
 
 - A tag `vMAJOR.MINOR.PATCH` on `main` starts [.github/workflows/release.yml](../.github/workflows/release.yml). [releasing.md](releasing.md) gives the steps.
-- The files go to a GitHub Release of the tag: the two archives, `install.sh`, `cloud-startup.sh`, a `.sha256` file for each, `SHA256SUMS` and the attestation bundle.
+- The files go to a GitHub Release of the tag: the two archives and `install.sh`, each with a `.sha256` file. Also `cloud-startup.sh`, `SHA256SUMS` and the attestation bundle.
+  `cloud-startup.sh` has no `.sha256` file, because a user often changes it before use. `SHA256SUMS` has its checksum.
 - The images go to GHCR as `ghcr.io/mvplab-ai/<name>:<version>`, for amd64 and arm64: `boxfork`, `boxfork-operator`, `boxfork-helper` and `boxfork-control`.
 - Each file and each image gets a provenance attestation from [actions/attest-build-provenance](https://github.com/actions/attest-build-provenance).
   The attestation is signed keyless with Sigstore: the certificate names the workflow, the commit and the tag. It goes to the public transparency log.
-- The workflow tests before it publishes. It runs `fast` and `e2e`, it installs each archive on a runner of its chip type, and it runs each image.
-- The workflow publishes the files and images that it tested: it pushes the image file that the build wrote, and it does not build again.
+- The workflow tests before it publishes. It runs `fast` and `e2e`, and it installs each archive on a runner of its chip type. It runs each image on amd64 and on arm64.
+  After the publication, it installs the release with the command of the release notes, and it verifies one archive and one image.
+- The workflow publishes the files and images that it tested: it pushes the image file that the build wrote, and it does not build again. The push keeps the digest of the file, and the workflow compares it with the digest that the build recorded.
+- The jobs that publish run in the GitHub environment `release`, which only tags `v*` can deploy to.
 - A dry run builds and tests the same files and publishes nothing.
 
 **Reason.**
@@ -566,7 +569,7 @@ A checksum from the address of the file does not prove this. A person who can ch
 - GitHub Releases and GHCR are free for a public repository, and they need no service of our own. The address of a file is fixed by its tag.
 - An attestation says more than a signature. It names the repository, the workflow, the commit and the run that built the file. A signature with `cosign sign-blob` says only that the workflow signed it.
 - One action attests the files and the images. `cosign` needs a second tool in the workflow and a second set of steps for the images.
-- A user verifies with one command, `gh attestation verify`. The bundle in the release is a Sigstore bundle, so other Sigstore tools such as `cosign` can also verify it.
+- A user verifies with one command, `gh attestation verify` with `--repo`, `--signer-workflow` and `--source-ref`. The command then accepts only an attestation from `release.yml`, in a run for the tag. With `--repo` only, it also accepts an attestation from a different workflow or branch of the repository. The bundle in the release is a Sigstore bundle, so other Sigstore tools such as `cosign` can also verify it.
 - The release copy of `install.sh` contains the address of its own release. Thus `curl .../install.sh | sudo sh` installs the archive of the same version, and it gets the checksum over HTTPS from GitHub.
 
 **Other choices.**

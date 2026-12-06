@@ -424,13 +424,14 @@ The script counts the processes `/.boxfork/guest serve` in a container. One such
 ## What CI runs
 
 GitHub Actions runs three tiers of tests and two workflows that publish. Each check reads what a user sees: output, files, ids, exit codes and error codes.
-A pull request must pass `fast` and `e2e` before a merge. It must also pass `k8s-e2e` when it changes the Kubernetes parts.
+A pull request must pass `fast` and `e2e` before a merge. These two are the required checks.
+`k8s-e2e` is not a required check, because it runs only for some pull requests. When it runs for a pull request, read its result before the merge.
 
 | Workflow | When | Machine |
 |---|---|---|
 | [fast](../.github/workflows/fast.yml) | Each push to a branch, and each pull request | A GitHub-hosted `ubuntu-24.04` runner. No container engine is used. |
 | [e2e](../.github/workflows/e2e.yml) | Each pull request, and each push to `main` | A GitHub-hosted `ubuntu-24.04` runner, x86_64, with Docker and gVisor |
-| [k8s-e2e](../.github/workflows/k8s-e2e.yml) | Each night, a run by hand, and each pull request that changes the operator, the control service, the chart or the Kubernetes proof scripts | GitHub-hosted `ubuntu-24.04` runners, x86_64, with kind clusters on Docker and gVisor in the nodes |
+| [k8s-e2e](../.github/workflows/k8s-e2e.yml) | Each night, a run by hand, and each pull request that changes the operator, the control service, the chart, the Kubernetes proof scripts or the core module (`cmd/`, `internal/`, `go.mod`) | GitHub-hosted `ubuntu-24.04` runners, x86_64, with kind clusters on Docker and gVisor in the nodes |
 | [release](../.github/workflows/release.yml) | Each tag `vMAJOR.MINOR.PATCH`, a run by hand, and each pull request that changes the workflow. A run by hand and a pull request are dry runs. | GitHub-hosted `ubuntu-24.04` runners, and an `ubuntu-24.04-arm` runner for the install on arm64 |
 | [deploy-site](../.github/workflows/deploy-site.yml) | Each push to `main` that changes `docs/`, `site/` or `ROADMAP.md`, and a run by hand | A GitHub-hosted `ubuntu-24.04` runner |
 
@@ -512,10 +513,13 @@ Before it publishes, it proves these items:
 - On an x86_64 runner and on an arm64 runner, the archive of the chip type installs with `install.sh` from standard input and `--isolation gvisor`.
   Then the CLI shows the version of the tag, and one sandbox runs a command under gVisor.
 - The copy of `install.sh` in the release contains the address of the release.
-- Each of the four images has amd64 and arm64. A push to a registry on the runner with `skopeo` works, and the image runs.
+- Two runs of `make dist` give the same files.
+- Each of the four images has amd64 and arm64. A push to a registry on the runner with `skopeo` keeps the digest that the build recorded.
+  The amd64 image runs on an x86_64 runner, and the arm64 image runs on an arm64 runner.
 
 A dry run proves the same items and publishes nothing.
-The jobs that push to GHCR, attest and make the release run only for a tag. A dry run cannot prove them.
+The jobs that push to GHCR, attest and make the release run only for a tag, in the environment `release`. A dry run cannot prove them.
+After the release, the job `install and verify the release as a user does` runs the install command of the release notes and `gh attestation verify`. It runs only for a tag, so a dry run cannot prove it either.
 
 A dry run on 6 December 2026 passed all jobs before the publication ([run 47694798997](https://github.com/mvplab-ai/boxfork/actions/runs/47694798997), and [run 47695251031](https://github.com/mvplab-ai/boxfork/actions/runs/47695251031) after a change of the image labels).
 In a sandbox, `uname -m; uname -r` gave `x86_64` and `4.19.0-gvisor` on the x86_64 runner, and `aarch64` and `4.19.0-gvisor` on the arm64 runner.
@@ -524,7 +528,8 @@ Thus gVisor also works on the GitHub-hosted arm64 runner.
 ### The jobs of `deploy-site`
 
 The job `build the site` writes the commit into `/version.txt` and runs `npm run build`. Then `cf deploy --dry-run` reads the settings of the Worker, without credentials.
-The job `deploy to boxfork.dev` runs only on `main`. It deploys with `cf deploy`, then it reads `https://boxfork.dev/version.txt` until it shows the commit.
+The job `deploy to boxfork.dev` runs only on `main`, in the environment `site`. If a newer commit of `main` changed the site, it deploys nothing ([releasing.md](releasing.md#the-site)).
+Else it deploys with `cf deploy`, then it reads `https://boxfork.dev/version.txt` until it shows the commit.
 It also makes sure that five pages of the site answer with 200.
 
 ### Which check proves which feature
@@ -570,7 +575,7 @@ In the pull request, say what you ran and on which machine. Say what you did not
 ## Not proven
 
 - Nobody ran a test or a proof script on a machine with an NVIDIA GPU. All GPU tests use stand-ins.
-- No release is published yet. The jobs of `release` that push to GHCR, attest and make the release did not run. The deploy of the site from CI did not run, because it runs only on `main`.
+- No release is published yet. The jobs of `release` that push to GHCR, attest, make the release and verify it did not run. The deploy of the site from CI did not run, because it runs only on `main`.
 - On x86_64, only CI ran the tests and the proof scripts of one daemon: a GitHub-hosted runner with Docker and gVisor.
 - Nobody ran the guides for AWS and Google Cloud on a real account.
 - The runs on a real engine were on Docker with gVisor on arm64, in a nested virtual machine, on Podman, and in CI.
