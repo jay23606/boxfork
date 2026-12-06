@@ -143,7 +143,7 @@ Each write gives the same rows if it occurs two times. Thus a retry after a cras
 | `SetToken` | Add a cluster, or replace its token. The labels and the GPUs stay. |
 | `CheckToken` | Compare the hash of a token with the hash in the file, in constant time. An unknown name takes the same time. |
 | `Seen` | Write the `Hello` of a cluster and the time. The control service calls it for each new connection. |
-| `Put` | Record that an object is in a cluster. A sandbox, a snapshot or a pool is in one cluster only. A volume name can be in more than one cluster, because each daemon can have a default volume with the same name. |
+| `Put` | Record that an object is in a cluster. A sandbox, a snapshot or a pool is in one cluster only: the first cluster that has the id keeps it. `Put` for a different cluster gives `ErrClaimed`. A volume name can be in more than one cluster, because each daemon can have a default volume with the same name. |
 | `Owners` | The clusters of an object. The cluster that showed it last comes first. |
 | `Drop` | Forget that an object is in a cluster. |
 | `Reconcile` | Make the file agree with a full list from one cluster. See below. |
@@ -152,6 +152,20 @@ Each write gives the same rows if it occurs two times. Thus a retry after a cras
 `Reconcile` gets the time when the control service asked for the list.
 It records each object of the list. It forgets each other object of that cluster that it recorded before that time.
 Thus an object that a create recorded while the list was on its way stays in the file.
+It does not record an id that a different cluster has in the file. It returns these ids, and the router writes them to the log.
+
+### One cluster for each id
+
+A cluster can be wrong, or an attacker can control it. Such a cluster can say that it has the object of a different cluster.
+If the control service believes it, that cluster can get the commands, the files and the kill of the object.
+Thus the control service obeys these rules for a sandbox, a snapshot and a pool:
+
+- The first cluster that has an id in the file keeps it. A list, a fork, a snapshot or a create of a different cluster does not change that record.
+- `owner` records an object that the file does not have only if all clusters answered and exactly one cluster has the object.
+- If two or more clusters say that they have the object, the answer is 409 with the code `cluster_conflict`. The request goes to no cluster.
+- If two clusters list an id that the file does not have, the file does not record it.
+
+The router writes each refused claim to the log as a warning.
 
 ## The router
 
@@ -174,7 +188,7 @@ A fork and a snapshot go to the cluster of the sandbox (`onSandbox`). The router
 ### A request for an object that exists
 
 `owner` reads the cluster of the object from the file.
-If the file does not have the object, `owner` asks each cluster for it and records the cluster that has it.
+If the file does not have the object, `owner` asks each cluster for it and records the cluster that has it. See "One cluster for each id".
 That is the case for a sandbox that a client made directly on a daemon, or for a record that the file lost.
 
 `forward` then sends the request with `httputil.ReverseProxy` through `Hub.Transport`. `FlushInterval` is -1: each piece of a streamed answer goes to the client at once.
@@ -210,6 +224,8 @@ The router records the `created` and `removed` sandboxes of each result, and the
 | A sandbox ended on its daemon | The next request for it, or the next list, removes the record. |
 | A wrong join token | The daemon gets `401`, logs it and tries again. The control service logs the name and the address. |
 | Two daemons with the same name and token | The control service treats them as one cluster and sends requests to the two. Do not do this. |
+| A cluster says that it has the object of a different cluster | The cluster in the file keeps the object. If the file has no cluster for the object, the request gets `cluster_conflict` with status 409. |
+| A cluster did not answer when `owner` looks for an object that the file does not have | The request gets `cluster_unavailable` with status 503, also if a different cluster has the object. Send the request again later. |
 
 ## What the API service of a Kubernetes cluster must call
 

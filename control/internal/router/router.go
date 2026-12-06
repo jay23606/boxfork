@@ -180,6 +180,8 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		api.WriteError(w, http.StatusServiceUnavailable, "cluster_unavailable", gone.Error()+"; make the call again when it is back")
 	case errors.As(err, &big):
 		api.WriteError(w, http.StatusRequestEntityTooLarge, "too_large", "the request body is too large")
+	case errors.Is(err, store.ErrClaimed):
+		s.fail(w, r, conflict(err.Error()))
 	case r.Context().Err() != nil:
 		// The client has gone; there is nobody to answer.
 	case errors.As(err, &ue):
@@ -297,7 +299,9 @@ var notFound = map[store.Kind]*apiError{
 }
 
 // owner returns the cluster of a sandbox, snapshot or pool. One the store
-// does not know is looked for in every cluster.
+// does not know is looked for in every cluster, and recorded only when
+// every cluster answered and exactly one has it: a cluster that says it has
+// the object of another must not get its calls.
 func (s *Server) owner(ctx context.Context, kind store.Kind, id string) (string, error) {
 	owners, err := s.Store.Owners(kind, id)
 	if err != nil || len(owners) > 0 {
@@ -307,22 +311,30 @@ func (s *Server) owner(ctx context.Context, kind store.Kind, id string) (string,
 	if err != nil {
 		return "", err
 	}
-	var silent []string
+	var found, silent []string
 	for _, r := range replies {
 		switch {
 		case r.ok(http.StatusOK):
-			s.Log.Info("found an object the control service did not know", "kind", kind, "id", id, "cluster", r.cluster)
-			return r.cluster, s.Store.Put(kind, id, r.cluster, time.Now())
+			found = append(found, r.cluster)
 		case r.err != nil || r.status != http.StatusNotFound:
 			silent = append(silent, r.cluster)
 		}
 	}
-	if len(silent) > 0 {
+	switch {
+	case len(found) > 1:
+		s.Log.Warn("more than one cluster says it has an object the control service does not know; its calls go to none", "kind", kind, "id", id, "clusters", found)
+		return "", conflict(fmt.Sprintf("the clusters %s each say that they have the %s %s; the control service sends its calls to none of them", strings.Join(found, ", "), kind, id))
+	case len(silent) > 0:
 		return "", &apiError{http.StatusServiceUnavailable, "cluster_unavailable",
-			fmt.Sprintf("no cluster that answered has the %s; these did not answer: %s", kind, strings.Join(silent, ", "))}
+			fmt.Sprintf("the control service does not know the %s, and these clusters did not answer: %s; it finds an object only when every cluster answers", kind, strings.Join(silent, ", "))}
+	case len(found) == 1:
+		s.Log.Info("found an object the control service did not know", "kind", kind, "id", id, "cluster", found[0])
+		return found[0], s.Store.Put(kind, id, found[0], time.Now())
 	}
 	return "", notFound[kind]
 }
+
+func conflict(msg string) error { return &apiError{http.StatusConflict, "cluster_conflict", msg} }
 
 func first(s []string) string {
 	if len(s) == 0 {
@@ -339,7 +351,11 @@ func (s *Server) put(kind store.Kind, id, cluster string) {
 	if id == "" {
 		return
 	}
-	if err := s.Store.Put(kind, id, cluster, time.Now()); err != nil {
+	err := s.Store.Put(kind, id, cluster, time.Now())
+	switch {
+	case errors.Is(err, store.ErrClaimed):
+		s.Log.Warn("a cluster named an object of another cluster as its own; the first keeps it", "kind", kind, "id", id, "cluster", cluster, "error", err)
+	case err != nil:
 		s.Log.Error("could not record an object; a call for it looks in every cluster", "kind", kind, "id", id, "cluster", cluster, "error", err)
 	}
 }
@@ -811,24 +827,50 @@ func (s *Server) gather(ctx context.Context, kind store.Kind) ([]item, []string,
 		return nil, nil, err
 	}
 	var items []item
-	var silent []string
+	var silent, answered []string
+	keys := map[string][]string{}
+	listedBy := map[string][]string{}
 	for _, r := range replies {
 		var body map[string][]json.RawMessage
 		if !r.ok(http.StatusOK) || json.Unmarshal(r.body, &body) != nil {
 			silent = append(silent, r.cluster)
 			continue
 		}
-		var keys []string
+		answered = append(answered, r.cluster)
 		for _, raw := range body[l.field] {
 			var o map[string]any
 			json.Unmarshal(raw, &o)
 			key, _ := o[l.key].(string)
 			created, _ := time.Parse(time.RFC3339Nano, fmt.Sprint(o["created_at"]))
 			items = append(items, item{r.cluster, key, created, raw})
-			keys = append(keys, key)
+			keys[r.cluster] = append(keys[r.cluster], key)
+			listedBy[key] = append(listedBy[key], r.cluster)
 		}
-		if err := s.Store.Reconcile(kind, r.cluster, keys, asked); err != nil {
+	}
+	// An id that two clusters list, and that the file puts in none, goes to
+	// neither: which of them has it is not known.
+	unknown := map[string]bool{}
+	for id, by := range listedBy {
+		if kind == store.Volume || len(by) < 2 {
+			continue
+		}
+		owners, err := s.Store.Owners(kind, id)
+		if err != nil {
 			return nil, nil, err
+		}
+		if len(owners) == 0 {
+			unknown[id] = true
+			s.Log.Warn("more than one cluster lists an object the control service does not know; it goes to none", "kind", kind, "id", id, "clusters", by)
+		}
+	}
+	for _, c := range answered {
+		ids := slices.DeleteFunc(keys[c], func(id string) bool { return unknown[id] })
+		claimed, err := s.Store.Reconcile(kind, c, ids, asked)
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(claimed) > 0 {
+			s.Log.Warn("a cluster lists objects that another cluster has; the first keeps them", "kind", kind, "cluster", c, "ids", claimed)
 		}
 	}
 	return items, silent, nil

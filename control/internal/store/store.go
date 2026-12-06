@@ -200,21 +200,47 @@ func (s *Store) Clusters() ([]Cluster, error) {
 	return out, rows.Err()
 }
 
-// Put records that the object is in the cluster. For every kind but
-// Volume, an id is in one cluster only: a row for another cluster goes.
+// ErrClaimed means another cluster has the object. For every kind but
+// Volume, an id is in one cluster only, the first that had it: a cluster
+// that names the id of another's object, in a list or in an answer, does
+// not get the calls for it.
+var ErrClaimed = errors.New("another cluster has an object with that id")
+
+// owner returns the cluster other than cluster that has the object, if any.
+func owner(tx *sql.Tx, kind Kind, id, cluster string) (string, error) {
+	if kind == Volume {
+		return "", nil
+	}
+	var other string
+	err := tx.QueryRow(`SELECT cluster FROM objects WHERE kind = ? AND id = ? AND cluster <> ? LIMIT 1`, kind, id, cluster).Scan(&other)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return other, err
+}
+
+func upsert(tx *sql.Tx, kind Kind, id, cluster string, at int64) error {
+	_, err := tx.Exec(`INSERT INTO objects (kind, id, cluster, seen_at) VALUES (?, ?, ?, ?)
+		ON CONFLICT (kind, id, cluster) DO UPDATE SET seen_at = excluded.seen_at`, kind, id, cluster, at)
+	return err
+}
+
+// Put records that the object is in the cluster. It returns ErrClaimed if
+// another cluster has it.
 func (s *Store) Put(kind Kind, id, cluster string, at time.Time) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if kind != Volume {
-		if _, err := tx.Exec(`DELETE FROM objects WHERE kind = ? AND id = ? AND cluster <> ?`, kind, id, cluster); err != nil {
-			return err
-		}
+	other, err := owner(tx, kind, id, cluster)
+	if err != nil {
+		return err
 	}
-	if _, err := tx.Exec(`INSERT INTO objects (kind, id, cluster, seen_at) VALUES (?, ?, ?, ?)
-		ON CONFLICT (kind, id, cluster) DO UPDATE SET seen_at = excluded.seen_at`, kind, id, cluster, at.UnixMilli()); err != nil {
+	if other != "" {
+		return fmt.Errorf("%w: the %s %s is in the cluster %s, not in %s", ErrClaimed, kind, id, other, cluster)
+	}
+	if err := upsert(tx, kind, id, cluster, at.UnixMilli()); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -248,18 +274,26 @@ func (s *Store) Drop(kind Kind, id, cluster string) error {
 // Reconcile makes the file agree with a full list of the objects of one
 // kind that a cluster gave: it records each of ids, and forgets the others
 // of that cluster that were recorded before the list was asked for. One
-// recorded since, by a create the list did not see yet, stays.
-func (s *Store) Reconcile(kind Kind, cluster string, ids []string, asked time.Time) error {
+// recorded since, by a create the list did not see yet, stays. It returns
+// the ids of the list that another cluster has, which it did not record.
+func (s *Store) Reconcile(kind Kind, cluster string, ids []string, asked time.Time) (claimed []string, err error) {
 	tx, err := s.db.Begin()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer tx.Rollback()
 	now := time.Now().UnixMilli()
 	for _, id := range ids {
-		if _, err := tx.Exec(`INSERT INTO objects (kind, id, cluster, seen_at) VALUES (?, ?, ?, ?)
-			ON CONFLICT (kind, id, cluster) DO UPDATE SET seen_at = excluded.seen_at`, kind, id, cluster, now); err != nil {
-			return err
+		other, err := owner(tx, kind, id, cluster)
+		if err != nil {
+			return nil, err
+		}
+		if other != "" {
+			claimed = append(claimed, id)
+			continue
+		}
+		if err := upsert(tx, kind, id, cluster, now); err != nil {
+			return nil, err
 		}
 	}
 	args := []any{kind, cluster, asked.UnixMilli()}
@@ -271,7 +305,7 @@ func (s *Store) Reconcile(kind Kind, cluster string, ids []string, asked time.Ti
 		}
 	}
 	if _, err := tx.Exec(`DELETE FROM objects WHERE kind = ? AND cluster = ? AND seen_at < ?`+notIn, args...); err != nil {
-		return err
+		return nil, err
 	}
-	return tx.Commit()
+	return claimed, tx.Commit()
 }

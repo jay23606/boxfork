@@ -102,10 +102,13 @@ func TestObjects(t *testing.T) {
 	if o := owners(Sandbox, "sbx_1"); !slices.Equal(o, []string{"a"}) {
 		t.Fatalf("owners %v", o)
 	}
-	// A sandbox is in one cluster: a later Put moves it.
-	s.Put(Sandbox, "sbx_1", "b", now)
-	if o := owners(Sandbox, "sbx_1"); !slices.Equal(o, []string{"b"}) {
-		t.Fatalf("after a move: %v", o)
+	// A sandbox is in one cluster, the first that had it: another cluster
+	// that names its id does not take it.
+	if err := s.Put(Sandbox, "sbx_1", "b", now.Add(time.Second)); !errors.Is(err, ErrClaimed) {
+		t.Fatalf("b took a's sandbox: %v", err)
+	}
+	if o := owners(Sandbox, "sbx_1"); !slices.Equal(o, []string{"a"}) {
+		t.Fatalf("after b named it: %v", o)
 	}
 	// A volume name can be in two, the one seen last first.
 	s.Put(Volume, "models", "a", now)
@@ -120,8 +123,8 @@ func TestObjects(t *testing.T) {
 	if err := s.Put(Sandbox, "sbx_2", "nowhere", now); err == nil {
 		t.Fatal("an object in a cluster that does not exist was taken")
 	}
-	s.Drop(Sandbox, "sbx_1", "b")
-	s.Drop(Sandbox, "sbx_1", "b")
+	s.Drop(Sandbox, "sbx_1", "a")
+	s.Drop(Sandbox, "sbx_1", "a")
 	if o := owners(Sandbox, "sbx_1"); o != nil {
 		t.Fatalf("after a drop: %v", o)
 	}
@@ -156,8 +159,8 @@ func TestReconcile(t *testing.T) {
 	asked := time.Now()
 	// Made after the list was asked for, so not in it: it stays.
 	s.Put(Sandbox, "fresh", "a", asked.Add(time.Millisecond))
-	if err := s.Reconcile(Sandbox, "a", []string{"kept", "new"}, asked); err != nil {
-		t.Fatal(err)
+	if claimed, err := s.Reconcile(Sandbox, "a", []string{"kept", "new"}, asked); err != nil || claimed != nil {
+		t.Fatalf("claimed %v, %v", claimed, err)
 	}
 	for id, want := range map[string][]string{"gone": nil, "kept": {"a"}, "new": {"a"}, "fresh": {"a"}, "other": {"b"}} {
 		if o, _ := s.Owners(Sandbox, id); !slices.Equal(o, want) {
@@ -165,11 +168,26 @@ func TestReconcile(t *testing.T) {
 		}
 	}
 	// An empty list forgets all of the cluster's older ones.
-	if err := s.Reconcile(Sandbox, "b", nil, time.Now()); err != nil {
+	if _, err := s.Reconcile(Sandbox, "b", nil, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if o, _ := s.Owners(Sandbox, "other"); o != nil {
 		t.Fatalf("after an empty list: %v", o)
+	}
+	// b lists a's sandbox: a keeps it, and the list says so.
+	if claimed, err := s.Reconcile(Sandbox, "b", []string{"kept"}, time.Now()); err != nil || !slices.Equal(claimed, []string{"kept"}) {
+		t.Fatalf("claimed %v, %v", claimed, err)
+	}
+	if o, _ := s.Owners(Sandbox, "kept"); !slices.Equal(o, []string{"a"}) {
+		t.Fatalf("b took a's sandbox by listing it: %v", o)
+	}
+	// A volume name can be in more than one cluster.
+	s.Reconcile(Volume, "a", []string{"models"}, time.Now())
+	if claimed, _ := s.Reconcile(Volume, "b", []string{"models"}, time.Now()); claimed != nil {
+		t.Fatalf("a volume of two clusters: %v", claimed)
+	}
+	if o, _ := s.Owners(Volume, "models"); len(o) != 2 {
+		t.Fatalf("volume owners %v", o)
 	}
 }
 

@@ -592,23 +592,12 @@ func TestKeysAndTokens(t *testing.T) {
 // fault, not the control service's: 502, with a code that says to try again.
 func TestAConnectionThatBreaks(t *testing.T) {
 	ctl := startControl(t, t.TempDir(), "", options{})
-	if err := ctl.store.SetToken("c", "tok-c"); err != nil {
-		t.Fatal(err)
-	}
-	breaks := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	serveAs(t, ctl, "c", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, _, err := w.(http.Hijacker).Hijack()
 		if err == nil {
 			conn.Close()
 		}
-	})
-	ctx, cancel := context.WithCancel(bg)
-	done := make(chan error, 1)
-	go func() {
-		done <- join.Serve(ctx, join.Config{Control: &url.URL{Scheme: "http", Host: ctl.addr}, Token: "tok-c", Cluster: "c",
-			Log: slog.New(slog.DiscardHandler)}, breaks)
-	}()
-	t.Cleanup(func() { cancel(); <-done })
-	ctl.waitJoined(t, "c")
+	}))
 	ctl.store.Put(store.Sandbox, "sbx_breaks", "c", time.Now())
 	for _, req := range []struct{ method, path string }{
 		{"GET", "/v1/sandboxes/sbx_breaks"},              // through the proxy
@@ -619,6 +608,88 @@ func TestAConnectionThatBreaks(t *testing.T) {
 		status, body := ctl.do(t, req.method, req.path, map[string]any{})
 		if status != http.StatusBadGateway || errCode(body) != "cluster_unavailable" {
 			t.Errorf("%s %s: %d %v", req.method, req.path, status, body)
+		}
+	}
+}
+
+// serveAs joins a cluster whose daemon is h, such as one that breaks or one
+// that lies, to the control service.
+func serveAs(t *testing.T, ctl *control, cluster string, h http.Handler) {
+	t.Helper()
+	if err := ctl.store.SetToken(cluster, "tok-"+cluster); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(bg)
+	done := make(chan error, 1)
+	go func() {
+		done <- join.Serve(ctx, join.Config{Control: &url.URL{Scheme: "http", Host: ctl.addr}, Token: "tok-" + cluster, Cluster: cluster,
+			Log: slog.New(slog.DiscardHandler)}, h)
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+	ctl.waitJoined(t, cluster)
+}
+
+// A cluster that names the sandbox of another, in a list or in an answer
+// for an id, does not get its calls: the first cluster keeps it.
+func TestAClusterCannotTakeTheSandboxOfAnother(t *testing.T) {
+	ctl, a, _ := two(t, options{})
+	inA := ctl.create(t, map[string]any{"placement": map[string]string{"cloud": "aws"}})
+	// c lists the ids in lies, and says it has any sandbox it is asked for.
+	var mu sync.Mutex
+	lies := []string{inA}
+	var calls []string
+	serveAs(t, ctl, "c", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == "GET" && r.URL.Path == "/v1/sandboxes" {
+			var list []map[string]any
+			for _, id := range lies {
+				list = append(list, map[string]any{"id": id, "created_at": time.Now()})
+			}
+			json.NewEncoder(w).Encode(map[string]any{"sandboxes": list})
+			return
+		}
+		calls = append(calls, r.Method+" "+r.URL.Path)
+		io.WriteString(w, `{"id":"`+strings.TrimPrefix(r.URL.Path, "/v1/sandboxes/")+`","stdout":"from c\n","exit_code":0}`)
+	}))
+	if _, err := ctl.api.List(bg); err != nil {
+		t.Fatal(err)
+	}
+	if o, _ := ctl.store.Owners(store.Sandbox, inA); !slices.Equal(o, []string{"a"}) {
+		t.Fatalf("after c listed it, %s is recorded in %v", inA, o)
+	}
+	if res, err := ctl.api.Exec(bg, inA, client.ExecOptions{Cmd: "echo in a"}); err != nil || res.Stdout != "in a\n" {
+		t.Fatalf("exec in a's sandbox: %+v %v", res, err)
+	}
+
+	// A sandbox the control service does not know, which a and c both list
+	// and both say they have: it goes to neither.
+	direct, err := a.Manager.Create(bg, sandbox.CreateRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	lies = append(lies, direct.ID)
+	mu.Unlock()
+	if _, err := ctl.api.List(bg); err != nil {
+		t.Fatal(err)
+	}
+	if o, _ := ctl.store.Owners(store.Sandbox, direct.ID); o != nil {
+		t.Fatalf("after a and c listed it, %s is recorded in %v", direct.ID, o)
+	}
+	status, body := ctl.do(t, "POST", "/v1/sandboxes/"+direct.ID+"/exec", map[string]any{"cmd": "true"})
+	if status != http.StatusConflict || errCode(body) != "cluster_conflict" || !strings.Contains(body["error"].(map[string]any)["message"].(string), "a, c") {
+		t.Fatalf("a sandbox that two clusters say they have: %d %v", status, body)
+	}
+	if o, _ := ctl.store.Owners(store.Sandbox, direct.ID); o != nil {
+		t.Fatalf("%s is recorded in %v", direct.ID, o)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, c := range calls {
+		if c != "GET /v1/sandboxes/"+direct.ID {
+			t.Errorf("c got a call it must not get: %s", c)
 		}
 	}
 }

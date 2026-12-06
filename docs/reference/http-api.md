@@ -148,6 +148,7 @@ An error answer has a status code of 400 or more and this body:
 | `internal` | 500 | The daemon or the engine failed. The message has the cause. |
 | `no_cluster` | 409 | Only from a control service: no cluster has the labels of `placement`, or no cluster can hold the snapshot and the volumes of the request. |
 | `cluster_unavailable` | 503 or 502 | Only from a control service: the cluster of the request has no open connection to the control service. Send the request again later. |
+| `cluster_conflict` | 409 | Only from a control service: two or more clusters say that they have the object, and the control service does not know which cluster has it. The request goes to no cluster. |
 
 Notes:
 
