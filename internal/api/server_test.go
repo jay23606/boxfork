@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"boxfork/internal/engine"
 	"boxfork/internal/engine/enginetest"
 	"boxfork/internal/gpu"
 	"boxfork/internal/sandbox"
@@ -717,6 +718,19 @@ func TestSnapshotsSwitchedOffIsReportedAsSuch(t *testing.T) {
 	req := httptest.NewRequest("POST", "/v1/sandboxes/sbx_x/fork", nil)
 	s.writeErr(rec, req, &sandbox.UnsupportedError{Msg: "snapshot and fork are switched off on this host: why"})
 	if rec.Code != http.StatusNotImplemented || errCode(t, rec.Body.Bytes()) != "unsupported" || !strings.Contains(rec.Body.String(), "why") {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body)
+	}
+}
+
+// An engine that cannot do what was asked, such as pausing a pod on
+// Kubernetes, is answered as such and with what it said, not as a failure
+// of the daemon.
+func TestEngineThatCannotIsReportedAsUnsupported(t *testing.T) {
+	s := &Server{Log: slog.New(slog.DiscardHandler)}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/v1/sandboxes/sbx_x/pause", nil)
+	s.writeErr(rec, req, fmt.Errorf("%w: pausing a sandbox is not available on Kubernetes", engine.ErrUnsupported))
+	if rec.Code != http.StatusNotImplemented || errCode(t, rec.Body.Bytes()) != "unsupported" || !strings.Contains(rec.Body.String(), "pausing a sandbox is not available on Kubernetes") {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body)
 	}
 }

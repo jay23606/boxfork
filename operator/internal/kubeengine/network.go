@@ -1,0 +1,169 @@
+package kubeengine
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	networkingv1 "k8s.io/api/networking/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+
+	"boxfork/internal/engine"
+	"boxfork/internal/guest"
+)
+
+// EnsureNetwork reports whether sandboxes are kept apart: the network policy
+// is there and limits what reaches sandbox pods, and the cluster's network
+// was seen to enforce it. The engine does not make the policy; the Helm
+// chart does. Whether the network enforces it is checked once, with two
+// sandboxes, and remembered.
+func (e *Engine) EnsureNetwork(ctx context.Context, name string) (bool, error) {
+	if e.cfg.NetworkPolicy == "" {
+		return false, nil
+	}
+	var np networkingv1.NetworkPolicy
+	err := e.cfg.Client.Get(ctx, e.key(e.cfg.NetworkPolicy), &np)
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("reading the network policy %s: %w", e.cfg.NetworkPolicy, err)
+	}
+	if !slices.Contains(np.Spec.PolicyTypes, networkingv1.PolicyTypeIngress) {
+		return false, nil
+	}
+	e.netMu.Lock()
+	defer e.netMu.Unlock()
+	if e.enforced == nil {
+		ok, why := e.proveEnforced(ctx)
+		if !ok {
+			e.log().Warn("the cluster's network does not keep sandboxes apart", "why", why)
+		}
+		e.enforced = &ok
+	}
+	return *e.enforced, nil
+}
+
+func (e *Engine) log() *slog.Logger {
+	if e.cfg.Log == nil {
+		return slog.New(slog.DiscardHandler)
+	}
+	return e.cfg.Log
+}
+
+// proveEnforced starts two sandboxes, a and b. This process connects to a
+// port of a's where nothing listens, and a's network stack answers at once
+// that it is closed: so a can be reached. Then b does the same through the
+// helper. Under a network policy the network enforces, b gets no answer. It
+// reports whether that is so, and if not, why.
+func (e *Engine) proveEnforced(ctx context.Context) (bool, string) {
+	var suffix [4]byte
+	rand.Read(suffix[:])
+	base := "boxfork-netcheck-" + hex.EncodeToString(suffix[:])
+	runtime := ""
+	if info, err := e.Info(ctx); err == nil && info.HasRuntime(RuntimeGVisor) {
+		runtime = RuntimeGVisor
+	}
+	start := func(name string) (string, error) {
+		id, err := e.Create(ctx, engine.CreateSpec{
+			Name:       name,
+			Image:      e.cfg.ProbeImage,
+			Entrypoint: []string{guest.Path, "init"},
+			// The sandbox labels: a check cut short leaves sandboxes the
+			// next start removes as leftovers.
+			Labels:   map[string]string{"boxfork.managed": "true", "boxfork.id": "netcheck"},
+			CPUs:     0.1,
+			MemoryMB: 128,
+			Runtime:  runtime,
+		})
+		if err != nil {
+			return "", err
+		}
+		return id, e.Start(ctx, id)
+	}
+	defer func() {
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), e.cfg.RemoveTimeout)
+		defer cancel()
+		for _, n := range []string{base + "-a", base + "-b"} {
+			if err := e.Remove(rctx, n); err != nil {
+				e.log().Warn("could not remove a sandbox of the network check", "sandbox", n, "error", err)
+			}
+		}
+	}()
+	type started struct {
+		id  string
+		err error
+	}
+	done := make(chan started, 2)
+	for _, n := range []string{base + "-a", base + "-b"} {
+		go func() {
+			id, err := start(n)
+			done <- started{id, err}
+		}()
+	}
+	for range 2 {
+		if s := <-done; s.err != nil {
+			return false, "the check could not start its sandboxes: " + s.err.Error()
+		}
+	}
+	a, err := e.get(ctx, base+"-a")
+	if err != nil || a.Status.PodIP == "" {
+		return false, fmt.Sprintf("the check could not read the address of its sandbox (%v)", err)
+	}
+	target := net.JoinHostPort(a.Status.PodIP, "1")
+
+	dctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	conn, err := e.cfg.Dial(dctx, "tcp", target)
+	cancel()
+	if err == nil {
+		conn.Close()
+	} else if !errors.Is(err, syscall.ECONNREFUSED) {
+		return false, "the API service could not reach a sandbox's pod at all, so the check cannot tell whether the policy is enforced: " + err.Error()
+	}
+
+	line, err := e.ask(ctx, base+"-b", 20*time.Second, guest.Path, "dial", target)
+	switch {
+	case err != nil:
+		return false, "the check could not run its probe: " + err.Error()
+	case line == "OK" || strings.Contains(line, "connection refused"):
+		return false, "one sandbox reached another (" + line + "): the cluster's network does not enforce network policies. Install a network plugin that does, such as Calico or Cilium"
+	case strings.HasPrefix(line, "ERR "):
+		return true, ""
+	}
+	return false, "the probe gave an answer that is not understood: " + line
+}
+
+// ask runs a command in a sandbox and returns the first line it writes.
+func (e *Engine) ask(ctx context.Context, id string, wait time.Duration, argv ...string) (string, error) {
+	stream, err := e.Exec(ctx, id, engine.ExecSpec{Argv: argv})
+	if err != nil {
+		return "", err
+	}
+	defer stream.Close()
+	got := make(chan string, 1)
+	go func() {
+		line, _ := bufio.NewReader(io.LimitReader(stream.Stdout, 4<<10)).ReadString('\n')
+		got <- strings.TrimSpace(line)
+	}()
+	select {
+	case line := <-got:
+		if line == "" {
+			return "", fmt.Errorf("no answer (%s)", stream.Stderr())
+		}
+		return line, nil
+	case <-time.After(wait):
+		return "", errors.New("no answer in time")
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}

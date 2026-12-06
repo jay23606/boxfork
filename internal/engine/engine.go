@@ -192,3 +192,8 @@ var ErrExists = errors.New("already exists")
 
 // ErrInUse reports an image or a volume that containers still depend on.
 var ErrInUse = errors.New("in use")
+
+// ErrUnsupported reports an operation this engine cannot do. An error that
+// wraps it says what cannot be done; the API answers it as such, not as a
+// failure of the daemon.
+var ErrUnsupported = errors.New("not supported by this engine")

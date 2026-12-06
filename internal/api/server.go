@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"boxfork/internal/engine"
 	"boxfork/internal/gpu"
 	"boxfork/internal/guest"
 	"boxfork/internal/sandbox"
@@ -167,6 +168,8 @@ func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.As(err, &unsup):
 		writeError(w, http.StatusNotImplemented, "unsupported", unsup.Msg)
+	case errors.Is(err, engine.ErrUnsupported):
+		writeError(w, http.StatusNotImplemented, "unsupported", err.Error())
 	case errors.As(err, &stuck):
 		// Before the "not found" answers: the sandbox is there, and a
 		// caller asking about a file in it must not read this as "no such
