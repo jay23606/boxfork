@@ -36,15 +36,18 @@ func (e *Engine) Found(ctx context.Context) ([]sandbox.Found, error) {
 		if e.guarded.Load() && !policyApplies(sb.Status) {
 			continue
 		}
+		// Without network only where that holds: under gVisor without
+		// network, or under a network policy the network was seen to enforce.
+		offline := sb.NetworkMode() == v1alpha1.NetworkNone && (sb.Status.Runtime == e.cfg.OfflineClass || e.guarded.Load())
 		f := sandbox.Found{
 			ContainerID: sb.Name, Image: sb.Spec.Image, MemoryMB: int(sb.Spec.MemoryMB),
-			Network: sb.NetworkMode() != v1alpha1.NetworkNone, Isolation: sandbox.IsolationContainer,
+			Network: !offline, Isolation: sandbox.IsolationContainer,
 			CreatedAt: sb.CreationTimestamp.Time,
 		}
 		if sb.Spec.CPU != nil {
 			f.CPUs = float64(sb.Spec.CPU.MilliValue()) / 1000
 		}
-		if sb.Status.Runtime == e.cfg.GVisorClass {
+		if e.isGVisor(sb.Status.Runtime) {
 			f.Isolation = sandbox.IsolationGVisor
 		}
 		out = append(out, f)

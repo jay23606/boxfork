@@ -184,6 +184,8 @@ func TestCreateMakesTheSandboxTheOperatorRuns(t *testing.T) {
 
 	plain := spec("boxfork-check-x")
 	plain.Runtime, plain.Network, plain.GPU = "", "none", &engine.GPURequest{Driver: "nvidia", DeviceIDs: []string{"GPU-1", "GPU-2"}}
+	// Without gVisor, only the network policy keeps it off the network.
+	b.e.guarded.Store(true)
 	id, err = b.e.Create(ctx, plain)
 	if err != nil {
 		t.Fatal(err)
@@ -191,6 +193,74 @@ func TestCreateMakesTheSandboxTheOperatorRuns(t *testing.T) {
 	s = b.sandbox(id).Spec
 	if id != "boxfork-check-x" || s.RuntimeClassName == nil || *s.RuntimeClassName != "" || s.Network != v1alpha1.NetworkNone || s.GPUs != 2 {
 		t.Errorf("id %q runtime %v network %q gpus %d", id, s.RuntimeClassName, s.Network, s.GPUs)
+	}
+}
+
+// A sandbox without network has no network device but loopback where the
+// cluster has the RuntimeClass of gVisor without network. Where it has not,
+// only the network policy keeps the sandbox off the network, so it is made
+// only once the network was seen to enforce that policy.
+func TestASandboxWithoutNetworkNeverRestsOnAPolicyNobodySawEnforced(t *testing.T) {
+	none := func(runtime string) engine.CreateSpec {
+		s := spec("boxfork-sbx_" + runtime + "off")
+		s.Runtime, s.Network = runtime, "none"
+		return s
+	}
+	class := func(b *bed, id string) string {
+		t.Helper()
+		if c := b.sandbox(id).Spec.RuntimeClassName; c != nil {
+			return *c
+		}
+		return "<nil>"
+	}
+
+	b := newBed(t, nil)
+	for _, rt := range []string{RuntimeGVisor, ""} {
+		_, err := b.e.Create(ctx, none(rt))
+		if !errors.Is(err, engine.ErrUnsupported) || !strings.Contains(err.Error(), "without network") {
+			t.Errorf("runtime %q, no RuntimeClass and no policy seen: %v", rt, err)
+		}
+	}
+	if b.nmk != 0 {
+		t.Fatalf("%d Sandboxes made that would have had the network", b.nmk)
+	}
+	b.e.guarded.Store(true)
+	for rt, want := range map[string]string{RuntimeGVisor: "gvisor", "": ""} {
+		id, err := b.e.Create(ctx, none(rt))
+		if err != nil || class(b, id) != want || b.sandbox(id).Spec.Network != v1alpha1.NetworkNone {
+			t.Errorf("runtime %q, the policy seen enforced: %v, class %q", rt, err, class(b, id))
+		}
+	}
+
+	b = newBed(t, nil, &nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: "gvisor-offline"}, Handler: "runsc-offline"})
+	id, err := b.e.Create(ctx, none(RuntimeGVisor))
+	if err != nil || class(b, id) != "gvisor-offline" {
+		t.Fatalf("with the RuntimeClass: %v, class %q", err, class(b, id))
+	}
+	if c, err := b.e.Inspect(ctx, id); err != nil || c.Runtime != RuntimeGVisor {
+		t.Errorf("it runs under gVisor: %+v %v", c, err)
+	}
+	if id, err := b.e.Create(ctx, spec("boxfork-sbx_online")); err != nil || class(b, id) != "gvisor" {
+		t.Errorf("a sandbox with network: %v, class %q", err, class(b, id))
+	}
+	if _, err := b.e.Create(ctx, none("")); !errors.Is(err, engine.ErrUnsupported) {
+		t.Errorf("without gVisor that RuntimeClass is no help: %v", err)
+	}
+}
+
+// The manager's check of gVisor at the start makes a container without
+// network that runs only the helper. Where no network cannot be kept, it is
+// given the pod network instead of being refused.
+func TestTheCheckOfGVisorRunsWhereNoNetworkCannotBeKept(t *testing.T) {
+	b := newBed(t, nil)
+	s := spec("boxfork-probe-x")
+	s.Network = "none"
+	id, err := Trial{b.e}.Create(ctx, s)
+	if err != nil || b.sandbox(id).Spec.Network != v1alpha1.NetworkDefault {
+		t.Fatalf("got %q %v", id, err)
+	}
+	if _, err := b.e.Create(ctx, s); !errors.Is(err, engine.ErrUnsupported) {
+		t.Errorf("the engine itself: %v", err)
 	}
 }
 

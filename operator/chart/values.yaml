@@ -10,13 +10,20 @@ helperImage:
   repository: boxfork-helper
   tag: dev
 
-# The RuntimeClass of gVisor. Each node that runs sandboxes needs gVisor's
-# runsc and a containerd runtime for it, named by the handler. Set create to
-# true to have the chart make the RuntimeClass.
+# The RuntimeClasses of gVisor. Each node that runs sandboxes needs gVisor's
+# runsc and a containerd runtime for each handler. Set create to true to have
+# the chart make the RuntimeClasses.
 runtimeClass:
   name: gvisor
   create: false
   handler: runsc
+  # gVisor with no network: its containerd runtime gives runsc the settings
+  # network = "none". A sandbox without network runs with it, and then has
+  # no network device but loopback whatever the network plugin does. Without
+  # it, the API service makes a sandbox without network only where the
+  # network plugin was seen to enforce the network policies.
+  offlineName: gvisor-offline
+  offlineHandler: runsc-offline
 
 operator:
   resources:

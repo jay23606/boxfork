@@ -5,10 +5,11 @@
 #   scripts/kind-gvisor.sh
 #
 # For every node it installs gVisor (runsc, its containerd shim and the
-# gvisor-bin folder), adds the containerd runtime "runsc" with
+# gvisor-bin folder) and adds two containerd runtimes: "runsc" with
 # overlay2=none (a sandbox's file changes go where containerd keeps them,
-# which snapshots need), and makes the RuntimeClass "gvisor". Then it starts
-# one pod under gVisor and checks it.
+# which snapshots need), and "runsc-offline", the same with network=none (no
+# network device but loopback). It makes the RuntimeClasses "gvisor" and
+# "gvisor-offline" for them. Then it starts one pod with each and checks it.
 #
 # Settings, from the environment:
 #   CLUSTER          the kind cluster (default: boxfork)
@@ -104,11 +105,18 @@ for f in runsc containerd-shim-runsc-v1 gvisor-bin; do
 	[ -e "$GVISOR_DIR/$f" ] || die "$GVISOR_DIR has no $f: it is not an unpacked gVisor release"
 done
 
-# 3. Each node: the programs, the runtime settings, the containerd runtime.
-CRI='plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runsc'
+# 3. Each node: the programs, the runtime settings, the containerd runtimes.
+# runsc-offline is runsc with no network: a sandbox without network runs with
+# it, and then has no way out whatever the network plugin does.
+CRI='plugins."io.containerd.grpc.v1.cri".containerd.runtimes'
 cat >"$WORK/runsc.toml" <<'EOF'
 [runsc_config]
   overlay2 = "none"
+EOF
+cat >"$WORK/runsc-offline.toml" <<'EOF'
+[runsc_config]
+  overlay2 = "none"
+  network = "none"
 EOF
 for node in $NODES; do
 	changed=no
@@ -123,31 +131,36 @@ for node in $NODES; do
 		$ENGINE exec "$node" chmod -R a+rx /usr/local/bin/runsc /usr/local/bin/containerd-shim-runsc-v1 /usr/local/bin/gvisor-bin
 		changed=yes
 	fi
-	if ! $ENGINE exec "$node" cat /etc/containerd/runsc.toml 2>/dev/null | cmp -s - "$WORK/runsc.toml"; then
-		say "$node: writing /etc/containerd/runsc.toml"
-		$ENGINE cp "$WORK/runsc.toml" "$node:/etc/containerd/runsc.toml"
-		changed=yes
-	fi
-	# The containerd configuration without any runsc runtime, then the one
+	for rt in runsc runsc-offline; do
+		if ! $ENGINE exec "$node" cat "/etc/containerd/$rt.toml" 2>/dev/null | cmp -s - "$WORK/$rt.toml"; then
+			say "$node: writing /etc/containerd/$rt.toml"
+			$ENGINE cp "$WORK/$rt.toml" "$node:/etc/containerd/$rt.toml"
+			changed=yes
+		fi
+	done
+	# The containerd configuration without any runsc runtime, then the ones
 	# this script wants. Blank lines are held back until more text follows,
 	# so none pile up at the end from one run to the next.
 	$ENGINE exec "$node" cat /etc/containerd/config.toml >"$WORK/config.toml"
-	awk -v head="[$CRI]" -v opts="[$CRI.options]" '
-		$0 == head || $0 == opts { skip = 1; next }
+	awk -v cri="$CRI" '
+		$0 == "[" cri ".runsc]" || $0 == "[" cri ".runsc.options]" ||
+		$0 == "[" cri ".runsc-offline]" || $0 == "[" cri ".runsc-offline.options]" { skip = 1; next }
 		/^\[/ { skip = 0 }
 		skip { next }
 		$0 == "" { blank++; next }
 		{ while (blank > 0) { print ""; blank-- } print }' "$WORK/config.toml" >"$WORK/config.new"
-	cat >>"$WORK/config.new" <<EOF
+	for rt in runsc runsc-offline; do
+		cat >>"$WORK/config.new" <<EOF
 
-[$CRI]
+[$CRI.$rt]
   runtime_type = "io.containerd.runsc.v1"
-[$CRI.options]
+[$CRI.$rt.options]
   TypeUrl = "io.containerd.runsc.v1.options"
-  ConfigPath = "/etc/containerd/runsc.toml"
+  ConfigPath = "/etc/containerd/$rt.toml"
 EOF
+	done
 	if ! cmp -s "$WORK/config.toml" "$WORK/config.new"; then
-		say "$node: adding the runsc runtime to containerd"
+		say "$node: adding the runsc runtimes to containerd"
 		$ENGINE cp "$WORK/config.new" "$node:/etc/containerd/config.toml"
 		changed=yes
 	fi
@@ -158,40 +171,58 @@ EOF
 done
 kc wait --for=condition=Ready nodes --all --timeout=3m >/dev/null
 
-# 4. The RuntimeClass.
+# 4. The RuntimeClasses.
 kc apply -f - >/dev/null <<'EOF'
 apiVersion: node.k8s.io/v1
 kind: RuntimeClass
 metadata:
   name: gvisor
 handler: runsc
+---
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata:
+  name: gvisor-offline
+handler: runsc-offline
 EOF
 
-# 5. One pod under gVisor, checked from inside and from the node.
-kc delete pod kind-gvisor-check --ignore-not-found --wait=true >/dev/null
-kc apply -f - >/dev/null <<'EOF'
+# 5. One pod with each RuntimeClass, checked from inside and from the node.
+check_pod() { # <pod> <RuntimeClass>
+	kc delete pod "$1" --ignore-not-found --wait=true >/dev/null
+	kc apply -f - >/dev/null <<EOF
 apiVersion: v1
 kind: Pod
 metadata:
-  name: kind-gvisor-check
+  name: $1
 spec:
-  runtimeClassName: gvisor
+  runtimeClassName: $2
   restartPolicy: Never
   containers:
     - name: check
       image: busybox:1.37
       command: [sleep, "300"]
 EOF
-kc wait --for=condition=Ready pod/kind-gvisor-check --timeout=3m >/dev/null
+	kc wait --for=condition=Ready "pod/$1" --timeout=3m >/dev/null
+}
+check_pod kind-gvisor-check gvisor
+check_pod kind-gvisor-offline-check gvisor-offline
 kernel="$(kc exec kind-gvisor-check -- uname -r)"
 started="$(kc exec kind-gvisor-check -- dmesg | grep -c 'Starting gVisor' || true)"
 node="$(kc get pod kind-gvisor-check -o jsonpath='{.spec.nodeName}')"
 overlay="$($ENGINE exec "$node" sh -c 'ps -eo args | grep -c "[r]unsc.*--overlay2=none"' || true)"
-kc delete pod kind-gvisor-check --wait=false >/dev/null
+offline_kernel="$(kc exec kind-gvisor-offline-check -- uname -r)"
+# The network devices of the pod without network, from its kernel's list.
+links="$(kc exec kind-gvisor-offline-check -- cat /proc/net/dev | sed -n 's/^ *\([^:]*\):.*/\1/p' | tr '\n' ' ')"
+kc delete pod kind-gvisor-check kind-gvisor-offline-check --wait=false >/dev/null
 case "$kernel" in
 *-gvisor) ;;
 *) die "the check pod's kernel is $kernel, not gVisor's" ;;
 esac
 [ "$started" -ge 1 ] || die "the check pod's kernel log does not say \"Starting gVisor\""
 [ "$overlay" -ge 1 ] || die "runsc on $node does not run with --overlay2=none"
-say "ready: cluster $CLUSTER, kubeconfig $KUBECONFIG_OUT, pods with runtimeClassName gvisor run under gVisor ($kernel, overlay2=none)"
+case "$offline_kernel" in
+*-gvisor) ;;
+*) die "the kernel of the pod without network is $offline_kernel, not gVisor's" ;;
+esac
+[ "$links" = "lo " ] || die "the pod with gvisor-offline has the network devices $links, not only lo"
+say "ready: cluster $CLUSTER, kubeconfig $KUBECONFIG_OUT; pods with runtimeClassName gvisor run under gVisor ($kernel, overlay2=none), and with gvisor-offline under gVisor with no network device but lo"

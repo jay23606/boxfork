@@ -62,7 +62,9 @@ func TestFoundListsRunningSandboxesMadeOutsideTheEngine(t *testing.T) {
 		demo.Isolation != sandbox.IsolationGVisor || !demo.CreatedAt.Equal(made.Time) {
 		t.Errorf("demo: %+v", demo)
 	}
-	if plain := got["plain"]; plain.Isolation != sandbox.IsolationContainer || plain.Network {
+	// It asks for no network, but nothing keeps it off: no gVisor without
+	// network, and no network policy seen enforced.
+	if plain := got["plain"]; plain.Isolation != sandbox.IsolationContainer || !plain.Network {
 		t.Errorf("plain: %+v", plain)
 	}
 	if _, ok := got[own]; ok {
@@ -103,5 +105,48 @@ func TestFoundWaitsForThePolicyOnceTheNetworkEnforcesIt(t *testing.T) {
 	b.e.guarded.Store(true)
 	if got := names(); got != "applies" {
 		t.Errorf("after: %q, want only the Sandbox the policy applies to", got)
+	}
+}
+
+// A Sandbox made with kubectl is shown without network only where that holds:
+// under gVisor without network, or under a network policy seen enforced.
+func TestFoundSaysNoNetworkOnlyWhereItHolds(t *testing.T) {
+	byHand := func(name, runtime string) *v1alpha1.Sandbox {
+		return &v1alpha1.Sandbox{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+			Spec:       v1alpha1.SandboxSpec{Image: "python:3.12", Network: v1alpha1.NetworkNone},
+			Status:     v1alpha1.SandboxStatus{Phase: v1alpha1.PhaseRunning, Runtime: runtime},
+		}
+	}
+	b := newBed(t, nil, byHand("offline", "gvisor-offline"), byHand("policy", "gvisor"))
+	got := func() map[string]sandbox.Found {
+		t.Helper()
+		found, err := b.e.Found(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := map[string]sandbox.Found{}
+		for _, f := range found {
+			m[f.ContainerID] = f
+		}
+		return m
+	}
+	f := got()
+	if o := f["offline"]; o.Network || o.Isolation != sandbox.IsolationGVisor {
+		t.Errorf("under gVisor without network: %+v", o)
+	}
+	if p := f["policy"]; !p.Network {
+		t.Errorf("under a policy nobody saw enforced: %+v", p)
+	}
+	b.e.guarded.Store(true)
+	for _, n := range []string{"offline", "policy"} {
+		sb := b.sandbox(n)
+		policy(sb, true)
+		if err := b.c.Status().Update(ctx, sb); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if p := got()["policy"]; p.Network {
+		t.Errorf("under a policy seen enforced: %+v", p)
 	}
 }

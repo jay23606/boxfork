@@ -178,6 +178,7 @@ func runAPI(args []string) error {
 	stateDir := fl.String("state-dir", "/var/lib/boxfork", "where the sandbox state is kept: a PersistentVolumeClaim")
 	isolation := fl.String("isolation", sandbox.IsolationGVisor, "gvisor (required), auto (gVisor if its RuntimeClass works) or container (the node's runtime, trusted code only)")
 	runtimeClass := fl.String("runtime-class", v1alpha1.DefaultRuntimeClass, "the RuntimeClass that runs pods under gVisor")
+	offlineClass := fl.String("offline-runtime-class", v1alpha1.OfflineRuntimeClass, "the RuntimeClass that runs pods under gVisor with no network, for sandboxes without network")
 	image := fl.String("default-image", "ubuntu:24.04", "image for sandboxes that do not name one")
 	timeout := fl.Duration("default-timeout", 5*time.Minute, "lifetime of sandboxes that do not set one")
 	maxTimeout := fl.Duration("max-timeout", 0, "longest lifetime a sandbox may ask for (0 = no limit)")
@@ -235,7 +236,7 @@ func runAPI(args []string) error {
 	eng, err := kubeengine.New(kubeengine.Config{
 		Client: c, Namespace: *namespace,
 		Exec:        kubeengine.RemoteExec{Config: cfg, REST: clientset.CoreV1().RESTClient()},
-		GVisorClass: *runtimeClass, NetworkPolicy: *policy, ProbeImage: *image,
+		GVisorClass: *runtimeClass, OfflineClass: *offlineClass, NetworkPolicy: *policy, ProbeImage: *image,
 		ServerVersion: kubeVersion, StartTimeout: *startTimeout,
 		VolumeSize: size, StorageClass: *storageClass, VolumeAccess: *volumeAccess,
 		Log: log,
@@ -247,7 +248,7 @@ func runAPI(args []string) error {
 	// container: the engine copies nothing, so it is given nothing to copy.
 	helper := func(string) ([]byte, error) { return []byte{}, nil }
 
-	det, err := sandbox.Detect(ctx, eng, *isolation, *image, helper)
+	det, err := sandbox.Detect(ctx, kubeengine.Trial{Engine: eng}, *isolation, *image, helper)
 	if err != nil {
 		return err
 	}

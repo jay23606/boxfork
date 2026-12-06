@@ -22,6 +22,10 @@ const (
 	// DefaultRuntimeClass is the RuntimeClass a Sandbox runs with when it
 	// names none: gVisor's.
 	DefaultRuntimeClass = "gvisor"
+	// OfflineRuntimeClass is gVisor's RuntimeClass with no network: its
+	// runsc has network = "none", so the sandbox has no network device but
+	// loopback, whatever the network plugin does.
+	OfflineRuntimeClass = "gvisor-offline"
 	// ContainerName is the name of the sandbox's own container in its pod.
 	ContainerName = "sandbox"
 	// HelperDir is where the init container puts the boxfork helper in each
@@ -39,7 +43,11 @@ const (
 	// NetworkDefault reaches the internet. The chart's network policies keep
 	// it from the other sandboxes and from the cloud's metadata service.
 	NetworkDefault NetworkMode = "default"
-	// NetworkNone reaches nothing, and nothing reaches it.
+	// NetworkNone reaches nothing, and nothing reaches it. With the
+	// RuntimeClass gvisor-offline the sandbox has no network device but
+	// loopback. With any other RuntimeClass only the chart's network policy
+	// keeps it off the network, which holds only where the network plugin
+	// enforces network policies.
 	NetworkNone NetworkMode = "none"
 )
 

@@ -50,6 +50,10 @@ type Config struct {
 	Exec Execer
 	// GVisorClass is the RuntimeClass that runs pods under gVisor.
 	GVisorClass string
+	// OfflineClass is the RuntimeClass that runs pods under gVisor with no
+	// network device but loopback (runsc's network = "none"). Sandboxes
+	// without network run with it where the cluster has it.
+	OfflineClass string
 	// NetworkPolicy is the network policy that keeps sandbox pods apart and
 	// from the cloud's metadata service. EnsureNetwork checks that it is
 	// there and that the cluster's network enforces it.
@@ -106,6 +110,9 @@ func New(cfg Config) (*Engine, error) {
 	}
 	if cfg.GVisorClass == "" {
 		cfg.GVisorClass = v1alpha1.DefaultRuntimeClass
+	}
+	if cfg.OfflineClass == "" {
+		cfg.OfflineClass = v1alpha1.OfflineRuntimeClass
 	}
 	if cfg.Dial == nil {
 		var d net.Dialer
@@ -231,15 +238,58 @@ func (e *Engine) runtimeClass(rt string) *string {
 
 // runtimeName is the engine runtime for a RuntimeClass.
 func (e *Engine) runtimeName(class string) string {
-	if class == e.cfg.GVisorClass {
+	if e.isGVisor(class) {
 		return RuntimeGVisor
 	}
 	return class
 }
 
+// isGVisor reports whether a RuntimeClass is one of gVisor's.
+func (e *Engine) isGVisor(class string) bool {
+	return class == e.cfg.GVisorClass || class == e.cfg.OfflineClass
+}
+
+// classFor is the RuntimeClass of a new sandbox's pod. A sandbox without
+// network runs under gVisor without network where the cluster has that
+// RuntimeClass: then it has no network device but loopback, whatever the
+// network plugin does. Anywhere else only the network policy keeps it off
+// the network, so it is made only once the network was seen to enforce the
+// policy, and refused before.
+func (e *Engine) classFor(ctx context.Context, spec engine.CreateSpec) (*string, error) {
+	class := e.runtimeClass(spec.Runtime)
+	if spec.Network != "none" {
+		return class, nil
+	}
+	if spec.Runtime == RuntimeGVisor {
+		var rc nodev1.RuntimeClass
+		err := e.cfg.Client.Get(ctx, types.NamespacedName{Name: e.cfg.OfflineClass}, &rc)
+		switch {
+		case err == nil:
+			offline := e.cfg.OfflineClass
+			return &offline, nil
+		case !apierrors.IsNotFound(err):
+			return nil, fmt.Errorf("reading the RuntimeClass %s: %w", e.cfg.OfflineClass, err)
+		}
+	}
+	if e.guarded.Load() {
+		return class, nil
+	}
+	if spec.Runtime == RuntimeGVisor {
+		return nil, fmt.Errorf("%w: a sandbox without network cannot be made here: the RuntimeClass %s (gVisor with no network) is not in the cluster, "+
+			"and the cluster's network was not seen to enforce network policies, so the sandbox would have the network. "+
+			"Install that RuntimeClass, or a network plugin that enforces network policies", engine.ErrUnsupported, e.cfg.OfflineClass)
+	}
+	return nil, fmt.Errorf("%w: a sandbox without network cannot be made here: without gVisor only a network policy keeps it off the network, "+
+		"and the cluster's network was not seen to enforce network policies. Install a network plugin that does", engine.ErrUnsupported)
+}
+
 func (e *Engine) Create(ctx context.Context, spec engine.CreateSpec) (string, error) {
 	if spec.Name == "" {
 		return "", errors.New("kubeengine: a sandbox needs a name")
+	}
+	class, err := e.classFor(ctx, spec)
+	if err != nil {
+		return "", err
 	}
 	sb := &v1alpha1.Sandbox{
 		ObjectMeta: metav1.ObjectMeta{
@@ -253,7 +303,7 @@ func (e *Engine) Create(ctx context.Context, spec engine.CreateSpec) (string, er
 			MemoryMB:         int32(spec.MemoryMB),
 			ShmMB:            int32(spec.ShmMB),
 			PidsLimit:        spec.PidsLimit,
-			RuntimeClassName: e.runtimeClass(spec.Runtime),
+			RuntimeClassName: class,
 			Network:          v1alpha1.NetworkDefault,
 			Labels:           maps.Clone(spec.Labels),
 		},
@@ -271,7 +321,7 @@ func (e *Engine) Create(ctx context.Context, spec engine.CreateSpec) (string, er
 	for _, m := range spec.Mounts {
 		sb.Spec.Volumes = append(sb.Spec.Volumes, v1alpha1.VolumeMount{Name: objectName(m.Volume), MountPath: m.Path, ReadOnly: m.ReadOnly})
 	}
-	err := e.cfg.Client.Create(ctx, sb)
+	err = e.cfg.Client.Create(ctx, sb)
 	if apierrors.IsAlreadyExists(err) {
 		// The answer to an earlier create of this very sandbox may have been
 		// lost. Anything else of that name is not this sandbox.
@@ -434,4 +484,17 @@ func (e *Engine) List(ctx context.Context, label string) ([]engine.Container, er
 		out = append(out, e.container(sb))
 	}
 	return out, nil
+}
+
+// Trial is the engine as the manager's check of gVisor at the start sees it.
+// That check's container runs only the boxfork helper and is removed at once,
+// so it needs no promise of no network: a create without network gets the pod
+// network, which works on any cluster.
+type Trial struct{ *Engine }
+
+func (t Trial) Create(ctx context.Context, spec engine.CreateSpec) (string, error) {
+	if spec.Network == "none" {
+		spec.Network = ""
+	}
+	return t.Engine.Create(ctx, spec)
 }

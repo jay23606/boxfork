@@ -68,6 +68,7 @@ spec:
             - --state-dir=/var/lib/boxfork
             - --isolation={{ .Values.api.isolation }}
             - --runtime-class={{ .Values.runtimeClass.name }}
+            - --offline-runtime-class={{ .Values.runtimeClass.offlineName }}
             - --default-image={{ .Values.api.defaultImage }}
             - --default-timeout={{ .Values.api.defaultTimeout }}
             - --max-timeout={{ .Values.api.maxTimeout }}
