@@ -4,5 +4,6 @@
 !internal
 !LICENSE
 !operator
+!control
 operator/chart
 internal/guestbin/bin/boxfork-guest-*

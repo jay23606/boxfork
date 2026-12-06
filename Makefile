@@ -3,7 +3,8 @@ GUEST_FLAGS := -trimpath -ldflags "-s -w"
 # The version a build reports. A release sets it: make dist VERSION=0.1.0
 VERSION ?= dev
 # The https address the release will be served from. Given, it is written
-# into the first-boot script of the release, which then needs no editing:
+# into the installer and the first-boot script of the release, which then
+# need no --from and no editing:
 #   make dist VERSION=0.1.0 RELEASE=https://example.com/boxfork/0.1.0
 RELEASE ?=
 
@@ -44,6 +45,12 @@ dist: guest
 	tar $(TAR_PLAIN) -czf dist/boxfork-linux-amd64.tar.gz -C dist/amd64 boxfork LICENSE
 	tar $(TAR_PLAIN) -czf dist/boxfork-linux-arm64.tar.gz -C dist/arm64 boxfork LICENSE
 	cp scripts/install.sh LICENSE dist/
+	# Given a release address, the installer of the release takes the archive
+	# from there when it is run without --from.
+	if [ -n "$(RELEASE)" ]; then \
+		awk -v rel="$(RELEASE)" '/^RELEASE_URL=/ { print "RELEASE_URL=\"$${BOXFORK_RELEASE_URL:-" rel "}\""; next } { print }' scripts/install.sh > dist/install.sh; \
+		grep -qxF 'RELEASE_URL="$${BOXFORK_RELEASE_URL:-$(RELEASE)}"' dist/install.sh; \
+	fi
 	cd dist && for f in boxfork-linux-amd64.tar.gz boxfork-linux-arm64.tar.gz install.sh; do \
 		if command -v sha256sum >/dev/null 2>&1; then sha256sum $$f; else shasum -a 256 $$f; fi > $$f.sha256; \
 	done

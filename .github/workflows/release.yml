@@ -1,0 +1,351 @@
+# The release: from a tag vMAJOR.MINOR.PATCH on main, a GitHub Release with
+# the archives, the installer and their checksums, and the images on GHCR,
+# each with a provenance attestation signed by Sigstore. docs/releasing.md
+# tells a maintainer how to cut one, and how to take one back.
+#
+# A dry run (a run by hand with dry_run, or a pull request that changes this
+# file) builds and tests the same files and images, and publishes nothing:
+# no release, no image, no signature in the public transparency log.
+name: release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and test only. Publish nothing.
+        type: boolean
+        default: true
+  pull_request:
+    paths: [.github/workflows/release.yml]
+
+permissions:
+  contents: read
+
+# Two runs for the same tag never publish at the same time.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    name: version and release notes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      publish: ${{ steps.plan.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          publish=false
+          if [ "$EVENT" = push ] || { [ "$EVENT" = workflow_dispatch ] && [ "$DRY_RUN" = false ]; }; then
+            [ "$REF_TYPE" = tag ] || { echo "::error::a release is made from a tag only; run this on a tag vMAJOR.MINOR.PATCH, or with dry_run"; exit 1; }
+            publish=true
+          fi
+          if [ "$publish" = true ]; then
+            tag="$REF_NAME"
+            echo "$tag" | grep -Eqx 'v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)' ||
+              { echo "::error::the tag $tag is not of the form vMAJOR.MINOR.PATCH"; exit 1; }
+            git merge-base --is-ancestor "$GITHUB_SHA" origin/main ||
+              { echo "::error::the commit of $tag is not on main"; exit 1; }
+            version="${tag#v}"
+          else
+            version="0.0.0-dryrun.${GITHUB_SHA::12}"
+            tag="v$version"
+          fi
+          printf 'version=%s\ntag=%s\npublish=%s\n' "$version" "$tag" "$publish" >>"$GITHUB_OUTPUT"
+          echo "version $version, tag $tag, publish $publish"
+      - name: write the release notes
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          TAG: ${{ steps.plan.outputs.tag }}
+          REPO: ${{ github.repository }}
+          REPO_OWNER: ${{ github.repository_owner }}
+        run: |
+          prev="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' "$GITHUB_SHA^" 2>/dev/null || true)"
+          {
+            echo "## Install"
+            echo
+            echo "On a Linux machine, x86_64 or arm64:"
+            echo
+            echo '```sh'
+            echo "curl -fsSL https://github.com/$REPO/releases/download/$TAG/install.sh | sudo sh"
+            echo '```'
+            echo
+            echo "## Verify the files"
+            echo
+            echo '```sh'
+            echo "sha256sum -c SHA256SUMS --ignore-missing"
+            echo "gh attestation verify boxfork-linux-amd64.tar.gz --repo $REPO"
+            echo '```'
+            echo
+            echo "## Images"
+            echo
+            for image in boxfork boxfork-operator boxfork-helper boxfork-control; do
+              echo "- \`ghcr.io/$REPO_OWNER/$image:$VERSION\`"
+            done
+            echo
+            if [ -n "$prev" ]; then
+              echo "## Changes since $prev"
+              range="$prev..$GITHUB_SHA"
+            else
+              echo "## Changes"
+              range="$GITHUB_SHA"
+            fi
+            echo
+            git log --no-merges --format='- %s (%h)' "$range"
+          } >"$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md" >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/notes.md
+
+  # The tests of each push and of each pull request. A pull request that
+  # changes this file has run them already.
+  fast:
+    if: ${{ github.event_name != 'pull_request' }}
+    uses: ./.github/workflows/fast.yml
+  e2e:
+    if: ${{ github.event_name != 'pull_request' }}
+    uses: ./.github/workflows/e2e.yml
+
+  dist:
+    name: archives and checksums
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # No cache: what a release holds comes from the commit only.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: make dist
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          RELEASE: https://github.com/${{ github.repository }}/releases/download/${{ needs.plan.outputs.tag }}
+        run: |
+          make dist VERSION="$VERSION" RELEASE="$RELEASE"
+          cd dist
+          sha256sum boxfork-linux-amd64.tar.gz boxfork-linux-arm64.tar.gz install.sh cloud-startup.sh | tee SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-files
+          path: dist/
+          if-no-files-found: error
+
+  # The archive of each chip type, installed as the release notes tell a
+  # user to, on a machine of that chip type, with gVisor required.
+  install:
+    name: install on ${{ matrix.arch }}
+    needs: [plan, dist]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      ARCH: ${{ matrix.arch }}
+      BOXFORK_URL: http://127.0.0.1:7070
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: dist
+      - name: the checksums match
+        working-directory: dist
+        run: |
+          sha256sum -c SHA256SUMS
+          for f in *.sha256; do sha256sum -c "$f"; done
+      - name: the installer takes the archive from this release by default
+        env:
+          RELEASE: https://github.com/${{ github.repository }}/releases/download/${{ needs.plan.outputs.tag }}
+        run: grep -xF "RELEASE_URL=\"\${BOXFORK_RELEASE_URL:-$RELEASE}\"" dist/install.sh
+      # Through standard input, as "curl ... | sudo sh" runs it.
+      - name: install the archive
+        run: |
+          cat dist/install.sh | sudo sh -s -- --from "$PWD/dist/boxfork-linux-$ARCH.tar.gz" --isolation gvisor --require-daemon
+          echo "::add-mask::$(sudo cat /var/lib/boxfork/api-key)"
+      - name: run one sandbox
+        run: |
+          BOXFORK_API_KEY="$(sudo cat /var/lib/boxfork/api-key)"
+          export BOXFORK_API_KEY
+          got="$(boxfork version)"
+          [ "$got" = "$VERSION" ] || { echo "boxfork version says $got, not $VERSION"; exit 1; }
+          boxfork info
+          id="$(boxfork create)"
+          out="$(boxfork exec "$id" sh -c "echo hello from \$(uname -m); uname -r")"
+          echo "$out"
+          boxfork kill "$id"
+          echo "$out" | grep -qx "hello from $(uname -m)"
+          echo "$out" | grep -q gvisor || { echo "the sandbox did not run under gVisor"; exit 1; }
+          [ "$(boxfork ls --json | jq length)" = 0 ] || { echo "a sandbox is left"; boxfork ls; exit 1; }
+
+  images:
+    name: image ${{ matrix.image }}
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: boxfork
+            file: Dockerfile
+          - image: boxfork-operator
+            file: operator/Dockerfile
+          - image: boxfork-helper
+            file: operator/helper.Dockerfile
+          - image: boxfork-control
+            file: control/Dockerfile
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    # A registry on the runner, to push the image to as the release does.
+    services:
+      registry:
+        image: registry:3
+        ports: ["5000:5000"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # Both chip types, built on this runner without an emulator: the
+      # Dockerfiles compile for the image's chip type. The image index goes
+      # to a file, and the release pushes that file, so what is published is
+      # what was tested here.
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ${{ matrix.file }}
+          platforms: linux/amd64,linux/arm64
+          build-args: VERSION=${{ env.VERSION }}
+          provenance: mode=max
+          outputs: type=oci,dest=${{ runner.temp }}/image.tar
+      - name: the image has both chip types, and it runs
+        env:
+          IMAGE: localhost:5000/${{ matrix.image }}:${{ env.VERSION }}
+        run: |
+          skopeo copy --all --dest-tls-verify=false "oci-archive:$RUNNER_TEMP/image.tar" "docker://$IMAGE"
+          skopeo inspect --raw --tls-verify=false "docker://$IMAGE" | tee "$RUNNER_TEMP/index.json"
+          platforms="$(jq -r '[.manifests[].platform | select(.os == "linux") | .architecture] | sort | join(",")' "$RUNNER_TEMP/index.json")"
+          [ "$platforms" = "amd64,arm64" ] || { echo "the image has $platforms, not amd64,arm64"; exit 1; }
+          docker pull -q "$IMAGE"
+          if [ "${{ matrix.image }}" = boxfork-helper ]; then
+            docker run --rm --entrypoint ls "$IMAGE" -l /boxfork-guest
+          else
+            got="$(docker run --rm "$IMAGE" version)"
+            [ "$got" = "$VERSION" ] || { echo "the image says version $got, not $VERSION"; exit 1; }
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ matrix.image }}
+          path: ${{ runner.temp }}/image.tar
+          if-no-files-found: error
+          retention-days: 5
+
+  publish-images:
+    name: publish ${{ matrix.image }}
+    needs: [plan, fast, e2e, dist, install, images]
+    if: ${{ needs.plan.outputs.publish == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: true
+      matrix:
+        image: [boxfork, boxfork-operator, boxfork-helper, boxfork-control]
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/${{ matrix.image }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image-${{ matrix.image }}
+          path: ${{ runner.temp }}
+      - name: push the image
+        id: push
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | skopeo login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          skopeo copy --all --digestfile "$RUNNER_TEMP/digest" "oci-archive:$RUNNER_TEMP/image.tar" "docker://$IMAGE:$VERSION"
+          echo "digest=$(cat "$RUNNER_TEMP/digest")" >>"$GITHUB_OUTPUT"
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+  release:
+    name: publish the release
+    needs: [plan, fast, e2e, dist, install, images, publish-images]
+    if: ${{ needs.plan.outputs.publish == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      TAG: ${{ needs.plan.outputs.tag }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-files
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}
+      - name: the checksums match
+        working-directory: dist
+        run: sha256sum -c SHA256SUMS
+      - id: attest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/boxfork-linux-*.tar.gz
+            dist/install.sh
+            dist/cloud-startup.sh
+            dist/*.sha256
+            dist/SHA256SUMS
+      - name: create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          cp "$BUNDLE" "dist/boxfork-$VERSION.sigstore.json"
+          cd dist
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --title "boxfork $VERSION" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            boxfork-linux-amd64.tar.gz boxfork-linux-amd64.tar.gz.sha256 \
+            boxfork-linux-arm64.tar.gz boxfork-linux-arm64.tar.gz.sha256 \
+            install.sh install.sh.sha256 cloud-startup.sh \
+            SHA256SUMS "boxfork-$VERSION.sigstore.json"

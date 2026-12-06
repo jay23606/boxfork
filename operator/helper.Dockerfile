@@ -4,12 +4,15 @@
 # its image. Build it from the root of the repository:
 #
 #   docker build -f operator/helper.Dockerfile -t boxfork-helper:dev .
-FROM golang:1.26 AS build
+# The build runs on the builder's own chip type and makes the helper for the
+# image's.
+FROM --platform=$BUILDPLATFORM golang:1.26 AS build
+ARG TARGETARCH
 WORKDIR /src
 COPY go.mod ./
 COPY internal ./internal
 COPY cmd/boxfork-guest ./cmd/boxfork-guest
-RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /boxfork-guest ./cmd/boxfork-guest
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -trimpath -ldflags "-s -w" -o /boxfork-guest ./cmd/boxfork-guest
 
 # busybox for its cp: the helper is a static binary and needs nothing else.
 FROM busybox:1.37

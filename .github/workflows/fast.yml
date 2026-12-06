@@ -5,6 +5,8 @@ name: fast
 on:
   push:
   pull_request:
+  # release.yml runs it before it publishes.
+  workflow_call:
 
 # No run is cancelled by a newer push: each pushed head gets its result.
 permissions:
