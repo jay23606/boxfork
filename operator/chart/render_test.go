@@ -3,6 +3,7 @@ package chart
 import (
 	"bytes"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"text/template"
 
+	"golang.org/x/crypto/bcrypt"
 	"sigs.k8s.io/yaml"
 )
 
@@ -149,6 +151,20 @@ func funcs(tpl *template.Template) template.FuncMap {
 		"lookup":       func(...any) map[string]any { return map[string]any{} },
 		"randAlphaNum": func(n int) string { return strings.Repeat("x", n) },
 		"b64enc":       func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) },
+		"b64dec": func(s string) (string, error) {
+			b, err := base64.StdEncoding.DecodeString(s)
+			return string(b), err
+		},
+		"required": func(msg string, v any) (any, error) {
+			if isEmpty(v) {
+				return nil, errors.New(msg)
+			}
+			return v, nil
+		},
+		"htpasswd": func(user, pass string) (string, error) {
+			h, err := bcrypt.GenerateFromPassword([]byte(pass), bcrypt.DefaultCost)
+			return user + ":" + string(h), err
+		},
 	}
 }
 

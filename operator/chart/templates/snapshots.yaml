@@ -1,0 +1,246 @@
+{{- if .Values.snapshots.enabled }}
+{{- $reg := .Values.snapshots.registry }}
+{{- $agent := .Values.snapshots.agent }}
+{{- if $reg.create }}
+{{- /* The login of the chart's registry: made once, kept on upgrades. */}}
+{{- $login := include "boxfork.registryLoginSecret" . }}
+{{- $old := lookup "v1" "Secret" .Release.Namespace $login }}
+{{- $user := "boxfork" }}
+{{- $pass := randAlphaNum 40 }}
+{{- if and $old (index $old.data "password") }}
+{{- $pass = index $old.data "password" | b64dec }}
+{{- end }}
+{{- $pull := include "boxfork.registryPull" . }}
+# The login of the registry: the agent pushes with it, and the registry
+# checks it against the hash.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $login }}
+  labels: {{- include "boxfork.labels" . | nindent 4 }}
+type: Opaque
+data:
+  username: {{ $user | b64enc }}
+  password: {{ $pass | b64enc }}
+  htpasswd: {{ htpasswd $user $pass | b64enc }}
+---
+# The same login, for the kubelet to pull the images of snapshots with.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "boxfork.registryPullSecret" . }}
+  labels: {{- include "boxfork.labels" . | nindent 4 }}
+type: kubernetes.io/dockerconfigjson
+data:
+  .dockerconfigjson: {{ printf "{\"auths\":{%q:{\"username\":%q,\"password\":%q,\"auth\":%q}}}" $pull $user $pass (printf "%s:%s" $user $pass | b64enc) | b64enc }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ .Release.Name }}-registry
+  labels: {{- include "boxfork.labels" . | nindent 4 }}
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with $reg.persistence.storageClass }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $reg.persistence.size }}
+---
+# The registry of the images of snapshots. Only the agent pushes, with the
+# login; the nodes pull, with the same login, from its node port.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-registry
+  labels:
+    {{- include "boxfork.labels" . | nindent 4 }}
+    app.kubernetes.io/component: registry
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels:
+      {{- include "boxfork.selector" . | nindent 6 }}
+      app.kubernetes.io/component: registry
+  template:
+    metadata:
+      labels:
+        {{- include "boxfork.selector" . | nindent 8 }}
+        app.kubernetes.io/component: registry
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: registry
+          image: {{ $reg.image.repository }}:{{ $reg.image.tag }}
+          imagePullPolicy: IfNotPresent
+          env:
+            - {name: REGISTRY_STORAGE_FILESYSTEM_ROOTDIRECTORY, value: /var/lib/registry}
+            # The agent deletes the image of each SandboxSnapshot deleted.
+            - {name: REGISTRY_STORAGE_DELETE_ENABLED, value: "true"}
+            - {name: REGISTRY_AUTH, value: htpasswd}
+            - {name: REGISTRY_AUTH_HTPASSWD_REALM, value: boxfork}
+            - {name: REGISTRY_AUTH_HTPASSWD_PATH, value: /auth/htpasswd}
+            - {name: OTEL_TRACES_EXPORTER, value: none}
+          ports:
+            - {name: registry, containerPort: 5000}
+          readinessProbe:
+            tcpSocket: {port: registry}
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket: {port: registry}
+            periodSeconds: 20
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/registry}
+            - {name: auth, mountPath: /auth, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+          resources: {{- toYaml $reg.resources | nindent 12 }}
+          securityContext: {{- include "boxfork.securityContext" . | nindent 12 }}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ .Release.Name }}-registry
+        - name: auth
+          secret:
+            secretName: {{ $login }}
+            items: [{key: htpasswd, path: htpasswd}]
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-registry
+  labels: {{- include "boxfork.labels" . | nindent 4 }}
+spec:
+  type: NodePort
+  selector:
+    {{- include "boxfork.selector" . | nindent 4 }}
+    app.kubernetes.io/component: registry
+  ports:
+    - {name: registry, port: 5000, targetPort: registry, nodePort: {{ $reg.nodePort }}}
+---
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Release.Name }}-agent
+  labels: {{- include "boxfork.labels" . | nindent 4 }}
+automountServiceAccountToken: true
+---
+# The node agent reads SandboxSnapshots and writes their status and
+# finalizer. It reads a Sandbox and its pod, one at a time, to find the
+# container to save. It makes and deletes nothing in Kubernetes.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Release.Name }}-agent
+  labels: {{- include "boxfork.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [boxfork.dev]
+    resources: [sandboxsnapshots]
+    verbs: [get, list, watch, update]
+  - apiGroups: [boxfork.dev]
+    resources: [sandboxsnapshots/status]
+    verbs: [update]
+  - apiGroups: [boxfork.dev]
+    resources: [sandboxes]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Release.Name }}-agent
+  labels: {{- include "boxfork.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .Release.Name }}-agent
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}-agent
+    namespace: {{ .Release.Namespace }}
+---
+# The node agent, on each node: the one part of boxfork with the socket of
+# the node's containerd, which is as much as root on the node. It opens no
+# port and takes no traffic.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ .Release.Name }}-agent
+  labels:
+    {{- include "boxfork.labels" . | nindent 4 }}
+    app.kubernetes.io/component: agent
+spec:
+  selector:
+    matchLabels:
+      {{- include "boxfork.selector" . | nindent 6 }}
+      app.kubernetes.io/component: agent
+  template:
+    metadata:
+      labels:
+        {{- include "boxfork.selector" . | nindent 8 }}
+        app.kubernetes.io/component: agent
+    spec:
+      serviceAccountName: {{ .Release.Name }}-agent
+      {{- with $agent.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $agent.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # Not root: the socket of containerd lets its group in, and the
+      # agent is in that group.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        supplementalGroups: [0]
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: agent
+          image: {{ include "boxfork.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - agent
+            - --namespace=$(POD_NAMESPACE)
+            - --release={{ .Release.Name }}
+            - --node=$(NODE_NAME)
+            - --containerd=/run/containerd/containerd.sock
+            - --registry={{ include "boxfork.registryPull" . }}
+            - --registry-endpoint={{ include "boxfork.registryEndpoint" . }}
+            - --temp-dir=/tmp
+            - --grace={{ $agent.grace }}
+          env:
+            - name: POD_NAMESPACE
+              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+            - name: NODE_NAME
+              valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
+            {{- with include "boxfork.registryLoginSecret" . }}
+            - name: BOXFORK_REGISTRY_USERNAME
+              valueFrom: {secretKeyRef: {name: {{ . }}, key: username}}
+            - name: BOXFORK_REGISTRY_PASSWORD
+              valueFrom: {secretKeyRef: {name: {{ . }}, key: password}}
+            {{- end }}
+          volumeMounts:
+            - {name: containerd, mountPath: /run/containerd/containerd.sock}
+            - {name: tmp, mountPath: /tmp}
+          resources: {{- toYaml $agent.resources | nindent 12 }}
+          securityContext: {{- include "boxfork.securityContext" . | nindent 12 }}
+      volumes:
+        - name: containerd
+          hostPath: {path: {{ $agent.containerdSocket }}, type: Socket}
+        # Each saved layer waits here until it is in the registry.
+        - name: tmp
+          emptyDir: {sizeLimit: {{ $agent.tempSize }}}
+{{- end }}

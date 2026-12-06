@@ -63,6 +63,54 @@ api:
     requests: {cpu: 50m, memory: 64Mi}
     limits: {cpu: "1", memory: 512Mi}
 
+# Snapshots, forks and suspensions. The node agent, a DaemonSet, saves the
+# files of a sandbox on its node as an image in a registry. A sandbox then
+# starts from that image on any node.
+snapshots:
+  enabled: true
+  # The longest wait for the agent to save a sandbox's files.
+  saveTimeout: 5m
+  agent:
+    # The socket of containerd on each node. The agent works only with
+    # containerd.
+    containerdSocket: /run/containerd/containerd.sock
+    # How long the agents of other nodes wait before they delete the image
+    # of a deleted SandboxSnapshot, when the agent that saved it is gone.
+    grace: 2m
+    # Room for the largest layer a save writes, until it is in the registry.
+    tempSize: 10Gi
+    nodeSelector: {}
+    tolerations: []
+    resources:
+      requests: {cpu: 50m, memory: 64Mi}
+      limits: {cpu: "1", memory: 512Mi}
+  registry:
+    # true: the chart runs a registry in the namespace, with a login of its
+    # own. The nodes pull from it at localhost and its node port. That needs
+    # kube-proxy to route node ports on localhost, as its iptables mode does
+    # by default; containerd pulls from localhost without TLS.
+    create: true
+    image:
+      repository: docker.io/library/registry
+      tag: "3"
+    nodePort: 30500
+    persistence:
+      size: 10Gi
+      storageClass: ""
+    resources:
+      requests: {cpu: 50m, memory: 64Mi}
+      limits: {cpu: "1", memory: 512Mi}
+    # With create: false, a registry of your own. pull is the registry, and
+    # a path in it, as the nodes pull from it, such as
+    # registry.example.com/boxfork. endpoint is the address the agent pushes
+    # to; empty, it is https:// and the host of pull. loginSecret names a
+    # Secret with the keys username and password for the agent. pullSecret
+    # names a Secret of type kubernetes.io/dockerconfigjson for the nodes.
+    pull: ""
+    endpoint: ""
+    loginSecret: ""
+    pullSecret: ""
+
 # Network policies that keep sandboxes from each other and from the cloud's
 # metadata service. They work only with a network plugin that enforces
 # network policies; the API service checks that it does when it starts.

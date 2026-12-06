@@ -25,3 +25,37 @@ runAsNonRoot: true
 capabilities:
   drop: [ALL]
 {{- end -}}
+
+{{- /* The registry of the images of snapshots: the name the nodes pull it
+       by, the address the agent pushes to, and the Secrets of its login. */}}
+{{- define "boxfork.registryPull" -}}
+{{- if .Values.snapshots.registry.create -}}
+localhost:{{ .Values.snapshots.registry.nodePort }}
+{{- else -}}
+{{ required "snapshots.registry.pull is required with a registry of your own (snapshots.registry.create: false)" .Values.snapshots.registry.pull }}
+{{- end -}}
+{{- end -}}
+
+{{- define "boxfork.registryEndpoint" -}}
+{{- if .Values.snapshots.registry.create -}}
+http://{{ .Release.Name }}-registry.{{ .Release.Namespace }}.svc:5000
+{{- else -}}
+{{ .Values.snapshots.registry.endpoint }}
+{{- end -}}
+{{- end -}}
+
+{{- define "boxfork.registryLoginSecret" -}}
+{{- if .Values.snapshots.registry.create -}}
+{{ .Release.Name }}-registry-login
+{{- else -}}
+{{ .Values.snapshots.registry.loginSecret }}
+{{- end -}}
+{{- end -}}
+
+{{- define "boxfork.registryPullSecret" -}}
+{{- if .Values.snapshots.registry.create -}}
+{{ .Release.Name }}-registry-pull
+{{- else -}}
+{{ .Values.snapshots.registry.pullSecret }}
+{{- end -}}
+{{- end -}}

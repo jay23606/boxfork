@@ -1,4 +1,4 @@
-# Each of the two has only the rights it uses, in this namespace alone,
+# Each part has only the rights it uses, in this namespace alone,
 # except the API service's right to read the two RuntimeClasses of gVisor.
 apiVersion: v1
 kind: ServiceAccount
@@ -64,6 +64,12 @@ rules:
   - apiGroups: [boxfork.dev]
     resources: [sandboxes]
     verbs: [get, list, create, delete]
+  {{- if .Values.snapshots.enabled }}
+  # A snapshot is a SandboxSnapshot; the node agent saves its files.
+  - apiGroups: [boxfork.dev]
+    resources: [sandboxsnapshots]
+    verbs: [get, create, delete]
+  {{- end }}
   - apiGroups: [""]
     resources: [pods]
     verbs: [get]

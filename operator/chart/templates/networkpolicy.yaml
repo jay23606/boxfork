@@ -118,4 +118,54 @@ spec:
       {{- include "boxfork.selector" . | nindent 6 }}
       app.kubernetes.io/component: operator
   policyTypes: [Ingress]
+{{- if .Values.snapshots.enabled }}
+---
+# The node agent: nothing comes in. It opens no port.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-agent
+  labels: {{- include "boxfork.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "boxfork.selector" . | nindent 6 }}
+      app.kubernetes.io/component: agent
+  policyTypes: [Ingress]
+{{- if .Values.snapshots.registry.create }}
+---
+# The registry: the agent pushes to it, and the nodes pull from it through
+# its node port. Other pods do not reach it where the values name the pods'
+# ranges, and without the login nothing is read from it or put in it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-registry
+  labels: {{- include "boxfork.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "boxfork.selector" . | nindent 6 }}
+      app.kubernetes.io/component: registry
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "boxfork.selector" . | nindent 14 }}
+              app.kubernetes.io/component: agent
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            {{- with $pods4 }}
+            except: {{- toYaml . | nindent 14 }}
+            {{- end }}
+        - ipBlock:
+            cidr: ::/0
+            {{- with $pods6 }}
+            except: {{- toYaml . | nindent 14 }}
+            {{- end }}
+      ports:
+        - {protocol: TCP, port: 5000}
+{{- end }}
+{{- end }}
 {{- end }}
