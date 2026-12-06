@@ -19,7 +19,7 @@ const Version = "2"
 // Main runs the helper. args excludes the program name.
 func Main(args []string, in io.Reader, out, errOut io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(errOut, "usage: guest init | run | serve | fs <spec> | dial <port> | procs | gpus | dns [server...] | own [path...] | version")
+		fmt.Fprintln(errOut, "usage: guest init | run | serve | fs <spec> | dial <port> | listen <port> | procs | gpus | dns [server...] | own [path...] | version")
 		return 2
 	}
 	switch args[0] {
@@ -41,6 +41,12 @@ func Main(args []string, in io.Reader, out, errOut io.Writer) int {
 			return 2
 		}
 		return runDial(args[1], in, out)
+	case "listen":
+		if len(args) != 2 {
+			fmt.Fprintln(errOut, "usage: guest listen <port>")
+			return 2
+		}
+		return runListen(args[1], in, out)
 	case "procs":
 		return runProcs(out, errOut)
 	case "gpus":
@@ -75,6 +81,37 @@ func runInit() int {
 			}
 		}
 	}
+	return 0
+}
+
+// runListen takes TCP connections on a port of the sandbox, on all its
+// addresses, and closes each at once, until its input ends: the network check
+// of Kubernetes uses it to see whether another sandbox reaches this one. It
+// answers one line first, "OK" once it listens or "ERR <reason>".
+func runListen(arg string, in io.Reader, out io.Writer) int {
+	if port, err := strconv.Atoi(arg); err != nil || port < 1 || port > 65535 {
+		fmt.Fprintf(out, "ERR invalid port %q\n", arg)
+		return 1
+	}
+	ln, err := net.Listen("tcp", net.JoinHostPort("", arg))
+	if err != nil {
+		fmt.Fprintf(out, "ERR %s\n", strings.ReplaceAll(err.Error(), "\n", " "))
+		return 1
+	}
+	defer ln.Close()
+	if _, err := io.WriteString(out, "OK\n"); err != nil {
+		return 1
+	}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	io.Copy(io.Discard, in)
 	return 0
 }
 

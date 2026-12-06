@@ -8,6 +8,7 @@
 //	guest serve         run many commands over one connection
 //	guest fs  <spec>    one filesystem operation
 //	guest dial <port>   pipe stdio to a TCP port inside the sandbox
+//	guest listen <port> take connections on a port until stdin ends
 //
 // That keeps a sandbox controllable with networking disabled, and means an
 // idle sandbox runs nothing but a sleeping PID 1. The one exception is `guest
