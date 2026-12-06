@@ -12,7 +12,7 @@ RELEASE ?=
 # it. The two kinds of tar spell the owner differently.
 TAR_PLAIN := --no-xattrs $(shell tar --version 2>/dev/null | grep -q bsdtar && echo "--no-mac-metadata --uid 0 --gid 0 --uname root --gname root" || echo "--owner=root --group=root")
 
-.PHONY: all guest build dist test test-go test-python test-typescript test-install testserver docs-check clean
+.PHONY: all guest build control dist test test-go test-control test-python test-typescript test-install testserver docs-check clean
 
 all: build
 
@@ -24,6 +24,12 @@ guest:
 
 build: guest
 	go build -trimpath -ldflags "-X main.version=$(VERSION)" -o bin/boxfork ./cmd/boxfork
+
+# The control service: one address for many daemons. It is a module of its
+# own, control/, because its SQLite driver is the one package from outside
+# the standard library; the daemon keeps none.
+control: guest
+	cd control && go build -trimpath -ldflags "-X main.version=$(VERSION)" -o ../bin/boxfork-control ./cmd/boxfork-control
 
 # What a release holds: the daemon for Linux on both chip types, each as an
 # archive with its checksum beside it, the installer, and the script a cloud
@@ -61,11 +67,14 @@ dist: guest
 	rm -rf dist/amd64 dist/arm64
 	ls -l dist
 
-test: test-go test-python test-typescript test-install
+test: test-go test-control test-python test-typescript test-install
 
 test-go: guest
 	go vet ./...
 	go test -race -count=1 ./...
+
+test-control: guest
+	cd control && go vet ./... && go test -race -count=1 ./...
 
 # The daemon's real API on an in-memory engine, for the SDK tests. Its
 # sandboxes are not isolated; it is for tests only.

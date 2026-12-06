@@ -1,0 +1,277 @@
+// Package store keeps what the control service knows in one SQLite file:
+// the clusters, with the hash of each join token and what each reported of
+// itself, and the cluster of each sandbox, snapshot, pool and volume.
+//
+// Every write converges: done twice, or after a crash half-way, it leaves
+// the same rows as done once.
+package store
+
+import (
+	"crypto/sha256"
+	"crypto/subtle"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite"
+
+	"boxfork/internal/join"
+)
+
+// Kind is a type of object that lives in one cluster.
+type Kind string
+
+const (
+	Sandbox  Kind = "sandbox"
+	Snapshot Kind = "snapshot"
+	Pool     Kind = "pool"
+	// Volume rows are keyed by the volume's name. Unlike the others, one
+	// name can be in more than one cluster: a default volume of the daemons
+	// is in each.
+	Volume Kind = "volume"
+)
+
+const schema = `
+CREATE TABLE IF NOT EXISTS clusters (
+	name       TEXT PRIMARY KEY,
+	token_hash BLOB NOT NULL,
+	labels     TEXT NOT NULL DEFAULT '{}',
+	gpus       TEXT NOT NULL DEFAULT '[]',
+	version    TEXT NOT NULL DEFAULT '',
+	last_seen  INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS objects (
+	kind    TEXT NOT NULL,
+	id      TEXT NOT NULL,
+	cluster TEXT NOT NULL REFERENCES clusters(name) ON DELETE CASCADE,
+	seen_at INTEGER NOT NULL,
+	PRIMARY KEY (kind, id, cluster)
+);
+CREATE INDEX IF NOT EXISTS objects_of_cluster ON objects (cluster, kind);
+`
+
+// Store is the control service's SQLite file.
+type Store struct{ db *sql.DB }
+
+// Open opens the file, and makes it and its tables if they do not exist.
+func Open(path string) (*Store, error) {
+	q := url.Values{"_pragma": {"foreign_keys(1)", "journal_mode(WAL)", "busy_timeout(10000)", "synchronous(NORMAL)"}}
+	db, err := sql.Open("sqlite", "file:"+path+"?"+q.Encode())
+	if err != nil {
+		return nil, err
+	}
+	// One connection: the writes of one process wait in line here, not in
+	// SQLite. A second process, such as boxfork-control token, waits for
+	// the lock with the busy timeout.
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec(schema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("opening %s: %w", path, err)
+	}
+	return &Store{db: db}, nil
+}
+
+func (s *Store) Close() error { return s.db.Close() }
+
+func hash(token string) []byte {
+	h := sha256.Sum256([]byte(token))
+	return h[:]
+}
+
+// SetToken records the join token of a cluster, adding the cluster if it is
+// new. The file keeps only the token's hash. A new token replaces the old
+// one; what the cluster reported stays.
+func (s *Store) SetToken(cluster, token string) error {
+	if err := join.CheckName(cluster); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`INSERT INTO clusters (name, token_hash) VALUES (?, ?)
+		ON CONFLICT (name) DO UPDATE SET token_hash = excluded.token_hash`, cluster, hash(token))
+	return err
+}
+
+// Forget removes a cluster and what the file knows of its objects. Its
+// daemon can no longer join. It reports whether the cluster was there.
+func (s *Store) Forget(cluster string) (bool, error) {
+	res, err := s.db.Exec(`DELETE FROM clusters WHERE name = ?`, cluster)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
+}
+
+// ErrRefused means a join token is not the one of the cluster, or the
+// cluster is not known.
+var ErrRefused = errors.New("no cluster of that name has that join token; boxfork-control token <name> makes one")
+
+// CheckToken returns ErrRefused unless token is the join token of cluster.
+func (s *Store) CheckToken(cluster, token string) error {
+	var want []byte
+	err := s.db.QueryRow(`SELECT token_hash FROM clusters WHERE name = ?`, cluster).Scan(&want)
+	if errors.Is(err, sql.ErrNoRows) {
+		// Compared all the same, so that a wrong name takes as long as a
+		// wrong token.
+		subtle.ConstantTimeCompare(hash(token), hash(""))
+		return ErrRefused
+	}
+	if err != nil {
+		return err
+	}
+	if token == "" || subtle.ConstantTimeCompare(hash(token), want) != 1 {
+		return ErrRefused
+	}
+	return nil
+}
+
+// Seen records what a cluster reported in its Hello, and when.
+func (s *Store) Seen(h join.Hello, at time.Time) error {
+	labels, err := json.Marshal(nonNil(h.Labels))
+	if err != nil {
+		return err
+	}
+	gpus, err := json.Marshal(h.GPUs)
+	if err != nil {
+		return err
+	}
+	res, err := s.db.Exec(`UPDATE clusters SET labels = ?, gpus = ?, version = ?, last_seen = ? WHERE name = ?`,
+		string(labels), string(gpus), h.Version, at.UnixMilli(), h.Cluster)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrRefused
+	}
+	return nil
+}
+
+func nonNil(m map[string]string) map[string]string {
+	if m == nil {
+		return map[string]string{}
+	}
+	return m
+}
+
+// Cluster is a cluster as the file knows it.
+type Cluster struct {
+	Name   string
+	Labels map[string]string
+	// GPUs and Version are from the cluster's last Hello.
+	GPUs    []join.GPU
+	Version string
+	// LastSeen is when its last tunnel opened; zero if it never joined.
+	LastSeen time.Time
+	// Sandboxes counts the sandboxes the file puts in it.
+	Sandboxes int
+}
+
+// Clusters returns all clusters, in the order of their names.
+func (s *Store) Clusters() ([]Cluster, error) {
+	rows, err := s.db.Query(`SELECT c.name, c.labels, c.gpus, c.version, c.last_seen,
+		(SELECT count(*) FROM objects o WHERE o.cluster = c.name AND o.kind = 'sandbox')
+		FROM clusters c ORDER BY c.name`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Cluster
+	for rows.Next() {
+		var c Cluster
+		var labels, gpus string
+		var seen int64
+		if err := rows.Scan(&c.Name, &labels, &gpus, &c.Version, &seen, &c.Sandboxes); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(labels), &c.Labels); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(gpus), &c.GPUs); err != nil {
+			return nil, err
+		}
+		if seen > 0 {
+			c.LastSeen = time.UnixMilli(seen)
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// Put records that the object is in the cluster. For every kind but
+// Volume, an id is in one cluster only: a row for another cluster goes.
+func (s *Store) Put(kind Kind, id, cluster string, at time.Time) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if kind != Volume {
+		if _, err := tx.Exec(`DELETE FROM objects WHERE kind = ? AND id = ? AND cluster <> ?`, kind, id, cluster); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`INSERT INTO objects (kind, id, cluster, seen_at) VALUES (?, ?, ?, ?)
+		ON CONFLICT (kind, id, cluster) DO UPDATE SET seen_at = excluded.seen_at`, kind, id, cluster, at.UnixMilli()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Owners returns the clusters the object is in, the one that showed it
+// last first. None means the file does not know the object.
+func (s *Store) Owners(kind Kind, id string) ([]string, error) {
+	rows, err := s.db.Query(`SELECT cluster FROM objects WHERE kind = ? AND id = ? ORDER BY seen_at DESC, cluster`, kind, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var c string
+		if err := rows.Scan(&c); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// Drop forgets that the object is in the cluster.
+func (s *Store) Drop(kind Kind, id, cluster string) error {
+	_, err := s.db.Exec(`DELETE FROM objects WHERE kind = ? AND id = ? AND cluster = ?`, kind, id, cluster)
+	return err
+}
+
+// Reconcile makes the file agree with a full list of the objects of one
+// kind that a cluster gave: it records each of ids, and forgets the others
+// of that cluster that were recorded before the list was asked for. One
+// recorded since, by a create the list did not see yet, stays.
+func (s *Store) Reconcile(kind Kind, cluster string, ids []string, asked time.Time) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	now := time.Now().UnixMilli()
+	for _, id := range ids {
+		if _, err := tx.Exec(`INSERT INTO objects (kind, id, cluster, seen_at) VALUES (?, ?, ?, ?)
+			ON CONFLICT (kind, id, cluster) DO UPDATE SET seen_at = excluded.seen_at`, kind, id, cluster, now); err != nil {
+			return err
+		}
+	}
+	args := []any{kind, cluster, asked.UnixMilli()}
+	notIn := ""
+	if len(ids) > 0 {
+		notIn = " AND id NOT IN (" + strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",") + ")"
+		for _, id := range ids {
+			args = append(args, id)
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM objects WHERE kind = ? AND cluster = ? AND seen_at < ?`+notIn, args...); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
