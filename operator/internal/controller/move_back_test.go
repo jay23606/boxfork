@@ -12,6 +12,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -479,8 +480,10 @@ func TestTheSnapshotOfAMoveDeletedInTheSaveIsMadeAgain(t *testing.T) {
 // back. No next pod is made for it.
 func TestNoNextPodIsMadeForAMoveThatWentBack(t *testing.T) {
 	sb := newSandbox("box", nil)
+	// Since is now: the copy in the cache, in Starting, is within its limit.
 	sb.Status = v1alpha1.SandboxStatus{Phase: v1alpha1.PhaseRunning, PodName: "box", NodeName: "node-1", Saves: 1,
-		Move: &v1alpha1.SandboxMove{Step: v1alpha1.MoveFailed, From: "node-1", Pod: "box", PodUID: "uid-pod", Snapshot: "box-move1", Image: snapImage, Attempts: 1}}
+		Move: &v1alpha1.SandboxMove{Step: v1alpha1.MoveFailed, From: "node-1", Pod: "box", PodUID: "uid-pod", Snapshot: "box-move1", Image: snapImage, Attempts: 1,
+			Since: metav1.Now()}}
 	s := newScheme(t)
 	yes := true
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "box", Namespace: ns, UID: "uid-pod", OwnerReferences: []metav1.OwnerReference{{
@@ -500,10 +503,17 @@ func TestNoNextPodIsMadeForAMoveThatWentBack(t *testing.T) {
 		}
 		return nil
 	}})
+	made := 0
+	cache = interceptor.NewClient(cache, interceptor.Funcs{Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+		if _, ok := obj.(*corev1.Pod); ok {
+			made++
+		}
+		return c.Create(ctx, obj, opts...)
+	}})
 	b := &bed{t: t, c: server, r: &SandboxReconciler{Client: cache, APIReader: server, Scheme: s, HelperImage: helper, Moves: true}}
 	b.reconcile("box")
-	if got := b.podNames(); len(got) != 1 || got[0] != "box" {
-		t.Fatalf("pods %v: want no next pod", got)
+	if got := b.podNames(); len(got) != 1 || got[0] != "box" || made != 0 {
+		t.Fatalf("pods %v, %d made: want no next pod", got, made)
 	}
 }
 
@@ -562,5 +572,19 @@ func TestTheSnapshotOfAMoveComesAfterTheMoveInTheStatus(t *testing.T) {
 	b.reconcile("box")
 	if n := len(b.snapshots()); n != 2 || len(bad) != 0 {
 		t.Errorf("%d snapshots; made before the status held their move: %v", n, bad)
+	}
+}
+
+// A budget with the name of a Sandbox that the operator did not make is
+// not deleted when moves are off: it is someone else's.
+func TestTurningMovesOffLeavesABudgetOfTheSameNameThatTheOperatorDidNotMake(t *testing.T) {
+	one := intstr.FromInt32(1)
+	theirs := &policyv1.PodDisruptionBudget{ObjectMeta: metav1.ObjectMeta{Name: "box", Namespace: ns},
+		Spec: policyv1.PodDisruptionBudgetSpec{MinAvailable: &one}}
+	b := newBed(t, newSandbox("box", nil), theirs)
+	b.reconcile("box")
+	var pdb policyv1.PodDisruptionBudget
+	if err := b.c.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: "box"}, &pdb); err != nil {
+		t.Errorf("the budget box that the operator did not make: %v", err)
 	}
 }

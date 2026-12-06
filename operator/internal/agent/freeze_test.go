@@ -210,6 +210,10 @@ func TestWhatBecomesOfAFrozenSandbox(t *testing.T) {
 		{"the Sandbox is gone", "", func(_ *v1alpha1.Sandbox, pod *corev1.Pod) []client.Object {
 			return []client.Object{pod}
 		}, End},
+		{"a new Sandbox has its name, and a move", v1alpha1.MoveSaving, func(sb *v1alpha1.Sandbox, _ *corev1.Pod) []client.Object {
+			sb.UID = "uid-new-sandbox"
+			return nil
+		}, End},
 	} {
 		objs := movingSandbox(tc.step)
 		if tc.edit != nil {
@@ -244,6 +248,53 @@ func TestTheSnapshotOfAMoveIsSavedOnlyWhileTheMoveHoldsTheSandbox(t *testing.T) 
 		if got := b.snapshot("sbx-move1"); len(b.saver.requests) != 0 || got.Status.Phase != v1alpha1.SnapshotFailed {
 			t.Errorf("move %q: requests %+v, snapshot %s %q", step, b.saver.requests, got.Status.Phase, got.Status.Message)
 		}
+	}
+}
+
+// The snapshot of an earlier save of a move, which the move left for a
+// new one, is not saved: only the save that the move names now keeps the
+// sandbox frozen for the move.
+func TestOnlyTheSnapshotThatTheMoveNamesIsSaved(t *testing.T) {
+	snap := snapshotOf("sbx-move1", "sbx", nil)
+	snap.Labels = map[string]string{v1alpha1.LabelCreatedBy: v1alpha1.CreatedByOperator, v1alpha1.LabelSandbox: "sbx"}
+	objs := movingSandbox(v1alpha1.MoveSaving)
+	objs[0].(*v1alpha1.Sandbox).Status.Move.Snapshot = "sbx-move2"
+	b := newBed(t, append(objs, snap)...)
+	b.reconcile(b.agent("node-a"), "sbx-move1")
+	if got := b.snapshot("sbx-move1"); len(b.saver.requests) != 0 || got.Status.Phase != v1alpha1.SnapshotFailed {
+		t.Errorf("requests %+v, snapshot %s %q; want it failed and nothing saved", b.saver.requests, got.Status.Phase, got.Status.Message)
+	}
+}
+
+// The first look of an agent covers each container of the node: an agent
+// that was killed in a save left its sandbox paused. A first look that
+// could not see what becomes of a container, as when the API server did
+// not answer, is done again at the next look: else that sandbox would stay
+// paused for ever.
+func TestTheFirstLookIsDoneAgainUntilItSeesEachSandbox(t *testing.T) {
+	n := newFakeNode(t)
+	_, chain := n.addImage("docker.io/library/base:1", nil)
+	c := n.addContainer("c1", "docker.io/library/base:1", chain, nil)
+	c.task.status = containerd.Paused
+	podOfContainer(c, "c1", "uid-c1")
+	s := n.saver()
+	answers := false
+	fate := func(context.Context, PodRef) (Fate, error) {
+		if !answers {
+			return Keep, fmt.Errorf("the API server did not answer")
+		}
+		return Resume, nil
+	}
+	if _, err := s.Thaw(context.Background(), ns, fate); err == nil {
+		t.Fatal("no error from a look that could not see the fate of c1")
+	}
+	answers = true
+	resumed, err := s.Thaw(context.Background(), ns, fate)
+	if err != nil || strings.Join(resumed, ",") != "c1" {
+		t.Fatalf("the next look resumed %v: %v", resumed, err)
+	}
+	if st, calls := c.task.state(); st != containerd.Running {
+		t.Fatalf("c1 is %s (%v)", st, calls)
 	}
 }
 
