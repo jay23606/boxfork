@@ -1,15 +1,17 @@
-"""The connection to a daemon. Standard library only."""
+"""The connection to a daemon, for the sync client. Standard library only."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, BinaryIO, Mapping, Optional, Union
+from typing import Any, BinaryIO, Mapping, Optional, Tuple, Union
 
-from .errors import BoxforkError, DaemonUnreachable, from_response
+from ._api import Request, api_error, redirect_refused, sandbox_path, unreachable_message
+from .errors import BoxforkError, DaemonUnreachable
 
 DEFAULT_URL = "http://127.0.0.1:7070"
 
@@ -22,8 +24,34 @@ def _data_dir() -> str:
     return os.path.join(os.path.expanduser("~"), ".boxfork")
 
 
-def _is_local(url: str) -> bool:
+def is_local(url: str) -> bool:
     return urllib.parse.urlsplit(url).hostname in ("localhost", "127.0.0.1", "::1")
+
+
+def settings(url: Optional[str], api_key: Optional[str]) -> Tuple[str, str]:
+    """The daemon's address and key, from the arguments, the environment or the key file.
+
+    An address left out falls back to $BOXFORK_URL and then to a daemon on
+    this machine. A key left out falls back to $BOXFORK_API_KEY and then,
+    for a daemon on this machine only, to the key file that daemon wrote.
+    """
+    url = url or os.environ.get("BOXFORK_URL") or DEFAULT_URL
+    if "://" not in url:
+        url = "http://" + url
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        raise BoxforkError(f"{url!r} is not a daemon address; it should look like {DEFAULT_URL}")
+    url = url.rstrip("/")
+    key = api_key or os.environ.get("BOXFORK_API_KEY")
+    if not key and is_local(url):
+        with contextlib.suppress(FileNotFoundError):
+            with open(os.path.join(_data_dir(), "api-key"), encoding="utf-8") as f:
+                key = f.read().strip()
+    if not key:
+        raise BoxforkError(
+            "no API key: pass api_key, or set BOXFORK_API_KEY "
+            "(the daemon keeps its key in the api-key file of its data directory)")
+    return url, key
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -32,46 +60,20 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         fp.close()
-        origin = "{0.scheme}://{0.netloc}".format(urllib.parse.urlsplit(req.full_url))
-        raise from_response(code, "http_error", (
-            f"{origin} answered with a redirect to {newurl!r}, which the boxfork daemon never does; "
-            "it was not followed, so that the API key goes nowhere else. Check the address."))
+        raise redirect_refused(code, req.full_url, newurl)
 
 
 class Connection:
-    """Where a daemon is and the key to it.
-
-    An address left out falls back to $BOXFORK_URL and then to a daemon on
-    this machine. A key left out falls back to $BOXFORK_API_KEY and then,
-    for a daemon on this machine only, to the key file that daemon wrote.
-    """
+    """Where a daemon is and the key to it. See :func:`settings`."""
 
     def __init__(self, url: Optional[str] = None, api_key: Optional[str] = None,
                  request_timeout: Optional[float] = None):
-        url = url or os.environ.get("BOXFORK_URL") or DEFAULT_URL
-        if "://" not in url:
-            url = "http://" + url
-        parts = urllib.parse.urlsplit(url)
-        if parts.scheme not in ("http", "https") or not parts.netloc:
-            raise BoxforkError(f"{url!r} is not a daemon address; it should look like {DEFAULT_URL}")
-        self.url = url.rstrip("/")
-        key = api_key or os.environ.get("BOXFORK_API_KEY")
-        if not key and _is_local(self.url):
-            try:
-                with open(os.path.join(_data_dir(), "api-key"), encoding="utf-8") as f:
-                    key = f.read().strip()
-            except FileNotFoundError:
-                pass
-        if not key:
-            raise BoxforkError(
-                "no API key: pass api_key, or set BOXFORK_API_KEY "
-                "(the daemon keeps its key in the api-key file of its data directory)")
-        self.api_key = key
+        self.url, self.api_key = settings(url, api_key)
         # None waits as long as the daemon takes: it is the daemon that
         # enforces time limits on sandboxes and commands.
         self.request_timeout = request_timeout
         handlers: list = [_NoRedirect()]
-        if _is_local(self.url):
+        if is_local(self.url):
             # A proxy named in the environment is for the world outside. It
             # could not reach a daemon on this machine, and it has no business
             # with that daemon's key.
@@ -99,18 +101,9 @@ class Connection:
         except urllib.error.HTTPError as e:
             with e:  # an error answer is a response too, and is closed like one
                 raw = e.read(1 << 20)
-            code, message = "http_error", f"the daemon answered {e.code} {e.reason}"
-            try:
-                err = json.loads(raw)["error"]
-                code, message = err["code"], err["message"]
-            except (ValueError, KeyError, TypeError):
-                pass
-            raise from_response(e.code, code, message) from None
+            raise api_error(e.code, e.reason, raw) from None
         except (urllib.error.URLError, OSError) as e:
-            reason = getattr(e, "reason", e)
-            raise DaemonUnreachable(
-                f"the boxfork daemon at {self.url} could not be reached ({reason}); "
-                'is "boxfork serve" running?') from None
+            raise DaemonUnreachable(unreachable_message(self.url, getattr(e, "reason", e))) from None
 
     def call(self, method: str, path: str, *, query: Optional[Mapping[str, str]] = None,
              json_body: Any = None) -> Any:
@@ -119,6 +112,6 @@ class Connection:
             raw = res.read()
         return json.loads(raw) if raw.strip() else None
 
-
-def sandbox_path(sandbox_id: str, rest: str = "") -> str:
-    return "/v1/sandboxes/" + urllib.parse.quote(sandbox_id, safe="") + rest
+    def send(self, req: Request) -> Any:
+        """Send a request of :mod:`._api` and return its JSON answer."""
+        return self.call(req.method, req.path, query=req.query, json_body=req.json_body)
