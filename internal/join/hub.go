@@ -203,8 +203,18 @@ func (e *UnavailableError) Error() string {
 // once, and one that is coming back, such as after the control service
 // restarted, is waited for.
 func (h *Hub) take(ctx context.Context, name string, wait time.Duration) (net.Conn, error) {
+	// net/http dials with a context that the end of the request does not
+	// cancel, as a later request can use the connection. Here no later
+	// request can: a wait that outlives its request would take the next
+	// tunnel for nobody. The request's own context comes as a value.
+	if rc, ok := ctx.Value(requestKey{}).(context.Context); ok {
+		ctx = rc
+	}
 	began := time.Now()
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		h.mu.Lock()
 		l := h.linkLocked(name)
 		if n := len(l.idle); n > 0 {
@@ -258,7 +268,10 @@ func (u *usedConn) Close() error {
 	return nil
 }
 
-type waitKey struct{}
+type (
+	waitKey    struct{}
+	requestKey struct{}
+)
 
 // WithWait sets how long a request made with Transport waits for a tunnel.
 // Without it, a request waits DefaultWait.
@@ -272,8 +285,8 @@ const DefaultWait = 30 * time.Second
 // Transport sends each request to the cluster that the host of its URL
 // names, on a tunnel of its own: http://<cluster>/v1/... Use it with
 // http:// addresses only; the tunnel carries the TLS, if any.
-func (h *Hub) Transport() *http.Transport {
-	return &http.Transport{
+func (h *Hub) Transport() http.RoundTripper {
+	return withRequest{&http.Transport{
 		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
 			host, _, err := net.SplitHostPort(addr)
 			if err != nil {
@@ -289,7 +302,15 @@ func (h *Hub) Transport() *http.Transport {
 		DisableKeepAlives: true,
 		// The bytes go through as the daemon sent them.
 		DisableCompression: true,
-	}
+	}}
+}
+
+// withRequest puts the context of each request into it as a value, for
+// take to see the end of the request.
+type withRequest struct{ *http.Transport }
+
+func (t withRequest) RoundTrip(r *http.Request) (*http.Response, error) {
+	return t.Transport.RoundTrip(r.WithContext(context.WithValue(r.Context(), requestKey{}, r.Context())))
 }
 
 // Link is the state of one cluster.

@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"errors"
 	"flag"
 	"fmt"
@@ -244,6 +245,48 @@ func TestAClientThatHangsUpStopsTheCommand(t *testing.T) {
 	time.Sleep(2500 * time.Millisecond)
 	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the command ran on after its caller hung up: %v", err)
+	}
+}
+
+// openTunnel joins by hand: it opens one tunnel of the cluster, which then
+// waits idle at the hub, as a tunnel of a daemon does.
+func openTunnel(t *testing.T, addr, cluster, token string) net.Conn {
+	t.Helper()
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	hello := base64.RawURLEncoding.EncodeToString([]byte(`{"cluster":"` + cluster + `"}`))
+	fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: %s\r\nConnection: Upgrade\r\nUpgrade: %s\r\nAuthorization: Bearer %s\r\n%s: %s\r\n\r\n",
+		join.Path, addr, join.Protocol, token, join.HelloHeader, hello)
+	res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil || res.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("the join: %v %v", res, err)
+	}
+	return conn
+}
+
+// A request whose client hangs up while it waits for a tunnel stops
+// waiting. The transport dials with a context that the end of the request
+// does not cancel; had the wait gone on, it would take the next tunnel and
+// the transport would close it unused.
+func TestAClientThatHangsUpWhileItWaitsTakesNoTunnel(t *testing.T) {
+	ctl := startControl(t, "", map[string]string{"a": "tok-a"})
+	ctx, cancel := context.WithTimeout(join.WithWait(bg, 10*time.Second), 200*time.Millisecond)
+	defer cancel()
+	began := time.Now()
+	if _, err := ctl.client("a").List(ctx); err == nil || time.Since(began) > 2*time.Second {
+		t.Fatalf("a request with no tunnel: %v after %v", err, time.Since(began))
+	}
+	conn := openTunnel(t, ctl.addr, "a", "tok-a")
+	time.Sleep(300 * time.Millisecond)
+	if s := ctl.hub.State("a"); s.Open != 1 || s.Idle != 1 {
+		t.Fatalf("the request that hung up took the tunnel: %+v", s)
+	}
+	conn.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+	if _, err := conn.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("the hub closed the tunnel: %v", err)
 	}
 }
 

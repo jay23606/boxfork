@@ -9,7 +9,7 @@ The page [clusters.md](../clusters.md) tells a user how to set it up. The page [
 | Part | Source | Function |
 |---|---|---|
 | Join, the half of the daemon | [internal/join/dial.go](../../internal/join/dial.go) | `Serve` keeps idle connections open to the control service and serves one request on each. |
-| Join, the half of the control service | [internal/join/hub.go](../../internal/join/hub.go) | `Hub` takes the connections of the daemons. `Hub.Transport` gives an `http.Transport` that sends each request on one of them. |
+| Join, the half of the control service | [internal/join/hub.go](../../internal/join/hub.go) | `Hub` takes the connections of the daemons. `Hub.Transport` gives an `http.RoundTripper` that sends each request on one of them. |
 | The protocol | [internal/join/join.go](../../internal/join/join.go) | `Hello`, `GPU`, the name rules and the label rules. |
 | The join flags | [internal/join/flags.go](../../internal/join/flags.go) | `AddFlags` and `Flags.Config` for `boxfork serve` and `boxfork-testserver`. |
 | The SQLite file | [control/internal/store/store.go](../../control/internal/store/store.go) | `Store`: the clusters and the cluster of each object. |
@@ -101,7 +101,7 @@ Thus the read ends only when the daemon closes the connection. Then `watch` remo
 To use a connection, `take` sets a read deadline in the past. The read of `watch` stops with a timeout and no byte.
 `watch` then gives the connection to `take`. A timeout on a `tls.Conn` does not break the connection, so this also works with TLS.
 
-`Hub.Transport` returns an `http.Transport` whose `DialContext` calls `take`. The host of the URL is the name of the cluster, for example `http://gpu-eu/v1/sandboxes`.
+`Hub.Transport` returns an `http.RoundTripper` around an `http.Transport` whose `DialContext` calls `take`. The host of the URL is the name of the cluster, for example `http://gpu-eu/v1/sandboxes`.
 The transport has keep-alives off and does not ask for compression. Thus it does not keep a used connection.
 
 ### The wait for a connection
@@ -112,6 +112,11 @@ The wait is `--wait` of `boxfork-control serve`, 30 seconds by default. A list w
 The wait starts at the earlier of two times: the start of the request, and the time when the cluster lost its last connection.
 Thus a request for a cluster that is away for a long time fails at once with `cluster_unavailable`.
 After a restart of the control service, the second time is the start of the process. Thus a request just after a restart waits for the daemons to connect again.
+
+The wait stops when the client of the request closes its connection.
+`http.Transport` dials with a context that the end of the request does not cancel, because a later request can use the connection.
+Thus the `RoundTripper` puts the context of the request into the context of the dial as a value, and `take` obeys it.
+Without this, a request that ended can take the next connection. The transport then closes that connection without a request, and the daemon waits before it opens a new one.
 
 ## The SQLite file
 
