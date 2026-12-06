@@ -5,17 +5,23 @@
   "scripts": {
     "sync": "node scripts/sync-docs.mjs",
     "dev": "node scripts/sync-docs.mjs && astro dev",
-    "build": "node scripts/sync-docs.mjs && astro build",
+    "build": "node scripts/sync-docs.mjs && astro build && node scripts/check-dist.mjs",
     "preview": "astro preview",
     "astro": "astro",
-    "deploy": "npm run build && cf deploy ./dist"
+    "deploy": "npm run build && cf deploy ./dist",
+    "check": "node scripts/check-dist.mjs"
   },
   "dependencies": {
     "@astrojs/starlight": "^0.43.2",
+    "@fontsource-variable/inter": "^5.3.1",
+    "@fontsource-variable/jetbrains-mono": "^5.3.1",
+    "@fontsource/archivo-black": "^5.3.1",
     "astro": "^7.3.6",
     "sharp": "^0.35.3"
   },
   "devDependencies": {
-    "cf": "^1.0.0-rc.7"
+    "cf": "^1.0.0-rc.7",
+    "mermaid-isomorphic": "^3.1.0",
+    "playwright": "^1.65.2"
   }
 }

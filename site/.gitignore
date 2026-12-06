@@ -4,4 +4,10 @@ dist/
 # Made from ../docs by scripts/sync-docs.mjs; do not edit here.
 src/content/docs/*
 !src/content/docs/index.mdx
+!src/content/docs/start/
+!src/content/docs/concepts/
+!src/content/docs/use/
+!src/content/docs/deploy/
 .cloudflare/
+# Made by scripts/sync-docs.mjs from src/mermaid/.
+public/diagrams/

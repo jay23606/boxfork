@@ -1,0 +1,62 @@
+---
+title: Warm pool
+description: A pool keeps sandboxes started, so a create takes 1.5 ms and not 139 ms.
+---
+
+import TimeBars from '../../../components/TimeBars.astro';
+
+<p class="bf-lede">The start of a sandbox takes about a tenth of a second. A pool removes this time: the daemon keeps sandboxes started, and hands one out at once.</p>
+
+<TimeBars
+	label="Bar chart. A create without a pool took a median of 139 ms. A create from a pool took a median of 1.5 ms."
+	bars={[
+		{ label: 'Create, no pool', ms: 139.2, text: '139 ms' },
+		{ label: 'Create, from a pool', ms: 1.5, text: '1.5 ms', accent: true },
+	]}
+>
+	Medians of 20 rounds on the test machine: Docker with gVisor, in a nested virtual machine. The bars grow at a tenth of the real speed.
+</TimeBars>
+
+## How a pool works
+
+1. You create a pool for one image or one snapshot, with a size.
+2. The daemon starts that number of sandboxes. These are the waiting sandboxes.
+3. A client creates a sandbox in the usual way. If a waiting sandbox matches, the daemon hands it out.
+4. The daemon starts a replacement in the background.
+
+The client does not change its code. It uses the same call and gets the sandbox sooner.
+
+```sh
+boxfork pool --image python:3.12 --size 8
+boxfork create --image python:3.12            # one of the eight, already running
+```
+
+```python
+from boxfork import Pool, Sandbox
+
+Pool.create("python:3.12", size=8).wait()
+sbx = Sandbox.create("python:3.12")            # already running
+```
+
+## What a pool serves
+
+A pool serves a create for its image or its snapshot, with the same CPUs, memory and network setting.
+The daemon starts these sandboxes in the usual way:
+
+- a sandbox with a GPU
+- a sandbox with environment variables or volumes of its own
+- each sandbox that a client creates while the pool is empty
+
+A **pool of a snapshot** keeps copies of a prepared environment ready. This is the fast way to give many identical environments to parallel runs.
+
+## The cost
+
+A waiting sandbox is a started container. It holds the memory that its idle processes use.
+On the test machine, Docker counted about 11 MiB for each waiting `ubuntu:24.04` sandbox under gVisor.
+`boxfork serve --max-pooled` limits the waiting sandboxes of all pools. The default is 64.
+
+## Read more
+
+- [User guide: sandboxes kept ready](/guide/#sandboxes-kept-ready)
+- [Performance](/performance/): each measurement and its method
+- [Internals: pools](/internals/pools/)

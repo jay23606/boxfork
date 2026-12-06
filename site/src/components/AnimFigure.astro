@@ -1,0 +1,22 @@
+---
+// The frame of each animated diagram: an SVG with a text equivalent, a caption and a pause button.
+interface Props {
+	/** What the diagram shows, for a screen reader. */
+	label: string;
+	viewBox: string;
+	class?: string;
+}
+const { label, viewBox, class: cls } = Astro.props;
+---
+
+<figure class:list={['bf-anim', 'not-content', cls]}>
+	<svg viewBox={viewBox} role="img" aria-label={label} xmlns="http://www.w3.org/2000/svg">
+		<slot />
+	</svg>
+	<figcaption><slot name="caption" /></figcaption>
+	<button class="bf-anim-toggle" type="button">Pause</button>
+</figure>
+
+<script>
+	import '../scripts/anim.ts';
+</script>

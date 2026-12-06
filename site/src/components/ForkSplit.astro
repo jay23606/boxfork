@@ -1,0 +1,106 @@
+---
+// Snapshot and fork: the files of one sandbox become an image, and three new sandboxes start from it.
+import AnimFigure from './AnimFigure.astro';
+---
+
+<AnimFigure
+	class="fk"
+	viewBox="0 0 700 300"
+	label="A sandbox with prepared files is saved as a snapshot. Three new sandboxes start from the snapshot. Each copy has the same files, and a change in one copy does not go to the others."
+>
+	<defs>
+		<marker id="fk-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+			<path d="M0 0 L10 5 L0 10 z" class="inkfill"></path>
+		</marker>
+	</defs>
+
+	<!-- the original -->
+	<g>
+		<rect class="box" x="20" y="90" width="170" height="120"></rect>
+		<rect class="tagbg" x="20" y="78" width="74" height="18"></rect>
+		<text class="tag" x="27" y="91">sandbox</text>
+		<text class="ts" x="32" y="122">/work/data.csv</text>
+		<text class="ts" x="32" y="142">pip install done</text>
+	</g>
+
+	<!-- the snapshot -->
+	<g class="snap">
+		<rect class="card" x="262" y="112" width="120" height="76" rx="3"></rect>
+		<rect class="card" x="256" y="118" width="120" height="76" rx="3"></rect>
+		<rect class="card" x="250" y="124" width="120" height="76" rx="3"></rect>
+		<text class="th" x="264" y="158">snapshot</text>
+		<text class="tm" x="264" y="180">files only</text>
+	</g>
+	<path class="thin a0" pathLength="1" d="M192 150 L244 150" marker-end="url(#fk-arrow)"></path>
+
+	<!-- the forks -->
+	<path class="thin a1" pathLength="1" d="M384 150 C 420 150, 420 50, 456 50" marker-end="url(#fk-arrow)"></path>
+	<path class="thin a2" pathLength="1" d="M384 155 L456 155" marker-end="url(#fk-arrow)"></path>
+	<path class="thin a3" pathLength="1" d="M384 160 C 420 160, 420 260, 456 260" marker-end="url(#fk-arrow)"></path>
+
+	<g class="cp c1">
+		<rect class="box" x="462" y="16" width="200" height="68"></rect>
+		<text class="ts" x="474" y="44">/work/data.csv</text>
+		<text class="tm" x="474" y="66">try solution A</text>
+	</g>
+	<g class="cp c2">
+		<rect class="box" x="462" y="121" width="200" height="68"></rect>
+		<text class="ts" x="474" y="149">/work/data.csv</text>
+		<text class="tm" x="474" y="171">try solution B</text>
+	</g>
+	<g class="cp c3">
+		<rect class="box" x="462" y="226" width="200" height="68"></rect>
+		<text class="ts" x="474" y="254">/work/data.csv</text>
+		<text class="tm" x="474" y="276">try solution C</text>
+	</g>
+	<rect class="acc mark" x="456" y="10" width="212" height="80"></rect>
+
+	<Fragment slot="caption">
+		Prepare an environment one time. A <b>snapshot</b> saves its files. A <b>fork</b> starts new sandboxes from it, so an agent can try three solutions from the same state.
+	</Fragment>
+</AnimFigure>
+
+<style>
+	:global(.fk) {
+		--d: 10s;
+	}
+	:global(.fk) :global(svg) * {
+		transform-box: fill-box;
+		transform-origin: center;
+	}
+	:global(.fk) .a0, :global(.fk) .a1, :global(.fk) .a2, :global(.fk) .a3 { stroke-dasharray: 1; }
+	:global(.fk) .mark { opacity: 0; }
+
+	:global(.fk) .a0 { animation: fk-a0 var(--d) ease-in-out infinite both; }
+	:global(.fk) .snap { animation: fk-snap var(--d) ease-out infinite both; }
+	:global(.fk) .a1, :global(.fk) .a2, :global(.fk) .a3 { animation: fk-a var(--d) ease-in-out infinite both; }
+	:global(.fk) .a2 { animation-delay: 0.15s; }
+	:global(.fk) .a3 { animation-delay: 0.3s; }
+	:global(.fk) .cp { animation: fk-cp var(--d) cubic-bezier(0.2, 0.7, 0.2, 1) infinite both; }
+	:global(.fk) .c2 { animation-delay: 0.15s; }
+	:global(.fk) .c3 { animation-delay: 0.3s; }
+	:global(.fk) .mark { animation: fk-mark var(--d) ease-in-out infinite both; }
+
+	@keyframes fk-a0 {
+		0%, 8% { stroke-dashoffset: 1; opacity: 0; }
+		18%, 100% { stroke-dashoffset: 0; opacity: 1; }
+	}
+	@keyframes fk-snap {
+		0%, 16% { opacity: 0; transform: translateX(-16px); }
+		26%, 100% { opacity: 1; transform: translateX(0); }
+	}
+	@keyframes fk-a {
+		0%, 32% { stroke-dashoffset: 1; opacity: 0; }
+		42%, 100% { stroke-dashoffset: 0; opacity: 1; }
+	}
+	@keyframes fk-cp {
+		0%, 38% { opacity: 0; transform: translateX(-40px); }
+		50%, 96% { opacity: 1; transform: translateX(0); }
+		100% { opacity: 0; transform: translateX(0); }
+	}
+	@keyframes fk-mark {
+		0%, 58% { opacity: 0; }
+		62%, 80% { opacity: 1; }
+		86%, 100% { opacity: 0; }
+	}
+</style>

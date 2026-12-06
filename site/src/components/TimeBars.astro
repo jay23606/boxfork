@@ -1,0 +1,69 @@
+---
+// Two measured times as bars. The length of a bar is its time, so the reader sees the difference.
+// The bars grow at the real speed, slowed by `slow` so that the eye can follow them.
+import AnimFigure from './AnimFigure.astro';
+
+interface Bar {
+	label: string;
+	ms: number;
+	text: string;
+	accent?: boolean;
+}
+interface Props {
+	bars: Bar[];
+	/** How many times slower than real time the bars grow. */
+	slow?: number;
+	label: string;
+}
+const { bars, slow = 10, label } = Astro.props;
+const max = Math.max(...bars.map((b) => b.ms));
+const W = 460;
+const rowH = 56;
+const height = bars.length * rowH + 8;
+---
+
+<AnimFigure class="tb" viewBox={`0 0 700 ${height}`} label={label}>
+	{
+		bars.map((b, i) => {
+			const w = Math.max(3, (b.ms / max) * W);
+			const y = i * rowH + 8;
+			return (
+				<g>
+					<text class="ts" x="0" y={y + 22}>{b.label}</text>
+					<rect
+						class:list={['bar', b.accent ? 'accfill' : 'inkfill']}
+						x="200"
+						y={y + 8}
+						width={w}
+						height="22"
+						style={`animation-duration:${Math.max(0.15, (b.ms * slow) / 1000)}s`}
+					/>
+					<text class="t" x={200 + w + 10} y={y + 24}>{b.text}</text>
+				</g>
+			);
+		})
+	}
+	<Fragment slot="caption"><slot /></Fragment>
+</AnimFigure>
+
+<style>
+	:global(.tb) .bar {
+		transform-box: fill-box;
+		transform-origin: left center;
+		animation-name: tb-grow;
+		animation-timing-function: linear;
+		animation-iteration-count: 1;
+		animation-fill-mode: both;
+	}
+	@keyframes tb-grow {
+		from { transform: scaleX(0); }
+		to { transform: scaleX(1); }
+	}
+	/* The bars grow one time. The pause button has no use here. */
+	:global(.tb) :global(.bf-anim-toggle) {
+		display: none;
+	}
+	:global(.tb) :global(figcaption) {
+		padding-inline-end: 0;
+	}
+</style>

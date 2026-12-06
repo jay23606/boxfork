@@ -1,0 +1,50 @@
+---
+title: Reset
+description: A reset puts a sandbox back to the state of a snapshot and keeps its ID. It is not built yet. This page gives the plan and what to use today.
+---
+
+import { Aside } from '@astrojs/starlight/components';
+
+<p class="bf-lede">A reset puts a sandbox back to the files of a snapshot, and the sandbox keeps its ID. <span class="bf-status" data-s="planned">coming soon</span></p>
+
+<Aside type="caution" title="Not built yet">
+Reset is issue [#13](https://github.com/mvplab-ai/boxfork/issues/13). The work is in progress, and the API can change. The documentation in the repository describes a reset when it is merged.
+</Aside>
+
+## Why a reset
+
+An episode in reinforcement learning starts from the same state each time.
+Without a reset, the client kills the sandbox and creates a new one, and the ID changes.
+With a reset, the client keeps one sandbox and one ID for many episodes.
+
+## The plan in issue #13
+
+- `sandbox.reset(snapshot)` gives the files of the snapshot under the same ID.
+- A command that runs at the moment of the reset gets a clear error.
+- The time of a reset is measured and recorded.
+
+The issue also asks what a reset keeps: the ID, the timeout, the volumes and the GPU.
+It also asks what a reset drops: the files, the processes and the kept connection.
+
+## What to use today
+
+Create a new sandbox from the snapshot for each episode. A pool of the snapshot keeps copies started, so the create is fast:
+
+```python
+from boxfork import Pool, Sandbox
+
+snap = env.snapshot()                         # the start state, one time
+Pool.create(snapshot=snap, size=8).wait()     # eight copies kept ready
+
+for episode in range(100):
+    with Sandbox.create(snapshot=snap) as sbx:   # from the pool
+        ...                                      # steps of the episode
+```
+
+On the test machine, a create from the pool of a snapshot took a median of 1.6 ms, and 124 ms without a pool ([performance](/performance/)).
+
+## Read more
+
+- [RL with boxfork](/use/rl/): the loop, and what is built and planned
+- [Snapshot and fork](/concepts/snapshot-and-fork/)
+- [Warm pool](/concepts/pools/)

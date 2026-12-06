@@ -3,56 +3,108 @@ title: boxfork
 description: The open-source AI sandbox for agents. CPU and GPU sandboxes that you can snapshot and fork, on your own machine.
 template: splash
 hero:
-  tagline: The open-source AI sandbox for agents. CPU and GPU sandboxes that you can snapshot and fork, on your own machine.
+  title: A sandbox for each agent. Fork it like a file.
+  tagline: boxfork is an open-source sandbox service for AI agents. One binary changes a Linux machine into isolated CPU and GPU sandboxes that you can snapshot and fork.
   actions:
-    - text: Start the tutorial
-      link: /tutorial/
-      icon: right-arrow
-    - text: GitHub
+    - text: Quickstart in 5 minutes
+      link: /start/quickstart/
+      variant: primary
+    - text: Source on GitHub
       link: https://github.com/mvplab-ai/boxfork
       icon: github
       variant: minimal
 ---
 
-import { Card, CardGrid } from '@astrojs/starlight/components';
+import HowItWorks from '../../components/HowItWorks.astro';
 
-<video class="bf-film" controls playsinline preload="metadata" poster="/media/boxfork-poster.jpg" src="/media/boxfork-how-it-works.mp4"></video>
+<div class="bf-home">
 
-<p class="bf-caption">How boxfork works, in 84 seconds. The GLM 5.4 tool calls in it were recorded on 5 December 2026 and run live on boxfork.</p>
+<section class="bf-screen">
 
-## Why boxfork
+## An agent must run the code that it writes
 
-An AI agent writes code, and then it must run that code.
-The code that a model writes can be incorrect, and a prompt from an attacker can make it hostile.
-boxfork gives the agent an isolated Linux sandbox for that code.
-One binary changes a Linux machine into a sandbox service.
-Your code and your data stay on your machine.
+A model writes code, and then the code must run somewhere.
+The code can be incorrect. A prompt from an attacker can make it hostile.
+Thus the code must run on a machine that it can damage without risk to your data.
 
-<CardGrid>
-  <Card title="Strong isolation" icon="seti:lock">
-    Each sandbox runs under gVisor. The system calls of the code go to a kernel that runs as a program, not to the kernel of your machine.
-  </Card>
-  <Card title="Snapshot and fork" icon="random">
-    Prepare an environment one time, then copy it. An agent can try ten solutions in parallel from the same state.
-  </Card>
-  <Card title="CPU and GPU" icon="rocket">
-    `gpu=1` gives a sandbox a whole NVIDIA GPU. The daemon makes sure that the sandbox sees its own GPU and no other GPU.
-  </Card>
-  <Card title="Any model" icon="puzzle">
-    Agent apps connect through MCP. Models that call tools get JSON Schema tools. Models without tool calls send code blocks.
-  </Card>
-</CardGrid>
+That machine is a sandbox. boxfork gives one to each agent, on your own hardware.
+Hosted services such as E2B, Modal and Daytona give the same kind of sandbox, but on their computers.
+With boxfork, your code and your data stay on your machine.
 
-## Try it
+</section>
+
+<section class="bf-screen">
+
+## How it works
+
+<HowItWorks />
+
+The daemon is the only process that runs all the time.
+It puts a small helper in each sandbox. The helper runs the commands and moves the files.
+The daemon reaches the helper through the container engine, so a sandbox with no network works fully.
+[How it works](/start/how-it-works/) gives each part.
+
+</section>
+
+<section class="bf-screen">
+
+## It is fast, and we measured it
+
+<div class="bf-numbers">
+  <div><b>1.5 ms</b><span>to create a sandbox from a warm pool. 139 ms without a pool.</span></div>
+  <div><b>4 ms</b><span>for a command on the kept connection. 13 ms without it.</span></div>
+  <div><b>452 ms</b><span>to start a sandbox with a whole NVIDIA L4 GPU, under gVisor.</span></div>
+  <div><b>15 s</b><span>to move 4 sandboxes off a drained Kubernetes node. No write that a client saw succeed was lost.</span></div>
+</div>
+
+The first two numbers are medians from one slow, nested test machine, so they show a relation, not the speed of a server.
+The GPU number is one run on Google Cloud. The drain ran on a kind cluster.
+[Performance](/performance/) and the [roadmap](/roadmap/) give each source and what is not proven yet.
+
+</section>
+
+<section class="bf-screen">
+
+## The same code on one machine or on many
 
 ```python
 from boxfork import Sandbox
 
-with Sandbox.create("python:3.12") as sbx:
-    sbx.files.write("/work/hello.py", "print('hello')")
-    print(sbx.run("python3 /work/hello.py").stdout)
-    copies = sbx.fork(3)          # three sandboxes with the same files
+with Sandbox.create("python:3.12", gpu=1) as sbx:
+    sbx.files.write("/work/train.py", code)
+    print(sbx.run("python3 /work/train.py").stdout)
+    copies = sbx.fork(4)          # four sandboxes with the same files
 ```
 
-The [tutorial](/tutorial/) gives each step, from the first sandbox to a sandbox for an LLM.
-boxfork is new. The [status](https://github.com/mvplab-ai/boxfork#status) tells you what is proven and what is not proven yet.
+Start with one binary on one Linux machine. There is no Kubernetes, no database and no account.
+When one machine is not enough, run boxfork on Kubernetes, or put many machines behind one address.
+The SDKs, the CLI and the MCP server do not change.
+
+</section>
+
+<section class="bf-screen">
+
+## Watch it in 84 seconds
+
+<video class="bf-film" controls playsinline preload="none" poster="/media/boxfork-poster.jpg" src="/media/boxfork-how-it-works.mp4" aria-label="Film: how boxfork works, 84 seconds"></video>
+
+<p class="bf-caption">The GLM 5.4 tool calls in the film were recorded on 5 December 2026 and ran live on boxfork.</p>
+
+</section>
+
+<section class="bf-screen">
+
+## Start here
+
+<nav class="bf-paths not-content" aria-label="Where to start">
+  <a href="/start/quickstart/"><strong>Quickstart</strong><span>Build it, start the daemon, and fork your first sandbox in 5 minutes.</span></a>
+  <a href="/use/llm/"><strong>Use with an LLM</strong><span>Give a sandbox to Claude Code over MCP, or to any model through tool calls.</span></a>
+  <a href="/deploy/"><strong>Run on a cluster</strong><span>One machine, AWS, Google Cloud, Kubernetes with k3s, or many clusters.</span></a>
+</nav>
+
+boxfork is new, and the licence is Apache-2.0.
+The [roadmap](/roadmap/) tells you what is built, what is proven, and what comes next.
+
+</section>
+
+</div>

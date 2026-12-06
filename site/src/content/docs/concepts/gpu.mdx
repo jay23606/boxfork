@@ -1,0 +1,44 @@
+---
+title: GPUs
+description: gpu=1 gives a sandbox one whole NVIDIA GPU. The daemon checks that the sandbox sees its own GPU and no other.
+---
+
+<p class="bf-lede">A sandbox that you create with <code>gpu=1</code> gets a whole NVIDIA GPU for itself. A sandbox without it gets no GPU.</p>
+
+```python
+from boxfork import Sandbox
+
+with Sandbox.create("nvidia/cuda:12.9.1-base-ubuntu24.04", gpu=1) as sbx:
+    print(sbx.run("nvidia-smi").stdout)
+```
+
+## What the daemon does
+
+- **One GPU, one owner.** The GPU allocator gives each GPU to a maximum of one sandbox.
+- **A check at the start.** The daemon asks each new GPU sandbox which GPUs it sees. If the answer is not the GPUs that the sandbox got, the daemon removes the sandbox and the create fails.
+- **Health.** A GPU that does not answer `nvidia-smi` on the host does not go to a sandbox.
+- **Release when idle.** If you ask for it, an idle sandbox releases its GPU. See [Suspend and wake](/concepts/suspend/).
+
+## What ran on a real GPU
+
+On 6 December 2026, boxfork ran on a Google Cloud VM with one NVIDIA L4, under gVisor:
+
+| Check | Result |
+|---|---|
+| A sandbox with `--gpu 1` | started in 452 ms |
+| `nvidia-smi` in the sandbox | shows the L4 |
+| A second GPU sandbox while the GPU is taken | refused |
+| CUDA `vectorAdd` in a sandbox | `Test PASSED`, in 352 ms |
+
+These are single runs, not medians. The [Google Cloud guide](/gcp/#what-ran-on-a-real-project) gives the full record.
+
+## Not proven
+
+- Machines with more than one GPU, other GPU models and other drivers.
+- GPUs on Kubernetes. The API service on Kubernetes refuses a sandbox with a GPU at this time.
+- A shared GPU for trusted sandboxes is planned ([#17](https://github.com/mvplab-ai/boxfork/issues/17)).
+
+## Read more
+
+- [User guide: GPUs](/guide/#gpus)
+- [Internals: GPUs](/internals/gpu/)

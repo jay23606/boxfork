@@ -1,0 +1,88 @@
+---
+// The isolation of a sandbox: the system calls of the code go to the kernel of gVisor, not to the kernel of the machine.
+import AnimFigure from './AnimFigure.astro';
+---
+
+<AnimFigure
+	class="gw"
+	viewBox="0 0 640 300"
+	label="A sandbox runs code. Each system call of the code goes to gVisor, a kernel that runs as a program. gVisor answers it. Only gVisor talks to the Linux kernel of the machine, with a small set of calls."
+>
+	<defs>
+		<marker id="gw-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+			<path d="M0 0 L10 5 L0 10 z" class="inkfill"></path>
+		</marker>
+	</defs>
+
+	<!-- the sandbox -->
+	<g class="sbx">
+		<rect class="box" x="40" y="24" width="240" height="96"></rect>
+		<rect class="tagbg" x="40" y="12" width="74" height="18"></rect>
+		<text class="tag" x="47" y="25">sandbox</text>
+		<text class="ts" x="54" y="62">code from the model</text>
+		<text class="tm" x="54" y="84">open, read, write, connect</text>
+	</g>
+
+	<!-- the system calls -->
+	<g class="calls">
+		<circle class="accfill d1" cx="100" cy="128" r="5"></circle>
+		<circle class="accfill d2" cx="160" cy="128" r="5"></circle>
+		<circle class="accfill d3" cx="220" cy="128" r="5"></circle>
+	</g>
+
+	<!-- gVisor -->
+	<rect class="card gv" x="40" y="160" width="240" height="50" rx="3"></rect>
+	<text class="th" x="54" y="190">gVisor</text>
+	<text class="tm" x="266" y="190" text-anchor="end">a kernel as a program</text>
+
+	<path class="thin" d="M160 210 L160 240" marker-end="url(#gw-arrow)"></path>
+	<text class="tm" x="170" y="231">few calls</text>
+
+	<!-- the host -->
+	<rect class="card" x="20" y="244" width="600" height="44" rx="3"></rect>
+	<text class="t" x="36" y="271">Linux kernel of your machine</text>
+
+	<!-- what the wall keeps out -->
+	<g class="other">
+		<rect class="card" x="360" y="24" width="240" height="96" rx="3"></rect>
+		<text class="th" x="376" y="56">Your data</text>
+		<text class="tm" x="376" y="80">other sandboxes, the daemon,</text>
+		<text class="tm" x="376" y="98">the metadata service</text>
+	</g>
+	<path class="wall" d="M320 8 L320 230"></path>
+	<rect class="tagbg" x="290" y="128" width="60" height="18"></rect>
+	<text class="tag" x="299" y="141">wall</text>
+
+	<Fragment slot="caption">
+		Code in a sandbox talks to <b>gVisor</b>, not to the kernel of your machine. A bug or an attack in the code meets gVisor first.
+	</Fragment>
+</AnimFigure>
+
+<style>
+	:global(.gw) {
+		--d: 6s;
+	}
+	:global(.gw) :global(svg) * {
+		transform-box: fill-box;
+		transform-origin: center;
+	}
+	:global(.gw) .calls circle {
+		transform: translateY(24px);
+		animation: gw-drop var(--d) ease-in infinite both;
+	}
+	:global(.gw) .d2 { animation-delay: calc(var(--d) / -3); }
+	:global(.gw) .d3 { animation-delay: calc(var(--d) * -2 / 3); }
+	:global(.gw) .gv { animation: gw-hit calc(var(--d) / 3) ease-out infinite both; }
+
+	@keyframes gw-drop {
+		0% { opacity: 0; transform: translateY(-20px); }
+		10% { opacity: 1; }
+		30% { opacity: 1; transform: translateY(32px); }
+		34%, 100% { opacity: 0; transform: translateY(32px); }
+	}
+	@keyframes gw-hit {
+		0%, 80% { stroke: var(--bf-ink); }
+		90% { stroke: var(--bf-orange); }
+		100% { stroke: var(--bf-ink); }
+	}
+</style>

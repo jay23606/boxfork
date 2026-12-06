@@ -1,0 +1,200 @@
+---
+// The home page diagram: an agent asks for a sandbox, the daemon starts it behind the gVisor wall,
+// a command runs, and a snapshot and a fork make two copies. One loop is 16 seconds.
+import AnimFigure from './AnimFigure.astro';
+---
+
+<AnimFigure
+	class="hiw"
+	viewBox="0 0 760 340"
+	label="Your agent sends a request to the boxfork daemon on one Linux machine. The daemon starts a sandbox behind the gVisor wall. A command runs in the sandbox and the output goes back to the agent. Then a snapshot and a fork make two copies of the sandbox with the same files."
+>
+	<defs>
+		<marker id="hiw-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+			<path d="M0 0 L10 5 L0 10 z" class="accfill"></path>
+		</marker>
+		<marker id="hiw-arrow-ink" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+			<path d="M0 0 L10 5 L0 10 z" class="inkfill"></path>
+		</marker>
+	</defs>
+
+	<g class="all">
+		<!-- the agent -->
+		<rect class="card" x="10" y="122" width="140" height="86" rx="3"></rect>
+		<text class="th" x="80" y="160" text-anchor="middle">Your agent</text>
+		<text class="tm" x="80" y="182" text-anchor="middle">SDK, CLI or MCP</text>
+
+		<!-- the machine and the daemon -->
+		<rect class="thin" x="200" y="8" width="550" height="324" rx="3"></rect>
+		<text class="tm" x="738" y="322" text-anchor="end">one Linux machine</text>
+		<rect class="card daemon" x="220" y="28" width="510" height="48" rx="3"></rect>
+		<text class="th" x="238" y="58">boxfork daemon</text>
+		<text class="tm" x="712" y="57" text-anchor="end">one binary, one state file</text>
+
+		<!-- 1: the request -->
+		<path class="acc req" pathLength="1" d="M150 150 C 182 150, 186 52, 218 52" marker-end="url(#hiw-arrow)"></path>
+		<path class="thin down" pathLength="1" d="M320 76 L320 122" marker-end="url(#hiw-arrow-ink)"></path>
+
+		<!-- 2: the gVisor wall and the sandbox -->
+		<g class="wallg">
+			<rect class="wall" x="220" y="100" width="510" height="196" rx="3"></rect>
+			<rect class="tagbg" x="232" y="92" width="168" height="18"></rect>
+			<text class="tag" x="240" y="105">gVisor: its own kernel</text>
+		</g>
+		<g class="sbx">
+			<rect class="box" x="245" y="136" width="150" height="132"></rect>
+			<rect class="tagbg" x="245" y="124" width="74" height="18"></rect>
+			<text class="tag" x="252" y="137">sandbox</text>
+		</g>
+
+		<!-- 3: a command and its output -->
+		<text class="ts cmd" x="255" y="168">$ python3 hello.py</text>
+		<text class="t out" x="255" y="192">hello</text>
+		<path class="acc back" pathLength="1" d="M245 236 C 205 236, 190 196, 152 192" marker-end="url(#hiw-arrow)"></path>
+
+		<!-- 4: snapshot and fork -->
+		<rect class="acc snap" x="239" y="130" width="162" height="144"></rect>
+		<g class="copy c1">
+			<rect class="box" x="420" y="136" width="150" height="132"></rect>
+			<rect class="tagbg" x="420" y="124" width="60" height="18"></rect>
+			<text class="tag" x="427" y="137">fork 1</text>
+			<text class="ts" x="430" y="168">/work/hello.py</text>
+			<text class="tm" x="430" y="252">same files</text>
+		</g>
+		<g class="copy c2">
+			<rect class="box" x="575" y="136" width="150" height="132"></rect>
+			<rect class="tagbg" x="575" y="124" width="60" height="18"></rect>
+			<text class="tag" x="582" y="137">fork 2</text>
+			<text class="ts" x="585" y="168">/work/hello.py</text>
+			<text class="tm" x="585" y="252">same files</text>
+		</g>
+	</g>
+
+	<Fragment slot="caption">
+		<ol class="hiw-steps">
+			<li class="s1"><b>Ask.</b> Your agent asks the daemon for a sandbox.</li>
+			<li class="s2"><b>Isolate.</b> The daemon starts it behind gVisor.</li>
+			<li class="s3"><b>Run.</b> The code runs, and the output comes back.</li>
+			<li class="s4"><b>Fork.</b> A snapshot makes copies with the same files.</li>
+		</ol>
+	</Fragment>
+</AnimFigure>
+
+<style>
+	:global(.hiw) {
+		--d: 16s;
+	}
+	:global(.hiw) :global(svg) * {
+		transform-box: fill-box;
+		transform-origin: center;
+	}
+	:global(.hiw) .req,
+	:global(.hiw) .down,
+	:global(.hiw) .back {
+		stroke-dasharray: 1;
+	}
+	:global(.hiw) .snap {
+		opacity: 0;
+	}
+
+	:global(.hiw) .all { animation: hiw-all var(--d) linear infinite both; }
+	:global(.hiw) .req { animation: hiw-req var(--d) ease-in-out infinite both; }
+	:global(.hiw) .daemon { animation: hiw-daemon var(--d) ease-in-out infinite both; }
+	:global(.hiw) .down { animation: hiw-down var(--d) ease-in-out infinite both; }
+	:global(.hiw) .wallg { animation: hiw-wall var(--d) ease-out infinite both; }
+	:global(.hiw) .sbx { animation: hiw-sbx var(--d) cubic-bezier(0.2, 0.7, 0.2, 1) infinite both; }
+	:global(.hiw) .cmd { animation: hiw-cmd var(--d) steps(1) infinite both; }
+	:global(.hiw) .out { animation: hiw-out var(--d) ease-out infinite both; }
+	:global(.hiw) .back { animation: hiw-back var(--d) ease-in-out infinite both; }
+	:global(.hiw) .snap { animation: hiw-snap var(--d) ease-in-out infinite both; }
+	:global(.hiw) .c1 { animation: hiw-c1 var(--d) cubic-bezier(0.2, 0.7, 0.2, 1) infinite both; }
+	:global(.hiw) .c2 { animation: hiw-c2 var(--d) cubic-bezier(0.2, 0.7, 0.2, 1) infinite both; }
+
+	@keyframes hiw-all {
+		0%, 95% { opacity: 1; }
+		100% { opacity: 0; }
+	}
+	@keyframes hiw-req {
+		0%, 3% { stroke-dashoffset: 1; opacity: 0; }
+		14%, 100% { stroke-dashoffset: 0; opacity: 1; }
+	}
+	@keyframes hiw-daemon {
+		0%, 12% { stroke-width: 2; }
+		15% { stroke-width: 3.5; }
+		19%, 100% { stroke-width: 2; }
+	}
+	@keyframes hiw-down {
+		0%, 15% { stroke-dashoffset: 1; opacity: 0; }
+		21%, 100% { stroke-dashoffset: 0; opacity: 1; }
+	}
+	@keyframes hiw-wall {
+		0%, 19% { opacity: 0; }
+		26%, 100% { opacity: 1; }
+	}
+	@keyframes hiw-sbx {
+		0%, 24% { opacity: 0; transform: scale(0.85); }
+		33%, 100% { opacity: 1; transform: scale(1); }
+	}
+	@keyframes hiw-cmd {
+		0%, 39% { opacity: 0; }
+		40%, 100% { opacity: 1; }
+	}
+	@keyframes hiw-out {
+		0%, 46% { opacity: 0; }
+		50%, 100% { opacity: 1; }
+	}
+	@keyframes hiw-back {
+		0%, 50% { stroke-dashoffset: 1; opacity: 0; }
+		58%, 100% { stroke-dashoffset: 0; opacity: 1; }
+	}
+	@keyframes hiw-snap {
+		0%, 62% { opacity: 0; }
+		65%, 68% { opacity: 1; }
+		72%, 100% { opacity: 0; }
+	}
+	@keyframes hiw-c1 {
+		0%, 69% { opacity: 0; transform: translateX(-175px); }
+		70% { opacity: 1; transform: translateX(-175px); }
+		79%, 100% { opacity: 1; transform: translateX(0); }
+	}
+	@keyframes hiw-c2 {
+		0%, 72% { opacity: 0; transform: translateX(-330px); }
+		73% { opacity: 1; transform: translateX(-330px); }
+		84%, 100% { opacity: 1; transform: translateX(0); }
+	}
+
+	/* The step list follows the drawing. */
+	.hiw-steps {
+		display: grid;
+		grid-template-columns: repeat(4, 1fr);
+		gap: 0.75rem;
+		margin: 0;
+		padding: 0;
+		list-style: none;
+		counter-reset: hiw;
+	}
+	.hiw-steps li {
+		counter-increment: hiw;
+		border-top: 2px solid var(--bf-rule);
+		padding-top: 0.5rem;
+		color: var(--bf-muted);
+	}
+	.hiw-steps li::before {
+		content: counter(hiw) '. ';
+		color: var(--bf-muted);
+	}
+	.hiw-steps li { animation: var(--d) linear infinite both; }
+	.hiw-steps .s1 { animation-name: hiw-s1; }
+	.hiw-steps .s2 { animation-name: hiw-s2; }
+	.hiw-steps .s3 { animation-name: hiw-s3; }
+	.hiw-steps .s4 { animation-name: hiw-s4; }
+	@keyframes hiw-s1 { 0%, 18% { border-top-color: var(--bf-orange); } 19%, 100% { border-top-color: var(--bf-rule); } }
+	@keyframes hiw-s2 { 0%, 18% { border-top-color: var(--bf-rule); } 19%, 37% { border-top-color: var(--bf-orange); } 38%, 100% { border-top-color: var(--bf-rule); } }
+	@keyframes hiw-s3 { 0%, 37% { border-top-color: var(--bf-rule); } 38%, 60% { border-top-color: var(--bf-orange); } 61%, 100% { border-top-color: var(--bf-rule); } }
+	@keyframes hiw-s4 { 0%, 60% { border-top-color: var(--bf-rule); } 61%, 100% { border-top-color: var(--bf-orange); } }
+	@media (max-width: 40rem) {
+		.hiw-steps {
+			grid-template-columns: 1fr 1fr;
+		}
+	}
+</style>
