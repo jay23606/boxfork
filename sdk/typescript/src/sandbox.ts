@@ -510,6 +510,13 @@ export interface CreateOptions extends ConnectionOptions {
    * `Volume.create`.
    */
   volumes?: (Mount | string)[];
+  /**
+   * For a control service in front of many hosts: the labels of the cluster
+   * to start the sandbox in, such as `{ region: "eu-west-1" }`. The cluster
+   * must have all of them, and the GPUs asked for; with none that matches,
+   * APIError with the code "no_cluster". A single host ignores it.
+   */
+  placement?: Record<string, string>;
 }
 
 export interface ForkOptions {
@@ -560,6 +567,7 @@ export class Sandbox {
     if (options.metadata) body.metadata = options.metadata;
     if (options.network === false) body.network = false;
     if (options.suspendAfter !== undefined) body.suspend_after_seconds = options.suspendAfter;
+    if (options.placement && Object.keys(options.placement).length) body.placement = options.placement;
     if (options.volumes?.length) {
       body.volumes = options.volumes.map((v) => {
         const m = typeof v === "string" ? parseMount(v) : v;

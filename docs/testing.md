@@ -23,6 +23,8 @@ The project has three levels of proof:
 | API tests | [internal/api](../internal/api) | An HTTP server on the manager and the test engine | `go test ./internal/api/` |
 | Tests of the Go client, the tools and the MCP server | [internal/client](../internal/client), [internal/tools](../internal/tools), [internal/mcp](../internal/mcp) | A daemon from [internal/apitest](../internal/apitest) | `go test ./internal/client/ ./internal/tools/ ./internal/mcp/` |
 | CLI tests | [cmd/boxfork](../cmd/boxfork) | A daemon from [internal/apitest](../internal/apitest) | `go test ./cmd/boxfork/` |
+| Tests of the connections to a control service | [internal/join](../internal/join) | Daemons from [internal/apitest](../internal/apitest), a hub on a real port, TLS from `httptest` | `go test ./internal/join/` |
+| Tests of the control service | [control/](../control) | A SQLite file in a temporary directory, two daemons from [internal/apitest](../internal/apitest) that join through real connections | `make test-control` |
 | Python SDK tests | [sdk/python/tests](../sdk/python/tests) | `bin/boxfork-testserver` | `make test-python` |
 | TypeScript SDK tests | [sdk/typescript/test](../sdk/typescript/test) | `bin/boxfork-testserver` | `make test-typescript` |
 | Installer tests | [scripts/install_test.sh](../scripts/install_test.sh) | Stand-ins for Docker, gVisor, the NVIDIA tools, systemd and the network | `make test-install` |
@@ -294,6 +296,9 @@ In the pull request, give the line, the defect and the name of the test that fai
 A proof script does checks on a real engine. It also measures times.
 The two scripts are [scripts/proof/pool.sh](../scripts/proof/pool.sh) and [scripts/proof/conn.sh](../scripts/proof/conn.sh).
 Each script sends requests directly to the HTTP API with `curl`. Thus the start of the CLI is not in the times.
+
+The script [scripts/proof/control-phase3.sh](../scripts/proof/control-phase3.sh) is different: it needs no engine and runs on your computer.
+It starts a control service and two test servers, and does its checks through the Python SDK. See [internals/control.md](internals/control.md).
 
 ### What the scripts need
 

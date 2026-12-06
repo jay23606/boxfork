@@ -63,8 +63,19 @@ type Server struct {
 
 const maxJSONBody = 8 << 20
 
-// Handler returns the API's routes.
-func (s *Server) Handler() http.Handler {
+// Handler returns the API's routes. Every route but the health check needs
+// the API key.
+func (s *Server) Handler() http.Handler { return s.routes(s.auth) }
+
+// TrustedHandler returns the same routes for requests whose sender is known
+// already: those that come through the tunnel from a control service, which
+// checked its own API key and the tunnel's join token. They carry no key of
+// this daemon.
+func (s *Server) TrustedHandler() http.Handler {
+	return s.routes(func(next http.HandlerFunc) http.Handler { return next })
+}
+
+func (s *Server) routes(auth func(http.HandlerFunc) http.Handler) http.Handler {
 	if s.Log == nil {
 		s.Log = slog.New(slog.DiscardHandler)
 	}
@@ -79,7 +90,7 @@ func (s *Server) Handler() http.Handler {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	route := func(pattern string, h func(http.ResponseWriter, *http.Request) error) {
-		mux.Handle(pattern, s.auth(func(w http.ResponseWriter, r *http.Request) {
+		mux.Handle(pattern, auth(func(w http.ResponseWriter, r *http.Request) {
 			if err := h(w, r); err != nil {
 				s.writeErr(w, r, err)
 			}
@@ -118,7 +129,7 @@ func (s *Server) Handler() http.Handler {
 	route("GET /v1/tools", s.listTools)
 	route("POST /v1/tools/{name}", s.callTool)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		writeError(w, http.StatusNotFound, "not_found", "no such endpoint: "+r.Method+" "+r.URL.Path)
+		WriteError(w, http.StatusNotFound, "not_found", "no such endpoint: "+r.Method+" "+r.URL.Path)
 	})
 	return mux
 }
@@ -136,7 +147,9 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	json.NewEncoder(w).Encode(v)
 }
 
-func writeError(w http.ResponseWriter, status int, code, msg string) {
+// WriteError answers with the API's error body: a stable code for a program
+// and a message for a person.
+func WriteError(w http.ResponseWriter, status int, code, msg string) {
 	var body errorBody
 	body.Error.Code, body.Error.Message = code, msg
 	writeJSON(w, status, body)
@@ -166,72 +179,81 @@ func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 	)
 	switch {
 	case errors.As(err, &unsup):
-		writeError(w, http.StatusNotImplemented, "unsupported", unsup.Msg)
+		WriteError(w, http.StatusNotImplemented, "unsupported", unsup.Msg)
 	case errors.As(err, &stuck):
 		// Before the "not found" answers: the sandbox is there, and a
 		// caller asking about a file in it must not read this as "no such
 		// file".
-		writeError(w, http.StatusConflict, "sandbox_stuck", stuck.Msg)
+		WriteError(w, http.StatusConflict, "sandbox_stuck", stuck.Msg)
 	case errors.Is(err, sandbox.ErrVolumeNotFound):
-		writeError(w, http.StatusNotFound, "volume_not_found", err.Error()+". A volume is made before it is mounted; the list of volumes shows which exist")
+		WriteError(w, http.StatusNotFound, "volume_not_found", err.Error()+". A volume is made before it is mounted; the list of volumes shows which exist")
 	case errors.As(err, &exists):
-		writeError(w, http.StatusConflict, "already_exists", exists.Msg)
+		WriteError(w, http.StatusConflict, "already_exists", exists.Msg)
 	case errors.Is(err, sandbox.ErrSnapshotNotFound):
 		msg := "no snapshot with that id; it may have been deleted"
 		if err != sandbox.ErrSnapshotNotFound {
 			// It says more: that the snapshot is known but its files are gone.
 			msg = err.Error()
 		}
-		writeError(w, http.StatusNotFound, "snapshot_not_found", msg)
+		WriteError(w, http.StatusNotFound, "snapshot_not_found", msg)
 	case errors.Is(err, sandbox.ErrPoolNotFound):
-		writeError(w, http.StatusNotFound, "pool_not_found", "no pool with that id; it may have been deleted")
+		WriteError(w, http.StatusNotFound, "pool_not_found", "no pool with that id; it may have been deleted")
 	case errors.As(err, &inUse):
-		writeError(w, http.StatusConflict, "in_use", inUse.Msg)
+		WriteError(w, http.StatusConflict, "in_use", inUse.Msg)
 	case errors.Is(err, sandbox.ErrNotFound):
-		writeError(w, http.StatusNotFound, "sandbox_not_found", "no sandbox with that id; it may have timed out or been killed")
+		WriteError(w, http.StatusNotFound, "sandbox_not_found", "no sandbox with that id; it may have timed out or been killed")
 	case errors.Is(err, sandbox.ErrPaused):
-		writeError(w, http.StatusConflict, "sandbox_paused", "the sandbox is paused; resume it first")
+		WriteError(w, http.StatusConflict, "sandbox_paused", "the sandbox is paused; resume it first")
 	case errors.As(err, &inv):
-		writeError(w, http.StatusBadRequest, "invalid_request", inv.Msg)
+		WriteError(w, http.StatusBadRequest, "invalid_request", inv.Msg)
 	case errors.As(err, &limit):
-		writeError(w, http.StatusTooManyRequests, "limit_reached", limit.Msg)
+		WriteError(w, http.StatusTooManyRequests, "limit_reached", limit.Msg)
 	case errors.As(err, &noGPU):
-		writeError(w, http.StatusConflict, "gpu_unavailable", noGPU.Reason)
+		WriteError(w, http.StatusConflict, "gpu_unavailable", noGPU.Reason)
 	case errors.As(err, &fsErr):
 		status, ok := fsStatus[fsErr.Code]
 		if !ok {
 			status = http.StatusInternalServerError
 		}
-		writeError(w, status, fsErr.Code, fsErr.Message)
+		WriteError(w, status, fsErr.Code, fsErr.Message)
 	case errors.As(err, &big):
-		writeError(w, http.StatusRequestEntityTooLarge, "too_large", "the request body is too large")
+		WriteError(w, http.StatusRequestEntityTooLarge, "too_large", "the request body is too large")
 	case r.Context().Err() != nil:
 		// The client has gone; there is nobody to answer.
 	default:
 		s.Log.Error("request failed", "method", r.Method, "path", r.URL.Path, "error", err)
-		writeError(w, http.StatusInternalServerError, "internal", err.Error())
+		WriteError(w, http.StatusInternalServerError, "internal", err.Error())
 	}
 }
 
-func (s *Server) auth(next http.HandlerFunc) http.Handler {
-	want := sha256.Sum256([]byte(s.Key))
+func (s *Server) auth(next http.HandlerFunc) http.Handler { return RequireKey(s.Key, next) }
+
+// RequireKey lets a request through only if it carries the API key. An empty
+// key lets nothing through.
+func RequireKey(key string, next http.HandlerFunc) http.Handler {
+	want := sha256.Sum256([]byte(key))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		key := r.Header.Get("X-API-Key")
-		if h := r.Header.Get("Authorization"); h != "" {
-			if scheme, rest, ok := strings.Cut(h, " "); ok && strings.EqualFold(scheme, "Bearer") {
-				key = strings.TrimSpace(rest)
-			}
-		}
 		// Hashing first makes the comparison take the same time whatever the
 		// length of what was sent.
-		got := sha256.Sum256([]byte(key))
-		if s.Key == "" || subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
+		got := sha256.Sum256([]byte(KeyOf(r)))
+		if key == "" || subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="boxfork"`)
-			writeError(w, http.StatusUnauthorized, "unauthorized", "send the API key as \"Authorization: Bearer <key>\"")
+			WriteError(w, http.StatusUnauthorized, "unauthorized", "send the API key as \"Authorization: Bearer <key>\"")
 			return
 		}
 		next(w, r)
 	})
+}
+
+// KeyOf returns the key a request carries: the one in "Authorization:
+// Bearer" if there is one, else the one in X-API-Key.
+func KeyOf(r *http.Request) string {
+	if h := r.Header.Get("Authorization"); h != "" {
+		if scheme, rest, ok := strings.Cut(h, " "); ok && strings.EqualFold(scheme, "Bearer") {
+			return strings.TrimSpace(rest)
+		}
+	}
+	return r.Header.Get("X-API-Key")
 }
 
 // decode reads a JSON body. A field the API does not know is an error: a
@@ -311,6 +333,19 @@ func (g *gpuField) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
+// DecodeGPU reads the gpu field of a request in any of its forms: a count,
+// true, or an object with filters. Nil means no GPU.
+func DecodeGPU(raw json.RawMessage) (*gpu.Request, error) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil, nil
+	}
+	var g gpuField
+	if err := g.UnmarshalJSON(raw); err != nil {
+		return nil, err
+	}
+	return g.req, nil
+}
+
 type createBody struct {
 	Image          string            `json:"image"`
 	Snapshot       string            `json:"snapshot"`
@@ -325,6 +360,10 @@ type createBody struct {
 	SuspendAfterSeconds *float64 `json:"suspend_after_seconds"`
 	// Volumes to mount, each {"name": ..., "path": ..., "read_only": ...}.
 	Volumes []sandbox.Mount `json:"volumes"`
+	// Placement is for a control service in front of many daemons: the
+	// labels of the cluster to start the sandbox in. A daemon takes it and
+	// does nothing with it, so that one client works with both.
+	Placement map[string]string `json:"placement"`
 }
 
 func (s *Server) create(w http.ResponseWriter, r *http.Request) error {
@@ -501,6 +540,8 @@ func (s *Server) setPool(w http.ResponseWriter, r *http.Request) error {
 		CPUs     float64 `json:"cpus"`
 		MemoryMB int     `json:"memory_mb"`
 		Network  *bool   `json:"network"`
+		// Placement is for a control service; see createBody.
+		Placement map[string]string `json:"placement"`
 	}
 	if err := decode(w, r, &body); err != nil {
 		return err
@@ -562,6 +603,8 @@ func (s *Server) deletePool(w http.ResponseWriter, r *http.Request) error {
 func (s *Server) createVolume(w http.ResponseWriter, r *http.Request) error {
 	var body struct {
 		Name string `json:"name"`
+		// Placement is for a control service; see createBody.
+		Placement map[string]string `json:"placement"`
 	}
 	if err := decode(w, r, &body); err != nil {
 		return err
@@ -905,7 +948,7 @@ func (s *Server) callTool(w http.ResponseWriter, r *http.Request) error {
 		return r.Context().Err()
 	}
 	if errors.Is(err, tools.ErrUnknownTool) {
-		writeError(w, http.StatusNotFound, "unknown_tool", err.Error()+"; GET /v1/tools lists the tools")
+		WriteError(w, http.StatusNotFound, "unknown_tool", err.Error()+"; GET /v1/tools lists the tools")
 		return nil
 	}
 	if err != nil {

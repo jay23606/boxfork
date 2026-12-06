@@ -3,13 +3,10 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/tls"
-	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
@@ -22,11 +19,13 @@ import (
 	"time"
 
 	"boxfork/internal/api"
+	"boxfork/internal/apikey"
 	"boxfork/internal/client"
 	"boxfork/internal/engine"
 	"boxfork/internal/gpu"
 	"boxfork/internal/guestbin"
 	"boxfork/internal/hostfw"
+	"boxfork/internal/join"
 	"boxfork/internal/sandbox"
 )
 
@@ -99,44 +98,6 @@ func main() {
 
 func defaultDataDir() string { return client.DefaultDataDir() }
 
-// loadKey returns the API key, creating one on first start. created reports
-// whether it was just made, which is the one time it is shown.
-func loadKey(path string) (key string, created bool, err error) {
-	b, err := os.ReadFile(path)
-	if err == nil {
-		if info, serr := os.Stat(path); serr == nil && info.Mode().Perm()&0o077 != 0 {
-			return "", false, fmt.Errorf("the API key file %s can be read by other users of this machine (mode %04o); run: chmod 600 %s", path, info.Mode().Perm(), path)
-		}
-		key = strings.TrimSpace(string(b))
-		if len(key) < 16 {
-			return "", false, fmt.Errorf("the API key in %s is too short to be safe; delete the file to have a new one made", path)
-		}
-		return key, false, nil
-	}
-	if !errors.Is(err, fs.ErrNotExist) {
-		return "", false, err
-	}
-	var raw [24]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return "", false, err
-	}
-	key = "abx_" + hex.EncodeToString(raw[:])
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return "", false, err
-	}
-	// O_EXCL: two daemons starting at once must not each believe in a
-	// different key.
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return "", false, err
-	}
-	if _, err := f.WriteString(key + "\n"); err != nil {
-		f.Close()
-		return "", false, err
-	}
-	return key, true, f.Close()
-}
-
 func isLoopback(addr string) bool {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -174,6 +135,7 @@ func serve(args []string) error {
 	fl.Var(&dns, "dns", "name server for sandboxes, as an IP address; may be repeated (default: the ones the container engine uses)")
 	blockMetadata := fl.String("block-metadata", metaAuto, "keep sandboxes from the cloud's metadata service, which hands out the machine's credentials: auto (where the daemon can set the machine's firewall, with a warning where it cannot), require (do not start where it cannot), or off")
 	gpuCheck := fl.String("gpu-check", sandbox.GPUCheckAuto, "ask each new GPU sandbox which GPUs it sees: auto (remove it on a wrong answer, accept one that cannot look), require (remove that one too), or off")
+	joinFlags := join.AddFlags(fl)
 	if err := fl.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -210,6 +172,10 @@ func serve(args []string) error {
 	if *maxTimeout < 0 {
 		return errors.New("--max-timeout cannot be negative")
 	}
+	joinConf, err := joinFlags.Config(version)
+	if err != nil {
+		return err
+	}
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -243,7 +209,7 @@ func serve(args []string) error {
 		alloc = nil
 	}
 
-	key, created, err := loadKey(filepath.Join(*dataDir, "api-key"))
+	key, created, err := apikey.Load(filepath.Join(*dataDir, "api-key"))
 	if err != nil {
 		return err
 	}
@@ -342,6 +308,21 @@ func serve(args []string) error {
 		}
 	}
 
+	joined := make(chan struct{})
+	if joinConf != nil {
+		joinConf.Log = log
+		if alloc != nil {
+			joinConf.GPUs = func(ctx context.Context) []join.GPU { return join.GPUs(alloc.Status(ctx)) }
+		}
+		log.Info("joining a control service", "control", joinConf.Control.Redacted(), "cluster", joinConf.Cluster, "labels", joinConf.Labels)
+		go func() {
+			defer close(joined)
+			join.Serve(ctx, *joinConf, srv.TrustedHandler())
+		}()
+	} else {
+		close(joined)
+	}
+
 	errc := make(chan error, 1)
 	go func() { errc <- serveOn(httpSrv, ln) }()
 	select {
@@ -349,6 +330,7 @@ func serve(args []string) error {
 		return err
 	case <-ctx.Done():
 	}
+	defer func() { <-joined }()
 	// Sandboxes are left running: they are recorded and picked up again on
 	// the next start. Only the API stops.
 	log.Info("shutting down; sandboxes keep running")

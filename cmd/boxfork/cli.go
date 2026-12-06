@@ -95,6 +95,8 @@ func need(args []string, n int, what string) error {
 
 type envFlag map[string]string
 
+const placementUsage = "through a control service, a label the cluster must have, such as region=eu-west-1; may be repeated; a daemon ignores it"
+
 // mountFlag collects volumes to mount, each written name:/path[:ro].
 type mountFlag []sandbox.Mount
 
@@ -128,6 +130,7 @@ var opt struct {
 	timeout              time.Duration
 	noNetwork, stdin     bool
 	env                  envFlag
+	placement            envFlag
 	idle                 time.Duration
 	suspendAfter         time.Duration
 	maxSandboxes         int
@@ -170,9 +173,11 @@ func init() {
 			fl.Var(opt.env, "env", "environment variable NAME=value; may be repeated")
 			opt.volumes = nil
 			fl.Var(&opt.volumes, "volume", "volume to mount, as name:/path, or name:/path:ro for read-only; may be repeated")
+			opt.placement = envFlag{}
+			fl.Var(opt.placement, "placement", placementUsage)
 		},
 		run: func(ctx context.Context, c *client.Client, _ []string, asJSON bool) error {
-			o := client.CreateOptions{Volumes: opt.volumes, Image: opt.image, Snapshot: opt.snapshot, GPU: opt.gpu, CPUs: opt.cpus, MemoryMB: opt.memoryMB, Env: opt.env, TimeoutSeconds: secondsPtr(parsed, "timeout", opt.timeout), SuspendAfterSeconds: secondsPtr(parsed, "suspend-after", opt.suspendAfter)}
+			o := client.CreateOptions{Volumes: opt.volumes, Image: opt.image, Snapshot: opt.snapshot, GPU: opt.gpu, CPUs: opt.cpus, MemoryMB: opt.memoryMB, Env: opt.env, TimeoutSeconds: secondsPtr(parsed, "timeout", opt.timeout), SuspendAfterSeconds: secondsPtr(parsed, "suspend-after", opt.suspendAfter), Placement: opt.placement}
 			if opt.noNetwork {
 				off := false
 				o.Network = &off
@@ -459,9 +464,11 @@ func init() {
 			fl.Float64Var(&opt.cpus, "cpus", 0, "CPU cores of each")
 			fl.IntVar(&opt.memoryMB, "memory-mb", 0, "memory of each in MiB")
 			fl.BoolVar(&opt.noNetwork, "no-network", false, "keep them without network access")
+			opt.placement = envFlag{}
+			fl.Var(opt.placement, "placement", placementUsage)
 		},
 		run: func(ctx context.Context, c *client.Client, _ []string, asJSON bool) error {
-			o := client.PoolOptions{Image: opt.image, Snapshot: opt.snapshot, Size: opt.size, CPUs: opt.cpus, MemoryMB: opt.memoryMB}
+			o := client.PoolOptions{Image: opt.image, Snapshot: opt.snapshot, Size: opt.size, CPUs: opt.cpus, MemoryMB: opt.memoryMB, Placement: opt.placement}
 			if opt.noNetwork {
 				off := false
 				o.Network = &off

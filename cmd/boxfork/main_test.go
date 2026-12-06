@@ -19,41 +19,6 @@ import (
 	"time"
 )
 
-func TestLoadKey(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "data", "api-key")
-	key, created, err := loadKey(path)
-	if err != nil || !created || !strings.HasPrefix(key, "abx_") || len(key) < 40 {
-		t.Fatalf("first start: %q, %v, %v", key, created, err)
-	}
-	info, err := os.Stat(path)
-	if err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("key file: %v, %v", info, err)
-	}
-	again, created, err := loadKey(path)
-	if err != nil || created || again != key {
-		t.Fatalf("second start: %q, %v, %v", again, created, err)
-	}
-
-	// A key other users of the machine can read is refused, not used.
-	if err := os.Chmod(path, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := loadKey(path); err == nil || !strings.Contains(err.Error(), "chmod 600") {
-		t.Fatalf("a world-readable key file: %v", err)
-	}
-	os.Chmod(path, 0o600)
-
-	// So is one too short to be a secret, such as an empty file.
-	for _, content := range []string{"", "short\n"} {
-		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if _, _, err := loadKey(path); err == nil {
-			t.Fatalf("key %q was accepted", content)
-		}
-	}
-}
-
 func TestIsLoopback(t *testing.T) {
 	for addr, want := range map[string]bool{
 		"127.0.0.1:7070": true, "[::1]:7070": true, "localhost:7070": true,

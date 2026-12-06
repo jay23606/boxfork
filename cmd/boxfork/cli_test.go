@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -12,6 +14,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -349,6 +352,53 @@ func TestMCPCommandEndToEnd(t *testing.T) {
 	bare := &cli{t: t, env: []string{"BOXFORK_RUN_AS_CLI=1", "HOME=" + t.TempDir(), "BOXFORK_DATA_DIR=" + t.TempDir()}}
 	if o = bare.run("mcp"); o.status != 1 || !strings.Contains(o.stderr, "API key") || o.stdout != "" {
 		t.Fatalf("mcp with no key gave %+v", o)
+	}
+}
+
+// --placement is sent as labels for a control service to read; a daemon
+// takes it and does nothing with it.
+func TestCLIPlacement(t *testing.T) {
+	c := newCLI(t)
+	var mu sync.Mutex
+	var bodies []map[string]any
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			raw, _ := io.ReadAll(r.Body)
+			var body map[string]any
+			json.Unmarshal(raw, &body)
+			mu.Lock()
+			bodies = append(bodies, body)
+			mu.Unlock()
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+		}
+		c.d.Server.Handler().ServeHTTP(w, r)
+	}))
+	t.Cleanup(ts.Close)
+	c.env = append(c.env, "BOXFORK_URL="+ts.URL)
+
+	id := c.ok("create", "--placement", "region=eu-west-1", "--placement", "cloud=aws")
+	if _, err := c.d.Manager.Get(id); err != nil {
+		t.Fatalf("create with a placement: %v", err)
+	}
+	c.ok("pool", "--size", "1", "--placement", "region=eu-west-1")
+	c.ok("create")
+	if o := c.run("create", "--placement", "eu-west-1"); o.status != 2 || !strings.Contains(o.stderr, "NAME=value") {
+		t.Fatalf("a placement that is not a label: %+v", o)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	want := []any{
+		map[string]any{"region": "eu-west-1", "cloud": "aws"},
+		map[string]any{"region": "eu-west-1"},
+		nil,
+	}
+	if len(bodies) != len(want) {
+		t.Fatalf("bodies %v", bodies)
+	}
+	for i, w := range want {
+		if got := bodies[i]["placement"]; !reflect.DeepEqual(got, w) {
+			t.Errorf("request %d sent the placement %v, want %v", i, got, w)
+		}
 	}
 }
 

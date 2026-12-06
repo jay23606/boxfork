@@ -71,6 +71,9 @@ describe("commands", () => {
     expect((await (await Sandbox.create({ suspendAfter: 0 })).info()).suspendAfter).toBe(0);
     const bad = await rejects(Sandbox.create({ suspendAfter: 2 }), APIError);
     expect([bad.code, (await Sandbox.list()).length]).toEqual(["invalid_request", 5]);
+    // A placement is for a control service; one host takes it and ignores it.
+    const placed = await Sandbox.create({ placement: { region: "eu-west-1", cloud: "aws" } });
+    expect((await placed.run("echo placed")).stdout).toBe("placed\n");
   });
 
   test("run", async () => {

@@ -275,6 +275,27 @@ func TestCreateRejectsBadRequests(t *testing.T) {
 	c.create(nil)
 }
 
+// A daemon takes the placement a control service reads, and does nothing
+// with it: one client works with both. It must still be labels.
+func TestADaemonIgnoresThePlacement(t *testing.T) {
+	c := newServer(t, nil)
+	sb := c.create(`{"placement": {"region": "eu-west-1", "cloud": "aws"}}`)
+	if sb.ID == "" {
+		t.Fatal("no sandbox")
+	}
+	c.want(http.StatusCreated, "POST", "/v1/volumes", `{"name": "data", "placement": {"region": "eu"}}`)
+	c.want(http.StatusCreated, "POST", "/v1/pools", `{"size": 1, "placement": {"region": "eu"}}`)
+	for path, body := range map[string]string{
+		"/v1/sandboxes": `{"placement": "eu"}`,
+		"/v1/volumes":   `{"name": "more", "placement": ["eu"]}`,
+		"/v1/pools":     `{"size": 1, "placement": {"region": 1}}`,
+	} {
+		if status, out := c.do("POST", path, body); status != http.StatusBadRequest || errCode(t, out) != "invalid_request" {
+			t.Errorf("%s %s: %d %s", path, body, status, out)
+		}
+	}
+}
+
 func TestGPURequests(t *testing.T) {
 	c := newServer(t, nil)
 	for _, body := range []string{`{"gpu": 1}`, `{"gpu": true}`, `{"gpu": {"model": "a100"}}`, `{"gpu": {"count": 1, "min_memory_mb": 40000}}`} {
