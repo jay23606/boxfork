@@ -4,8 +4,8 @@ This guide tells you how to run boxfork on one Compute Engine VM in your own Goo
 The machine, its data and its bill are yours.
 Nothing goes through a different person or company.
 
-> **We did not run these steps on a real Google Cloud project.** We wrote these steps from the documentation of Google and from runs of the same installer on a local Ubuntu 24.04 system.
-> Use the first run as a test, and tell us what is different.
+> **Way 1 with a GPU VM ran on a real project on 6 December 2026.** [What ran on a real project](#what-ran-on-a-real-project) gives the record.
+> Way 2, the CPU steps and the firewall steps did not run on a real project. Use the first run as a test, and tell us what is different.
 
 ## Choose the VM
 
@@ -50,6 +50,10 @@ gcloud compute instances create boxfork-gpu-1 --zone=us-central1-a \
   This takes some minutes and ends with a restart.
   Wait until `nvidia-smi` answers on the VM before you install boxfork.
 - VMs with GPUs must have `--maintenance-policy=TERMINATE`.
+- A new project often can use 0 GPUs. Thus ask for more before you create the VM.
+  Open **IAM & Admin > Quotas**. Find **GPUs (all regions)** of the **Compute Engine API**, and set it to 1 or more.
+  A quota of the Vertex AI API is a different quota and does not help.
+- Google can have no free GPUs of a type in a zone. Then the create fails with `ZONE_RESOURCE_POOL_EXHAUSTED` or `STOCKOUT`. Try a different zone or region, or a Spot VM (`--provisioning-model=SPOT --instance-termination-action=DELETE`).
 - This guide cannot promise which version of the driver the image installs.
   The boxfork installer compares the version with the versions that gVisor supports.
   If the version is not one of them, the installer gives a warning.
@@ -181,3 +185,42 @@ For a stopped VM, you pay only for its disk.
 Sandboxes do not stay after a stop of the machine, but snapshots stay.
 `serve --gpu-idle-suspend` releases a GPU from an idle sandbox for other sandboxes.
 It does not decrease the bill.
+
+## What ran on a real project
+
+On 6 December 2026, Way 1 ran on a real project with these settings:
+
+| Setting | Value |
+|---|---|
+| Zone | `europe-west1-b`. No L4 was free in 18 zones in the United States and Europe. |
+| Machine | `g2-standard-4`, one NVIDIA L4, a Spot VM |
+| Image | `common-cu129-ubuntu-2404-nvidia-580` (Ubuntu 24.04.5, x86_64) |
+| Driver | 580.178.04. `nvidia-smi` answered at the first SSH login. |
+| Docker | 29.10.1 |
+| boxfork | `main` at `dbba267` |
+
+The installer found the GPU and said that gVisor supports the driver. It set up `runsc` with `--nvproxy=true`, and its test sandbox passed.
+`boxfork info` showed `isolation gvisor`, `GPUs 1`, and sandboxes kept from the metadata service.
+
+Then these checks passed:
+
+| Check | Result |
+|---|---|
+| A sandbox with `--gpu 1` from `nvidia/cuda:12.9.1-base-ubuntu24.04` | started in 452 ms |
+| `nvidia-smi` in the sandbox | shows the L4, driver 580.178.04 |
+| The kernel in the sandbox | `4.19.0-gvisor`. The kernel of the VM is `7.0.0-1018-gcp`. |
+| A second GPU sandbox while the GPU is taken | refused: `requested 1 GPU(s) but only 0 free` |
+| A kill of the sandbox | gives the GPU back. A new GPU sandbox starts. |
+| CUDA `vectorAdd` in a sandbox from `nvcr.io/nvidia/k8s/cuda-sample:vectoradd-cuda12.5.0` | `Test PASSED`, in 352 ms |
+| A CPU sandbox | works |
+| `--suspend-after 10s` on a GPU sandbox | After 40 s idle, the GPU is free. The next command got the files and the GPU again in 516 ms. |
+| Sandbox containers after the checks | 0 |
+
+[scripts/proof/gpu-host.sh](../scripts/proof/gpu-host.sh) holds these checks. The checks ran as two parts on the VM. The script joins the two parts and did not run as one file.
+
+Not proven:
+
+- more than one GPU on one VM, and other GPU types
+- a VM that is not a Spot VM
+- Way 2
+- the guide from start to end by a new user

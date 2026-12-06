@@ -18,7 +18,10 @@ The installer installs all other parts:
 - HTTPS
 - the container image
 
-Nothing on this page ran on a machine with an NVIDIA GPU, on x86_64 or on a real cloud account.
+On 6 December 2026, the installer ran on a Google Cloud VM: x86_64, Ubuntu 24.04, an NVIDIA L4 with driver 580.178.04, Docker 29.10.1.
+It found the GPU, set up gVisor with `--nvproxy`, and its test sandbox passed.
+[gcp.md](gcp.md#what-ran-on-a-real-project) gives the record.
+The other parts of this page did not run on x86_64 or on a real cloud account.
 On a system without `apt` (Fedora, RHEL and related systems), the steps of the installer ran only against stand-ins.
 We wrote the cloud guides ([AWS](aws.md), [Google Cloud](gcp.md)) from the documentation of the providers, and the guides say this.
 

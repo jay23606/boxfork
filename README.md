@@ -133,8 +133,9 @@ The six steps of version 1 are built, and tests show each of them:
 - the installer, with guides for AWS and Google Cloud
 
 boxfork ran on Docker with gVisor on Ubuntu 24.04 (arm64) and on Podman on macOS.
-It did not run on a machine with an NVIDIA GPU, on x86_64 or on a cloud account.
-Thus nothing about GPUs is proven yet.
+It also ran on a Google Cloud VM (x86_64) with an NVIDIA L4. There, a GPU sandbox ran `nvidia-smi` and a CUDA program under gVisor.
+Machines with more than one GPU and other GPU types are not proven. See [gcp.md](docs/gcp.md#what-ran-on-a-real-project).
+
 The tool kit for models ran with one live model, GLM 5.4. Other models are not tested yet.
 
 boxfork runs on one machine. The first step of Kubernetes support is built: a `Sandbox` resource, its operator and the API service.

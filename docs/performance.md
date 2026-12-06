@@ -14,6 +14,8 @@ All numbers on this page come from one machine:
 This machine is slow and nested. The numbers show the relation between two paths, not the speed of a real server.
 
 **Not proven:** We did not measure on real hardware, on x86_64, on a machine with a GPU, or on Docker without gVisor.
+One run on a Google Cloud VM with an NVIDIA L4 gave single numbers, not medians.
+A GPU sandbox started in 452 ms. A suspended GPU sandbox ran its next command in 516 ms ([gcp.md](gcp.md#what-ran-on-a-real-project)).
 
 ## Results
 

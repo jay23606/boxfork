@@ -41,7 +41,7 @@ If you have the hardware or the account, you can do the item with the procedure 
 
 | Item | What it needs |
 |---|---|
-| Prove the GPU path on a machine with an NVIDIA GPU ([#1](https://github.com/mvplab-ai/boxfork/issues/1)) | A Linux machine with an NVIDIA GPU |
+| Prove the GPU path on a machine with an NVIDIA GPU ([#1](https://github.com/mvplab-ai/boxfork/issues/1)) | Done on 6 December 2026: an NVIDIA L4 on Google Cloud. [gcp.md](docs/gcp.md#what-ran-on-a-real-project) gives the record. |
 | Prove the daemon and the installer on x86_64 ([#2](https://github.com/mvplab-ai/boxfork/issues/2)) | A Linux machine with an x86_64 processor |
 | Run the AWS guide on a real AWS account ([#3](https://github.com/mvplab-ai/boxfork/issues/3)) | An AWS account |
 | Run the Google Cloud guide on a real project ([#4](https://github.com/mvplab-ai/boxfork/issues/4)) | A Google Cloud project |
@@ -51,7 +51,7 @@ If you have the hardware or the account, you can do the item with the procedure 
 | Measure the pool and the kept connection on real hardware ([#8](https://github.com/mvplab-ai/boxfork/issues/8)) | A Linux server that is not a nested virtual machine |
 | Measure how many sandboxes one machine holds ([#58](https://github.com/mvplab-ai/boxfork/issues/58)) | A Linux server that is not a nested virtual machine |
 
-Until the first item is done, all statements about GPUs are not proven. The GPU code ran only against stand-ins.
+The GPU path ran on one machine with one NVIDIA L4. Machines with more than one GPU, other GPU models and other drivers are not proven.
 
 ## Version 2: faster and complete
 
