@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -171,6 +172,10 @@ const probePort = "2"
 // is the network's: the address took connections all through. probe returns
 // b's answer, or why the check cannot use it.
 func (e *Engine) probe(ctx context.Context, b, what, target string) (line, why string) {
+	if !outsideThePod(target) {
+		return "", "the address of " + what + ", " + target + ", is a loopback, link-local or unspecified address, or a name: " +
+			"in a sandbox it can be the sandbox's own pod, so the check cannot prove that the policy keeps sandboxes from it"
+	}
 	if err := e.connect(ctx, target); err != nil {
 		return "", "the API service could not connect to " + what + " at " + target + ", so the check cannot tell whether a sandbox can: " + err.Error()
 	}
@@ -185,6 +190,22 @@ func (e *Engine) probe(ctx context.Context, b, what, target string) (line, why s
 		return "", "the API service could not connect to " + what + " at " + target + " after the probe, so the probe's answer can be from the address, not from the network: " + err.Error()
 	}
 	return line, ""
+}
+
+// outsideThePod reports whether target, a host and port, has an IP address
+// that names the same place in every pod. A loopback, link-local or
+// unspecified address names a place in the pod that dials it: the API
+// service outside the cluster reaches the API server at 127.0.0.1, where a
+// sandbox reaches only its own pod, which refuses. A name can stand for such
+// an address, and the two can look it up apart. In the cluster, the address
+// of the API server comes from KUBERNETES_SERVICE_HOST, an IP address.
+func outsideThePod(target string) bool {
+	host, _, err := net.SplitHostPort(target)
+	if err != nil {
+		return false
+	}
+	ip, err := netip.ParseAddr(host)
+	return err == nil && ip.Unmap().IsGlobalUnicast()
 }
 
 // connect makes a connection from this process to addr and closes it.

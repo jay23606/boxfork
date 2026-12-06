@@ -722,7 +722,7 @@ func network(t *testing.T, sandboxSees string, controlErr error) *bed {
 				return nil
 			}
 			fmt.Fprintln(stdout, sandboxSees)
-		case apiServer:
+		case b.e.cfg.APIServer:
 			fmt.Fprintln(stdout, b.apiSees)
 		default:
 			return fmt.Errorf("unexpected probe %v", argv)
@@ -744,7 +744,7 @@ func network(t *testing.T, sandboxSees string, controlErr error) *bed {
 			ours, theirs := net.Pipe()
 			theirs.Close()
 			return ours, nil
-		case apiServer:
+		case b.e.cfg.APIServer:
 			b.mu.Lock()
 			err := b.apiErr
 			b.mu.Unlock()
@@ -784,6 +784,30 @@ func TestNetworkCheckProvesWhatGoesOutToo(t *testing.T) {
 		ok, why := b.e.proveEnforced(ctx)
 		if ok || !strings.Contains(why, c.why) {
 			t.Errorf("%s: got %v %q, want %q", c.name, ok, why, c.why)
+		}
+	}
+}
+
+// Outside the cluster, the address of the API server can be a loopback
+// address: the kubeconfig of k3s gives https://127.0.0.1:6443. The API
+// service connects to it, but in a sandbox the same address is the
+// sandbox's own pod, which refuses whatever the network does. So the check
+// never takes a refusal from a loopback, link-local or unspecified address,
+// or from a name, which can stand for one.
+func TestNetworkCheckNeverProvesWhatGoesOutWithAnAddressInTheSandbox(t *testing.T) {
+	for _, addr := range []string{
+		"127.0.0.1:6443", "127.1.2.3:6443", "[::1]:6443", "[::ffff:127.0.0.1]:6443",
+		"169.254.169.254:80", "[fe80::1]:6443",
+		"0.0.0.0:6443", "[::]:6443",
+		"localhost:6443",
+	} {
+		for _, sees := range []string{"connect: connection refused", "i/o timeout"} {
+			b := network(t, "ERR dial tcp 10.244.0.9:2: i/o timeout", nil)
+			b.e.cfg.APIServer = addr
+			b.apiSees = "ERR dial tcp " + addr + ": " + sees
+			if ok, why := b.e.proveEnforced(ctx); ok || !strings.Contains(why, "cannot prove") {
+				t.Errorf("%s, the sandbox gets %q: got %v %q", addr, sees, ok, why)
+			}
 		}
 	}
 }
