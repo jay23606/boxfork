@@ -1,6 +1,7 @@
 # Documentation of boxfork
 
-This page is the index of all documentation. Find your aim in the first table, then read the pages in the order that the table gives.
+This page is the index of all documentation of boxfork. The pages are for users who run sandboxes, for people who call the API from their own code, and for contributors.
+To select the first page, find your aim in the first table and read its pages in the order that the table gives. If you are new to boxfork, start with the tutorial.
 
 All pages follow the writing rules in [STYLE.md](STYLE.md).
 

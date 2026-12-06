@@ -1,9 +1,9 @@
 # HTTP API reference
 
-This page gives each route of the HTTP API of the daemon: the request, the answer, the status codes and the errors.
-The page is for a person who writes a client or who reads the code of a client.
+Use this page when you need the exact request, answer, status code or error of a route of the daemon.
 
-The CLI, the Python SDK and the MCP server use this API. No other interface to the daemon exists.
+It is for a person who writes a client or who reads the code of a client.
+The CLI, the Python SDK and the MCP server all use this API, and no other interface to the daemon exists.
 
 A control service, `boxfork-control`, serves the same API for many daemons at one address.
 The section [Through a control service](#through-a-control-service) gives the differences.
@@ -83,8 +83,7 @@ The 16 characters are lower-case letters and the digits 2 to 7.
 
 ## Authentication
 
-Each route needs the API key. `GET /v1/health` is the only exception.
-Send the key in one of these two headers:
+Each route except `GET /v1/health` needs the API key. Send the key in one of these two headers:
 
 ```
 Authorization: Bearer <key>

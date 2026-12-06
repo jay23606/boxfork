@@ -1,7 +1,19 @@
 # Snapshots and forks
 
-This page tells you how the daemon saves the files of a sandbox as a snapshot, and how it makes new sandboxes from a snapshot.
-It is for a contributor who must change [internal/sandbox/snapshot.go](../../internal/sandbox/snapshot.go).
+This page is for a contributor who must change [internal/sandbox/snapshot.go](../../internal/sandbox/snapshot.go).
+It tells you how the daemon saves the files of a sandbox as a snapshot, and how it makes new sandboxes from a snapshot.
+After you read it, you know what a snapshot holds, how a fork gives all copies or none, and when the daemon deletes an image.
+
+A snapshot lets a client keep the files of a sandbox at one moment and start new sandboxes from them later.
+A fork does this in one call: it saves a sandbox that runs and makes up to 64 copies of it.
+
+## In short
+
+- A snapshot is the files of one sandbox, kept by the engine as the local image `boxfork-snapshot:<id>`. It holds no processes, no memory and no data of a volume.
+- The id of a new snapshot is in the state file before the engine gets the commit. Thus no image exists that the state file does not name.
+- A fork is one temporary snapshot plus `n` creates from it, a maximum of 8 at the same time.
+- A fork gives the client all copies or none. A copy stays hidden until each create was successful.
+- The daemon never deletes a snapshot image while a sandbox or a pool uses it.
 
 Three other pages use the same code and give more detail on their part:
 
@@ -11,9 +23,9 @@ Three other pages use the same code and give more detail on their part:
 
 ## What a snapshot is
 
-A snapshot is the saved files of one sandbox at one moment. The engine keeps it as a local image.
+A snapshot is the saved files of one sandbox at one moment, and the engine keeps it as a local image.
 The daemon makes it with the `Commit` call of the engine, see [engine.md](engine.md).
-The Docker implementation sends `pause=true`, thus the engine freezes the container while it reads the files.
+The Docker implementation sends `pause=true`, so the engine freezes the container while it reads the files.
 After the commit the sandbox continues, with its processes.
 
 The name of the image is `boxfork-snapshot:<id>`, where `<id>` is the snapshot id without the prefix `snap_`.

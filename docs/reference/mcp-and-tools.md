@@ -1,8 +1,10 @@
 # MCP server and tools reference
 
-This page describes the MCP server `boxfork mcp` and the ten tools that it gives to an agent.
-It also describes the HTTP routes and the tool kit of the Python SDK. They give the same tools to a model that makes tool calls.
-The page is for a person who connects an agent or a model to boxfork, and for a contributor who changes this code.
+Use this page when you need the exact options of `boxfork mcp`, the arguments and results of a tool, or the rules of a session.
+
+It is for a person who connects an agent or a model to boxfork, and for a contributor who changes this code.
+It describes the MCP server `boxfork mcp` and the ten tools that it gives to an agent.
+It also describes the HTTP routes and the Python tool kit, which give the same tools to a model that makes tool calls.
 
 Terms on this page:
 

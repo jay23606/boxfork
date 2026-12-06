@@ -1,7 +1,19 @@
 # Performance
 
-This page gives the times that we measured, the method, and the procedure to measure them again.
-Read it before you start work on speed. Measure first, then change the code, then measure again.
+This page is for a person who wants to know how fast boxfork is, or who wants to make it faster.
+It gives the times that we measured, the method, and the procedure to measure them again.
+Read it before you start work on speed: measure first, then change the code, then measure again.
+
+## In short
+
+- A pool removes almost all the time of a create. A create from a pool of the image took 1.5 ms, and a create with no pool took 139.2 ms.
+- The kept connection makes each command after the first about three times faster: 4.0 ms, against 12.8 ms with no kept connection.
+  The engine needs almost 10 ms to start a process in a sandbox. With the kept connection, it does not start one for each command.
+- A reset took 167.9 ms with no pool and 63.9 ms from a pool of the snapshot.
+- A fork into one copy took about 490 ms, so it is now the slowest common operation.
+- On Kubernetes, a create from a pool took 10 ms, and a cold create took 1.558 s.
+- The main limit: most numbers come from one slow test machine, a virtual machine in a second virtual machine.
+  Use them to compare two paths, not to predict the speed of a real server.
 
 ## The test machine
 

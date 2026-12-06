@@ -1,19 +1,30 @@
 # The kept connection
 
-This page tells you how the daemon sends the commands of one sandbox down one open connection to the helper.
-It is for a contributor who must change [internal/sandbox/kept.go](../../internal/sandbox/kept.go) or the `serve` mode of the helper.
-The `serve` mode is `runServe` in [internal/guest/run.go](../../internal/guest/run.go). The frames are in [internal/guest/proto.go](../../internal/guest/proto.go).
+This page is for a contributor who must change [internal/sandbox/kept.go](../../internal/sandbox/kept.go) or the `serve` mode of the helper.
+It tells you how the daemon sends the commands of one sandbox down one open connection to the helper.
+After you read it, you know which commands use the connection, how the daemon opens and closes it, and why no command runs two times.
+The connection exists to make commands faster: without it, almost all of the time of a command was the engine exec.
 
-Read [commands-and-files.md](commands-and-files.md) first. It describes `Manager.Run`, the spec of a command and the result.
+The `serve` mode is `runServe` in [internal/guest/run.go](../../internal/guest/run.go), and the frames are in [internal/guest/proto.go](../../internal/guest/proto.go).
+Read [commands-and-files.md](commands-and-files.md) first: it describes `Manager.Run`, the spec of a command and the result.
 The page [helper.md](helper.md) gives the full frame protocol.
+
+## In short
+
+- `Manager.Run` tries the kept connection first. A streamed command, a file operation and a question of the daemon to the helper always use their own engine exec.
+- The kept connection decreases the median time of a command from 13 ms to 4 ms on the test machine. The first command takes 17 ms.
+- The daemon never sends a command a second time after the write of its spec frame was successful. `runKept` tries a maximum of two connections before it uses its own engine exec.
+- The sweep closes a connection that has no command for `--connection-idle`, one minute by default. A value of zero or less switches the kept connection off.
+- The daemon does not trust what arrives on the connection, because code in the sandbox can stop or replace the helper.
+- The lock order is `rec.connGate`, then `m.mu`, then `k.mu`.
 
 ## Why it exists
 
 Without the kept connection, each command is one engine exec: the engine starts a new helper process in the container for it.
 ROADMAP.md records the measurement that led to this design: almost all of the time of a command was the engine exec.
 
-With the kept connection, the engine starts the helper one time, in `serve` mode.
-The daemon keeps that stream open. Each subsequent command is one frame on the stream, and the helper starts the command itself.
+With the kept connection, the engine starts the helper one time, in `serve` mode, and the daemon keeps that stream open.
+Each subsequent command is then one frame on the stream, and the helper starts the command itself.
 
 These numbers come from README.md. The measurement was on the test machine: Docker with gVisor, 30 rounds each.
 

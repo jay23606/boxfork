@@ -1,10 +1,12 @@
 # Configuration reference
 
-This page gives the configuration of the daemon: the flags of `boxfork serve`, the data directory and the files of the service.
-The page is for a person who installs or operates the daemon on a machine.
+Use this page when you need a flag of `boxfork serve`, the default of a setting, or a file of the daemon.
 
-The daemon has no configuration file of its own. All its settings are flags of `boxfork serve`.
-The installer writes the flags into an environment file and a systemd unit.
+It is for a person who installs or operates the daemon on a machine.
+It gives the flags of `boxfork serve`, the data directory and the files of the service.
+
+The daemon has no configuration file of its own: all its settings are flags of `boxfork serve`.
+The installer writes these flags into an environment file and a systemd unit.
 
 Source:
 

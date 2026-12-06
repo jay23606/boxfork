@@ -1,10 +1,13 @@
 # Tutorial: from the first sandbox to an LLM agent
 
-This tutorial takes you from an empty machine to a model that runs its code in a boxfork sandbox.
-It is for a person who uses boxfork for the first time.
+This tutorial is for you if you use boxfork for the first time.
+It takes you from an empty machine to a model that runs its code in a boxfork sandbox, and it takes about 20 minutes.
+A model that writes code needs an isolated place to run that code.
+On the way, you learn how to create a sandbox, save it, copy it and remove it, from the CLI and from Python.
+
 A video of 84 seconds on [boxfork.dev](https://boxfork.dev/) shows the same steps.
 Each output on this page comes from a real run on 5 December 2026.
-Two examples did not run with a live model yet. The page tells you which.
+Two examples did not run with a live model yet, and the page tells you which.
 
 You do these parts in sequence:
 
@@ -14,8 +17,6 @@ You do these parts in sequence:
 4. Do the same steps from Python.
 5. Give a sandbox to an LLM: through MCP, through tool calls or through plain text.
 6. Remove all that you made.
-
-The time for all parts is approximately 20 minutes.
 
 ## Contents
 
@@ -27,6 +28,7 @@ The time for all parts is approximately 20 minutes.
 - [Part 4: the same steps from Python](#part-4-the-same-steps-from-python)
 - [Part 5: give a sandbox to an LLM](#part-5-give-a-sandbox-to-an-llm)
 - [Part 6: remove what you made](#part-6-remove-what-you-made)
+- [What you did](#what-you-did)
 - [Not proven](#not-proven)
 
 ## What you need
@@ -41,14 +43,12 @@ The time for all parts is approximately 20 minutes.
 **Caution:** Without gVisor, run only code that you trust. A plain container gives less isolation than gVisor.
 
 On a Mac you can do this tutorial with Podman, but the sandboxes are plain containers.
-On a Linux machine, the installer sets up gVisor for you.
-[install.md](install.md) gives that procedure.
+On a Linux machine, the installer sets up gVisor for you, and [install.md](install.md) gives that procedure.
 
 ## How boxfork works
 
 boxfork has one program that runs all the time: the daemon.
-The daemon owns all sandboxes on one machine.
-Each client talks to the daemon through the HTTP API, with the API key.
+It owns all sandboxes on one machine, and each client talks to it through the HTTP API, with the API key.
 The clients are the CLI, the Python SDK, the MCP server and your own code.
 
 This diagram shows what occurs when a client creates a sandbox and runs a command in it:
@@ -70,17 +70,19 @@ sequenceDiagram
     D-->>C: output and exit code
 ```
 
-These facts are important:
+Four facts help you in the parts below:
 
-- The daemon puts a small helper program in each sandbox. The helper runs commands and moves files.
-- The daemon reaches the helper through the engine. It does not open a network connection into a sandbox.
+- The daemon puts a small helper program in each sandbox, and the helper runs commands and moves files.
+- The daemon reaches the helper through the engine, not through a network connection into the sandbox.
   Thus a sandbox with no network works fully.
 - A snapshot is the saved files of a sandbox. The engine keeps a snapshot as an image.
-- A fork is a new sandbox from a snapshot. A fork has the files of the original, but not its processes.
+- A fork is a new sandbox from a snapshot. It has the files of the original, but not its processes.
 
 [architecture.md](architecture.md) gives the full design.
 
 ## Part 1: start the daemon
+
+Each other part talks to the daemon, so you build boxfork and start the daemon first.
 
 1. Get the source and build it:
 
@@ -90,6 +92,7 @@ These facts are important:
    make build
    ```
 
+   The build puts the program at `./bin/boxfork`, and the steps below use that path.
 2. If you use Podman on a Mac, start the Podman machine and give its socket to the daemon:
 
    ```sh
@@ -97,6 +100,7 @@ These facts are important:
    export DOCKER_HOST=unix://$(podman machine inspect --format '{{.ConnectionInfo.PodmanSocket.Path}}')
    ```
 
+   The daemon then uses Podman as its engine.
 3. Start the daemon:
 
    ```sh
@@ -113,6 +117,8 @@ A client on a different machine needs `BOXFORK_URL` and `BOXFORK_API_KEY`.
 
 ## Part 2: your first sandbox
 
+In this part, you do with the CLI what an agent does with its tools: create a sandbox, run code and add files.
+
 1. Create a sandbox from the image `python:3.12`:
 
    ```console
@@ -127,14 +133,15 @@ A client on a different machine needs `BOXFORK_URL` and `BOXFORK_API_KEY`.
    ID=sbx_uulezsidjhktd4lb
    ```
 
-3. Run a command in the sandbox:
+3. Run a command in the sandbox. This shows that the sandbox has Python:
 
    ```console
    $ ./bin/boxfork exec $ID -- python3 -c 'print(6 * 7)'
    42
    ```
 
-4. Copy a file from your computer into the sandbox:
+   The command ran in the sandbox, and you see its output in your terminal.
+4. Copy a file from your computer into the sandbox, so that code in the sandbox can read it. If you have no `data.csv`, make one with `echo 'x,y' > data.csv`:
 
    ```sh
    ./bin/boxfork cp ./data.csv $ID:/work/data.csv
@@ -148,8 +155,10 @@ A client on a different machine needs `BOXFORK_URL` and `BOXFORK_API_KEY`.
    sbx_uulezsidjhktd4lb  python:3.12  running  -     in 4m59s
    ```
 
-A sandbox has a timeout. When the timeout ends, the daemon kills the sandbox.
-`--timeout 30m` gives a longer life. `--timeout 0` gives a sandbox that does not expire.
+   The list shows your sandbox, its state and the time until it expires.
+
+A sandbox has a timeout, and when the timeout ends, the daemon kills the sandbox.
+`--timeout 30m` gives a longer life, and `--timeout 0` gives a sandbox that does not expire.
 
 ## Part 3: snapshot and fork
 
@@ -169,6 +178,7 @@ For example, an agent can try three solutions from the same state.
    ./bin/boxfork create --snapshot <the snapshot ID>
    ```
 
+   The new sandbox starts with the files of the snapshot.
 3. Or do the snapshot and the new sandboxes in one step. This command makes three copies:
 
    ```console
@@ -178,12 +188,15 @@ For example, an agent can try three solutions from the same state.
    sbx_ba322nviqowim5x4
    ```
 
+   The command prints the ID of each copy.
 4. Run a command in one copy. The copy has `/work/data.csv` from the original.
 
 A change in one copy does not go to the other copies or to the original.
 The daemon removes the snapshot of a fork when it kills the last copy.
 
 ## Part 4: the same steps from Python
+
+Your own programs and agents use the SDK, not the CLI, so this part does the same steps from Python.
 
 1. Install the Python SDK from the repository:
 
@@ -217,14 +230,16 @@ The daemon removes the snapshot of a fork when it kills the last copy.
    sbx_l2vjqo5iuciuyt5n | copy 2 |
    ```
 
-The package `cowsay` was installed one time, in the original. Each copy has it.
+   The first line comes from the original sandbox, and each other line comes from one copy.
+
+The package `cowsay` was installed one time, in the original, and each copy has it.
 At the end of the `with` block, the SDK kills the original sandbox.
 [reference/python-sdk.md](reference/python-sdk.md) gives each call of the SDK.
 
 ## Part 5: give a sandbox to an LLM
 
 boxfork contains no model, and the daemon never calls a model.
-A model gets a sandbox in one of three ways:
+Instead, a model gets a sandbox in one of three ways:
 
 | The model or agent | How it gets the sandbox | What boxfork gives |
 |---|---|---|
@@ -237,6 +252,8 @@ The ten tools are `sandbox_create`, `sandbox_exec`, `sandbox_read_file`, `sandbo
 
 ### An agent app, through MCP
 
+An agent app that speaks MCP needs only one command to get the tools.
+
 1. Add the MCP server to the agent app. In Claude Code, use this command:
 
    ```sh
@@ -246,13 +263,13 @@ The ten tools are `sandbox_create`, `sandbox_exec`, `sandbox_read_file`, `sandbo
 2. Give the agent a task, for example "Write a script that counts the primes below 100000, and run it."
 
 The agent gets a sandbox of its own on its first call.
-When the agent disconnects, `boxfork mcp` kills the sandboxes that the agent started.
-`boxfork mcp --keep` keeps them.
+When the agent disconnects, `boxfork mcp` kills the sandboxes that the agent started, but `boxfork mcp --keep` keeps them.
 
 ### A model that calls tools
 
+When you call a model API yourself, your loop sends the tools to the model and runs each tool call that it returns.
 This loop works with each API that is compatible with the OpenAI Chat Completions API.
-The example uses GLM through OpenRouter. Change `base_url` and `model` for a different provider.
+The example uses GLM through OpenRouter: change `base_url` and `model` for a different provider.
 
 ```python
 import os
@@ -313,9 +330,8 @@ These were the tool calls of the model and the results:
 | 6 | `sandbox_kill` of the first copy | The daemon removed it. |
 | 7 | `sandbox_kill` of the second copy | The daemon removed it. |
 
-The final answer of the model was correct: there are 9592 primes below 100000.
-A check on a different computer gave the same number.
-When the loop closed the tool kit, the session sandbox stopped too. No sandbox, snapshot or container stayed.
+The final answer of the model was correct: there are 9592 primes below 100000, and a check on a different computer gave the same number.
+When the loop closed the tool kit, the session sandbox stopped too, and no sandbox, snapshot or container stayed.
 The ten requests to the model cost USD 0.015.
 
 On its first reply, the model sent two calls in a different format.
@@ -324,7 +340,7 @@ A model with the `tools` field does not have this problem, because the API gives
 
 ### A model without tool calls
 
-Some models cannot call tools. Such a model writes code blocks in its answer.
+Some models cannot call tools, so they write code blocks in their answer instead.
 `run_code_blocks()` runs each Python, shell or JavaScript block in the sandbox of the tool kit, and returns the output as text.
 
 ```python
@@ -346,9 +362,11 @@ stdout:
 467755dfe2d9de1c82d0fb4f7b5a1fd1dbb0c48c698b5f5bb2b83129f00fcdcc
 ```
 
-Both values are correct. A check on a different computer gave the same digest.
+Both values are correct, and a check on a different computer gave the same digest.
 
 ## Part 6: remove what you made
+
+Sandboxes and snapshots use memory and disk space, so remove them when you finish.
 
 1. Kill each sandbox that you created:
 
@@ -366,6 +384,15 @@ Both values are correct. A check on a different computer gave the same digest.
 3. Stop the daemon with Ctrl+C in its terminal.
 
 The daemon kills each sandbox when its timeout ends, so a sandbox that you forget does not stay.
+
+## What you did
+
+- You started the daemon, which owns all sandboxes on your machine.
+- You created a sandbox, ran a command in it and copied a file into it.
+- You saved a sandbox as a snapshot and forked it into three copies with the same files.
+- You did the same steps from Python with the SDK.
+- You saw three ways to give a sandbox to a model: MCP, tool calls and code blocks.
+- You removed the sandboxes and snapshots that you made.
 
 ## Not proven
 

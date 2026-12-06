@@ -1,26 +1,33 @@
 # Architecture of boxfork
 
-This page describes the full system.
-It is for a new contributor who does not know the code.
-The page gives you:
+This page is for a new contributor who does not know the code yet.
+It describes the full system, so that you know where to look before you change something.
+When you finish it, you will know:
 
 - the processes and the clients, and what talks to what
 - the packages of the repository
 - the path of each type of request through the code, with the function names
 - the states of a sandbox
-- the data that the daemon keeps, and the locks that protect the data
+- the data that the daemon keeps, and the locks that protect it
 - the limits in the code
 - the design decisions, with their reasons and their costs
 
-Each statement about behavior comes from the code in the repository.
-A link gives the source file for each mechanism.
-The pages in [Where to go next](#where-to-go-next) give more detail for each part.
+Each statement about behavior comes from the code in the repository, and a link gives the source file for each mechanism.
+For more detail on one part, go to the pages in [Where to go next](#where-to-go-next).
+
+## In short
+
+- One binary, `boxfork`, contains the daemon, the CLI, the MCP server and the helper.
+- The daemon serves the HTTP API and controls a container engine. The helper does the work inside each sandbox.
+- The daemon never opens a network connection into a sandbox. Each exchange is an `Engine.Exec` of the helper.
+- The daemon keeps its records in memory and in one JSON file. The engine keeps the containers, the images and the volumes.
+- Pools of waiting sandboxes make a create fast, and a kept connection makes each next command fast.
+- The daemon makes no engine call while it holds its main lock, `Manager.mu`.
 
 ## What boxfork is
 
-The project runs sandboxes for AI agents on one Linux machine.
-A sandbox is an isolated Linux environment in which a client runs commands.
-One sandbox is one container.
+boxfork runs sandboxes for AI agents on one Linux machine.
+A sandbox is an isolated Linux environment in which a client runs commands, and one sandbox is one container.
 A client can do these operations on a sandbox:
 
 - create it, from an image or from a snapshot
@@ -30,36 +37,40 @@ A client can do these operations on a sandbox:
 - pause it and resume it
 - kill it
 
-The design has these aims:
+The design has these aims, and each one explains a part of the code that you will see below:
 
-- **One binary.** The file `boxfork` contains the daemon, the CLI and the MCP server. It also contains the helper for `amd64` and for `arm64` ([internal/guestbin/guestbin.go](../internal/guestbin/guestbin.go)). The Go module uses only the standard library ([go.mod](../go.mod)).
-- **One machine.** One daemon owns all sandboxes of one engine. At its start, a daemon removes each boxfork container that its state file does not know. Thus two daemons cannot use one engine.
+- **One binary.** The file `boxfork` contains the daemon, the CLI and the MCP server, and also the helper for `amd64` and for `arm64` ([internal/guestbin/guestbin.go](../internal/guestbin/guestbin.go)). The Go module uses only the standard library ([go.mod](../go.mod)).
+- **One machine.** One daemon owns all sandboxes of one engine. At its start, a daemon removes each boxfork container that its state file does not know, so two daemons cannot use one engine.
 - **No database.** The daemon keeps its records in memory and in one JSON file. The engine keeps the containers, the images and the volumes, with labels that identify them.
-- **CPU and GPU sandboxes.** A sandbox gets zero or more full GPUs. The GPU allocator gives each GPU to a maximum of one sandbox.
-- **Snapshot and fork of files only.** A snapshot is an image that the engine makes from the files of a container. A snapshot does not contain processes or memory.
-- **Any Linux machine with Docker.** The daemon speaks the Docker Engine API through a Unix socket or through TCP ([internal/engine/docker.go](../internal/engine/docker.go)). An engine that serves the same API, such as Podman, also works.
-- **gVisor when it is installed.** At its start, the daemon makes sure that the `runsc` runtime works. If not, the sandboxes are plain containers and the daemon says so in each sandbox record.
+- **CPU and GPU sandboxes.** A sandbox gets zero or more full GPUs, and the GPU allocator gives each GPU to a maximum of one sandbox.
+- **Snapshot and fork of files only.** A snapshot is an image that the engine makes from the files of a container. It does not contain processes or memory.
+- **Any Linux machine with Docker.** The daemon speaks the Docker Engine API through a Unix socket or through TCP ([internal/engine/docker.go](../internal/engine/docker.go)). Thus an engine that serves the same API, such as Podman, also works.
+- **gVisor when it is installed.** At its start, the daemon makes sure that the `runsc` runtime works. If it does not, the sandboxes are plain containers and the daemon says so in each sandbox record.
 
 ## Map of the system
 
+This section shows the parts that run and how they connect.
+Read it first, because the rest of the page uses these names.
+
 ### The processes
+
+Four kinds of process do the work: the daemon, the engine with its containers, the helper in each container and the MCP server.
 
 | Process | What starts it | What it does |
 |---|---|---|
-| daemon | The command `boxfork serve` (`serve` in [cmd/boxfork/main.go](../cmd/boxfork/main.go)) | Serves the HTTP API. Keeps the records. Controls the engine. Runs the background loops. |
+| daemon | The command `boxfork serve` (`serve` in [cmd/boxfork/main.go](../cmd/boxfork/main.go)) | Serves the HTTP API, keeps the records, controls the engine and runs the background loops. |
 | engine | Not a part of boxfork | Runs the containers. Keeps the images, the snapshots, the volumes and the network of the sandboxes. |
 | container | `Engine.Create` and `Engine.Start`, called from `Manager.boot` | One container for each sandbox. Its name is `boxfork-` and the ID of the sandbox. |
-| first process | The entrypoint of the container: `/.boxfork/guest init` | `runInit` collects the exit status of each child process that lost its parent. It stops on `SIGTERM` or `SIGINT`. It does nothing else. |
+| first process | The entrypoint of the container: `/.boxfork/guest init` | `runInit` collects the exit status of each child process that lost its parent, and stops on `SIGTERM` or `SIGINT`. It does nothing else. |
 | helper for one operation | `Engine.Exec`, one call for each operation | Does one operation and stops. See the table of modes below. |
-| helper in `serve` mode | `Engine.Exec`, called from `openKept` | Serves the kept connection. It starts each command that the daemon sends as a frame. It stops when the daemon closes the connection. |
+| helper in `serve` mode | `Engine.Exec`, called from `openKept` | Serves the kept connection: it starts each command that the daemon sends as a frame, and stops when the daemon closes the connection. |
 | MCP server | The command `boxfork mcp`, which the agent starts | Speaks the Model Context Protocol on its standard input and output. It is a client of the daemon. |
 
 The daemon never opens a network connection to a sandbox.
-Each exchange between the daemon and a sandbox goes through `Engine.Exec`.
-The engine starts the helper in the container and connects the standard input and output of the helper to the daemon.
+Instead, each exchange goes through `Engine.Exec`: the engine starts the helper in the container and connects its standard input and output to the daemon.
 The package comment in [internal/guest/proto.go](../internal/guest/proto.go) gives this rule.
 
-The helper is one program, `/.boxfork/guest`, with these modes ([internal/guest/main.go](../internal/guest/main.go)):
+The helper is one program, `/.boxfork/guest`, and its first argument selects its mode ([internal/guest/main.go](../internal/guest/main.go)):
 
 | Mode | Caller in the daemon | Purpose |
 |---|---|---|
@@ -76,7 +87,7 @@ The helper is one program, `/.boxfork/guest`, with these modes ([internal/guest/
 
 ### The clients
 
-All clients use the same HTTP API ([internal/api/server.go](../internal/api/server.go)).
+All clients use the same HTTP API ([internal/api/server.go](../internal/api/server.go)), so a feature in the daemon is available to each client that sends the request.
 
 | Client | Source | How it calls the daemon |
 |---|---|---|
@@ -84,19 +95,20 @@ All clients use the same HTTP API ([internal/api/server.go](../internal/api/serv
 | Python SDK | [sdk/python/src/boxfork](../sdk/python/src/boxfork) | HTTP with the standard library of Python. `Sandbox.run` asks for a streamed command only when the caller gives a callback for the output. |
 | TypeScript SDK | [sdk/typescript/src](../sdk/typescript/src) | HTTP. It does not have the pool calls. |
 | MCP server | [internal/mcp/server.go](../internal/mcp/server.go), [internal/mcp/session.go](../internal/mcp/session.go) | `Session.Call` sends each tool call to `POST /v1/tools/{name}` through `Client.CallTool`. |
-| tool kit | [sdk/python/src/boxfork/toolkit.py](../sdk/python/src/boxfork/toolkit.py), [sdk/typescript/src/toolkit.ts](../sdk/typescript/src/toolkit.ts) | Gets the tool definitions from `GET /v1/tools`. Sends each tool call to `POST /v1/tools/{name}`. |
+| tool kit | [sdk/python/src/boxfork/toolkit.py](../sdk/python/src/boxfork/toolkit.py), [sdk/typescript/src/toolkit.ts](../sdk/typescript/src/toolkit.ts) | Gets the tool definitions from `GET /v1/tools` and sends each tool call to `POST /v1/tools/{name}`. |
 | plain HTTP | Your code | Each program that has the API key can call the API. |
 
-The ten tools have one definition, in [internal/tools/tools.go](../internal/tools/tools.go).
-The daemon does a tool call in its own process: `Server.callTool` calls `Kit.Call`, and `Kit.Call` calls the `Manager`.
-Thus the MCP server and the tool kit contain no sandbox logic.
-They contain only the rules of a session:
+The ten tools have one definition, in [internal/tools/tools.go](../internal/tools/tools.go), and the daemon does each tool call in its own process: `Server.callTool` calls `Kit.Call`, which calls the `Manager`.
+Thus the MCP server and the tool kit contain no sandbox logic, only the rules of a session:
 
 - one sandbox for the agent
 - a limit on the number of sandboxes
 - the removal of the sandboxes at the end
 
 ### What talks to what
+
+The diagram and the table show each connection in the system and its transport.
+All clients go through the HTTP API, and only the daemon talks to the engine.
 
 ```mermaid
 flowchart LR
@@ -164,8 +176,10 @@ flowchart LR
 
 ## Map of the repository
 
-The main Go module is `boxfork`. Its packages are below `cmd/` and `internal/`. It uses only the standard library of Go.
-The control service is a second module, `boxfork/control`, in [control/](../control). It has its own module because its SQLite driver is not in the standard library.
+The repository has two Go modules, the SDKs and some scripts. Use the tables below to find the package for a change.
+
+The main Go module is `boxfork`, with its packages below `cmd/` and `internal/`, and it uses only the standard library of Go.
+The control service is a second module, `boxfork/control`, in [control/](../control). It has a module of its own because its SQLite driver is not in the standard library.
 
 | Path | What it does | What it uses |
 |---|---|---|
@@ -198,7 +212,7 @@ The control service is a second module, `boxfork/control`, in [control/](../cont
 | [Makefile](../Makefile) | `make guest` builds the two helper binaries. `make build` builds the daemon. `make control` builds the control service. `make test` runs all tests. `make dist` makes a release. | Go 1.26 |
 | [Dockerfile](../Dockerfile) | Builds the daemon as a container image. | Go 1.26 |
 
-The package `internal/sandbox` has one file for each part:
+The core of the daemon, `internal/sandbox`, has one file for each part:
 
 | File | Contents |
 |---|---|
@@ -214,8 +228,12 @@ The package `internal/sandbox` has one file for each part:
 
 ## Life of a request
 
+This section follows each type of request from the HTTP API to the engine and back, with the function names.
+Read the subsection for the operation that you want to change, and keep its source file open next to it.
+
 ### Steps that all requests have
 
+Each request passes the same checks before it gets to the `Manager`. Thus the `Manager` never sees a caller without the key or an unknown field.
 All routes are in `Server.Handler` in [internal/api/server.go](../internal/api/server.go).
 
 1. `Server.auth` reads the API key from the request. It compares the SHA-256 of the two keys in constant time.
@@ -224,16 +242,17 @@ All routes are in `Server.Handler` in [internal/api/server.go](../internal/api/s
 4. The handler calls one function of the `Manager`.
 5. If the function returns an error, `Server.writeErr` selects the HTTP status and the error code from the error type.
 
-Each function of the `Manager` that needs a container starts with `Manager.use` ([internal/sandbox/suspend.go](../internal/sandbox/suspend.go)).
+Each function of the `Manager` that needs a container starts with `Manager.use` ([internal/sandbox/suspend.go](../internal/sandbox/suspend.go)), which makes the sandbox ready and marks it as in use.
 `use` finds the record and refuses a paused sandbox with `ErrPaused`.
-It waits while a reset is in progress, and it wakes a suspended sandbox.
-Then it adds a lease to `record.leases` and returns the lease.
-The caller calls `lease.done` at the end of the operation, and `done` sets `record.lastUsed`.
+It waits while a reset is in progress, wakes a suspended sandbox, and then adds a lease to `record.leases` and returns it.
+At the end of the operation, the caller calls `lease.done`, which sets `record.lastUsed`.
 A sandbox with a lease is not idle.
 
 A reset cuts the leases on the old container. See [internals/reset.md](internals/reset.md).
 
 ### Create a sandbox without a pool
+
+When no waiting sandbox agrees with the request, the daemon makes a new container and starts the helper in it. This is the slow path of a create.
 
 Source: `Manager.Create` and `Manager.boot` in [internal/sandbox/manager.go](../internal/sandbox/manager.go).
 
@@ -256,17 +275,17 @@ Source: `Manager.Create` and `Manager.boot` in [internal/sandbox/manager.go](../
 17. `Server.create` calls `Server.unheard`. If the client is gone, the daemon kills the new sandbox.
 18. The daemon sends status 201 and the sandbox as JSON.
 
+A failed create leaves nothing.
 If a step of `boot` fails, `Manager.discard` removes the container and releases the GPUs.
-If the write of the state file fails, `Create` removes the record from `Manager.boxes` and calls `discard`.
-Thus a failed create leaves nothing.
+If the write of the state file fails, `Create` also removes the record from `Manager.boxes` and calls `discard`.
 
 The container of a sandbox always has these properties (`Docker.Create` in [internal/engine/docker.go](../internal/engine/docker.go)):
 
 - The network is `none`, or the bridge network `boxfork` for a sandbox with networking.
 - The entrypoint is the helper and the command list is empty. The entrypoint and the command of the image do not run.
 - The environment variable `NVIDIA_VISIBLE_DEVICES` is `void` for a sandbox without a GPU.
-- The memory limit and the swap limit are the same value. The size of `/dev/shm` is half of the memory.
-- The container has the security option `no-new-privileges`. It does not have the capabilities `NET_RAW`, `MKNOD` and `AUDIT_WRITE`.
+- The memory limit and the swap limit are the same value, and the size of `/dev/shm` is half of the memory.
+- The container has the security option `no-new-privileges`, and it does not have the capabilities `NET_RAW`, `MKNOD` and `AUDIT_WRITE`.
 
 ```mermaid
 sequenceDiagram
@@ -298,9 +317,11 @@ sequenceDiagram
 
 ### Create a sandbox with a pool
 
+When a waiting sandbox agrees with the request, the daemon hands it out and the engine starts nothing, so the create is fast.
+
 Source: `take`, `fromPool` in [internal/sandbox/pool.go](../internal/sandbox/pool.go) and `handOut` in [internal/sandbox/manager.go](../internal/sandbox/manager.go).
 
-Steps 1 to 4 are the same as without a pool.
+Steps 1 to 4 are the same as without a pool. Then:
 
 1. `take` returns nothing if the request has a GPU, environment variables or volumes of its own.
 2. `poolLike` looks for a pool with the same image or snapshot, CPUs, memory and network value.
@@ -313,9 +334,9 @@ Steps 1 to 4 are the same as without a pool.
 9. `fromPool` calls `kickPools`. The request continues at step 17 of the list above.
 
 The engine starts nothing in these steps.
-The time of the sandbox starts when the daemon hands it out, because a waiting sandbox has no timeout.
+A waiting sandbox has no timeout, so the time of the sandbox starts when the daemon hands it out.
 
-The pool loop fills the pool again:
+After a hand-out, the pool loop fills the pool again:
 
 1. `kickPools` puts a signal in the channel `Manager.poolKick`. `WatchPools` wakes and calls `FillPools`.
 2. `fillPass` calls `drainPools`. `drainPools` removes each waiting sandbox that no pool keeps.
@@ -326,14 +347,15 @@ The pool loop fills the pool again:
 
 These times are from the test machine (Docker with gVisor, 20 rounds each).
 A create took a median of 139 ms without a pool and 1.5 ms from a pool.
-On the test machine, the pool was full again 143 ms after a client took a sandbox.
+The pool was full again 143 ms after a client took a sandbox.
 
 ### Create a sandbox with a GPU
 
+A GPU create adds two steps to the slow path: the GPU allocator selects free GPUs, and the sandbox must see them.
+
 Source: `boot` and `checkGPUs` in [internal/sandbox/manager.go](../internal/sandbox/manager.go), `Allocator` in [internal/gpu/gpu.go](../internal/gpu/gpu.go).
 
-A request with a GPU never gets a waiting sandbox.
-The steps are those of a create without a pool, with these additions:
+A request with a GPU never gets a waiting sandbox, so the steps are those of a create without a pool, with these additions:
 
 1. `Create` refuses the request with `gpu_unavailable` if the daemon has no GPU allocator.
 2. If the request gives no memory, the sandbox gets a minimum of 8192 MB.
@@ -350,15 +372,15 @@ The steps are those of a create without a pool, with these additions:
 13. A correct count gives a sandbox without `gpu_verified`. With `--gpu-check require`, the create fails also in this case.
 
 The daemon releases a GPU only after the engine removed the container.
-If the engine cannot remove a container, the daemon puts the container in `Manager.orphans`.
-The GPUs stay with the owner until `retryOrphans` removes the container.
+If the engine cannot remove a container, the daemon puts it in `Manager.orphans`, and the GPUs stay with the owner until `retryOrphans` removes it.
 
 ### Run a command: the first command
 
+The first command in a sandbox opens the kept connection, so that the next commands do not need a new process from the engine.
+
 Source: [internal/sandbox/kept.go](../internal/sandbox/kept.go), `runServe` in [internal/guest/run.go](../internal/guest/run.go).
 
-This path is for a command that the daemon answers in one piece.
-The request is `POST /v1/sandboxes/{id}/exec` without `"stream": true`.
+This path is for a command that the daemon answers in one piece: the request is `POST /v1/sandboxes/{id}/exec` without `"stream": true`.
 
 1. `Server.exec` calls `Manager.Run` with the limit `Server.MaxOutput` for each output.
 2. `Run` calls `runKept`. `runKept` does not use the kept connection if `Config.ConnectionIdle` is negative.
@@ -377,14 +399,14 @@ The request is `POST /v1/sandboxes/{id}/exec` without `"stream": true`.
 
 ### Run a command: the next commands
 
-The steps are the same, but steps 6 to 8 do not occur.
-`keptFor` finds a connection in `record.conn` that `cmdConn.usable` accepts, and returns it.
+A next command uses the connection that is already open, so the daemon sends one frame and the engine starts no process.
+
+The steps are the same, but steps 6 to 8 do not occur: `keptFor` finds a connection in `record.conn` that `cmdConn.usable` accepts, and returns it.
 The daemon sends one frame, and the helper starts the command.
-The engine starts no process.
 Many commands can run at the same time on one kept connection, because each frame carries the number of its command.
 
-On the test machine (Docker with gVisor, 30 rounds each), the first command in a sandbox took a median of 17 ms.
-The next commands took a median of 4 ms.
+These times are from the test machine (Docker with gVisor, 30 rounds each).
+The first command in a sandbox took a median of 17 ms, and the next commands took a median of 4 ms.
 A command on a connection of its own took a median of 13 ms.
 
 ```mermaid
@@ -422,15 +444,14 @@ The kept connection ends in these cases:
 - The helper sends a frame that is not correct. `cmdConn.read` ends the connection.
 - On Kubernetes, `Engine.Exec` ends the stream of the connection when the sandbox moves to a different node. See "The API service during a move" in [internals/kubernetes.md](internals/kubernetes.md#the-api-service-during-a-move).
 
-A program in the sandbox can stop the helper.
-In that case the helper sends nothing for a new command.
+A program in the sandbox can stop the helper, and then the helper sends nothing for a new command.
 After `keptStall`, `cmdConn.run` returns an error, retires the connection and sends `FrameClose` for the command.
-A retired connection gets no new command, and the next command opens a new connection.
+A retired connection gets no new command, so the next command opens a new connection.
 Time in which the engine freezes the sandbox, for a snapshot or a pause, does not count. See [internals/kept-connection.md](internals/kept-connection.md#freezes).
 
-The daemon uses a connection of its own for a command in these cases:
+In these cases, the daemon does not use the kept connection and runs the command on a connection of its own:
 
-- `keptFor` returns no connection. One cause is a helper from an older build that has no `serve` mode. `keptFor` then sets `record.noConnIn`.
+- `keptFor` returns no connection. One cause is a helper from an older build that has no `serve` mode, and `keptFor` then sets `record.noConnIn`.
 - The last open of a connection failed less than `keptRetry` ago, or the engine freezes the sandbox now.
 - The connection ended two times before the helper got the command.
 - The kept connection is off, or the input is too large.
@@ -438,6 +459,8 @@ The daemon uses a connection of its own for a command in these cases:
 `Manager.Run` then calls `Manager.Exec`, the same function that a streamed command uses, and collects the output.
 
 ### Run a streamed command
+
+A streamed command sends its output to the client while it runs. It uses a connection of its own and has no limit on its output.
 
 Source: `Manager.Exec` in [internal/sandbox/run.go](../internal/sandbox/run.go), `runCmd` in [internal/guest/run.go](../internal/guest/run.go), `Server.exec` in [internal/api/server.go](../internal/api/server.go).
 
@@ -456,6 +479,8 @@ The command stops at its end, at its own timeout (`RunSpec.TimeoutMS`) or when t
 
 ### Read a file
 
+To read a file, the daemon starts the helper in `fs` mode. The helper sends a header line and then the bytes, and the daemon copies the bytes to the client.
+
 Source: [internal/sandbox/files.go](../internal/sandbox/files.go), [internal/guest/fs.go](../internal/guest/fs.go).
 
 1. The client sends `GET /v1/sandboxes/{id}/files?path=<path>`. `Server.readFile` calls `Manager.ReadFile`.
@@ -468,10 +493,11 @@ Source: [internal/sandbox/files.go](../internal/sandbox/files.go), [internal/gue
 8. `Server.readFile` sets `Content-Length` and `X-Boxfork-Mode`. It copies the bytes to the client.
 9. `FileReader.Close` closes the stream, and that calls the `done` function of `use`.
 
-If the copy stops early, the client gets fewer bytes than `Content-Length`.
-This is how the client knows that the file is not complete.
+If the copy stops early, the client gets fewer bytes than `Content-Length`, and that is how it knows that the file is not complete.
 
 ### Write a file
+
+The helper writes the bytes to a temporary file and renames it at the end, so that a file appears complete or not at all.
 
 1. The client sends `PUT /v1/sandboxes/{id}/files?path=<path>` with the bytes as the body. The parameter `mode` is optional.
 2. `Server.writeFile` puts the limit `Server.MaxUpload` on the body and calls `Manager.WriteFile`.
@@ -482,14 +508,14 @@ This is how the client knows that the file is not complete.
 7. After `FrameStdinEOF`, the helper sets the mode and renames the temporary file to the target.
 8. The helper answers with a header line that has the size. The daemon returns the path and the size as JSON.
 
-A file appears complete or not at all.
 If the body stops before `FrameStdinEOF`, the helper removes the temporary file.
 
-The other file operations (`Stat`, `ListDir`, `Mkdir`, `Remove`, `Rename`) use `Manager.simple`.
-`simple` starts `guest fs`, reads the header line and closes the stream.
+The other file operations (`Stat`, `ListDir`, `Mkdir`, `Remove`, `Rename`) use `Manager.simple`, which starts `guest fs`, reads the header line and closes the stream.
 All file operations use a connection of their own, not the kept connection.
 
 ### Snapshot
+
+A snapshot saves the files of a sandbox as an image of the engine. The daemon records the ID before the commit, so that a crash cannot leave an image that nobody deletes.
 
 Source: `Manager.snapshot` in [internal/sandbox/snapshot.go](../internal/sandbox/snapshot.go).
 
@@ -503,10 +529,8 @@ Source: `Manager.snapshot` in [internal/sandbox/snapshot.go](../internal/sandbox
 8. On success, `snapshot` removes the ID from `trash`, adds the record to `Manager.snaps` and writes the state file.
 9. On failure, `snapshot` sets the time of the `trash` entry to the current time. `emptyTrash` then deletes the image.
 
-Step 3 is a defence against lost files.
-If the daemon stops during the commit, the next start finds the ID in `discarded` and deletes the image.
-The engine can complete a commit after the daemon stopped to wait.
-Thus `emptyTrash` deletes the image again on each pass for `trashGrace` (one hour).
+Step 3 is a defence against lost files. If the daemon stops during the commit, the next start finds the ID in `discarded` and deletes the image.
+The engine can complete a commit after the daemon stopped to wait, so `emptyTrash` deletes the image again on each pass for `trashGrace` (one hour).
 
 The context of the commit is not the context of the request (`context.WithoutCancel`), and it has a timeout of 15 minutes.
 The snapshot record lists the paths that are not in the snapshot (`excluded`):
@@ -515,6 +539,8 @@ The snapshot record lists the paths that are not in the snapshot (`excluded`):
 - the paths where the sandbox has volumes mounted
 
 ### Fork
+
+A fork makes a temporary snapshot and creates each copy from it. The copies stay hidden until all of them exist, so the client gets all copies or none.
 
 Source: `Manager.Fork` in [internal/sandbox/snapshot.go](../internal/sandbox/snapshot.go).
 
@@ -531,15 +557,17 @@ Source: `Manager.Fork` in [internal/sandbox/snapshot.go](../internal/sandbox/sna
 11. If one create or the write fails, `Fork` kills all copies and returns the error.
 12. `unrefSnapshot` removes the user that the fork held. The daemon deletes a temporary snapshot that has no user.
 
-The result is all copies or no copy.
+The result is all copies or no copy, also after a crash.
 If the daemon stops during a fork, the copies have the `Fork` mark in the state file.
-After the start, `Manager.forks` is empty, and `Sweep` removes each record that has a `Fork` mark with no fork in progress.
+After the start, `Manager.forks` is empty, so `Sweep` removes each record that has a `Fork` mark with no fork in progress.
 
 The copies have the files of the original, but not its processes.
-The copies mount the same volumes as the original, not copies of the volumes.
+They mount the same volumes as the original, not copies of the volumes.
 The temporary snapshot stays until the last copy goes.
 
 ### Pause and resume
+
+A pause freezes all processes of a sandbox and stops its timeout clock, and a resume continues them. The memory stays.
 
 Source: `Manager.setPaused` in [internal/sandbox/manager.go](../internal/sandbox/manager.go).
 
@@ -553,17 +581,16 @@ Source: `Manager.setPaused` in [internal/sandbox/manager.go](../internal/sandbox
 8. `markResumed` sets the state `running` and makes a new `ExpiresAt` from `RemainingNS`.
 9. `setPaused` writes the state file.
 
-The timeout clock stops while a sandbox is paused.
-A paused sandbox refuses commands and file operations with the error code `sandbox_paused`.
-A resume of a suspended sandbox wakes it.
-Thus a client can use a resume to make a suspended sandbox ready before its next command.
+The timeout clock stops while a sandbox is paused, and a paused sandbox refuses commands and file operations with the error code `sandbox_paused`.
+A resume of a suspended sandbox wakes it, so a client can use a resume to make a suspended sandbox ready before its next command.
 
 ### Idle suspend and wake
 
+A suspend gives back the container and the GPUs of an idle sandbox. The daemon saves the files, removes the container, and starts a new one at the next use.
+
 Source: [internal/sandbox/suspend.go](../internal/sandbox/suspend.go).
 
-A sandbox has an idle time in `SuspendAfterSeconds`.
-Zero means that the daemon never suspends the sandbox.
+A sandbox has an idle time in `SuspendAfterSeconds`, and zero means that the daemon never suspends it.
 The value comes from the create request, or from `--gpu-idle-suspend` for a sandbox with a GPU.
 `Manager.idle` says that a sandbox is idle when all of these are true:
 
@@ -572,7 +599,7 @@ The value comes from the create request, or from `--gpu-idle-suspend` for a sand
 - `leases` is empty
 - the time after `lastUsed` is not less than the idle time
 
-The suspend:
+The suspend saves the files and writes the state file before it removes the container:
 
 1. The loop in `Manager.Watch` calls `Reclaim` each 2 seconds. `Reclaim` collects the idle sandboxes and calls `suspend` for each.
 2. `suspend` tries to lock `record.opMu` with `TryLock`. If it cannot, it stops for this pass.
@@ -591,7 +618,7 @@ If the daemon stops between the two steps, the next start finds a suspended reco
 If a step before step 9 fails, the sandbox continues to run in its container.
 If the removal in step 9 fails, the sandbox stays suspended and the container goes to `Manager.orphans`.
 
-The wake:
+The wake starts a new container from the saved files when a client uses the sandbox again:
 
 1. A command, a file operation, a snapshot, a fork, a pause or a resume arrives for the suspended sandbox.
 2. `use` calls `wake`. `wake` locks `record.opMu`, and thus waits for a suspend that is in progress.
@@ -602,8 +629,7 @@ The wake:
 7. If the write fails, `wakeLocked` puts the record back to `suspended` and calls `discard` for the new container.
 8. `use` goes around its loop again and now finds a sandbox that runs.
 
-A wake keeps the ID, the files and the volumes of the sandbox.
-A wake does not keep the processes.
+A wake keeps the ID, the files and the volumes of the sandbox, but not the processes.
 The sandbox can get different GPUs, or no wake at all if no GPU is free (`gpu_unavailable`).
 If a volume of the sandbox is gone, the wake fails with `sandbox_stuck` and the sandbox stays suspended.
 
@@ -637,6 +663,8 @@ sequenceDiagram
 
 ### Kill
 
+A kill removes the container first and the record after, so if the engine cannot remove the container, the sandbox stays.
+
 Source: `Manager.Kill`, `remove`, `forget` in [internal/sandbox/manager.go](../internal/sandbox/manager.go).
 
 1. The client sends `DELETE /v1/sandboxes/{id}`. `Server.kill` makes a context that is not the context of the request.
@@ -654,6 +682,8 @@ A command that runs in the sandbox loses its connection when the container goes.
 
 ### Timeout
 
+A timeout is a kill that `Sweep` does when the time in `ExpiresAt` is over. Thus a sandbox that a client forgets does not stay.
+
 Source: `Manager.Sweep` and `remove` in [internal/sandbox/manager.go](../internal/sandbox/manager.go).
 
 1. `Create` or `handOut` sets `ExpiresAt` from the timeout of the request or from `Config.DefaultTimeout`.
@@ -664,21 +694,23 @@ Source: `Manager.Sweep` and `remove` in [internal/sandbox/manager.go](../interna
 6. `remove` reads `ExpiresAt` again with `Manager.mu` locked. A timeout that the client extended a moment before stays valid.
 7. The other steps are those of a kill.
 
-A paused sandbox has no `ExpiresAt`, thus it does not time out.
-A suspended sandbox keeps its `ExpiresAt`, thus it can time out.
+A paused sandbox has no `ExpiresAt`, so it does not time out, but a suspended sandbox keeps its `ExpiresAt` and can time out.
 A waiting sandbox has no timeout.
 
 ### A container that stops by itself
 
+The engine can kill a container, for example when it uses too much memory. Thus the daemon compares its records with the engine and removes each record that lost its container.
+
 Source: `Manager.Reconcile`, `reap` and `syncPaused` in [internal/sandbox/manager.go](../internal/sandbox/manager.go).
 
-The engine can kill a container, for example when the container uses too much memory.
 `Reconcile` runs each 20 seconds and compares the records with `Engine.List`.
 For a record with no container that runs, `reap` asks `Engine.Inspect` again, removes the container and calls `forget`.
 For a record that disagrees with its container about pause, `syncPaused` corrects the record.
 A command or a pause can also find the loss earlier: `engineErr` calls `forget` when the engine says that the container does not exist.
 
 ## States of a sandbox
+
+A sandbox has three states and three marks. Use the diagram and the table to find the function that causes each change.
 
 The field `State` of a record has three values: `running`, `paused` and `suspended` ([internal/sandbox/manager.go](../internal/sandbox/manager.go)).
 A record can also have marks that hide it from the clients:
@@ -731,10 +763,11 @@ In the diagram, `waiting` is `running` with the `Pool` mark and `copy` is `runni
 
 ## Data that the daemon keeps
 
+The daemon keeps its records in memory and copies them to one JSON file, and the engine keeps the containers, the images and the volumes. This section tells you which data is where, and what a restart keeps.
+
 ### The records
 
-The `Manager` keeps three maps of records in memory ([internal/sandbox/manager.go](../internal/sandbox/manager.go)).
-The state file has a copy of the fields that have a JSON name.
+The `Manager` keeps three maps of records in memory ([internal/sandbox/manager.go](../internal/sandbox/manager.go)), and the state file has a copy of the fields that have a JSON name.
 
 | Record | Map | Fields in the state file | Fields only in memory |
 |---|---|---|---|
@@ -742,19 +775,19 @@ The state file has a copy of the fields that have a JSON name.
 | snapshot (`snapRecord`) | `Manager.snaps` | `id`, `sandbox_id`, `image`, `metadata`, `created_at`, `temporary`, `excluded_paths` | `refs`, `dying` |
 | pool (`poolRecord`) | `Manager.pools` | `id`, `image`, `snapshot`, `size`, `cpus`, `memory_mb`, `network`, `created_at`, `ready`, `last_error` | `filling`, `retryAt`, `dying` |
 
-The daemon keeps no record for a volume.
-The engine keeps the volumes, and the daemon finds them by their labels ([internal/sandbox/volume.go](../internal/sandbox/volume.go)).
+The daemon keeps no record for a volume: the engine keeps the volumes, and the daemon finds them by their labels ([internal/sandbox/volume.go](../internal/sandbox/volume.go)).
 Thus a lost state file loses no volume.
 
 A record does not contain the environment variables of a sandbox, because they can be secrets.
-The daemon gives the variables to the engine at the create and does not keep them.
+The daemon gives them to the engine at the create and does not keep them.
 
 ### The state file
 
+The state file lets a restarted daemon find its sandboxes, snapshots and pools again. The daemon writes the full file after each change.
+
 Source: [internal/sandbox/state.go](../internal/sandbox/state.go).
 
-The state file is `state.json` in the data directory of the daemon.
-The data directory is the value of `--data-dir`.
+The state file is `state.json` in the data directory of the daemon, which is the value of `--data-dir`.
 `client.DefaultDataDir` gives the default:
 
 - the value of `BOXFORK_DATA_DIR`, if it is set
@@ -771,8 +804,7 @@ The file is one JSON object (`stateFile`) with these fields:
 | `pools` | All pool records. |
 | `discarded` | The map `Manager.trash`: snapshot IDs with images that the daemon must delete, each with a time. The zero time means that a commit was in progress. |
 
-`Manager.save` writes the full file each time.
-The caller holds `Manager.mu`, thus the file always shows one consistent set of records.
+`Manager.save` writes the full file each time, and the caller holds `Manager.mu`, so the file always shows one consistent set of records.
 `save` writes a temporary file `.state-*` in the same directory, calls `Sync`, and renames it to `state.json`.
 After a crash, the file is the old version or the new version, never a part of one.
 `save` makes the directory with mode 0700.
@@ -796,7 +828,7 @@ The table shows each caller of `save` and what occurs if the write fails.
 
 ### Data that is only in memory
 
-The daemon builds this data again after a start, or the data is not necessary after a start.
+Some data is not in the state file, because the daemon builds it again after a start or does not need it after a start.
 
 | Data | Where | After a start |
 |---|---|---|
@@ -815,7 +847,7 @@ The daemon builds this data again after a start, or the data is not necessary af
 
 ### What the engine holds
 
-The daemon marks all that it makes in the engine.
+The daemon marks all that it makes in the engine with a name and labels, so that it can find them after a start.
 
 | Object | Name | Labels and options | Source |
 |---|---|---|---|
@@ -826,15 +858,15 @@ The daemon marks all that it makes in the engine.
 | volume | `boxfork-vol-<name>` | `boxfork.managed=true`, `boxfork.volume=<name>` | `createVolume` |
 | network | `boxfork` | `boxfork.managed=true`, driver `bridge`, option `com.docker.network.bridge.enable_icc=false` | `Docker.EnsureNetwork` |
 
-`boot` sets all three labels on each container.
-The reason is the snapshot image: a copy must not get the GPU label of the original.
+`boot` sets all three labels on each container because of the snapshot image: a copy must not get the GPU label of the original.
 
-The daemon does not trust the label filter of the engine.
-`Docker.List` and `Docker.Volumes` examine the labels again.
+The daemon does not trust the label filter of the engine, so `Docker.List` and `Docker.Volumes` examine the labels again.
 `New` removes only a container that carries the label and a name that starts with `boxfork-`.
 `engineVolume` accepts only a volume with the two labels and the correct name.
 
 ### What the daemon does at its start
+
+At its start, the daemon compares the state file with the engine. It keeps the records that agree with the engine and removes the leftover containers. Thus the sandboxes continue to run across a restart of the daemon.
 
 Source: `serve` in [cmd/boxfork/main.go](../cmd/boxfork/main.go), `New` in [internal/sandbox/manager.go](../internal/sandbox/manager.go).
 
@@ -862,20 +894,22 @@ Source: `serve` in [cmd/boxfork/main.go](../cmd/boxfork/main.go), `New` in [inte
 22. `metadataGuard.start` sets the firewall rules. `Manager.CheckSnapshots` does a snapshot of a trial container.
 23. `serve` starts `Manager.Watch` and then the HTTP server.
 
-The daemon drops a record when it removes the record from the list that it keeps.
-The dropped record is not in the state file that step 20 writes.
+To drop a record is to remove it from the list that the daemon keeps. A dropped record is not in the state file that step 20 writes.
 
 When the daemon gets `SIGINT` or `SIGTERM`, `serve` stops the HTTP server with a limit of 5 seconds.
-The daemon does not stop the sandboxes.
-The next start finds them again with the steps above.
+The daemon does not stop the sandboxes, and the next start finds them again with the steps above.
 
 The daemon does not list the images of the engine at its start.
-If you delete the state file, the containers go at the next start, the volumes stay and the snapshot images stay in the engine.
+If you delete the state file, the containers go at the next start, but the volumes and the snapshot images stay in the engine.
 The daemon then does not know those images.
 
 ## Concurrency model
 
+Many requests and background loops change the records at the same time. Read this section before you add a lock or an engine call, because a wrong order can block all requests.
+
 ### The locks
+
+`Manager.mu` protects all records, and a small number of other locks protect one sandbox, one connection or one other part.
 
 | Lock | Where | What it protects |
 |---|---|---|
@@ -894,7 +928,7 @@ The daemon then does not know those images.
 
 ### The order of the locks
 
-The code takes the locks in this order:
+The code always takes the locks in the same order, so two operations cannot each wait for a lock that the other holds:
 
 1. `record.opMu`, `record.connGate` or `Manager.volMu`
 2. `Manager.mu`
@@ -914,10 +948,9 @@ Thus a long commit on one sandbox cannot stop the timeouts of the other sandboxe
 ### What the daemon does outside the lock
 
 The daemon makes no engine call and no helper exchange while it holds `Manager.mu`.
-An engine call can take a long time: a pull or a commit can take minutes.
-If the daemon held the lock for that time, all other requests waited.
+A pull or a commit can take minutes, and if the daemon held the lock for that time, all other requests waited.
 
-The pattern is the same in each operation:
+Each operation uses the same pattern:
 
 1. Lock `Manager.mu`. Read the record and do the checks.
 2. Set a mark or a count that tells the other operations about this one. Unlock.
@@ -948,8 +981,7 @@ The one input or output operation with `Manager.mu` held is the write of the sta
 The reason is that the file must show the same set of records that memory shows.
 The cost is in [One JSON state file](#one-json-state-file).
 
-Some operations must complete after the client goes away.
-These operations use `context.WithoutCancel` and a timeout of their own:
+Some operations must complete after the client goes away, so they use `context.WithoutCancel` and a timeout of their own:
 
 - kill, in `Server.kill`
 - pause and resume, in `setPaused`
@@ -961,8 +993,8 @@ These operations use `context.WithoutCancel` and a timeout of their own:
 
 ### The background loops
 
-`serve` starts `Manager.Watch` in one goroutine ([internal/sandbox/manager.go](../internal/sandbox/manager.go)).
-`Watch` starts two more goroutines and then runs the sweep in its own loop.
+The background loops do the work that no request asks for: timeouts, idle connections, idle sandboxes, pools and the firewall.
+`serve` starts `Manager.Watch` in one goroutine ([internal/sandbox/manager.go](../internal/sandbox/manager.go)), and `Watch` starts two more goroutines and then runs the sweep in its own loop.
 
 | Loop | Period | Function | Work |
 |---|---|---|---|
@@ -973,18 +1005,21 @@ These operations use `context.WithoutCancel` and a timeout of their own:
 | metadata | 30 seconds | `metadataGuard.watch`, `again` | Sets the firewall rules again. Other software can clear them, and the network can get a new address range. |
 | kept connection | No period: one goroutine for each connection | `cmdConn.read` | Reads the frames of the helper and gives them to their commands. |
 
-The sweep and the reconcile run in the same goroutine, thus they never run at the same time.
+The sweep and the reconcile run in the same goroutine, so they never run at the same time.
 The reclaim has a goroutine of its own, because a suspend saves files and can take a long time.
-The pool loop has a goroutine of its own, because the start of a sandbox takes time.
+The pool loop also has one, because the start of a sandbox takes time.
 The comments in `Manager.Watch` give these reasons.
 
 The HTTP server of Go starts one goroutine for each request.
-`Fork` runs a maximum of `forkParallel` creates at one time.
-`fillPass` runs a maximum of `poolParallel` creates at one time.
+`Fork` runs a maximum of `forkParallel` creates at one time, and `fillPass` runs a maximum of `poolParallel`.
 
 ## Limits and defences
 
+Each row below gives a limit, the name in the code that sets it, and its value. Use the tables to find the name before you change a value.
+
 ### Limits in the manager
+
+These limits control the sandboxes, the pools, the snapshots and the kept connection.
 
 Source: [internal/sandbox](../internal/sandbox).
 
@@ -1032,6 +1067,8 @@ Source: [internal/sandbox](../internal/sandbox).
 
 ### Limits in the API, the daemon command and the clients
 
+These limits control the requests, the API key, the HTTP server and the MCP session.
+
 Source: [internal/api/server.go](../internal/api/server.go), [cmd/boxfork/main.go](../cmd/boxfork/main.go), [cmd/boxfork/cli.go](../cmd/boxfork/cli.go), [internal/client/client.go](../internal/client/client.go).
 
 | Limit | Name | Value |
@@ -1057,6 +1094,8 @@ Source: [internal/api/server.go](../internal/api/server.go), [cmd/boxfork/main.g
 | Error body that the Go client reads | `Client.request` | 1 MiB |
 
 ### Limits in the engine client, the helper, the tools and the MCP server
+
+These limits control the exchanges with the engine and the helper, and the output that a tool gives to a model.
 
 Source: [internal/engine/docker.go](../internal/engine/docker.go), [internal/guest](../internal/guest), [internal/tools/tools.go](../internal/tools/tools.go), [internal/mcp/server.go](../internal/mcp/server.go), [internal/hostfw/hostfw.go](../internal/hostfw/hostfw.go).
 
@@ -1085,8 +1124,7 @@ Source: [internal/engine/docker.go](../internal/engine/docker.go), [internal/gue
 
 ### Defences
 
-The helper runs in the sandbox, and a program in the sandbox can replace it or stop it.
-Thus the daemon does not trust what the helper sends:
+The helper runs in the sandbox, where a program can replace it or stop it, so the daemon does not trust what the helper sends:
 
 - Each answer line has a maximum size (`maxAnswer`, 16 KiB in `askAs`).
 - Each frame has a maximum size (`MaxFrame`). `ReadFrame` and `ReadMux` refuse a larger frame.
@@ -1094,10 +1132,10 @@ Thus the daemon does not trust what the helper sends:
 - `capped` keeps only the first bytes of an output, up to the limit.
 - Timers (`keptHello`, `keptStall`, the waits in `askAs`) stop a wait for a helper that does not answer.
 
-The other defences:
+The other defences protect the machine, the API and the records:
 
-- **Runtime.** `boot` reads the runtime of each new container from the engine. `boot` removes a container that has a different runtime ([manager.go](../internal/sandbox/manager.go)).
-- **GPUs.** The daemon always sets `NVIDIA_VISIBLE_DEVICES`. A client cannot set this variable. `checkGPUs` asks the sandbox which GPUs it sees.
+- **Runtime.** `boot` reads the runtime of each new container from the engine, and removes a container that has a different runtime ([manager.go](../internal/sandbox/manager.go)).
+- **GPUs.** The daemon always sets `NVIDIA_VISIBLE_DEVICES`, and a client cannot set this variable. `checkGPUs` asks the sandbox which GPUs it sees.
 - **Images.** `imageRef` limits the characters of an image name, because the name goes into a URL of the engine API. `Create` refuses the name of a snapshot image.
 - **Mounts.** A mount is always a volume of the engine with the boxfork labels, never a directory of the machine. `checkMounts` refuses `/`, `/.boxfork`, `/proc`, `/sys` and `/dev`.
 - **Container.** `Docker.Create` sets `no-new-privileges`, removes three capabilities and sets the limits for memory, swap and processes.
@@ -1111,15 +1149,15 @@ The other defences:
 
 ## Design decisions
 
-Each decision has three parts: the choice, the reason and the cost.
-The page [docs/decisions.md](decisions.md) has the full list.
+These are the decisions that shape the code on this page. Each one has three parts: the choice, the reason and the cost.
+Read the cost before you change a decision, and see [docs/decisions.md](decisions.md) for the full list.
 
 ### A helper through the exec of the engine, and no network connection into the sandbox
 
 - **Choice.** The daemon puts one static binary at `/.boxfork/guest` in each container. Each exchange is an `Engine.Exec` of this binary, with frames or lines on standard input and output.
-- **Reason.** A sandbox with the network off works the same as one with the network on. The sandbox has no open port for the daemon. An idle sandbox runs only its first process. The helper needs nothing from the image.
+- **Reason.** A sandbox with the network off works the same as one with the network on, and it has no open port for the daemon. An idle sandbox runs only its first process, and the helper needs nothing from the image.
 - **Cost.** Each exec is a new process that the engine starts. On the test machine, a command on a connection of its own took a median of 13 ms.
-- **Cost.** The helper runs where the client code runs, thus the daemon cannot trust its answers. All the size limits and timers in [Defences](#defences) come from this.
+- **Cost.** The helper runs where the client code runs, so the daemon cannot trust its answers. All the size limits and timers in [Defences](#defences) come from this.
 - **Cost.** The entrypoint of the image does not run, because the helper is the entrypoint. The directory `/.boxfork` is in each sandbox and in each snapshot.
 
 Source: [internal/guest/proto.go](../internal/guest/proto.go), `boot` in [internal/sandbox/manager.go](../internal/sandbox/manager.go).
@@ -1127,8 +1165,8 @@ Source: [internal/guest/proto.go](../internal/guest/proto.go), `boot` in [intern
 ### One JSON state file
 
 - **Choice.** The daemon keeps all records in memory and writes them to one file, `state.json`, on each change. The engine is the second source: at the start, `New` compares the file with the containers.
-- **Reason.** The system is one daemon on one machine. A file needs no install and no service. A rename makes each write atomic. A person can read the file.
-- **Cost.** `save` writes the full file and calls `Sync` while its caller holds `Manager.mu`. All requests that need the lock wait for the disk. The cost grows with the number of records.
+- **Reason.** The system is one daemon on one machine, and a file needs no install and no service. A rename makes each write atomic, and a person can read the file.
+- **Cost.** `save` writes the full file and calls `Sync` while its caller holds `Manager.mu`, so all requests that need the lock wait for the disk. The cost grows with the number of records.
 - **Cost.** Two daemons cannot share the file or the engine.
 - **Cost.** The file has no history. If the file is lost, the sandboxes and the knowledge of the snapshots are lost.
 
@@ -1136,18 +1174,18 @@ Source: [internal/sandbox/state.go](../internal/sandbox/state.go).
 
 ### One full GPU for one sandbox
 
-- **Choice.** `Allocator.Allocate` gives a GPU to one sandbox only. It is all the GPUs of the request or none.
-- **Reason.** The package comment in [internal/gpu/gpu.go](../internal/gpu/gpu.go) gives the reason. Two programs that share a GPU have no isolation of memory or of faults between them.
+- **Choice.** `Allocator.Allocate` gives a GPU to one sandbox only, and it gives all the GPUs of the request or none.
+- **Reason.** Two programs that share a GPU have no isolation of memory or of faults between them. The package comment in [internal/gpu/gpu.go](../internal/gpu/gpu.go) gives this reason.
 - **Cost.** The machine runs a maximum of one GPU sandbox for each GPU. A request fails with `gpu_unavailable` when no GPU is free.
 - **Cost.** An idle sandbox holds its GPU. The idle suspend exists to release such a GPU, and it is off by default.
 
 ### Snapshots as images of the engine, files only
 
 - **Choice.** A snapshot is the result of `Engine.Commit`: a local image with the name `boxfork-snapshot:<ID>`. A fork and a suspend use the same mechanism with a temporary snapshot.
-- **Reason.** Each engine with the Docker API has the commit. The engine shares the layers that did not change between the copies. The daemon needs no storage system of its own.
-- **Cost.** A snapshot has no processes and no memory. A wake or a fork starts with the files only.
+- **Reason.** Each engine with the Docker API has the commit, and the engine shares the layers that did not change between the copies. The daemon needs no storage system of its own.
+- **Cost.** A snapshot has no processes and no memory, so a wake or a fork starts with the files only.
 - **Cost.** The directories that an image keeps in volumes of its own are not in a snapshot. The daemon never suspends a sandbox that has such a directory with no volume mounted on it.
-- **Cost.** Each suspend adds one layer. A code comment in `suspend.go` says that the engine refuses at approximately 125 layers. The daemon stops to suspend a sandbox at `MaxLayers`.
+- **Cost.** Each suspend adds one layer, and a code comment in `suspend.go` says that the engine refuses at approximately 125 layers. The daemon stops to suspend a sandbox at `MaxLayers`.
 - **Cost.** A runtime can keep the file changes away from the commit. `CheckSnapshots` finds this at the start, and the daemon then refuses snapshot, fork and suspend with `unsupported`.
 - **Cost.** The engine pauses the container during the commit.
 
@@ -1155,21 +1193,21 @@ Source: [internal/sandbox/snapshot.go](../internal/sandbox/snapshot.go), [intern
 
 ### gVisor first, and a plain container as a marked fallback
 
-- **Choice.** With `--isolation auto`, `Detect` uses `runsc` if a trial container really runs with it. If not, the sandboxes are plain containers. With `--isolation gvisor`, the daemon does not start without gVisor.
-- **Reason.** The daemon must work on each Linux machine with Docker. gVisor is not installed on each machine.
+- **Choice.** With `--isolation auto`, `Detect` uses `runsc` if a trial container really runs with it, and if not, the sandboxes are plain containers. With `--isolation gvisor`, the daemon does not start without gVisor.
+- **Reason.** The daemon must work on each Linux machine with Docker, but gVisor is not installed on each machine.
 - **Reason for the trial.** An engine can list a runtime that is not installed, or can run the container with a different runtime. Thus `tryRuntime` and `boot` read the runtime back from `Engine.Inspect`.
-- **Cost.** A plain container shares the kernel of the machine. It is safe only for code that you trust.
-- **Mark of the fallback.** Each sandbox has the field `isolation` with `gvisor` or `container`. `GET /v1/info` has the same field. The daemon writes a warning at its start.
-- **Cost under gVisor.** The sandbox cannot get to the name server of the engine at `127.0.0.11`, thus `setDNS` writes other name servers. The runtime also needs the correct overlay option for snapshots.
+- **Cost.** A plain container shares the kernel of the machine, so it is safe only for code that you trust.
+- **Mark of the fallback.** Each sandbox has the field `isolation` with `gvisor` or `container`, and `GET /v1/info` has the same field. The daemon writes a warning at its start.
+- **Cost under gVisor.** The sandbox cannot get to the name server of the engine at `127.0.0.11`, so `setDNS` writes other name servers. The runtime also needs the correct overlay option for snapshots.
 
 Source: `Detect` and `tryRuntime` in [internal/sandbox/manager.go](../internal/sandbox/manager.go), [internal/guest/resolv.go](../internal/guest/resolv.go).
 
 ### One API key
 
 - **Choice.** The daemon has one API key in the file `api-key`. `Server.auth` asks for it on each route but `GET /v1/health`.
-- **Reason.** The daemon serves one owner on one machine. One key needs no user store.
-- **Cost.** Each client with the key sees and controls all sandboxes. The API has no limits or records for each client.
-- **Cost.** The limits of an MCP session are in the client process (`Session.room`). They are not a defence against a client that has the key.
+- **Reason.** The daemon serves one owner on one machine, and one key needs no user store.
+- **Cost.** Each client with the key sees and controls all sandboxes, and the API has no limits or records for each client.
+- **Cost.** The limits of an MCP session are in the client process (`Session.room`), so they are not a defence against a client that has the key.
 
 Source: `loadKey` in [cmd/boxfork/main.go](../cmd/boxfork/main.go), `Server.auth` in [internal/api/server.go](../internal/api/server.go).
 
@@ -1179,7 +1217,7 @@ Source: `loadKey` in [cmd/boxfork/main.go](../cmd/boxfork/main.go), `Server.auth
 - **Reason.** The time of a create is the time that the engine needs to start a container. On the test machine, a create took a median of 139 ms without a pool and 1.5 ms from a pool.
 - **Cost.** A waiting sandbox uses memory. On the test machine under gVisor, eight waiting `ubuntu:24.04` sandboxes took approximately 11 MiB each by the count of Docker.
 - **Cost.** A request with a GPU, with environment variables or with volumes of its own never gets a waiting sandbox. The image name must be the same text as in the pool.
-- **Cost.** A waiting sandbox comes from the image as it was at its start. It also carries the `Setup` mark from `setupOf`. After a restart with a different build or different options, `drainPools` replaces all waiting sandboxes.
+- **Cost.** A waiting sandbox comes from the image as it was at its start, and it carries the `Setup` mark from `setupOf`. After a restart with a different build or different options, `drainPools` replaces all waiting sandboxes.
 - **Cost.** `fromPool` asks the engine with `Engine.Inspect` before each hand-out, because a waiting sandbox can die.
 
 Source: [internal/sandbox/pool.go](../internal/sandbox/pool.go).
@@ -1189,7 +1227,7 @@ Source: [internal/sandbox/pool.go](../internal/sandbox/pool.go).
 - **Choice.** The first command of a sandbox starts the helper in `serve` mode. The daemon keeps that connection and sends each next command as one frame.
 - **Reason.** Most of the time of a command was the exec of the engine. On the test machine, the next commands took a median of 4 ms, and 13 ms on a connection of their own.
 - **Cost.** While the connection is open, the helper holds approximately 15 MB of the memory of the sandbox on the test machine. Thus the daemon closes the connection after `ConnectionIdle`.
-- **Cost.** One connection carries many commands. A helper that stops can block all of them. The timers `keptStall` and `keptHello` and the retire behavior exist for this.
+- **Cost.** One connection carries many commands, so a helper that stops can block all of them. The timers `keptStall` and `keptHello` and the retire behavior exist for this.
 - **Cost.** The user and the groups of each command come from the helper when the connection opens. A change to `/etc/group` after that is not seen until a new connection opens.
 - **Cost.** The maximum input of a command is `keptStdin`, because the helper holds it in memory and must not wait.
 - **Cost.** Only commands that the daemon answers in one piece use the kept connection. Streamed commands and file operations do not.
@@ -1197,6 +1235,8 @@ Source: [internal/sandbox/pool.go](../internal/sandbox/pool.go).
 Source: [internal/sandbox/kept.go](../internal/sandbox/kept.go), `runServe` in [internal/guest/run.go](../internal/guest/run.go).
 
 ## Where to go next
+
+Each part of this page has a page of its own with more detail.
 
 Internals, one page for each part:
 
@@ -1231,7 +1271,7 @@ Work on the code:
 
 ## Not proven
 
-These statements tell you what nobody ran.
+These statements tell you what nobody ran, so you know which parts of this page come only from the code and the test engine.
 
 - **NVIDIA hardware.** Nobody ran the daemon on a machine with an NVIDIA GPU. The GPU allocator, the two GPU drivers and `checkGPUs` ran only with stand-ins: the test engine and the GPUs that are not real in [internal/apitest/apitest.go](../internal/apitest/apitest.go).
 - **x86_64.** Nobody ran the daemon or the `amd64` helper on an x86_64 machine.

@@ -1,19 +1,21 @@
 # Run boxfork on a few Linux machines with k3s
 
-This guide makes a small Kubernetes cluster from three plain Linux machines with [k3s](https://k3s.io), and installs boxfork on it.
+This guide is for a team that has a few Linux machines and no Kubernetes, and wants sandboxes on all of them.
+It makes a small Kubernetes cluster from three plain machines with [k3s](https://k3s.io), and installs boxfork on it.
 At the end, your agents create, fork and kill sandboxes on the three machines from the Python SDK, as on one machine.
-A drain of a machine moves its sandboxes to a different machine, with their files and their IDs.
+When you drain a machine, its sandboxes move to a different machine with their files and their IDs.
+It takes about one hour, most of it for the commands on each of the three machines.
 
-The guide is for a team that has a few machines and no Kubernetes.
 For one machine, [install.md](install.md) is simpler. For a cluster that you have, read [install.md](install.md#on-kubernetes).
 [Decision 17](decisions.md#17-clusters-run-on-kubernetes-with-boxfork-resources-of-their-own) gives the reason for Kubernetes.
 
-The guide uses CPU sandboxes only.
-The API service on Kubernetes refuses a sandbox with a GPU at this time. For GPUs, use one machine: see [gcp.md](gcp.md).
+The guide uses CPU sandboxes only, because the API service on Kubernetes refuses a sandbox with a GPU at this time.
+For GPUs, use one machine: see [gcp.md](gcp.md).
+On 6 December 2026, a script did all steps of this guide on three new machines: [What ran on real machines](#what-ran-on-real-machines) gives the record.
 
-## What you need
+## Before you start
 
-Three machines:
+You need three machines:
 
 | Item | Value |
 |---|---|
@@ -22,8 +24,7 @@ Three machines:
 | Network | One private network for the three machines, and access to the internet |
 | Access | SSH from your computer to each machine, with `sudo` |
 
-The guide calls one machine the server and the two other machines the agents.
-All three machines run sandboxes.
+The guide calls one machine the server and the two other machines the agents, and all three run sandboxes.
 
 The machines must reach each other at these ports. The k3s documentation gives the [full list](https://docs.k3s.io/installation/requirements#networking).
 
@@ -33,7 +34,7 @@ The machines must reach each other at these ports. The k3s documentation gives t
 | 8472/udp | Each machine | Each machine | The pod network of k3s (flannel VXLAN) |
 | 10250/tcp | Each machine | Each machine | The kubelet |
 
-**Caution:** Do not open these ports, or the port 30500, to the internet. The port 30500 is the registry of the snapshots on each node.
+**Caution:** Do not open these ports, or the port 30500, to the internet. Port 30500 is the registry of the snapshots on each node.
 
 Your computer needs:
 
@@ -42,7 +43,7 @@ Your computer needs:
 - Docker or Podman, to build the images
 - Python 3.9 or later, for the SDK
 
-There are no published images of boxfork at this time ([#27](https://github.com/mvplab-ai/boxfork/issues/27)). Thus step 3 builds them on your computer.
+There are no published images of boxfork at this time ([#27](https://github.com/mvplab-ai/boxfork/issues/27)), so step 3 builds them on your computer.
 
 In the commands, replace these names with your values:
 
@@ -61,7 +62,7 @@ In the commands, replace these names with your values:
    curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION=v1.37.3+k3s1 sh -
    ```
 
-2. On the server, show the join token. Keep it secret: with the token, a machine can join the cluster.
+2. On the server, show the join token. Keep it secret, because with it a machine can join the cluster.
 
    ```sh
    sudo cat /var/lib/rancher/k3s/server/node-token
@@ -90,7 +91,7 @@ In the commands, replace these names with your values:
    export KUBECONFIG=~/.kube/k3s-boxfork
    ```
 
-6. Open an SSH tunnel to the API server, in a different terminal. The kubeconfig gives the address `https://127.0.0.1:6443`.
+6. In a different terminal, open an SSH tunnel to the API server. The kubeconfig gives the address `https://127.0.0.1:6443`.
 
    ```sh
    ssh -N -L 6443:127.0.0.1:6443 SERVER
@@ -106,9 +107,8 @@ The column `CONTAINER-RUNTIME` gives the version of containerd. k3s 1.37 has con
 
 ## 2. Install gVisor on each node
 
-Each sandbox is a pod that runs under gVisor.
-Each node needs the programs of gVisor and two runtimes in containerd: `runsc` and `runsc-offline`.
-k3s writes the configuration of its containerd itself, from a template. Thus you add the runtimes to the template, not to `config.toml`.
+Each sandbox is a pod that runs under gVisor, so each node needs the programs of gVisor and two runtimes in containerd: `runsc` and `runsc-offline`.
+k3s writes the configuration of its containerd itself, from a template, so you add the runtimes to the template, not to `config.toml`.
 
 Do steps 1 to 5 on each of the three machines.
 
@@ -158,7 +158,7 @@ Do steps 1 to 5 on each of the three machines.
    ```
 
    The name `config-v3.toml.tmpl` is for containerd 2. A k3s with containerd 1.7 reads `config.toml.tmpl`, with the section names of the version 2 of the configuration.
-5. Restart k3s. On the server, the service is `k3s`. On an agent, it is `k3s-agent`:
+5. Restart k3s. The service is `k3s` on the server and `k3s-agent` on an agent:
 
    ```sh
    sudo systemctl restart k3s        # on the server
@@ -201,9 +201,9 @@ Then, on your computer:
 
 ## 3. Put the images on the nodes
 
-The chart needs two images: `boxfork-operator` and `boxfork-helper`.
-Build them for the chip type of the nodes, and import them into the containerd of k3s on each node.
-You can also push them to a registry that the nodes can use. Then give their names to the chart in step 4.
+The chart needs two images, `boxfork-operator` and `boxfork-helper`.
+You build them for the chip type of the nodes and import them into the containerd of k3s on each node.
+You can also push them to a registry that the nodes can use, and give their names to the chart in step 4.
 
 1. In the checkout of boxfork, build the two images and save them to one file. For arm64 nodes, give `linux/arm64`.
 
@@ -230,10 +230,10 @@ You can also push them to a registry that the nodes can use. Then give their nam
 
 ## 4. Install the chart
 
-k3s has a network policy controller. Thus the network policies of boxfork keep the sandboxes apart with no more work.
-k3s also has a default storage class, `local-path`. It keeps each volume on the disk of one node.
-The API service and the registry of the snapshots each have a volume. Thus they stay on the node of their volume.
-Put them on the server: the agents are the machines that you drain.
+k3s has a network policy controller, so the network policies of boxfork keep the sandboxes apart with no more work.
+It also has a default storage class, `local-path`, which keeps each volume on the disk of one node.
+The API service and the registry of the snapshots each have a volume, so they stay on the node of their volume.
+Put them on the server, because the agents are the machines that you drain.
 
 1. Cordon the two agents, so that the parts of boxfork start on the server. Use the names of the nodes from `kubectl get nodes`:
 
@@ -255,7 +255,8 @@ Put them on the server: the agents are the machines that you drain.
    ```
 
    For the range `10.42.1.0/24`, the address is `10.42.1.0/32`. Use the ranges of your nodes: a node that joins again gets a new range.
-   A node pulls the snapshots from the registry through its node port. If the registry is on a different node, the traffic comes from this address.
+   You need these addresses because a node pulls the snapshots from the registry through its node port.
+   If the registry is on a different node, the traffic comes from this address.
 4. Install the chart. Give the address ranges of k3s, the tunnel addresses, and the socket of the containerd of k3s:
 
    ```sh
@@ -329,8 +330,8 @@ Put them on the server: the agents are the machines that you drain.
 
 ## 6. Drain a node
 
-A drain of a node moves each sandbox on it to a different node. The files and the ID of the sandbox stay.
-The processes of the sandbox stop. A move keeps only the files, as a snapshot does.
+A drain of a node moves each sandbox on it to a different node, and the files and the ID of the sandbox stay.
+Its processes stop, because a move keeps only the files, as a snapshot does.
 [install.md](install.md#drain-a-node-and-upgrade-boxfork) gives the details, and [decision 20](decisions.md#20-a-drain-moves-the-sandboxes-of-a-node-a-budget-refuses-the-eviction-and-the-operator-moves-each-sandbox-when-the-node-is-marked) gives the design.
 
 **Caution:** Do not drain the server. The API service and the registry cannot move from it, because their volumes are on its disk.
@@ -375,7 +376,7 @@ The processes of the sandbox stop. A move keeps only the files, as a snapshot do
 
 **Caution:** Kill all sandboxes before you uninstall the chart, as in step 6. Without the operator, a `Sandbox` object stays, and the namespace does not go.
 
-1. Delete the snapshots, then uninstall the chart. The node agents must delete the images of the snapshots first.
+1. Delete the snapshots, then uninstall the chart. The snapshots go first, because the node agents must delete their images.
    The uninstall also removes the namespace `boxfork-bf-system`, which the chart made.
 
    ```sh

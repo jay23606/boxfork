@@ -1,25 +1,32 @@
 # Reset of a sandbox to a snapshot
 
-This page describes how the daemon puts a sandbox back to the files of a snapshot, under the same ID.
-It is for a contributor who must change the reset, or a part that the reset touches: commands, file operations, pools, suspension, snapshots or GPUs.
+This page is for a contributor who must change [internal/sandbox/reset.go](../../internal/sandbox/reset.go) or a part that the reset touches.
+These parts are commands, file operations, pools, suspension, snapshots and GPUs.
+It describes how the daemon puts a sandbox back to the files of a snapshot, under the same ID.
+After you read it, you know what a reset keeps, the steps of `Manager.Reset`, and what a client sees when a reset fails.
 
-The code is in [internal/sandbox/reset.go](../../internal/sandbox/reset.go).
-It uses `boot` in [internal/sandbox/manager.go](../../internal/sandbox/manager.go), the leases in [internal/sandbox/suspend.go](../../internal/sandbox/suspend.go) and the pools in [internal/sandbox/pool.go](../../internal/sandbox/pool.go).
+The reset uses `boot` in [internal/sandbox/manager.go](../../internal/sandbox/manager.go), the leases in [internal/sandbox/suspend.go](../../internal/sandbox/suspend.go) and the pools in [internal/sandbox/pool.go](../../internal/sandbox/pool.go).
 Read [manager.md](manager.md), [snapshots-and-forks.md](snapshots-and-forks.md) and [suspend.md](suspend.md) first.
 Decision 21 in [decisions.md](../decisions.md) gives the reasons.
+
+## In short
+
+- A reset gives a sandbox the files of a snapshot in a new container. The ID, the timeout, the volumes and the GPUs stay the same.
+- The sandbox moves into the new container only when that container runs, so a reset that fails leaves the sandbox as it was.
+- A reset can take a container from a pool. If no pool has one, `boot` makes a new container.
+- A reset stops all processes and closes the kept connection. A command in progress on the old container fails with `ErrReset`.
 
 ## The idea
 
 An episode of reinforcement learning starts from the same state each time.
-Before the reset, a client had to kill the sandbox and create a new one from the snapshot. The ID then changed for each episode.
+Before the reset, a client had to kill the sandbox and create a new one from the snapshot, so the ID changed for each episode.
 
 A reset makes a new container from the snapshot, as a create from the snapshot makes one.
-The sandbox moves into the new container only when the new container runs.
-Then the daemon removes the old container.
+The sandbox moves into the new container only when the new container runs, and then the daemon removes the old container.
 Thus a reset that fails leaves the sandbox as it was.
 
-The wake of a suspended sandbox (see [suspend.md](suspend.md)) also gives a sandbox a new container under the same ID.
-The reset uses the same function `boot`. It does not use `wake`, because `wake` starts from the files of the sandbox, not from a snapshot.
+The wake of a suspended sandbox (see [suspend.md](suspend.md)) also gives a sandbox a new container under the same ID, with the same function `boot`.
+The reset does not use `wake`, because `wake` starts from the files of the sandbox, not from a snapshot.
 
 ## What a reset keeps and what it drops
 

@@ -1,17 +1,29 @@
 # Pools
 
-This page tells you how the daemon keeps started sandboxes in a pool and how it hands them out.
-It is for a contributor who must change [internal/sandbox/pool.go](../../internal/sandbox/pool.go).
+This page is for a contributor who must change [internal/sandbox/pool.go](../../internal/sandbox/pool.go).
+It tells you how the daemon keeps started sandboxes in a pool and how it hands them out.
+After you read it, you know what a create must match, how the fill loop starts new sandboxes, and the rules of a change.
+
+A pool exists because the start of a container is slow.
+On the test machine, a create without a pool took a median of 139 ms, and a create from a pool took 1.5 ms.
 
 The hand-out is a part of `Manager.Create` in [internal/sandbox/manager.go](../../internal/sandbox/manager.go). The page [manager.md](manager.md) describes the other parts of a create.
 A pool can also start its sandboxes from a snapshot, see [snapshots-and-forks.md](snapshots-and-forks.md).
+
+## In short
+
+- A waiting sandbox is hidden: no client can run a command in it, list it or kill it. Its timeout and its suspend start at the hand-out.
+- A create gets a waiting sandbox only when it matches the pool, and only when the engine reports that its container runs.
+- Two creates never get the same waiting sandbox. A pool that cannot serve a create does not make the create fail.
+- The fill loop starts new sandboxes in the background until the pool has `Size` waiting sandboxes again.
+- A waiting sandbox does not count for `--max-sandboxes`, but `--max-pooled`, 64 by default, puts a limit on the sizes of all pools together.
 
 ## What a pool is
 
 A pool is a set of sandboxes that the daemon keeps started for one image or one snapshot, all with the same shape.
 A waiting sandbox is a sandbox in a pool that no client owns.
 When a client creates a sandbox that matches the pool, the daemon hands out a waiting sandbox and does not start a new container.
-The daemon then starts a replacement in the background.
+It then starts a replacement in the background.
 
 These numbers come from README.md. The measurement was on the test machine: Docker with gVisor, 20 rounds each.
 

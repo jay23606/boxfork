@@ -1,16 +1,25 @@
 # Volumes
 
-This page describes volumes: storage that stays when a sandbox goes.
-It is for a contributor who must change how the daemon creates, lists, deletes or mounts a volume, or how the model cache works.
+This page is for a contributor who must change how the daemon creates, lists, deletes or mounts a volume, or how the model cache works.
+It describes volumes: storage that stays when a sandbox goes.
+After you read it, you know what a volume is on the engine, how a sandbox mounts it, and the rules of a change.
 
-The code is in [internal/sandbox/volume.go](../../internal/sandbox/volume.go).
-The create path in [internal/sandbox/manager.go](../../internal/sandbox/manager.go) calls it.
+The code is in [internal/sandbox/volume.go](../../internal/sandbox/volume.go), and the create path in [internal/sandbox/manager.go](../../internal/sandbox/manager.go) calls it.
 The engine side is in [internal/engine/docker.go](../../internal/engine/docker.go). Read [manager.md](manager.md) first for the records and the lock `m.mu`.
+
+## In short
+
+- A volume is an engine volume with the name `boxfork-vol-<name>` and the two labels `boxfork.managed=true` and `boxfork.volume=<name>`. The daemon examines all three each time.
+- The daemon keeps no record of a volume, so a lost state file loses no volume.
+- The daemon gives the engine only the name of a volume, never a path of the host.
+- The daemon deletes a volume only when a client asks, and never while a sandbox mounts it.
+- The model cache is a default volume that each sandbox mounts read-only, so model files are on the host only one time.
 
 ## The idea
 
-The files of a sandbox go when the daemon kills the sandbox. A volume is a directory that the engine keeps separate from all containers.
-A sandbox mounts a volume at a path. What the sandbox writes there stays for the next sandbox that mounts the volume.
+The files of a sandbox go when the daemon kills the sandbox.
+A volume is different: it is a directory that the engine keeps separate from all containers.
+A sandbox mounts a volume at a path, and what it writes there stays for the next sandbox that mounts the volume.
 
 The design has three decisions:
 

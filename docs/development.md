@@ -1,10 +1,20 @@
 # Development guide
 
-This page tells you how to build boxfork, how to run it on your computer and how to find a defect.
-It is for a person who wants to change the code.
+This page is for a person who wants to change the code of boxfork.
+It tells you how to build boxfork, how to run it on your computer and how to find a defect.
+At the end you have a daemon on your own engine, a first sandbox, and a full test run that passes.
+The first build, the first session and `make test` take about 20 minutes.
 
-Read [architecture.md](architecture.md) first for the parts of the system.
-Read [../CONTRIBUTING.md](../CONTRIBUTING.md) for the rules of a change.
+You need this setup to see a change work before you send it, because no CI service runs the tests for you.
+Read [architecture.md](architecture.md) first for the parts of the system, and [../CONTRIBUTING.md](../CONTRIBUTING.md) for the rules of a change.
+
+## In short
+
+- You need Go 1.26 or later, `make`, Python 3.9 or later and Bun. The Go code and the Python SDK use only the standard library.
+- `make build` compiles the helper for `linux/amd64` and `linux/arm64`, then the daemon to `bin/boxfork`.
+- `./bin/boxfork serve` starts a daemon on Docker or Podman. Use one daemon for one engine, because a daemon removes each sandbox container that its state file does not list.
+- `make test` runs all tests without a container engine. Run it before you send a change.
+- The CLI finds a daemon on the same computer at `http://127.0.0.1:7070` and reads the API key from the data directory.
 
 ## Required tools
 
@@ -20,16 +30,12 @@ Read [../CONTRIBUTING.md](../CONTRIBUTING.md) for the rules of a change.
 | `tar`, `awk`, and `sha256sum` or `shasum` | No special version | `make dist` | [Makefile](../Makefile) |
 | A container engine | Docker or Podman | To run the daemon. The tests do not use it. | [internal/engine/docker.go](../internal/engine/docker.go) |
 
-The Go code uses only the standard library. The Python SDK uses only the standard library.
-You install no Go module and no Python package.
+The Go code and the Python SDK use only the standard library, so you install no Go module and no Python package.
 
-The tests of the TypeScript SDK use packages from npm.
-`sdk/typescript/bun.lock` locks their versions.
-When `sdk/typescript/node_modules` does not exist, `make test` runs `bun install --frozen-lockfile` first.
-This first run needs the network.
+The tests of the TypeScript SDK use packages from npm, and `sdk/typescript/bun.lock` locks their versions.
+When `sdk/typescript/node_modules` does not exist, `make test` runs `bun install --frozen-lockfile` first. This first run needs the network.
 
-The code of the helper and the Go tests use system calls of Unix.
-Do the work on Linux or on macOS.
+The code of the helper and the Go tests use system calls of Unix, so do the work on Linux or on macOS.
 
 ## Build
 

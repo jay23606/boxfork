@@ -1,11 +1,17 @@
 # boxfork on Kubernetes
 
-This page describes boxfork on Kubernetes: the `Sandbox` resource, the operator, the Kubernetes engine and the API service.
-It also describes phase 2: snapshots, forks and pools, with the `SandboxSnapshot` resource, the node agent and the registry.
-And it describes phase 4: the moves of sandboxes off a node that Kubernetes empties, the upgrades of the node agent, and GPU node pools.
-It is for a contributor who changes the code in `operator/`.
-After you read this page, you know how a request becomes a pod, what each part must guarantee, and what is not proven.
+This page is for a contributor who changes the code in [operator/](../../operator).
+It describes boxfork on Kubernetes in three parts:
 
+- The base: the `Sandbox` resource, the operator, the Kubernetes engine and the API service.
+- Phase 2: snapshots, forks and pools, with the `SandboxSnapshot` resource, the node agent and the registry.
+- Phase 4: the moves of sandboxes off a node that Kubernetes empties, the upgrades of the node agent, and GPU node pools.
+
+After you read it, you know how a request becomes a pod, what each part must guarantee, and what is not proven.
+
+On Kubernetes, the API service is the daemon of one machine with a different engine: the Kubernetes engine makes Sandbox objects in place of containers.
+Thus the SDKs, the CLI, the MCP server and the tool kit work with no change.
+A user can also create a sandbox with `kubectl`.
 Decisions 17, 19 and 20 in [decisions.md](../decisions.md) give the reasons for this design.
 The steps to install the chart are in [install.md](../install.md#on-kubernetes).
 
@@ -18,6 +24,15 @@ This page uses more names:
 - A **SandboxSnapshot object** is one object of the custom resource `SandboxSnapshot`. It holds the files of one sandbox, as an image in the registry.
 - The **node agent** is the mode `agent` of the same binary, in a DaemonSet. On each node, it saves the files of the sandboxes of that node.
 - The **registry** is the OCI registry that keeps the images of the snapshots. The chart can run one.
+
+## In short
+
+- The operator, the API service and the node agent are three modes of one binary, `boxfork-operator`, in a second Go module. The core binary gets no Kubernetes libraries.
+- The operator makes one pod for each Sandbox object, under the RuntimeClass `gvisor` by default. A phase moves only forward, and a lost pod gives `Failed`, not a new pod.
+- The Kubernetes engine runs the helper through `pods/exec`. It gives `ErrUnsupported`, status 501, for what a pod cannot do, for example `Pause`.
+- With `--snapshots`, the node agent saves the files of a sandbox through containerd and pushes them as an image to the registry. A sandbox from a snapshot can then start on any node.
+- With `--move-on-drain`, the operator moves each sandbox that runs off a node that Kubernetes empties. The files go with it, but its processes do not.
+- The API service has one replica and one state file, and it has no GPU allocator in this version.
 
 ## The parts
 

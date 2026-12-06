@@ -1,8 +1,11 @@
 # GPUs
 
-This page describes how the daemon finds the GPUs of the host, gives them to sandboxes, checks them and takes them back.
-It is for a contributor who changes `internal/gpu`, the `gpus` mode of the helper, or the GPU code of the manager and the Docker driver.
-After you read this page, you know the rules that the code keeps, where each rule is, and where the tests are.
+This page is for a contributor who changes [internal/gpu/gpu.go](../../internal/gpu/gpu.go), the `gpus` mode of the helper, or the GPU code of the manager and the driver.
+It describes how the daemon finds the GPUs of the host, gives them to sandboxes, checks them and takes them back.
+After you read it, you know the rules that the code keeps, where each rule is, and where the tests are.
+
+The GPU code exists because two users of one GPU have no isolation of memory or of faults between them.
+Thus the daemon gives each GPU to one sandbox only, and it checks inside the sandbox that the engine really attached the correct GPUs.
 
 > **Not proven on real hardware.** None of this code ran on a machine with an NVIDIA GPU.
 > It ran only against stand-ins: shell scripts in the place of `nvidia-smi`, GPUs in memory, the test engine and a stand-in for the Engine API.
@@ -10,6 +13,15 @@ After you read this page, you know the rules that the code keeps, where each rul
 
 In this page, a GPU is one physical NVIDIA GPU of the host.
 The daemon knows each GPU by its UUID, for example `GPU-5b6c1d2e-...`.
+
+## In short
+
+- The GPU allocator gives each GPU to a maximum of one sandbox. A request gets all its GPUs or none, and a sandbox gets whole GPUs only.
+- The daemon reads the list of GPUs one time, at its start, with `nvidia-smi`. A GPU that you add needs a restart of the daemon.
+- Before a client gets a sandbox with GPUs, `checkGPUs` asks the helper which GPUs the sandbox sees. `gpu_verified` is true only when the sandbox named exactly its own UUIDs.
+- The allocator gets a GPU back only after the engine removed the container, or said that the container is not there.
+- No loop examines the GPUs. The allocator reads their state only at each allocation and at each status request.
+- A suspension releases the GPUs, and a wake asks for them again.
 
 ## The parts
 
@@ -37,15 +49,13 @@ The general create path is in [manager.md](manager.md) and in [architecture.md](
 
 ### One GPU, one owner
 
-The GPU allocator gives each GPU to a maximum of one sandbox.
-A sandbox gets whole GPUs only. No mode shares a GPU between two sandboxes.
-A request can ask for more than one GPU: `"gpu": 2` gives two whole GPUs to one sandbox.
+The GPU allocator gives each GPU to a maximum of one sandbox, and no mode shares a GPU between two sandboxes.
+A request can ask for more than one whole GPU: `"gpu": 2` gives two whole GPUs to one sandbox.
 The GPU allocator gives all GPUs of a request or none.
 
-Decision 6 speaks of one GPU for one sandbox. The rule that the code keeps is one owner for each GPU.
+Decision 6 speaks of one GPU for one sandbox, but the rule that the code keeps is one owner for each GPU.
 
-The package comment of [gpu.go](../../internal/gpu/gpu.go) gives the reason.
-Two users of one GPU have no isolation of memory or of faults between them.
+The package comment of [gpu.go](../../internal/gpu/gpu.go) gives the reason: two users of one GPU have no isolation of memory or of faults between them.
 The cost: a host runs a maximum of one GPU sandbox for each GPU.
 
 ### Discovery
