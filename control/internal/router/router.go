@@ -88,8 +88,12 @@ func (s *Server) init() {
 		// Each line of a streamed command goes on at once.
 		FlushInterval:  -1,
 		ModifyResponse: s.forgetGone,
-		ErrorHandler:   s.fail,
-		ErrorLog:       slog.NewLogLogger(s.Log.Handler(), slog.LevelWarn),
+		// The proxy gives the error of the transport as it is; as a
+		// url.Error, as a client gives it, a broken connection is a 502.
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			s.fail(w, r, &url.Error{Op: r.Method, URL: r.URL.String(), Err: err})
+		},
+		ErrorLog: slog.NewLogLogger(s.Log.Handler(), slog.LevelWarn),
 	}
 }
 

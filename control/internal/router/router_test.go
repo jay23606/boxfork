@@ -588,6 +588,41 @@ func TestKeysAndTokens(t *testing.T) {
 	}
 }
 
+// A connection that breaks in the middle of a request is the cluster's
+// fault, not the control service's: 502, with a code that says to try again.
+func TestAConnectionThatBreaks(t *testing.T) {
+	ctl := startControl(t, t.TempDir(), "", options{})
+	if err := ctl.store.SetToken("c", "tok-c"); err != nil {
+		t.Fatal(err)
+	}
+	breaks := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			conn.Close()
+		}
+	})
+	ctx, cancel := context.WithCancel(bg)
+	done := make(chan error, 1)
+	go func() {
+		done <- join.Serve(ctx, join.Config{Control: &url.URL{Scheme: "http", Host: ctl.addr}, Token: "tok-c", Cluster: "c",
+			Log: slog.New(slog.DiscardHandler)}, breaks)
+	}()
+	t.Cleanup(func() { cancel(); <-done })
+	ctl.waitJoined(t, "c")
+	ctl.store.Put(store.Sandbox, "sbx_breaks", "c", time.Now())
+	for _, req := range []struct{ method, path string }{
+		{"GET", "/v1/sandboxes/sbx_breaks"},              // through the proxy
+		{"POST", "/v1/sandboxes/sbx_breaks/snapshot"},    // read whole
+		{"POST", "/v1/sandboxes/sbx_breaks/files/mkdir"}, // through the proxy
+		{"DELETE", "/v1/sandboxes/sbx_breaks"},           // read whole
+	} {
+		status, body := ctl.do(t, req.method, req.path, map[string]any{})
+		if status != http.StatusBadGateway || errCode(body) != "cluster_unavailable" {
+			t.Errorf("%s %s: %d %v", req.method, req.path, status, body)
+		}
+	}
+}
+
 type lockedWriter struct {
 	mu *sync.Mutex
 	w  io.Writer
