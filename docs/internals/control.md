@@ -75,6 +75,7 @@ The control service answers in one of these ways:
 
 The daemon logs a refusal and tries again. The wait between two tries starts at 250 ms and doubles to a maximum of 5 seconds.
 The daemon logs the same error only one time, to keep its log short. It logs again when the error changes or when the join works.
+It also logs the first join that works, so that the log tells a person that the daemon joined.
 
 ### One request on each connection
 

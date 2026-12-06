@@ -349,6 +349,25 @@ func TestAWrongTokenIsRefused(t *testing.T) {
 	}
 }
 
+// A daemon that joins at its first try says so in its log, once: not once
+// for each connection that it opens. The log is where a person looks to see
+// that it joined.
+func TestTheFirstJoinIsInTheLogOnce(t *testing.T) {
+	ctl := startControl(t, "", map[string]string{"a": "tok-a"})
+	_, logs, _ := joinDaemon(t, ctl.addr, "a", "tok-a", 0, nil)
+	ctl.waitIdle(t, "a", join.DefaultIdle)
+	c := ctl.client("a")
+	for range 3 {
+		if _, err := c.List(bg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctl.waitIdle(t, "a", join.DefaultIdle)
+	if n := strings.Count(logs.String(), "joined the control service"); n != 1 {
+		t.Fatalf("the join is in the log %d times:\n%s", n, logs)
+	}
+}
+
 // When the control service stops and starts again, the daemon comes back by
 // itself, and a call made meanwhile waits for it.
 func TestTheDaemonComesBackAfterTheControlServiceRestarts(t *testing.T) {
