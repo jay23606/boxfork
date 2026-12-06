@@ -3,6 +3,7 @@
 //
 //	boxfork-operator operator   reconciles each Sandbox into a pod
 //	boxfork-operator api        serves boxfork's HTTP API on Sandboxes
+//	boxfork-operator agent      saves the files of the sandboxes of its node
 //
 // Each mode has a service account of its own, with only the rights it needs.
 package main
@@ -51,6 +52,7 @@ const usage = `usage: boxfork-operator <mode> [flags]
 modes:
   operator   reconcile each Sandbox into a pod
   api        serve boxfork's HTTP API on Sandboxes
+  agent      save the files of the sandboxes of this node (SandboxSnapshot)
   version    print the version`
 
 func main() {
@@ -64,6 +66,8 @@ func main() {
 		err = runOperator(os.Args[2:])
 	case "api":
 		err = runAPI(os.Args[2:])
+	case "agent":
+		err = runAgent(os.Args[2:])
 	case "version":
 		fmt.Println(version)
 	default:
@@ -112,6 +116,7 @@ func runOperator(args []string) error {
 	health := fl.String("health-address", ":8081", "address of the /healthz and /readyz endpoints")
 	policyCheck := fl.Bool("network-policy-check", false, "check that the network policy of sandboxes applies to each running pod (condition NetworkPolicy); the API service waits for it")
 	probeTimeout := fl.Duration("network-probe-timeout", 500*time.Millisecond, "how long a pod has to answer the network policy check")
+	pullSecret := fl.String("image-pull-secret", "", "the secret each sandbox pod logs in to the registry of snapshots with")
 	if err := parse(fl, args); err != nil {
 		return err
 	}
@@ -138,7 +143,7 @@ func runOperator(args []string) error {
 		return err
 	}
 	ctx := ctrl.SetupSignalHandler()
-	r := &controller.SandboxReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Scheme: scheme, HelperImage: *helperImage, Release: *release}
+	r := &controller.SandboxReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Scheme: scheme, HelperImage: *helperImage, Release: *release, PullSecret: *pullSecret}
 	if *policyCheck {
 		own := types.NamespacedName{Namespace: *namespace, Name: os.Getenv("POD_NAME")}
 		if own.Name == "" {

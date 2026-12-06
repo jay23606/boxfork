@@ -214,7 +214,7 @@ func TestReconcileTwiceChangesNothing(t *testing.T) {
 func TestPodThatExistsAlreadyIsNotMadeAgain(t *testing.T) {
 	// A crash after the pod was made and before the status was written.
 	sb := newSandbox("box", nil)
-	pod := podFor(sb, helper)
+	pod := podFor(sb, helper, "")
 	tru := true
 	pod.OwnerReferences = []metav1.OwnerReference{{APIVersion: "boxfork.dev/v1alpha1", Kind: "Sandbox", Name: "box", UID: sb.UID, Controller: &tru}}
 	b := newBed(t, sb, pod)
@@ -405,6 +405,52 @@ func TestASandboxPodRunsUnderTheDefaultSyscallFilter(t *testing.T) {
 			(sc.SeccompProfile != nil && sc.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault) {
 			t.Errorf("container %s: %+v", c.Name, sc)
 		}
+	}
+}
+
+// The pods pull the images of snapshots from the cluster's registry with its
+// secret, when the registry asks for a login.
+func TestSandboxPodsPullWithTheRegistrysSecret(t *testing.T) {
+	b := newBed(t, newSandbox("with", nil), newSandbox("without", nil))
+	b.r.PullSecret = "bf-registry-pull"
+	b.reconcile("with")
+	b.r.PullSecret = ""
+	b.reconcile("without")
+	for _, p := range b.pods() {
+		var got []string
+		for _, s := range p.Spec.ImagePullSecrets {
+			got = append(got, s.Name)
+		}
+		want := map[string]string{"with": "bf-registry-pull", "without": ""}[p.Name]
+		if strings.Join(got, ",") != want {
+			t.Errorf("%s pulls with %v, want %q", p.Name, got, want)
+		}
+	}
+}
+
+// The sandboxes of one image, such as the copies of a fork, go to different
+// nodes where the scheduler can put them there: a node that fails then takes
+// fewer of them with it.
+func TestSandboxesOfOneImageSpreadOverTheNodes(t *testing.T) {
+	b := newBed(t, newSandbox("a", nil), newSandbox("b", nil), newSandbox("c", func(s *v1alpha1.SandboxSpec) { s.Image = "python:3.12" }))
+	for _, n := range []string{"a", "b", "c"} {
+		b.reconcile(n)
+	}
+	hash := map[string]string{}
+	for _, p := range b.pods() {
+		h := p.Labels[v1alpha1.LabelImageHash]
+		hash[p.Name] = h
+		if len(p.Spec.TopologySpreadConstraints) != 1 {
+			t.Fatalf("%s: %+v", p.Name, p.Spec.TopologySpreadConstraints)
+		}
+		c := p.Spec.TopologySpreadConstraints[0]
+		if c.TopologyKey != corev1.LabelHostname || c.MaxSkew != 1 || c.WhenUnsatisfiable != corev1.ScheduleAnyway ||
+			c.LabelSelector == nil || c.LabelSelector.MatchLabels[v1alpha1.LabelImageHash] != h {
+			t.Errorf("%s: %+v", p.Name, c)
+		}
+	}
+	if hash["a"] == "" || hash["a"] != hash["b"] || hash["a"] == hash["c"] {
+		t.Fatalf("image labels: %v", hash)
 	}
 }
 

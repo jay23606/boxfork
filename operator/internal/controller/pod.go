@@ -3,6 +3,8 @@
 package controller
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"sort"
 	"strconv"
 
@@ -26,8 +28,10 @@ const (
 )
 
 // podFor is the pod a Sandbox runs as. helperImage is an image that, run with
-// HelperDir mounted, copies the boxfork helper to guest.Path.
-func podFor(sb *v1alpha1.Sandbox, helperImage string) *corev1.Pod {
+// HelperDir mounted, copies the boxfork helper to guest.Path. pullSecret,
+// when set, is the secret the kubelet logs in to the registry of snapshots
+// with.
+func podFor(sb *v1alpha1.Sandbox, helperImage, pullSecret string) *corev1.Pod {
 	spec := sb.Spec
 	command := spec.Command
 	if len(command) == 0 {
@@ -83,10 +87,17 @@ func podFor(sb *v1alpha1.Sandbox, helperImage string) *corev1.Pod {
 	no, yes := false, true
 	grace := gracePeriod
 	user := helperUser
+	sum := sha256.Sum256([]byte(spec.Image))
+	imageHash := hex.EncodeToString(sum[:8])
 	labels := map[string]string{
 		v1alpha1.LabelSandbox:          sb.Name,
 		v1alpha1.LabelNetwork:          string(sb.NetworkMode()),
+		v1alpha1.LabelImageHash:        imageHash,
 		"app.kubernetes.io/managed-by": "boxfork-operator",
+	}
+	var pullSecrets []corev1.LocalObjectReference
+	if pullSecret != "" {
+		pullSecrets = []corev1.LocalObjectReference{{Name: pullSecret}}
 	}
 	if rel, ok := sb.Labels[v1alpha1.LabelRelease]; ok {
 		labels[v1alpha1.LabelRelease] = rel
@@ -106,6 +117,13 @@ func podFor(sb *v1alpha1.Sandbox, helperImage string) *corev1.Pod {
 			EnableServiceLinks:            &no,
 			TerminationGracePeriodSeconds: &grace,
 			Tolerations:                   tolerations,
+			ImagePullSecrets:              pullSecrets,
+			// The sandboxes of one image, such as the copies of a fork, go to
+			// different nodes where they can, and anywhere where not.
+			TopologySpreadConstraints: []corev1.TopologySpreadConstraint{{
+				MaxSkew: 1, TopologyKey: corev1.LabelHostname, WhenUnsatisfiable: corev1.ScheduleAnyway,
+				LabelSelector: &metav1.LabelSelector{MatchLabels: map[string]string{v1alpha1.LabelImageHash: imageHash}},
+			}},
 			// The runtime's default syscall filter for every container, as
 			// on Docker. runc applies it, and so does gVisor inside the
 			// sandbox (runsc's --oci-seccomp, on by default).
