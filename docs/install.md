@@ -22,6 +22,8 @@ Nothing on this page ran on a machine with an NVIDIA GPU, on x86_64 or on a real
 On a system without `apt` (Fedora, RHEL and related systems), the steps of the installer ran only against stand-ins.
 We wrote the cloud guides ([AWS](aws.md), [Google Cloud](gcp.md)) from the documentation of the providers, and the guides say this.
 
+To run boxfork on a Kubernetes cluster, read [On Kubernetes](#on-kubernetes).
+
 ## 1. Get a release
 
 There is no published release at this time, so you must build one.
@@ -284,6 +286,154 @@ As an alternative, build the image on a different computer and move it with `doc
   The cause is that the daemon sees the address of the container, not the `-p 127.0.0.1:` in front of it.
 - **Caution:** Run only one daemon for each Docker.
   A second daemon removes the sandboxes of the first daemon when it starts.
+
+## On Kubernetes
+
+On a Kubernetes cluster, boxfork is a Helm chart with two parts:
+
+- the operator, which makes one pod for each `Sandbox` object
+- the API service, which speaks the HTTP API of boxfork
+
+Thus the SDKs, the CLI and the MCP server work with no change.
+A team can also create sandboxes with `kubectl` and GitOps.
+[internals/kubernetes.md](internals/kubernetes.md) describes how the parts work, and what is not proven.
+
+**What we tried.** We ran each step of this section on a kind cluster with gVisor: one node, arm64, Kubernetes 1.37.0, on Podman.
+Nothing ran on a cloud cluster or on a node with a GPU.
+
+### What the cluster needs
+
+- gVisor on each node that runs sandboxes, and the RuntimeClass `gvisor` with the handler `runsc`.
+  The containerd runtime `runsc` must have `overlay2 = "none"`.
+  [scripts/kind-gvisor.sh](../scripts/kind-gvisor.sh) shows the files and the settings.
+- A network plugin that enforces network policies.
+  Without one, sandboxes can reach each other and the metadata service of the cloud. The API service then logs a warning.
+- A default storage class, for the state of the API service and for volumes.
+- Helm and `kubectl`. We used Helm 4.3 and `kubectl` 1.37.
+
+### Try it on kind
+
+1. Make a kind cluster with gVisor on each node:
+
+   ```sh
+   KUBECONFIG_OUT=$HOME/.kube/kind-boxfork sh scripts/kind-gvisor.sh
+   export KUBECONFIG=$HOME/.kube/kind-boxfork
+   ```
+
+   With Podman, set `KIND_EXPERIMENTAL_PROVIDER=podman` first.
+2. Do the procedure in "Install the chart". In step 1, load the images into the nodes and do not push them:
+
+   ```sh
+   docker save -o boxfork-operator.tar boxfork-operator:dev
+   docker save -o boxfork-helper.tar boxfork-helper:dev
+   kind load image-archive --name boxfork boxfork-operator.tar
+   kind load image-archive --name boxfork boxfork-helper.tar
+   ```
+
+   With Podman, use `podman` in place of `docker`.
+   Podman gives the images the names `localhost/boxfork-operator` and `localhost/boxfork-helper`. Give these names to the chart in step 2.
+
+[scripts/proof/k8s-phase1.sh](../scripts/proof/k8s-phase1.sh) does all of these steps and checks the result.
+
+### Install the chart
+
+There are no published images at this time.
+
+1. Build the two images in the source tree, and push them to a registry that the cluster can use:
+
+   ```sh
+   docker build -f operator/Dockerfile -t boxfork-operator:dev .
+   docker build -f operator/helper.Dockerfile -t boxfork-helper:dev .
+   ```
+
+2. Install the chart.
+   Give the names of your images with `--set image.repository=...` and `--set helperImage.repository=...`:
+
+   ```sh
+   helm install bf operator/chart -n boxfork --create-namespace
+   ```
+
+3. Wait until the API service is ready.
+   It starts test sandboxes to check gVisor and the network. On a new node, this can take some minutes.
+
+   ```sh
+   kubectl -n boxfork rollout status deploy/bf-api --timeout=5m
+   ```
+
+The chart makes an API key in the Secret `bf-api-key`, and it keeps the key at each upgrade.
+To use a key of your own, put it in a Secret and give `--set api.apiKey.existingSecret=<name>`.
+The file [operator/chart/values.yaml](../operator/chart/values.yaml) gives all settings, for example the default image and the timeout.
+
+### Connect a client
+
+1. Make the API service available on your computer:
+
+   ```sh
+   kubectl -n boxfork port-forward svc/bf-api 7070:7070
+   ```
+
+2. In a different terminal, give the address and the key to the client:
+
+   ```sh
+   export BOXFORK_URL=http://127.0.0.1:7070
+   export BOXFORK_API_KEY=$(kubectl -n boxfork get secret bf-api-key -o jsonpath='{.data.api-key}' | base64 -d)
+   ```
+
+3. Use the SDK as on one machine:
+
+   ```python
+   from boxfork import Sandbox
+
+   with Sandbox.create("ubuntu:24.04") as sbx:
+       print(sbx.run("uname -r").stdout)   # 4.19.0-gvisor
+   ```
+
+Each sandbox is a `Sandbox` object and a pod in the namespace `boxfork`:
+
+```sh
+kubectl -n boxfork get sandboxes
+```
+
+### Create a sandbox with kubectl
+
+1. Write the object to a file, for example `sandbox.yaml`:
+
+   ```yaml
+   apiVersion: boxfork.dev/v1alpha1
+   kind: Sandbox
+   metadata:
+     name: my-sandbox
+     namespace: boxfork
+   spec:
+     image: ubuntu:24.04
+     cpu: "1"
+     memoryMB: 1024
+   ```
+
+2. Apply the file, and wait until the phase is `Running`:
+
+   ```sh
+   kubectl apply -f sandbox.yaml
+   kubectl -n boxfork wait sandbox/my-sandbox --for=jsonpath='{.status.phase}'=Running --timeout=3m
+   ```
+
+3. Use the sandbox from a client. Its ID is the name of the object:
+
+   ```python
+   sbx = Sandbox.connect("my-sandbox")
+   print(sbx.run("hostname").stdout)   # my-sandbox
+   ```
+
+The API service finds the object some seconds after its phase is `Running`.
+It waits until the operator sees the network policy in effect on the pod: the condition `NetworkPolicy` is `True`.
+A sandbox that `kubectl` made has no timeout. Delete it with `kubectl delete`, or kill it from a client.
+If the sandbox does not start, `kubectl -n boxfork get sandbox my-sandbox -o wide` shows the cause in the column `Message`.
+
+### What does not work on Kubernetes yet
+
+- Snapshot, fork, suspend, pause and resume. The API gives the error `unsupported`.
+- GPUs through the HTTP API. A `Sandbox` object can ask for GPUs with `gpus: 1`, but nothing ran on a node with a GPU.
+- More than one replica of the API service.
 
 ## Remove it
 

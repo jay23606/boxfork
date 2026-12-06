@@ -79,6 +79,7 @@ Read [architecture.md](architecture.md) first.
 | [internals/engine.md](internals/engine.md) | `internal/engine` | The engine interface, the Docker driver, the test engine, a new backend |
 | [internals/network.md](internals/network.md) | `internal/hostfw`, `cmd/boxfork/metadata.go` | What a sandbox can reach, and how the daemon enforces it |
 | [internals/gpu.md](internals/gpu.md) | `internal/gpu` | GPU discovery, the GPU allocator, the checks |
+| [internals/kubernetes.md](internals/kubernetes.md) | `operator/`, `internal/sandbox/adopt.go` | The `Sandbox` resource, the operator, the Kubernetes engine, the API service, the chart |
 
 ## On GitHub
 
