@@ -76,7 +76,7 @@ The reason is that a pod cannot change its image, its runtime or its resources.
 | `pidsLimit` | The limit of processes. The pod does not apply it. See "Limits". | None |
 | `gpus` | The number of whole GPUs, as the resource `nvidia.com/gpu`. | 0 |
 | `runtimeClassName` | The RuntimeClass of the pod. An empty value means the default runtime of the node. | `gvisor` |
-| `network` | `default` or `none`. `none` puts the pod under the network policy that blocks all traffic. | `default` |
+| `network` | `default` or `none`. `none` puts the pod under the network policy that blocks all traffic. See "A sandbox without network". | `default` |
 | `volumes` | PersistentVolumeClaims to mount: `name`, `mountPath`, `readOnly`. | None |
 | `labels` | The labels of the sandbox, as the manager gives them. | None |
 
@@ -114,8 +114,10 @@ The operator watches Sandbox objects and their pods in one namespace.
 For each change, `SandboxReconciler.Reconcile` does these steps:
 
 1. It reads the Sandbox object. It ignores an object that Kubernetes deletes.
-2. If the object has no pod and its phase is empty or `Pending`, it creates the pod.
-   The pod has an owner reference to the object.
+   It also ignores an object with the label `boxfork.dev/release` of a different release (`--release`).
+2. If the object has no pod and its phase is empty or `Pending`, it reads the object again.
+   It reads from the API server, not from its cache. The cache can be late, and a pod that ran must not start again.
+   If the phase is still empty or `Pending`, it creates the pod. The pod has an owner reference to the object.
 3. If the object has no pod after it ran, it sets `Failed` with the message "the sandbox's pod was deleted".
 4. If a pod with the same name has a different owner, it does not touch that pod. The phase stays `Pending`, and the message names the pod.
 5. If the pod runs, and `--network-policy-check` is set, it checks that the network policy applies to the pod. See "The network".
@@ -139,7 +141,8 @@ The pod of a Sandbox object has these properties:
 | Resources | The request is equal to the limit, for CPU, memory and `nvidia.com/gpu` | A sandbox gets what it asks for, and no more. |
 | Toleration | `nvidia.com/gpu` with the effect `NoSchedule`, only when `gpus` is more than 0 | GPU nodes often have this taint. |
 | Capabilities | `NET_RAW`, `MKNOD` and `AUDIT_WRITE` dropped, no privilege escalation | The same as the containers of the daemon. |
-| Labels | `boxfork.dev/sandbox`, `boxfork.dev/network` | The network policies select pods by these labels. |
+| Seccomp profile | `RuntimeDefault`, for the pod | The default filter of system calls, as on Docker. gVisor applies it in the sandbox too (`--oci-seccomp` of `runsc`, on by default). |
+| Labels | `boxfork.dev/sandbox`, `boxfork.dev/network`, and `boxfork.dev/release` when the object has it | The network policies select pods by the first two labels. |
 
 ## The Kubernetes engine
 
@@ -151,14 +154,14 @@ For the others, it gives an error that matches `engine.ErrUnsupported`. The HTTP
 | `Info` | `Product` is `kubernetes`. `Runtimes` contains `runsc` only when the RuntimeClass of gVisor exists. |
 | `EnsureImage` | It pulls nothing: the kubelet pulls the image when the pod starts. It gives `linux` and the architecture of the API service. |
 | `LocalImage` | It always gives `ErrNotFound`: the API service has no images of its own. |
-| `Create` | It creates a Sandbox object with the label `boxfork.dev/created-by=api`. A name that Kubernetes does not accept, such as `boxfork-sbx_…`, gets `-` in place of each bad character and a part of its hash. |
+| `Create` | It creates a Sandbox object with the labels `boxfork.dev/created-by=api` and `boxfork.dev/release=<release>`. A name that Kubernetes does not accept, such as `boxfork-sbx_…`, gets `-` in place of each bad character and a part of its hash. For a sandbox without network, see "A sandbox without network". |
 | `CopyIn` | It accepts only the helper, and only checks that the object exists. The init container puts the helper in place. |
 | `Start` | It waits until the phase is `Running`. After the network check passed, it also waits for the condition `NetworkPolicy`. It stops at once on a phase that ended or on a reason in `StuckReasons`. After `--start-timeout`, the error gives the cause. |
-| `Exec` | It runs the process through `pods/exec` with a WebSocket, or with SPDY when the server has no WebSocket. |
+| `Exec` | It runs the process in the pod with the name of the object, through `pods/exec`. It uses a WebSocket, or SPDY when the server has no WebSocket. |
 | `Remove` | It deletes the object in the foreground and waits until the object and its pod are gone. |
-| `Inspect`, `List` | They read Sandbox objects. `List` gives only the objects that the API service made. |
+| `Inspect`, `List` | They read Sandbox objects. `List` gives only the objects that the API service of this release made. |
 | `EnsureNetwork` | It checks that the network policy has an effect. See "The network". |
-| `CreateVolume`, `RemoveVolume`, `Volumes` | A volume is a PersistentVolumeClaim with the annotation `boxfork.dev/volume-name`. A claim that a Sandbox object mounts is in use. |
+| `CreateVolume`, `RemoveVolume`, `Volumes` | A volume is a PersistentVolumeClaim with the annotation `boxfork.dev/volume-name` and the labels of `Create`. A claim that a Sandbox object mounts is in use. |
 | `Pause`, `Unpause`, `Commit`, `NetworkSubnets` | `ErrUnsupported`. Snapshots and forks on Kubernetes come in a later phase. |
 | `RemoveImage` | It does nothing and gives no error. There are no snapshot images yet. An error makes the manager log a warning at each sweep. |
 
@@ -168,6 +171,9 @@ The helper gives the environment, the working directory and the user to each com
 Thus the engine refuses an exec with its own environment or working directory, because `pods/exec` cannot set them.
 It accepts the users `""`, `0` and `root`. `pods/exec` runs the process as the user of the container.
 An exec continues when the context of its caller ends, as the engine interface requires.
+
+The engine runs the process only in the pod with the name of the Sandbox object, and only when the object controls that pod.
+The status also gives the name of the pod, but a person who can write the status can change it.
 
 `Close` ends the standard input first. Most processes then stop, and their stream ends without an error.
 After 2 seconds (`CloseGrace`), the engine cuts the stream of a process that still runs.
@@ -207,12 +213,17 @@ The cost is a larger image for the operator, which contains the code of the mana
 The API service takes in a Sandbox object that does not have the label `boxfork.dev/created-by=api`.
 Each `--adopt-every`, 5 seconds by default, `Engine.Found` lists such objects in the phase `Running`.
 After the network check passed, it lists only the objects with the condition `NetworkPolicy`.
+It does not list an object with the label `boxfork.dev/release` of a different release.
+
+With `--isolation=gvisor`, `Manager.Adopt` does not take in an object that does not run under gVisor.
+An object runs under gVisor when its spec and its pod both have a RuntimeClass of gVisor.
 `Manager.Adopt` checks that the helper answers in each new one, and then makes a record with `Adopted` set.
 The ID of the sandbox is the name of the object, so `Sandbox.connect("proof-kubectl")` works.
 
 A sandbox that the API service took in has these rules:
 
 - It has no timeout. The sweep does not kill it.
+- It does not count against `--max-sandboxes`.
 - The start of the API service never removes it. `List` does not give it, and `New` skips its record.
 - `Reconcile` does not remove it when its pod stops.
 - A kill through the HTTP API deletes the Sandbox object.
@@ -222,27 +233,74 @@ The tests are in [internal/sandbox/adopt_test.go](../../internal/sandbox/adopt_t
 
 ## The network
 
-The chart installs two network policies:
+The chart installs four network policies:
 
 | Policy | Pods | Ingress | Egress |
 |---|---|---|---|
-| `<release>-sandboxes` | Sandbox pods with a network | Only from the pod of the API service | All addresses, but not the metadata services of the clouds. DNS on port 53 to these addresses stays open. |
+| `<release>-sandboxes` | Sandbox pods with a network | Only from the pods of the API service | All addresses, but not the metadata services of the clouds and not the address ranges of the cluster. DNS on port 53 stays open to the metadata addresses and to the DNS pods of the cluster. |
 | `<release>-sandboxes-offline` | Sandbox pods with `network: none` | None | None |
+| `<release>-api` | The pods of the API service | Port 7070, from all pods that are not sandboxes, and from addresses that are not in `podCIDRs` | All |
+| `<release>-operator` | The pods of the operator | None from pods. The kubelet probes come from the node. | All |
 
 The blocked addresses are the addresses of `hostfw.Blocked` and `hostfw.Blocked6`, the same as on one machine.
 A test in [operator/chart/chart_test.go](../../operator/chart/chart_test.go) keeps the two lists the same.
 A sandbox can send to the pod of a different sandbox, but the ingress rule of that pod drops the traffic.
+
+### The address ranges of the cluster
+
+The chart cannot find the address ranges of a cluster. You give them in three values:
+
+| Value | Addresses | What a sandbox cannot reach |
+|---|---|---|
+| `networkPolicy.podCIDRs` | The pods | The API service, the operator, and the pods of other namespaces |
+| `networkPolicy.serviceCIDRs` | The services | Each cluster IP, also the IP of the Kubernetes API server |
+| `networkPolicy.nodeCIDRs` | The nodes | Each kubelet, and the address of the Kubernetes API server on the node |
+
+A list can contain IPv4 and IPv6 ranges. The template puts each range in the `except` list of its family.
+On kind, the pods use `10.244.0.0/16` and the services `10.96.0.0/16`. The nodes use the IPv4 range of the network `kind` of Docker or Podman.
+With empty values, a sandbox can reach all of these addresses. The egress check of `EnsureNetwork` then fails, and the API service tells this.
+
+### The check at the start of the API service
 
 A network policy has an effect only when the network plugin of the cluster enforces it.
 Thus `EnsureNetwork` does a test at the start, with two test sandboxes A and B:
 
 1. It waits until the operator sees the policy in effect on the pods of A and B. See "The start of a pod" below.
 2. The API service connects to port 1 of A. The answer "connection refused" proves that A is in reach.
-3. B connects to port 1 of A with the helper. No answer proves that the policy blocks B.
+3. B connects to port 1 of A with the helper. Only a timeout proves that the policy blocks B.
+4. The API service connects to the Kubernetes API server. This proves that the address is in reach.
+5. B connects to the Kubernetes API server. Only a timeout proves that the policy blocks the traffic out of B.
 
+Any other answer, such as "no route to host", does not prove the policy. The check then fails.
 The result goes to `network_isolated` and `metadata_blocked` in `GET /v1/info`.
-If the test fails, the API service starts and logs a warning.
+If the check fails, the API service starts and logs a warning.
 On kind version 0.33, kindnet enforces network policies. The proof script shows this.
+
+### A network plugin that does not enforce network policies
+
+Some network plugins ignore network policies. On such a cluster, these items are true:
+
+- A sandbox with a network can reach the other sandboxes, the metadata service of the cloud and the cluster.
+- The check at the start fails. `GET /v1/info` gives `network_isolated` and `metadata_blocked` as `false`.
+- The operator does not check each pod, because its probe is off. See "The start of a pod".
+- A sandbox without network gets no network only through the RuntimeClass `gvisor-offline`.
+  Without that RuntimeClass, the API service refuses such a sandbox. See the next section.
+
+The same is true with `networkPolicy.enabled=false`.
+
+### A sandbox without network
+
+A sandbox without network must have no network, also when the network plugin ignores the policies.
+Thus `Create` selects the RuntimeClass of the pod in this order:
+
+1. If the RuntimeClass `gvisor-offline` exists, the pod uses it. Its handler `runsc-offline` has `network = "none"`.
+   The sandbox then has only the device `lo`, and the network plugin has no effect on it.
+2. If the check at the start passed, the pod uses `gvisor` and the policy `<release>-sandboxes-offline`.
+3. If not, `Create` gives an error that matches `engine.ErrUnsupported`. The API service does not make the sandbox.
+
+`Found` reports a Sandbox object with `network: none` as without network only in the first two cases.
+The test of gVisor at the start of the API service uses a sandbox with a network, through `kubeengine.Trial`.
+That sandbox runs only the helper, and the API service removes it at once.
 
 ### The start of a pod
 
@@ -254,8 +312,16 @@ Thus the operator checks each pod that runs, with `--network-policy-check`:
 
 1. It connects to port 1 of the pod, with a timeout of `--network-probe-timeout` (500 ms).
    The policy lets in only the API service, so the policy blocks the operator.
-2. If the pod answers, the policy does not apply yet. The condition `NetworkPolicy` is `False`, and the operator tries again after 250 ms.
-3. If the pod does not answer, the condition is `True`. The operator does not check that pod again.
+2. If the pod answers, or the connection fails for a different reason, the condition `NetworkPolicy` is `False`. The operator tries again after 250 ms.
+3. If the connection has a timeout, the condition is `True`. The operator does not check that pod again.
+
+A timeout proves the policy only when a pod that no policy covers answers the operator.
+Thus at its start, the operator makes a control pod: `<operator pod>-netcheck-<suffix>`.
+The control pod has no sandbox labels, and the operator pod owns it.
+The operator connects to port 1 of the control pod, and it must get "connection refused".
+
+If not, the operator logs an error and does not check pods. The condition `NetworkPolicy` then does not come.
+Thus the check at the start of the API service fails, because it waits for that condition.
 
 After the network check passed, the engine hands out a sandbox only when the condition is `True`.
 After 30 seconds without the policy, the operator tries again each 10 seconds.
@@ -269,11 +335,20 @@ For other network plugins, this is not proven.
 
 | Service account | Rights | Scope |
 |---|---|---|
-| `<release>-operator` | `get`, `list`, `watch` Sandbox objects. `update` their status and their finalizers. `get`, `list`, `watch`, `create` pods. It also connects to port 1 of sandbox pods. | The namespace of the release |
-| `<release>-api` | `get`, `list`, `create`, `delete` Sandbox objects and claims. `get`, `create` on `pods/exec`. `get` the network policy of the sandboxes. | The namespace of the release |
-| `<release>-api` | `get` the RuntimeClass `gvisor` only | The cluster |
+| `<release>-operator` | `get`, `list`, `watch` Sandbox objects. `update` their status and their finalizers. `get`, `list`, `watch`, `create` pods. It also connects to port 1 of sandbox pods and of its control pod. | The namespace of the release |
+| `<release>-api` | `get`, `list`, `create`, `delete` Sandbox objects and claims. `get` pods. `get`, `create` on `pods/exec`. `get` the network policy of the sandboxes. | The namespace of the release |
+| `<release>-api` | `get` the RuntimeClasses `gvisor` and `gvisor-offline` only | The cluster |
 
-The operator cannot delete or change a pod. The API service cannot read or change a pod, but it can run a process in one.
+The operator cannot delete or change a pod. The API service cannot change a pod.
+It reads a pod only to check that a Sandbox object controls it, before it runs a process in it.
+
+### Two releases in one namespace
+
+Each release has its name in the label `boxfork.dev/release`.
+The API service puts the label on each Sandbox object and claim that it makes, and it sees only these.
+Thus the start of a second release does not remove the sandboxes of the first release.
+The operator copies the label to the pod, and it does not reconcile an object with the label of a different release.
+Each operator reconciles a Sandbox object without the label. In a namespace with two releases, give the label to each object that `kubectl` makes.
 
 ## gVisor on the nodes
 
@@ -283,6 +358,11 @@ Each node that runs sandboxes needs these items:
 - the containerd runtime `runsc`, with `ConfigPath = "/etc/containerd/runsc.toml"`
 - the file `/etc/containerd/runsc.toml` with `overlay2 = "none"` in `[runsc_config]`
 - the RuntimeClass `gvisor` with the handler `runsc`
+- the containerd runtime `runsc-offline`, with `ConfigPath = "/etc/containerd/runsc-offline.toml"`
+- the file `/etc/containerd/runsc-offline.toml` with `overlay2 = "none"` and `network = "none"` in `[runsc_config]`
+- the RuntimeClass `gvisor-offline` with the handler `runsc-offline`
+
+With `--set runtimeClass.create=true`, the chart makes the two RuntimeClasses. The nodes still need the runtimes.
 
 With `overlay2 = "none"`, the files that a sandbox writes go to the snapshot of containerd, not to the memory of gVisor.
 Snapshots on Kubernetes will need this, as on one machine. See [snapshots-and-forks.md](snapshots-and-forks.md).
@@ -295,6 +375,7 @@ Snapshots on Kubernetes will need this, as on one machine. See [snapshots-and-fo
   - the pod, the status, and the idempotency of the operator
   - each method of the engine, the exec and the network check
   - the blocked addresses of the chart
+  - each network policy of the chart. The tests render the chart with Go `text/template`, and also with `helm template` when Helm is on the `PATH`.
 - The CRD test fails when `go generate` was not run after a change to the types.
 - [scripts/proof/k8s-phase1.sh](../../scripts/proof/k8s-phase1.sh) installs the chart again on a kind cluster and does the checks of this phase. It prints `PASS` or `FAIL` for each check.
 
@@ -303,6 +384,7 @@ Snapshots on Kubernetes will need this, as on one machine. See [snapshots-and-fo
 - Nothing ran on a node with an NVIDIA GPU. The tests check only the pod spec: the resource `nvidia.com/gpu` and the toleration. The proof script checks only that a Sandbox object that asks for a GPU stays `Pending` on a cluster with no GPU.
 - The proof ran only on one kind cluster: one node, arm64, Kubernetes 1.37.0, containerd 2.3.4, kindnet, on Podman. It did not run on a cloud cluster or on a cluster with more nodes.
 - The check of the policy at the start of a pod is proven only with kindnet. See "The start of a pod".
+- The check of the traffic out of a sandbox uses one address, the Kubernetes API server. It does not prove the other blocked ranges.
 - `pidsLimit` is kept in the spec, but the pod does not apply it. Kubernetes sets the limit of processes for each node, with `podPidsLimit` of the kubelet.
 - Snapshot, fork, suspend, pause and resume are not available. The API gives `501 unsupported` or switches them off.
 - An exec as root runs as the user of the container. Some images do not run as root.

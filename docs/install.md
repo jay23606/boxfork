@@ -303,11 +303,17 @@ Nothing ran on a cloud cluster or on a node with a GPU.
 
 ### What the cluster needs
 
-- gVisor on each node that runs sandboxes, and the RuntimeClass `gvisor` with the handler `runsc`.
-  The containerd runtime `runsc` must have `overlay2 = "none"`.
+- gVisor on each node that runs sandboxes, with two containerd runtimes and two RuntimeClasses:
+
+  | RuntimeClass | Handler | Settings of `runsc` | Use |
+  |---|---|---|---|
+  | `gvisor` | `runsc` | `overlay2 = "none"` | All sandboxes with a network |
+  | `gvisor-offline` | `runsc-offline` | `overlay2 = "none"`, `network = "none"` | Sandboxes without network. They have only the device `lo`. |
+
   [scripts/kind-gvisor.sh](../scripts/kind-gvisor.sh) shows the files and the settings.
-- A network plugin that enforces network policies.
-  Without one, sandboxes can reach each other and the metadata service of the cloud. The API service then logs a warning.
+  With `--set runtimeClass.create=true`, the chart makes the two RuntimeClasses. The nodes still need the runtimes.
+- A network plugin that enforces network policies. See "If the network plugin ignores network policies".
+- The address ranges of the pods, the services and the nodes of the cluster. See "Give the address ranges of the cluster".
 - A default storage class, for the state of the API service and for volumes.
 - Helm and `kubectl`. We used Helm 4.3 and `kubectl` 1.37.
 
@@ -347,10 +353,14 @@ There are no published images at this time.
    ```
 
 2. Install the chart.
-   Give the names of your images with `--set image.repository=...` and `--set helperImage.repository=...`:
+   Give the names of your images with `--set image.repository=...` and `--set helperImage.repository=...`.
+   Give the address ranges of the cluster. These are the values for kind on Podman:
 
    ```sh
-   helm install bf operator/chart -n boxfork --create-namespace
+   helm install bf operator/chart -n boxfork --create-namespace \
+     --set 'networkPolicy.podCIDRs={10.244.0.0/16}' \
+     --set 'networkPolicy.serviceCIDRs={10.96.0.0/16}' \
+     --set 'networkPolicy.nodeCIDRs={10.89.0.0/24}'
    ```
 
 3. Wait until the API service is ready.
@@ -360,9 +370,52 @@ There are no published images at this time.
    kubectl -n boxfork rollout status deploy/bf-api --timeout=5m
    ```
 
+4. Make sure that the API service saw the network keep sandboxes apart.
+   Find the line "boxfork API service is serving" in the log of the API service:
+
+   ```sh
+   kubectl -n boxfork logs deploy/bf-api | grep 'is serving'
+   ```
+
+   It must give `"network_isolated":true`.
+
 The chart makes an API key in the Secret `bf-api-key`, and it keeps the key at each upgrade.
 To use a key of your own, put it in a Secret and give `--set api.apiKey.existingSecret=<name>`.
 The file [operator/chart/values.yaml](../operator/chart/values.yaml) gives all settings, for example the default image and the timeout.
+
+### Give the address ranges of the cluster
+
+A sandbox must not reach the cluster itself: the API service, the operator, the Kubernetes API server, the kubelets and the pods of other namespaces.
+The network policy of the sandboxes blocks the address ranges that you give in three values:
+
+| Value | Addresses | On kind |
+|---|---|---|
+| `networkPolicy.podCIDRs` | The pods | `10.244.0.0/16` |
+| `networkPolicy.serviceCIDRs` | The services | `10.96.0.0/16` |
+| `networkPolicy.nodeCIDRs` | The nodes | The IPv4 range of the network `kind`, for example `10.89.0.0/24` on Podman or `172.18.0.0/16` on Docker |
+
+On kind, get the ranges with these commands:
+
+```sh
+kubectl -n kube-system get configmap kubeadm-config -o jsonpath='{.data.ClusterConfiguration}' | grep -E 'podSubnet|serviceSubnet'
+docker network inspect kind | grep Subnet
+```
+
+On a cloud cluster, get the ranges from the settings of the cluster and of its network.
+A list can contain IPv4 and IPv6 ranges.
+With empty values, a sandbox can reach the cluster. The API service then reports the network as not isolated.
+
+### If the network plugin ignores network policies
+
+Some network plugins ignore network policies. Then these items are true:
+
+- A sandbox with a network can reach the other sandboxes, the metadata service of the cloud and the cluster.
+- The API service starts. It logs a warning and gives `network_isolated` and `metadata_blocked` as `false` in `GET /v1/info`.
+- A sandbox without network still has no network, because it uses the RuntimeClass `gvisor-offline`.
+- Without the RuntimeClass `gvisor-offline`, the API service refuses a sandbox without network with the error `unsupported`.
+
+The same is true when you install the chart with `--set networkPolicy.enabled=false`.
+Use such a cluster only for code that you trust.
 
 ### Connect a client
 
