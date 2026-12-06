@@ -1,0 +1,22 @@
+# The image of boxfork-operator: the operator and the API service, one
+# binary in two modes. Build it from the root of the repository, because the
+# operator module uses the core module beside it:
+#
+#   docker build -f operator/Dockerfile -t boxfork-operator:dev .
+FROM golang:1.26 AS build
+ARG VERSION=dev
+WORKDIR /src
+COPY go.mod ./
+COPY internal ./internal
+COPY operator/go.mod operator/go.sum ./operator/
+WORKDIR /src/operator
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
+COPY operator ./
+RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /boxfork-operator ./cmd/boxfork-operator
+
+FROM scratch
+COPY --from=build /boxfork-operator /usr/local/bin/boxfork-operator
+COPY LICENSE /LICENSE
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/boxfork-operator"]

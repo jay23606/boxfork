@@ -1,0 +1,128 @@
+{{- if not .Values.api.apiKey.existingSecret }}
+{{- $name := include "boxfork.apiKeySecret" . }}
+{{- $old := lookup "v1" "Secret" .Release.Namespace $name }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}
+  labels: {{- include "boxfork.labels" . | nindent 4 }}
+type: Opaque
+data:
+  {{- if and $old (index $old.data .Values.api.apiKey.key) }}
+  {{ .Values.api.apiKey.key }}: {{ index $old.data .Values.api.apiKey.key }}
+  {{- else }}
+  {{ .Values.api.apiKey.key }}: {{ printf "abx_%s" (randAlphaNum 48) | b64enc }}
+  {{- end }}
+---
+{{- end }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ .Release.Name }}-api-state
+  labels: {{- include "boxfork.labels" . | nindent 4 }}
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with .Values.api.persistence.storageClass }}
+  storageClassName: {{ . }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.api.persistence.size }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-api
+  labels:
+    {{- include "boxfork.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+spec:
+  # One replica: the state of the sandboxes is one file on one claim. The old
+  # one stops before the new one starts.
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels:
+      {{- include "boxfork.selector" . | nindent 6 }}
+      app.kubernetes.io/component: api
+  template:
+    metadata:
+      labels:
+        {{- include "boxfork.selector" . | nindent 8 }}
+        app.kubernetes.io/component: api
+    spec:
+      serviceAccountName: {{ .Release.Name }}-api
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: api
+          image: {{ include "boxfork.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - api
+            - --namespace=$(POD_NAMESPACE)
+            - --release={{ .Release.Name }}
+            - --state-dir=/var/lib/boxfork
+            - --isolation={{ .Values.api.isolation }}
+            - --runtime-class={{ .Values.runtimeClass.name }}
+            - --offline-runtime-class={{ .Values.runtimeClass.offlineName }}
+            - --default-image={{ .Values.api.defaultImage }}
+            - --default-timeout={{ .Values.api.defaultTimeout }}
+            - --max-timeout={{ .Values.api.maxTimeout }}
+            - --max-sandboxes={{ .Values.api.maxSandboxes }}
+            - --default-cpus={{ .Values.api.defaultCPUs }}
+            - --default-memory-mb={{ .Values.api.defaultMemoryMB }}
+            - --start-timeout={{ .Values.api.startTimeout }}
+            - --volume-size={{ .Values.api.volumes.size }}
+            - --storage-class={{ .Values.api.volumes.storageClass }}
+            - --volume-access-mode={{ .Values.api.volumes.accessMode }}
+            {{- if .Values.networkPolicy.enabled }}
+            - --network-policy={{ .Release.Name }}-sandboxes
+            {{- end }}
+          env:
+            - name: POD_NAMESPACE
+              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+            - name: BOXFORK_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "boxfork.apiKeySecret" . }}
+                  key: {{ .Values.api.apiKey.key }}
+          ports:
+            - {name: http, containerPort: 7070}
+          # It starts sandboxes to check gVisor and the network before it
+          # serves: that takes up to a few minutes on a cold node.
+          startupProbe:
+            httpGet: {path: /v1/health, port: http}
+            periodSeconds: 5
+            failureThreshold: 72
+          readinessProbe:
+            httpGet: {path: /v1/health, port: http}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /v1/health, port: http}
+            periodSeconds: 20
+          volumeMounts:
+            - {name: state, mountPath: /var/lib/boxfork}
+          resources: {{- toYaml .Values.api.resources | nindent 12 }}
+          securityContext: {{- include "boxfork.securityContext" . | nindent 12 }}
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: {{ .Release.Name }}-api-state
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-api
+  labels: {{- include "boxfork.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.api.service.type }}
+  selector:
+    {{- include "boxfork.selector" . | nindent 4 }}
+    app.kubernetes.io/component: api
+  ports:
+    - {name: http, port: {{ .Values.api.service.port }}, targetPort: http}

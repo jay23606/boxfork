@@ -1,0 +1,15 @@
+{{- if .Values.runtimeClass.create }}
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata:
+  name: {{ .Values.runtimeClass.name }}
+  labels: {{- include "boxfork.labels" . | nindent 4 }}
+handler: {{ .Values.runtimeClass.handler }}
+---
+apiVersion: node.k8s.io/v1
+kind: RuntimeClass
+metadata:
+  name: {{ .Values.runtimeClass.offlineName }}
+  labels: {{- include "boxfork.labels" . | nindent 4 }}
+handler: {{ .Values.runtimeClass.offlineHandler }}
+{{- end }}

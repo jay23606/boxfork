@@ -1,0 +1,114 @@
+package v1alpha1
+
+import (
+	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+// The CRD the chart installs is what controller-gen makes of the types here
+// today: a field added to a type and not to the chart fails this test.
+// Rerun `go generate ./api/...` in the operator module to fix it.
+func TestCRDMatchesTypes(t *testing.T) {
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := os.ReadFile(filepath.Join(root, "chart", "crds", "boxfork.dev_sandboxes.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, gen := range []struct{ name, file string }{
+		{"crd", ""},
+		{"object", "zz_generated.deepcopy.go"},
+	} {
+		cmd := exec.Command("go", "tool", "controller-gen", gen.name, "paths=./api/...", "output:stdout")
+		cmd.Dir = root
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		got, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("controller-gen %s: %v\n%s", gen.name, err, stderr.String())
+		}
+		have := want
+		if gen.file != "" {
+			if have, err = os.ReadFile(gen.file); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !bytes.Equal(got, have) {
+			t.Errorf("the committed output of controller-gen %s is out of date: run `go generate ./api/...` in the operator module", gen.name)
+		}
+	}
+}
+
+func TestPhaseMovesOnlyForward(t *testing.T) {
+	all := []Phase{"", PhasePending, PhaseRunning, PhaseSucceeded, PhaseFailed}
+	allowed := map[[2]Phase]bool{}
+	for from, tos := range moves {
+		for _, to := range tos {
+			allowed[[2]Phase{from, to}] = true
+		}
+	}
+	for _, from := range all {
+		for _, seen := range all[1:] {
+			got := from.Next(seen)
+			switch {
+			case seen == from:
+				if got != from {
+					t.Errorf("%q seen again moved to %q", from, got)
+				}
+			case allowed[[2]Phase{from, seen}]:
+				if got != seen {
+					t.Errorf("%q -> %q is allowed, got %q", from, seen, got)
+				}
+			default:
+				if got != from {
+					t.Errorf("%q -> %q is not allowed, but moved to %q", from, seen, got)
+				}
+			}
+		}
+	}
+	// The ends are ends, and what ran never waits again.
+	for _, c := range []struct{ from, seen, want Phase }{
+		{PhaseFailed, PhaseRunning, PhaseFailed},
+		{PhaseSucceeded, PhasePending, PhaseSucceeded},
+		{PhaseRunning, PhasePending, PhaseRunning},
+		{PhasePending, PhaseRunning, PhaseRunning},
+		{PhaseRunning, PhaseFailed, PhaseFailed},
+		{"", PhasePending, PhasePending},
+	} {
+		if got := c.from.Next(c.seen); got != c.want {
+			t.Errorf("%q seeing %q: got %q, want %q", c.from, c.seen, got, c.want)
+		}
+	}
+	if !PhaseFailed.Terminal() || !PhaseSucceeded.Terminal() || PhaseRunning.Terminal() || PhasePending.Terminal() {
+		t.Error("Terminal is wrong")
+	}
+}
+
+func TestRuntimeClassAndNetworkDefaults(t *testing.T) {
+	var s Sandbox
+	if rc := s.RuntimeClass(); rc == nil || *rc != DefaultRuntimeClass {
+		t.Errorf("no runtime class named: got %v, want gvisor", rc)
+	}
+	empty := ""
+	s.Spec.RuntimeClassName = &empty
+	if rc := s.RuntimeClass(); rc != nil {
+		t.Errorf("an empty runtime class is the node's default, got %q", *rc)
+	}
+	other := "kata"
+	s.Spec.RuntimeClassName = &other
+	if rc := s.RuntimeClass(); rc == nil || *rc != "kata" {
+		t.Errorf("got %v, want kata", rc)
+	}
+	if s.NetworkMode() != NetworkDefault {
+		t.Errorf("network left out: got %q", s.NetworkMode())
+	}
+	s.Spec.Network = NetworkNone
+	if s.NetworkMode() != NetworkNone {
+		t.Errorf("got %q", s.NetworkMode())
+	}
+}

@@ -25,7 +25,7 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 14 | Version 1 and version 2, with a proof between them | Accepted |
 | 15 | Documentation in Simplified Technical English, in the repository | Accepted |
 | 16 | The name is boxfork | Accepted on 5 December 2026 |
-| 17 | Clusters run on Kubernetes, with boxfork resources of their own | Accepted on 5 December 2026 |
+| 17 | Clusters run on Kubernetes, with boxfork resources of their own | Accepted on 5 December 2026. Step 1 is built: the operator, `Sandbox` and the API service. |
 
 ## 1. Sandboxes for agents first, open source, on your own machine
 

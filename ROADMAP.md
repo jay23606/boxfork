@@ -145,14 +145,15 @@ These items make the project easy to contribute to and safe to publish.
 
 ## Version 3: clusters and Kubernetes
 
-Versions 1 and 2 run on one machine, and boxfork has no cluster support now.
+Versions 1 and 2 run on one machine.
+Step 1 of version 3 is built: [internals/kubernetes.md](docs/internals/kubernetes.md) describes it.
 Version 3 runs boxfork on Kubernetes, and joins more than one cluster or cloud.
 The mode with one machine stays as it is: one binary, no database, no Kubernetes.
 [Decision 17](docs/decisions.md#17-clusters-run-on-kubernetes-with-boxfork-resources-of-their-own) gives the design.
 
 | Step | Item | State |
 |---|---|---|
-| 1 | The operator and the `Sandbox` resource: each sandbox is a gVisor pod with CPU and GPUs ([#71](https://github.com/mvplab-ai/boxfork/issues/71)) | Open. Next after the work in progress. |
+| 1 | The operator and the `Sandbox` resource: each sandbox is a gVisor pod with CPU and GPUs ([#71](https://github.com/mvplab-ai/boxfork/issues/71)) | Built. Proven on one kind cluster with gVisor. GPUs on a real node are not proven. |
 | 2 | Snapshots, forks and pools on Kubernetes: `SandboxSnapshot`, `SandboxPool` and a node agent ([#74](https://github.com/mvplab-ai/boxfork/issues/74)) | Open |
 | 3 | A guide for a few plain machines with k3s ([#75](https://github.com/mvplab-ai/boxfork/issues/75)) | Open. Needs machines. |
 | 4 | More than one cluster or cloud under one control service, with one SQLite file ([#38](https://github.com/mvplab-ai/boxfork/issues/38)) | Built for daemons: `boxfork-control`, the join, `placement` ([docs/clusters.md](docs/clusters.md)). Proven only with test servers on one computer. Open: the API service of a Kubernetes cluster must join. |

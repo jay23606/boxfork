@@ -137,8 +137,9 @@ It did not run on a machine with an NVIDIA GPU, on x86_64 or on a cloud account.
 Thus nothing about GPUs is proven yet.
 The tool kit for models did not run with a live model yet.
 
-boxfork runs on one machine now, and has no cluster support.
-Version 3 of the roadmap adds more than one machine and Kubernetes.
+boxfork runs on one machine. The first step of Kubernetes support is built: a `Sandbox` resource, its operator and the API service.
+The proof ran on one kind cluster with gVisor. See [the Kubernetes section of install.md](docs/install.md#on-kubernetes).
+Version 3 of the roadmap adds snapshots on Kubernetes and more than one cluster.
 
 The work on version 2 started.
 Pools and the kept connection for commands are complete.

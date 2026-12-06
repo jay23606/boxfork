@@ -1,0 +1,56 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-operator
+  labels:
+    {{- include "boxfork.labels" . | nindent 4 }}
+    app.kubernetes.io/component: operator
+spec:
+  # One at a time: what it does is safe to do twice, but there is nothing to
+  # gain from a second one.
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "boxfork.selector" . | nindent 6 }}
+      app.kubernetes.io/component: operator
+  template:
+    metadata:
+      labels:
+        {{- include "boxfork.selector" . | nindent 8 }}
+        app.kubernetes.io/component: operator
+    spec:
+      serviceAccountName: {{ .Release.Name }}-operator
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: operator
+          image: {{ include "boxfork.image" . }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - operator
+            - --namespace=$(POD_NAMESPACE)
+            - --release={{ .Release.Name }}
+            - --helper-image={{ .Values.helperImage.repository }}:{{ .Values.helperImage.tag | default .Chart.AppVersion }}
+            {{- if .Values.networkPolicy.enabled }}
+            # The API service hands out a sandbox only once this check saw
+            # the policy in effect on its pod.
+            - --network-policy-check
+            {{- end }}
+          env:
+            - name: POD_NAMESPACE
+              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
+            # The pod the check of the probe makes belongs to this pod.
+            - name: POD_NAME
+              valueFrom: {fieldRef: {fieldPath: metadata.name}}
+          ports:
+            - {name: health, containerPort: 8081}
+          readinessProbe:
+            httpGet: {path: /readyz, port: health}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /healthz, port: health}
+            periodSeconds: 20
+          resources: {{- toYaml .Values.operator.resources | nindent 12 }}
+          securityContext: {{- include "boxfork.securityContext" . | nindent 12 }}

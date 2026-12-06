@@ -129,6 +129,9 @@ type record struct {
 	// Pool is set on a sandbox that waits in a pool to be handed out. Like
 	// an unfinished copy it is nobody's yet and is not listed.
 	Pool string `json:"pool,omitempty"`
+	// Adopted is set on a sandbox the daemon did not make but took in; see
+	// Adopt. Adopt alone decides when the daemon lets go of it.
+	Adopted bool `json:"adopted,omitempty"`
 	// draining is set on a waiting sandbox its pool no longer keeps, from
 	// the moment that is decided until it is removed: it is not handed out
 	// in between.
@@ -482,6 +485,9 @@ type Manager struct {
 	// dnsWarned makes the warning about name servers that cannot be set for
 	// any sandbox appear once, not once a sandbox.
 	dnsWarned sync.Once
+	// notGVisor are the sandboxes made outside the daemon that Adopt leaves
+	// out for running without gVisor, so that it says so once for each.
+	notGVisor map[string]bool
 	// helloWait is how long a sandbox's helper has to answer when its
 	// connection for commands is opened, stall how long it may leave
 	// untaken what is sent down it, and openRetry how long after a failed
@@ -580,6 +586,12 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 			continue
 		}
 		rec.lastUsed = now
+		if rec.Adopted {
+			// Not the daemon's: the engine's list of the daemon's containers
+			// never has it, and it is not removed for that. The next Adopt
+			// takes it in again if it still runs.
+			continue
+		}
 		if rec.ContainerID == "" {
 			// Suspended: its files are in a snapshot, and it holds no GPUs.
 			if rec.State != StateSuspended {
@@ -963,12 +975,14 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (Sandbox, error
 	return out, nil
 }
 
-// owned counts the sandboxes that are somebody's, or are being copied for
-// somebody: all but those waiting in pools. The caller holds m.mu.
+// owned counts the sandboxes the daemon made that are somebody's, or are
+// being copied for somebody: all but those waiting in pools and those made
+// outside the daemon and taken in, which the limit does not cover. The
+// caller holds m.mu.
 func (m *Manager) owned() int {
 	n := 0
 	for _, rec := range m.boxes {
-		if rec.Pool == "" {
+		if rec.Pool == "" && !rec.Adopted {
 			n++
 		}
 	}
@@ -1748,8 +1762,10 @@ func (m *Manager) Reconcile(ctx context.Context) []string {
 	var drifted []string
 	for _, rec := range m.boxes {
 		switch {
-		case rec.dying, rec.ContainerID == "":
+		case rec.dying, rec.ContainerID == "", rec.Adopted:
 			// Being removed, or suspended: no container to compare with.
+			// Or not the daemon's: Adopt follows it, and its container is
+			// not the daemon's to remove when it ends.
 		case !alive[rec.ContainerID]:
 			dead = append(dead, lost{rec, rec.ContainerID})
 		case paused[rec.ContainerID] != (rec.State == StatePaused):
