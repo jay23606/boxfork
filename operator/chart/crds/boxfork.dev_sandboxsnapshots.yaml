@@ -1,0 +1,129 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: sandboxsnapshots.boxfork.dev
+spec:
+  group: boxfork.dev
+  names:
+    categories:
+    - boxfork
+    kind: SandboxSnapshot
+    listKind: SandboxSnapshotList
+    plural: sandboxsnapshots
+    shortNames:
+    - sbxsnap
+    singular: sandboxsnapshot
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .spec.sandbox
+      name: Sandbox
+      type: string
+    - jsonPath: .status.nodeName
+      name: Node
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    - jsonPath: .status.image
+      name: Image
+      priority: 1
+      type: string
+    - jsonPath: .status.message
+      name: Message
+      priority: 1
+      type: string
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          SandboxSnapshot is the files of a running Sandbox, saved as an image in the
+          cluster's registry. A Sandbox made from that image has the files, on any
+          node. Running processes and memory are not saved.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              SandboxSnapshotSpec names the Sandbox whose files are saved. It cannot
+              change after the SandboxSnapshot is made.
+            properties:
+              sandbox:
+                description: |-
+                  Sandbox is the name of a running Sandbox in the same namespace. The
+                  node agent of its node saves the files of its container.
+                minLength: 1
+                type: string
+            required:
+            - sandbox
+            type: object
+            x-kubernetes-validations:
+            - message: the spec of a SandboxSnapshot cannot change; make a new SandboxSnapshot
+              rule: self == oldSelf
+          status:
+            description: SandboxSnapshotStatus is what the node agent reports.
+            properties:
+              image:
+                description: |-
+                  Image is the image that holds the saved files, with its digest. A
+                  Sandbox with this image starts from them, on any node.
+                type: string
+              layers:
+                description: Layers is how many layers Image has.
+                format: int32
+                type: integer
+              message:
+                description: Message says why the snapshot failed, or what it waits
+                  for.
+                type: string
+              nodeName:
+                description: NodeName is the node whose agent saved the files.
+                type: string
+              phase:
+                description: Phase is where the snapshot is in its life; see SnapshotPhase.
+                enum:
+                - Pending
+                - Ready
+                - Failed
+                type: string
+              size:
+                description: Size is the size of the layer of saved files, compressed,
+                  in bytes.
+                format: int64
+                type: integer
+              sourceImage:
+                description: SourceImage is the image the Sandbox ran.
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: 'the name of a SandboxSnapshot has at most 63 characters: it is
+            the tag of its image'
+          rule: size(self.metadata.name) <= 63
+    served: true
+    storage: true
+    subresources:
+      status: {}

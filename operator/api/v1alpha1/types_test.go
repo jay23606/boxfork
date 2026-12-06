@@ -16,9 +16,14 @@ func TestCRDMatchesTypes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, err := os.ReadFile(filepath.Join(root, "chart", "crds", "boxfork.dev_sandboxes.yaml"))
-	if err != nil {
-		t.Fatal(err)
+	// controller-gen prints the CRDs one after the other, by name.
+	var want []byte
+	for _, name := range []string{"sandboxes", "sandboxsnapshots"} {
+		crd, err := os.ReadFile(filepath.Join(root, "chart", "crds", "boxfork.dev_"+name+".yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, crd...)
 	}
 	for _, gen := range []struct{ name, file string }{
 		{"crd", ""},
@@ -86,6 +91,30 @@ func TestPhaseMovesOnlyForward(t *testing.T) {
 	}
 	if !PhaseFailed.Terminal() || !PhaseSucceeded.Terminal() || PhaseRunning.Terminal() || PhasePending.Terminal() {
 		t.Error("Terminal is wrong")
+	}
+}
+
+func TestSnapshotPhaseEndsAreEnds(t *testing.T) {
+	for _, c := range []struct{ from, want, got SnapshotPhase }{
+		{"", SnapshotPending, SnapshotPending},
+		{"", SnapshotReady, SnapshotReady},
+		{"", SnapshotFailed, SnapshotFailed},
+		{SnapshotPending, SnapshotReady, SnapshotReady},
+		{SnapshotPending, SnapshotFailed, SnapshotFailed},
+		{SnapshotPending, "", SnapshotPending},
+		// A snapshot that is ready is not taken again, nor made to fail; one
+		// that failed is not tried again.
+		{SnapshotReady, SnapshotPending, SnapshotReady},
+		{SnapshotReady, SnapshotFailed, SnapshotReady},
+		{SnapshotFailed, SnapshotPending, SnapshotFailed},
+		{SnapshotFailed, SnapshotReady, SnapshotFailed},
+	} {
+		if got := c.from.Next(c.want); got != c.got {
+			t.Errorf("%q asked for %q: got %q, want %q", c.from, c.want, got, c.got)
+		}
+	}
+	if !SnapshotReady.Done() || !SnapshotFailed.Done() || SnapshotPending.Done() || SnapshotPhase("").Done() {
+		t.Error("Done is wrong")
 	}
 }
 
