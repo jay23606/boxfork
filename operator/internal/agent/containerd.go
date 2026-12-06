@@ -1,0 +1,209 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"time"
+
+	containerd "github.com/containerd/containerd/v2/client"
+	"github.com/containerd/containerd/v2/core/content"
+	"github.com/containerd/containerd/v2/core/diff"
+	"github.com/containerd/containerd/v2/core/images"
+	"github.com/containerd/containerd/v2/core/leases"
+	"github.com/containerd/containerd/v2/core/remotes"
+	"github.com/containerd/containerd/v2/core/remotes/docker"
+	"github.com/containerd/containerd/v2/pkg/namespaces"
+	"github.com/containerd/containerd/v2/pkg/rootfs"
+	"github.com/containerd/errdefs"
+	"github.com/containerd/platforms"
+	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+)
+
+// Namespace is containerd's namespace of the containers of Kubernetes.
+const Namespace = "k8s.io"
+
+// Containerd saves the containers of the node's containerd, through its
+// socket. containerd itself reads the files and writes their difference; the
+// agent mounts nothing.
+type Containerd struct {
+	Client *containerd.Client
+	// TempDir holds each new layer until it is in the registry.
+	TempDir string
+	// Origin fetches the layers of an image from the registry the image came
+	// from, for the layers the node no longer keeps: containerd can drop a
+	// layer once it is unpacked (discard_unpacked_layers).
+	Origin remotes.Resolver
+	Now    func() time.Time
+}
+
+// NewOrigin is a resolver of public registries, without a login.
+func NewOrigin() remotes.Resolver {
+	return docker.NewResolver(docker.ResolverOptions{Hosts: docker.ConfigureDefaultRegistries(
+		docker.WithAuthorizer(docker.NewDockerAuthorizer()),
+	)})
+}
+
+// Save freezes the container while containerd writes the difference
+// between its files and its image's, then makes that difference the top
+// layer of a new image, without the container's mount points.
+func (c *Containerd) Save(ctx context.Context, id string) (_ *Image, err error) {
+	ctx = namespaces.WithNamespace(ctx, Namespace)
+	// What the save writes into containerd lives as long as the lease, and
+	// no longer: the agent keeps no images on the node.
+	ctx, done, err := c.Client.WithLease(ctx, leases.WithRandomID(), leases.WithExpiration(time.Hour))
+	if err != nil {
+		return nil, fmt.Errorf("taking a lease of containerd: %w", err)
+	}
+	var file *os.File
+	release := func() {
+		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		done(dctx)
+		if file != nil {
+			file.Close()
+			os.Remove(file.Name())
+		}
+	}
+	defer func() {
+		if err != nil {
+			release()
+		}
+	}()
+
+	cont, err := c.Client.LoadContainer(ctx, id)
+	if err != nil {
+		return nil, fmt.Errorf("finding the container %s: %w", id, err)
+	}
+	info, err := cont.Info(ctx)
+	if err != nil {
+		return nil, err
+	}
+	spec, err := cont.Spec(ctx)
+	if err != nil {
+		return nil, err
+	}
+	cs := c.Client.ContentStore()
+	base, err := c.Client.ImageService().Get(ctx, info.Image)
+	if err != nil {
+		return nil, fmt.Errorf("finding the image %s of the container: %w", info.Image, err)
+	}
+	manifest, err := images.Manifest(ctx, cs, base.Target, platforms.Default())
+	if err != nil {
+		return nil, fmt.Errorf("reading the manifest of %s: %w", info.Image, err)
+	}
+	config, err := content.ReadBlob(ctx, cs, manifest.Config)
+	if err != nil {
+		return nil, fmt.Errorf("reading the config of %s: %w", info.Image, err)
+	}
+
+	diffDesc, err := c.diff(ctx, cont, info.Snapshotter, info.SnapshotKey)
+	if err != nil {
+		return nil, err
+	}
+	ra, err := cs.ReaderAt(ctx, diffDesc)
+	if err != nil {
+		return nil, err
+	}
+	defer ra.Close()
+	if file, err = os.CreateTemp(c.TempDir, "layer-*.tar.gz"); err != nil {
+		return nil, err
+	}
+	var drop []string
+	for _, m := range spec.Mounts {
+		drop = append(drop, m.Destination)
+	}
+	diffID, sum, size, err := compress(content.NewReader(ra), file, drop)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now
+	if c.Now != nil {
+		now = c.Now
+	}
+	layer := ocispec.Descriptor{Digest: sum, Size: size}
+	out, mediaType, cfg, err := stack(manifest, config, layer, diffID, now())
+	if err != nil {
+		return nil, err
+	}
+	img := &Image{Manifest: out, MediaType: mediaType, Base: info.Image, Size: size, Release: release}
+	for _, l := range manifest.Layers {
+		img.Blobs = append(img.Blobs, Blob{Descriptor: l, Open: c.opener(info.Image, l)})
+	}
+	name := file.Name()
+	img.Blobs = append(img.Blobs, Blob{Descriptor: layer, Open: func(context.Context) (io.ReadCloser, error) { return os.Open(name) }}, cfg)
+	return img, nil
+}
+
+// diff has containerd write the difference between the container's files
+// and its image's, uncompressed, while the container is frozen.
+func (c *Containerd) diff(ctx context.Context, cont containerd.Container, snapshotter, key string) (ocispec.Descriptor, error) {
+	task, err := cont.Task(ctx, nil)
+	if err != nil {
+		return ocispec.Descriptor{}, fmt.Errorf("the container does not run: %w", err)
+	}
+	return frozen(ctx, task, func() (ocispec.Descriptor, error) {
+		return rootfs.CreateDiff(ctx, key, c.Client.SnapshotService(snapshotter), c.Client.DiffService(),
+			diff.WithMediaType(ocispec.MediaTypeImageLayer))
+	})
+}
+
+// pausable is what frozen needs of a task.
+type pausable interface {
+	Status(context.Context) (containerd.Status, error)
+	Pause(context.Context) error
+	Resume(context.Context) error
+}
+
+// frozen runs read with the task paused, and resumes it after, whatever
+// read did and whatever became of ctx. A task paused already stays paused.
+func frozen[T any](ctx context.Context, task pausable, read func() (T, error)) (out T, err error) {
+	st, err := task.Status(ctx)
+	if err != nil {
+		return out, err
+	}
+	if st.Status != containerd.Paused {
+		if err := task.Pause(ctx); err != nil {
+			return out, fmt.Errorf("freezing the container: %w", err)
+		}
+		defer func() {
+			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+			defer cancel()
+			if rerr := task.Resume(rctx); rerr != nil {
+				err = errors.Join(err, fmt.Errorf("resuming the container: %w", rerr))
+			}
+		}()
+	}
+	return read()
+}
+
+// opener reads a layer of the image from the node, or, where the node no
+// longer keeps it, from the registry the image came from.
+func (c *Containerd) opener(ref string, desc ocispec.Descriptor) func(context.Context) (io.ReadCloser, error) {
+	return func(ctx context.Context) (io.ReadCloser, error) {
+		ctx = namespaces.WithNamespace(ctx, Namespace)
+		ra, err := c.Client.ContentStore().ReaderAt(ctx, desc)
+		if err == nil {
+			return readCloser{content.NewReader(ra), ra}, nil
+		}
+		if !errdefs.IsNotFound(err) || c.Origin == nil {
+			return nil, err
+		}
+		f, err := c.Origin.Fetcher(ctx, ref)
+		if err != nil {
+			return nil, fmt.Errorf("the node no longer has the layer %s, and %s cannot be reached for it: %w", desc.Digest, ref, err)
+		}
+		rc, err := f.Fetch(ctx, desc)
+		if err != nil {
+			return nil, fmt.Errorf("the node no longer has the layer %s, and fetching it from %s failed: %w", desc.Digest, ref, err)
+		}
+		return rc, nil
+	}
+}
+
+type readCloser struct {
+	io.Reader
+	io.Closer
+}
