@@ -1,0 +1,52 @@
+---
+title: Sandbox
+description: A sandbox is an isolated Linux environment in which an agent runs commands. One sandbox is one container under gVisor.
+---
+
+import GvisorWall from '../../../components/GvisorWall.astro';
+
+<p class="bf-lede">A sandbox is an isolated Linux environment in which a client runs commands. One sandbox is one container. An agent can damage a sandbox without risk to your data.</p>
+
+<GvisorWall />
+
+## What you can do with a sandbox
+
+- Create it from an image, for example `python:3.12`, or from a snapshot.
+- Run commands in it, and read the output and the exit code.
+- Read and write its files.
+- Snapshot it and fork it.
+- Pause it and resume it.
+- Kill it.
+
+```python
+from boxfork import Sandbox
+
+with Sandbox.create("python:3.12", timeout=600) as sbx:
+    print(sbx.run("python3 -c 'print(6 * 7)'").stdout)   # 42
+```
+
+## What a sandbox gets
+
+| Item | Default | How to change it |
+|---|---|---|
+| Image | `ubuntu:24.04` | `--image`, or `--snapshot` |
+| Life | 5 minutes, then the daemon kills it | `--timeout 30m`. `--timeout 0` never ends. |
+| GPUs | none | `--gpu 1` gives one whole GPU. See [GPUs](/concepts/gpu/). |
+| Network | the internet, but not the other sandboxes on Docker | `--no-network` |
+| Isolation | gVisor, if it is installed | Install gVisor with the [installer](/install/). |
+
+The daemon gives these defaults. A person who runs the daemon can change them, see the [configuration reference](/reference/configuration/).
+
+## What a sandbox cannot do
+
+- It cannot reach the metadata service of a cloud machine. A rule in the firewall blocks it.
+- On Docker, it cannot reach the other sandboxes.
+- It cannot run Docker.
+
+A sandbox can reach the services that listen on the machine itself, on more than `127.0.0.1`.
+The [security model](/security/) gives each boundary, and what is not protected.
+
+## Read more
+
+- [User guide: what a sandbox can reach](/guide/#what-a-sandbox-can-reach)
+- [CLI reference](/reference/cli/) and [Python SDK reference](/reference/python-sdk/)

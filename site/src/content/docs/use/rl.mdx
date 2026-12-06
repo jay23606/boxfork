@@ -1,0 +1,70 @@
+---
+title: RL with boxfork
+description: Run many environments for reinforcement learning, each from the same snapshot. What is built today, and what is planned.
+---
+
+import RLLoop from '../../../components/RLLoop.astro';
+
+<p class="bf-lede">Reinforcement learning needs many environments at the same time, and each episode must start from the same state. A snapshot gives that state. A pool or a fork gives many copies of it.</p>
+
+<RLLoop />
+
+## What is built and what is planned
+
+| Item | State |
+|---|---|
+| Snapshot of a prepared environment | <span class="bf-status" data-s="built">built</span> |
+| Fork: many copies of one sandbox | <span class="bf-status" data-s="built">built</span> |
+| Pool of a snapshot: copies kept started, a create in 1.6 ms | <span class="bf-status" data-s="built">built</span> |
+| A whole GPU for each sandbox | <span class="bf-status" data-s="built">built</span> |
+| Reset a sandbox to a snapshot, with the same ID ([#13](https://github.com/mvplab-ai/boxfork/issues/13)): on a daemon, not on Kubernetes | <span class="bf-status" data-s="built">built</span> |
+| Async Python SDK ([#14](https://github.com/mvplab-ai/boxfork/issues/14)) | <span class="bf-status" data-s="planned">planned</span> |
+| Environment wrapper with `reset()` and `step()` ([#15](https://github.com/mvplab-ai/boxfork/issues/15)) | <span class="bf-status" data-s="planned">planned</span> |
+| A "trusted" isolation level for your own code ([#16](https://github.com/mvplab-ai/boxfork/issues/16)) | <span class="bf-status" data-s="planned">planned</span> |
+| Shared-GPU mode for trusted sandboxes ([#17](https://github.com/mvplab-ai/boxfork/issues/17)) | <span class="bf-status" data-s="planned">planned</span> |
+
+The `reset()` in the diagram is `sandbox.reset(snapshot)`. On a daemon, a reset took a median of 167.9 ms, and 63.9 ms from a pool of the snapshot. See [Reset](/concepts/reset/). The loop below creates a sandbox for each episode instead: it also works on Kubernetes.
+
+## The loop today
+
+1. Prepare one sandbox: install the packages, copy the task.
+2. Save it as a snapshot.
+3. Create a pool of the snapshot, so that each new episode starts at once.
+4. For each episode, create a sandbox from the snapshot, take the steps, and kill it.
+
+```python
+from boxfork import Pool, Sandbox
+
+with Sandbox.create("python:3.12-slim") as env:
+    env.run("pip install --quiet gymnasium")
+    env.files.write("/work/task.py", task_code)
+    snap = env.snapshot()                       # the start state
+
+Pool.create(snapshot=snap, size=8).wait()       # eight episodes kept ready
+
+for episode in range(1000):
+    with Sandbox.create(snapshot=snap) as sbx:  # from the pool
+        for step in range(max_steps):
+            action = policy(observation)
+            result = sbx.run(f"python3 /work/task.py --action {action}")
+            observation, reward = parse(result.stdout)
+```
+
+`policy`, `parse`, `task_code` and `max_steps` are your code. boxfork gives the sandbox, the snapshot and the pool.
+
+## Many environments at the same time
+
+- `sbx.fork(n)` makes `n` copies of a sandbox that runs, with the same files.
+- A pool of the snapshot keeps copies started. On the test machine, a create from it took a median of 1.6 ms.
+- Each copy has its own processes. A change in one copy does not go to the others.
+
+## Limits
+
+- A snapshot keeps files, not processes or memory. Each episode starts its processes again.
+- A simulator that uses the GPU is not proven under gVisor ([#59](https://github.com/mvplab-ai/boxfork/issues/59)).
+- The number of sandboxes that one machine holds is not measured yet ([#58](https://github.com/mvplab-ai/boxfork/issues/58)).
+
+## Read more
+
+- [Reset](/concepts/reset/) and [Warm pool](/concepts/pools/)
+- [Roadmap: kit for reinforcement learning](/roadmap/#2-kit-for-reinforcement-learning-python)

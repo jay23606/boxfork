@@ -1,0 +1,84 @@
+---
+// A node drain on Kubernetes: the operator moves a sandbox to a different node, with its files and the same ID.
+import AnimFigure from './AnimFigure.astro';
+---
+
+<AnimFigure
+	class="dr"
+	viewBox="0 0 700 290"
+	label="Two Kubernetes nodes. A sandbox with the ID sbx_q4m2 runs on node 1. Node 1 is drained. The operator saves the files of the sandbox and starts it on node 2. The sandbox keeps its ID and its files."
+>
+	<defs>
+		<marker id="dr-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+			<path d="M0 0 L10 5 L0 10 z" class="accfill"></path>
+		</marker>
+	</defs>
+
+	<!-- the nodes -->
+	<g class="n1">
+		<rect class="tagbg" x="30" y="214" width="280" height="48"></rect>
+		<text class="tag" x="44" y="243" style="font-size:13px">node 1</text>
+	</g>
+	<g class="cordon">
+		<rect class="accfill" x="190" y="226" width="106" height="24"></rect>
+		<text class="ts" x="198" y="243" style="fill:#141414">drained</text>
+	</g>
+
+	<rect class="tagbg" x="390" y="214" width="280" height="48"></rect>
+	<text class="tag" x="404" y="243" style="font-size:13px">node 2</text>
+
+	<path class="acc arc" pathLength="1" d="M170 98 C 260 20, 440 20, 520 98" marker-end="url(#dr-arrow)"></path>
+
+	<!-- the sandbox: it starts on node 1, and moves to node 2 -->
+	<g class="sbx">
+		<rect class="box" x="90" y="100" width="160" height="114"></rect>
+		<rect class="tagbg" x="90" y="88" width="80" height="18"></rect>
+		<text class="tag" x="97" y="101">sbx_q4m2</text>
+		<text class="ts" x="102" y="132">/work/hello.txt</text>
+		<text class="ts" x="102" y="196">same ID, same files</text>
+	</g>
+
+	<Fragment slot="caption">
+		A <b>drain</b> moves each sandbox to a different node. The ID and the files stay. The processes start again, as after a snapshot.
+	</Fragment>
+</AnimFigure>
+
+<style>
+	:global(.dr) {
+		--d: 9s;
+	}
+	:global(.dr) :global(svg) * {
+		transform-box: fill-box;
+		transform-origin: center;
+	}
+	/* The end state: the sandbox is on node 2, and node 1 is drained. */
+	:global(.dr) .sbx { transform: translateX(360px); }
+	:global(.dr) .arc { stroke-dasharray: 1; stroke-dashoffset: 0; }
+	:global(.dr) .n1 { opacity: 0.35; }
+
+	:global(.dr) .sbx { animation: dr-sbx var(--d) cubic-bezier(0.45, 0, 0.2, 1) infinite both; }
+	:global(.dr) .arc { animation: dr-arc var(--d) ease-in-out infinite both; }
+	:global(.dr) .cordon { animation: dr-cordon var(--d) ease-out infinite both; }
+	:global(.dr) .n1 { animation: dr-n1 var(--d) ease-out infinite both; }
+
+	@keyframes dr-cordon {
+		0%, 14% { opacity: 0; }
+		20%, 100% { opacity: 1; }
+	}
+	@keyframes dr-n1 {
+		0%, 14% { opacity: 1; }
+		22%, 100% { opacity: 0.35; }
+	}
+	@keyframes dr-arc {
+		0%, 26% { stroke-dashoffset: 1; opacity: 0; }
+		30% { opacity: 1; }
+		40% { stroke-dashoffset: 0; opacity: 1; }
+		70% { stroke-dashoffset: 0; opacity: 1; }
+		78%, 100% { stroke-dashoffset: 0; opacity: 0.25; }
+	}
+	@keyframes dr-sbx {
+		0%, 34% { transform: translate(0, 0); }
+		47% { transform: translate(180px, -70px); }
+		60%, 100% { transform: translate(360px, 0); }
+	}
+</style>

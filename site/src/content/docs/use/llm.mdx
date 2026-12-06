@@ -1,0 +1,109 @@
+---
+title: Use with any LLM
+description: Give a boxfork sandbox to an agent app over MCP, to any model that calls tools, or to a model that writes code blocks.
+---
+
+import { Tabs, TabItem, Aside } from '@astrojs/starlight/components';
+import ToolLoop from '../../../components/ToolLoop.astro';
+
+<p class="bf-lede">boxfork contains no model, and the daemon never calls a model. A model gets a sandbox in one of three ways. Select the way that your model or app supports.</p>
+
+<ToolLoop />
+
+| Your model or app | How it gets a sandbox | What boxfork gives |
+|---|---|---|
+| An agent app that speaks MCP, for example Claude Code, Codex or Cursor | The app starts `boxfork mcp` | Ten tools over MCP |
+| A model API with tool calls: OpenAI-compatible APIs such as GLM and DeepSeek, Claude, Gemini | Your loop sends the tools, and runs each tool call | `Toolkit.tools()` and `Toolkit.run_tool_call()` |
+| A model without tool calls | The model writes code blocks in its text | `Toolkit.run_code_blocks()` |
+
+<Tabs>
+<TabItem label="MCP">
+
+Add the MCP server to the agent app. In Claude Code, use this command:
+
+```sh
+claude mcp add boxfork -- boxfork mcp
+```
+
+All other MCP clients use the same command, `boxfork mcp`.
+The agent gets a sandbox of its own on its first call.
+When the agent disconnects, `boxfork mcp` removes the sandboxes that the agent started, unless you start it with `--keep`.
+
+</TabItem>
+<TabItem label="Tool calls">
+
+The tools are plain JSON Schema. This loop works with each API that is compatible with the OpenAI Chat Completions API:
+
+```python
+from boxfork import Toolkit
+
+with Toolkit(image="python:3.12-slim") as kit:
+    while True:
+        reply = client.chat.completions.create(model=model, messages=messages,
+                                               tools=kit.tools("openai"))
+        message = reply.choices[0].message
+        messages.append(message)
+        if not message.tool_calls:
+            break
+        for call in message.tool_calls:
+            messages.append(kit.run_tool_call(call).as_openai_message())
+```
+
+- `kit.tools("anthropic")` gives the tools for the Anthropic Messages API. Send each result back with `as_anthropic_block()`.
+- `kit.tools("gemini")` gives the tools for the Gemini API.
+- `run_tool_call()` reads the tool calls of all these APIs.
+
+</TabItem>
+<TabItem label="Code blocks">
+
+Some models cannot call tools. Such a model writes code blocks in its answer.
+`run_code_blocks()` runs each Python, shell or JavaScript block in the sandbox, and returns the output as text:
+
+```python
+from boxfork import Toolkit
+
+with Toolkit(image="python:3.12-slim") as kit:
+    output = kit.run_code_blocks(model_reply_text)   # None if the reply has no code block
+    # send output back to the model as the next message
+```
+
+</TabItem>
+</Tabs>
+
+## The ten tools
+
+| Tool | What it does |
+|---|---|
+| `sandbox_create` | Create a sandbox. |
+| `sandbox_exec` | Run a command and return the output and the exit code. |
+| `sandbox_read_file` | Read a file. |
+| `sandbox_write_file` | Write a file. |
+| `sandbox_snapshot` | Save the files of a sandbox. |
+| `sandbox_fork` | Make copies of a sandbox. |
+| `sandbox_reset` | Put a sandbox back to the files of a snapshot, under the same ID. |
+| `sandbox_list` | List the sandboxes. |
+| `sandbox_kill` | Remove a sandbox. |
+| `gpu_list` | List the GPUs and who has them. |
+
+The [MCP and tools reference](/reference/mcp-and-tools/) gives each field.
+
+## A recorded run with GLM 5.4
+
+On 5 December 2026, the model `z-ai/glm-5.4` did a task through OpenRouter, on a daemon with Podman on a Mac.
+It wrote `/work/primes.py`, ran it, forked its sandbox into 2 copies, ran a command in each copy, and killed both copies.
+The answer was correct: there are 9592 primes below 100000. The ten requests cost USD 0.015.
+The [tutorial](/tutorial/#a-recorded-run-with-glm-54) gives each tool call.
+
+<Aside type="note" title="Not proven yet">
+In that run, the model got the tools as text in its prompt, not in the `tools` field of the API. A run with the `tools` field of a live API is issue [#7](https://github.com/mvplab-ai/boxfork/issues/7). Other models are not tested yet, and no live run used the MCP server with an agent app.
+</Aside>
+
+## Rules for the sandboxes of an agent
+
+- The session moves the timeout of a sandbox later while the agent uses it.
+- One API key gives access to all sandboxes. The agent can see and kill the sandboxes of other agents. Give an agent its own daemon when it must not touch them.
+
+## Read more
+
+- [Tutorial, part 5: give a sandbox to an LLM](/tutorial/#part-5-give-a-sandbox-to-an-llm)
+- [User guide: give it to an agent](/guide/#give-it-to-an-agent)

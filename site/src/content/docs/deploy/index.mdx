@@ -1,0 +1,54 @@
+---
+title: "Deploy: choose a setup"
+description: Run boxfork on one Linux machine, on AWS or Google Cloud, on Kubernetes with k3s, or as many clusters behind one address.
+---
+
+<p class="bf-lede">Start with one machine. Move to more machines only when you need them. The SDKs, the CLI and the MCP server work the same way with each setup.</p>
+
+| Setup | Use it when | Guide | Proof |
+|---|---|---|---|
+| One Linux machine | You want the simple start, or a GPU sandbox | [Install](/install/) | Ran on Ubuntu 24.04 on arm64, and on one x86_64 VM with a GPU |
+| AWS | You want a cloud machine on AWS | [AWS](/aws/) | Not run on a real account yet ([#3](https://github.com/mvplab-ai/boxfork/issues/3)) |
+| Google Cloud | You want a cloud machine, also with a GPU | [Google Cloud](/gcp/) | Ran with an NVIDIA L4 on 6 December 2026 |
+| Kubernetes with k3s | You have a few Linux machines and no Kubernetes | [k3s](/k3s/) | Ran on 3 Google Cloud VMs, 46 checks passed |
+| A Kubernetes cluster that you have | You run Kubernetes already | [Install on Kubernetes](/install/#on-kubernetes) | Ran on kind clusters only |
+| Many machines or clusters | You want one address for all of them | [Many hosts behind one address](/clusters/) | Ran on one computer only |
+
+## One machine
+
+One binary changes a Linux machine with Docker into a sandbox service. There is no Kubernetes, no database and no account.
+On a Linux machine, one command installs gVisor and the service. On a GPU machine, it also installs the NVIDIA Container Toolkit.
+
+```sh
+make dist VERSION=0.1.0     # on a computer with Go 1.26 or later
+scp dist/install.sh dist/boxfork-linux-amd64.tar.gz <user>@<machine>:
+ssh <user>@<machine> sudo sh install.sh --from ./boxfork-linux-amd64.tar.gz
+```
+
+The [install guide](/install/) tells you how to upgrade, how to use HTTPS, and how to remove boxfork.
+
+## A cloud machine
+
+The guides for [AWS](/aws/) and [Google Cloud](/gcp/) give the machine type, the firewall, and a script that installs boxfork while a new machine starts.
+For GPU sandboxes, select a machine with an NVIDIA GPU.
+
+## Kubernetes
+
+On Kubernetes, boxfork is a Helm chart: the operator, the API service, a node agent on each node, and a registry for snapshots.
+A drain of a node moves its sandboxes to a different node, with their files and their IDs. See [Clusters](/concepts/clusters/).
+
+- [Run boxfork on k3s](/k3s/) makes a cluster from three plain Linux machines.
+- [Install on Kubernetes](/install/#on-kubernetes) uses a cluster that you have.
+
+GPUs on Kubernetes are not proven. For GPU sandboxes, use one machine.
+
+## Many clusters behind one address
+
+`boxfork-control` puts many daemons and Kubernetes clusters behind one address, and a label such as `region=eu` chooses where a sandbox runs.
+See [Many hosts behind one address](/clusters/).
+
+## What cannot host it
+
+boxfork needs a Linux machine where gVisor can make namespaces: a virtual machine or bare metal.
+Clouds that rent only containers, such as Runpod Pods, cannot run gVisor ([#78](https://github.com/mvplab-ai/boxfork/issues/78)).
+The [install guide](/install/#what-cannot-host-it) gives the details.

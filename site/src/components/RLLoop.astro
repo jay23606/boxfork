@@ -1,0 +1,90 @@
+---
+// The loop of reinforcement learning on boxfork: each episode starts from the same snapshot,
+// the agent takes steps, and a reset puts the sandbox back to the snapshot.
+import AnimFigure from './AnimFigure.astro';
+---
+
+<AnimFigure
+	class="rl"
+	viewBox="0 0 700 285"
+	label="A prepared snapshot on the left. A reset starts an episode in a sandbox from the snapshot. The agent takes steps: each step runs an action in the sandbox and gets an observation and a reward. At the end of the episode, a reset puts the sandbox back to the snapshot, and the next episode starts."
+>
+	<defs>
+		<marker id="rl-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+			<path d="M0 0 L10 5 L0 10 z" class="inkfill"></path>
+		</marker>
+		<marker id="rl-arrow-acc" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+			<path d="M0 0 L10 5 L0 10 z" class="accfill"></path>
+		</marker>
+	</defs>
+
+	<!-- the snapshot -->
+	<rect class="card" x="32" y="82" width="140" height="84" rx="3"></rect>
+	<rect class="card" x="26" y="88" width="140" height="84" rx="3"></rect>
+	<rect class="card" x="20" y="94" width="140" height="84" rx="3"></rect>
+	<text class="th" x="34" y="130">snapshot</text>
+	<text class="tm" x="34" y="152">the start state</text>
+
+	<!-- reset: snapshot to sandbox -->
+	<path class="acc rs" pathLength="1" d="M172 112 L 300 112" marker-end="url(#rl-arrow-acc)"></path>
+	<text class="ts" x="196" y="100">reset()</text>
+
+	<!-- the episode -->
+	<g class="ep">
+		<rect class="box" x="306" y="56" width="200" height="150"></rect>
+		<rect class="tagbg" x="306" y="44" width="74" height="18"></rect>
+		<text class="tag" x="313" y="57">sandbox</text>
+		<text class="ts st s1" x="320" y="92">step 1: run action</text>
+		<text class="ts st s2" x="320" y="116">step 2: run action</text>
+		<text class="ts st s3" x="320" y="140">step 3: run action</text>
+		<text class="ts" x="320" y="190">episode</text>
+	</g>
+
+	<!-- step: agent and sandbox -->
+	<rect class="card" x="580" y="94" width="104" height="72" rx="3"></rect>
+	<text class="th" x="632" y="126" text-anchor="middle">Agent</text>
+	<text class="tm" x="632" y="148" text-anchor="middle">policy</text>
+	<path class="thin" d="M580 112 L 512 112" marker-end="url(#rl-arrow)"></path>
+	<path class="thin" d="M506 150 L 574 150" marker-end="url(#rl-arrow)"></path>
+	<text class="tm" x="518" y="104">action</text>
+	<text class="tm" x="512" y="170">reward</text>
+
+	<!-- next episode -->
+	<path class="thin back" d="M406 206 C 406 252, 96 252, 96 182" marker-end="url(#rl-arrow)"></path>
+	<text class="tm" x="251" y="276" text-anchor="middle">next episode: the same start state</text>
+
+	<Fragment slot="caption">
+		Each episode starts from the same <b>snapshot</b>. The agent takes steps in the sandbox. A <b>reset</b> puts the sandbox back to the snapshot for the next episode.
+	</Fragment>
+</AnimFigure>
+
+<style>
+	:global(.rl) {
+		--d: 10s;
+	}
+	:global(.rl) :global(svg) * {
+		transform-box: fill-box;
+		transform-origin: center;
+	}
+	:global(.rl) .rs { stroke-dasharray: 1; }
+	:global(.rl) .rs { animation: rl-rs var(--d) ease-in-out infinite both; }
+	:global(.rl) .st { animation: var(--d) ease-out infinite both; }
+	:global(.rl) .s1 { animation-name: rl-s1; }
+	:global(.rl) .s2 { animation-name: rl-s2; }
+	:global(.rl) .s3 { animation-name: rl-s3; }
+	:global(.rl) .ep { animation: rl-ep var(--d) ease-in-out infinite both; }
+
+	@keyframes rl-rs {
+		0% { stroke-dashoffset: 1; opacity: 0; }
+		10%, 100% { stroke-dashoffset: 0; opacity: 1; }
+	}
+	@keyframes rl-ep {
+		0%, 8% { opacity: 0.3; }
+		14%, 88% { opacity: 1; }
+		94% { opacity: 0.3; }
+		100% { opacity: 0.3; }
+	}
+	@keyframes rl-s1 { 0%, 20% { opacity: 0; } 26%, 88% { opacity: 1; } 94%, 100% { opacity: 0; } }
+	@keyframes rl-s2 { 0%, 40% { opacity: 0; } 46%, 88% { opacity: 1; } 94%, 100% { opacity: 0; } }
+	@keyframes rl-s3 { 0%, 60% { opacity: 0; } 66%, 88% { opacity: 1; } 94%, 100% { opacity: 0; } }
+</style>

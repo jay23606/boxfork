@@ -1,0 +1,67 @@
+---
+title: Clusters
+description: Run boxfork on Kubernetes, move sandboxes off a drained node, and put many clusters behind one address.
+---
+
+import DrainMove from '../../../components/DrainMove.astro';
+
+<p class="bf-lede">One machine is the simple start. When it is not enough, boxfork runs on Kubernetes, and one control service puts many machines and clusters behind one address. Your code does not change.</p>
+
+<video class="bf-film" controls playsinline preload="none" poster="/media/boxfork-clusters-poster.jpg" src="/media/boxfork-clusters.mp4" aria-label="Film: boxfork clusters, 76 seconds"></video>
+
+<p class="bf-caption">boxfork on clusters, in 76 seconds: a drain, a move with the files, and a placement by label. The runs in the film are on kind clusters.</p>
+
+## The Kubernetes operator
+
+On Kubernetes, boxfork is a Helm chart. It has these parts:
+
+- **The operator.** It makes one gVisor pod for each `Sandbox` object.
+- **The API service.** It speaks the same HTTP API as the daemon. The SDKs, the CLI and the MCP server work with no change.
+- **The node agent.** It runs on each node, and saves the files of a sandbox for snapshots, forks and moves.
+- **A registry** for the images of the snapshots.
+
+A team can also create sandboxes with `kubectl` and GitOps.
+A fork can start on a different node.
+
+## A drain moves the sandboxes
+
+<DrainMove />
+
+When a node goes out of use, the operator moves each sandbox on it to a different node.
+The node agent saves the files, and the next pod starts from them. The ID of the sandbox does not change.
+The sandbox is paused from the save to the end of the move. Thus a write that the client saw end is not lost.
+The processes stop: a move keeps the files only, as a snapshot does.
+
+On a kind cluster with two worker nodes, `kubectl drain` moved 4 sandboxes in 15 seconds, and no write that the client saw succeed was lost.
+On three Google Cloud VMs with k3s, a drain moved 2 sandboxes with their files in 18 seconds.
+
+## The control service
+
+`boxfork-control` puts many daemons and Kubernetes clusters behind one address, with one API key.
+
+- Each daemon or cluster joins the control service. It opens the connections itself, so it needs no open port.
+- A label such as `region=eu` chooses where a new sandbox runs.
+- A request for a sandbox goes to the cluster of that sandbox.
+- If the control service stops, the sandboxes continue to run.
+
+```python
+from boxfork import Sandbox
+
+cpu = Sandbox.create(placement={"cloud": "aws"})
+gpu = Sandbox.create(gpu=1, placement={"region": "europe-west4"})
+```
+
+A daemon ignores the placement. Thus the same code works with one daemon and with the control service.
+
+## Not proven
+
+- A managed cloud cluster, the cluster autoscaler and Karpenter in a live run.
+- GPU nodes on Kubernetes. The API service on Kubernetes refuses a sandbox with a GPU.
+- The control service across two machines or a real network. Its runs were on one computer.
+
+## Read more
+
+- [Run boxfork on k3s](/k3s/): three Linux machines, step by step
+- [Many hosts behind one address](/clusters/)
+- [Install on Kubernetes](/install/#on-kubernetes) and [drain a node](/install/#drain-a-node-and-upgrade-boxfork)
+- [Internals: Kubernetes](/internals/kubernetes/)
