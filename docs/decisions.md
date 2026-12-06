@@ -30,6 +30,7 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 19 | Snapshots on Kubernetes: a node agent and a registry. Pools stay in the API service | Accepted on 5 December 2026. Changed on 5 December 2026: a namespace for the agent, two logins of the registry. |
 | 20 | A drain moves the sandboxes of a node: a budget refuses the eviction, and the operator moves each sandbox when the node is marked | Accepted on 5 December 2026 |
 | 21 | A reset gives a sandbox a new container from the snapshot, under the same ID | Accepted on 6 December 2026. Built on a daemon, not on Kubernetes. |
+| 22 | The async Python client has its own HTTP code on asyncio and the standard library. Both clients get their requests and answers from one module | Accepted on 6 December 2026 |
 
 ## 1. Sandboxes for agents first, open source, on your own machine
 
@@ -492,3 +493,51 @@ Issue [#13](https://github.com/mvplab-ai/boxfork/issues/13) asks for a reset tha
 - A container of a pool has no GPU and no environment variables. A reset with a GPU or with `env` does not use a pool.
 - The leases of commands are more code than the count of uses that they replace.
 - An old container that the engine does not remove or stop makes the reset fail with 500. The sandbox is in the new container all the same. The daemon removes the old container later.
+
+## 22. The async Python client has its own HTTP code on asyncio and the standard library
+
+**Context.** A trainer for reinforcement learning drives hundreds of sandboxes from one program.
+With the sync client, each sandbox needs a thread. A thread that waits in `urllib` cannot be stopped. Thus its command continues on the daemon.
+Issue [#14](https://github.com/mvplab-ai/boxfork/issues/14) asks for an async client with the same calls as the sync client.
+
+The SDK uses only the standard library of Python. It has no dependencies.
+
+**Decision.**
+
+- `boxfork.aio` has `AsyncSandbox`, `AsyncSnapshot`, `AsyncVolume`, `AsyncPool`, `gpus` and `host_info`. Each has the calls of its sync twin, with the same names and the same arguments.
+- The async client has its own HTTP/1.1 client on asyncio streams, in [sdk/python/src/boxfork/_ahttp.py](../sdk/python/src/boxfork/_ahttp.py). It uses only the standard library: `asyncio`, `ssl`, `http.client` for the headers, and `urllib.request` for the proxy settings.
+- It does only what the API of the daemon needs:
+  - a request with a JSON body or a file body
+  - an answer with a length, in chunks, or to the end of the connection
+  - TLS, and an HTTP proxy for a daemon on a different machine.
+- It keeps the rules of the sync client. It does not follow a redirect. It does not use a proxy for a local daemon. The API key does not go to a proxy.
+- The calls of one event loop to one address share connections. At most `BOXFORK_MAX_CONNECTIONS` connections are open at one time, 100 if the variable is not set. A call above the limit waits for a free connection.
+- A connection goes back to the shared set only when the client read its answer to the end. When no call is in progress, the client closes all connections.
+- A cancelled call closes its connection. The daemon then stops the command of the call.
+- [sdk/python/src/boxfork/_api.py](../sdk/python/src/boxfork/_api.py) is the one place for the shapes. It makes each request, reads each answer and changes each error answer into an exception, for the two clients. It does no input or output.
+- The data classes are the same classes in the two clients: `SandboxInfo`, `CommandResult`, `Entry`, `Mount` and `GPU`.
+- The `Toolkit` stays sync only.
+
+**Reason.**
+
+- A dependency such as `httpx` or `aiohttp` breaks the promise of no dependencies. As an optional extra, it gives a second set of proxy and redirect rules to keep the same as the rules of the sync client.
+- The API of the daemon needs a small part of HTTP/1.1. The client is 447 lines, and the tests of both clients cover it.
+- `asyncio.to_thread` around the sync client needs one thread for each call in progress. It also does not stop a cancelled call: the thread continues to wait.
+- One module for the shapes makes it impossible for the two clients to send different requests or to raise different errors for the same answer.
+  A test makes sure that the two clients have the same public calls with the same arguments.
+- The limit of connections keeps a program with many sandboxes from opening one socket for each call. 100 is the default limit of `aiohttp` and `httpx`.
+- The `Toolkit` does a few tool calls for each turn of a model, and it can be used from many threads. `asyncio.to_thread(kit.run_tool_call, call)` is enough. A second copy of its session rules gives two copies of the code that is most difficult to get correct.
+
+**Other choices.**
+
+- `httpx` as a dependency. Not selected: see the reasons above.
+- `aiohttp` or `httpx` as an optional extra, for example `boxfork[async]`. Not selected: see the reasons above.
+- An async client that calls the sync client in threads. Not selected: a cancel does not stop the call.
+- One client that is async, with a sync wrapper. Not selected: the sync client then needs an event loop in each call. It then cannot run in a program that has a running loop.
+
+**Cost.**
+
+- We keep an HTTP client. It does not do HTTP/2, a redirect or a second try.
+- A call on a connection that the daemon closes at the same time fails with `DaemonUnreachable`. The client does not send it again, because a second create or a second command is not safe. The daemon closes a connection after 2 minutes without a request.
+- An `AsyncToolkit` is not built. An async program uses `asyncio.to_thread` for the tool kit.
+- The tests of the sync client also run against the async client, through a bridge in [sdk/python/tests/clients.py](../sdk/python/tests/clients.py). The bridge is test code that we must keep.

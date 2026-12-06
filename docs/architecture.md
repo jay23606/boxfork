@@ -92,7 +92,7 @@ All clients use the same HTTP API ([internal/api/server.go](../internal/api/serv
 | Client | Source | How it calls the daemon |
 |---|---|---|
 | CLI | [cmd/boxfork/cli.go](../cmd/boxfork/cli.go), [internal/client/client.go](../internal/client/client.go) | Each command, such as `boxfork create`, is one or more HTTP requests through `client.Client`. The command `boxfork exec` always asks for a streamed command (`Client.ExecStream`). |
-| Python SDK | [sdk/python/src/boxfork](../sdk/python/src/boxfork) | HTTP with the standard library of Python. `Sandbox.run` asks for a streamed command only when the caller gives a callback for the output. |
+| Python SDK | [sdk/python/src/boxfork](../sdk/python/src/boxfork) | HTTP with the standard library of Python. A sync client and an async client for `asyncio`, with the same calls. [_api.py](../sdk/python/src/boxfork/_api.py) makes the requests and reads the answers for the two. `Sandbox.run` asks for a streamed command only when the caller gives a callback for the output. |
 | TypeScript SDK | [sdk/typescript/src](../sdk/typescript/src) | HTTP. It does not have the pool calls. |
 | MCP server | [internal/mcp/server.go](../internal/mcp/server.go), [internal/mcp/session.go](../internal/mcp/session.go) | `Session.Call` sends each tool call to `POST /v1/tools/{name}` through `Client.CallTool`. |
 | tool kit | [sdk/python/src/boxfork/toolkit.py](../sdk/python/src/boxfork/toolkit.py), [sdk/typescript/src/toolkit.ts](../sdk/typescript/src/toolkit.ts) | Gets the tool definitions from `GET /v1/tools` and sends each tool call to `POST /v1/tools/{name}`. |
@@ -203,7 +203,7 @@ The control service is a second module, `boxfork/control`, in [control/](../cont
 | [control/cmd/boxfork-control](../control/cmd/boxfork-control) | The binary of the control service: `serve`, `token`, `forget`. | `router`, `store`, `apikey`, `join` |
 | [control/internal/router](../control/internal/router) | The HTTP API of the control service. It puts each new object in a cluster and sends each request to its cluster. | `store`, `api`, `join`, `sandbox`, `tools` |
 | [control/internal/store](../control/internal/store) | The SQLite file of the control service: the clusters and the cluster of each object. | `modernc.org/sqlite`, `join` |
-| [sdk/python](../sdk/python) | The Python SDK: `Sandbox`, `Snapshot`, `Volume`, `Pool`, `Toolkit`. It has no dependencies. New features come here first. | The HTTP API |
+| [sdk/python](../sdk/python) | The Python SDK: `Sandbox`, `Snapshot`, `Volume`, `Pool`, `Toolkit`, and the async client `AsyncSandbox`, `AsyncSnapshot`, `AsyncVolume`, `AsyncPool`. It has no dependencies. New features come here first. | The HTTP API |
 | [sdk/typescript](../sdk/typescript) | The TypeScript SDK. It does not have the pool calls. | The HTTP API |
 | [scripts/install.sh](../scripts/install.sh) | The installer for a Linux machine. [scripts/install_test.sh](../scripts/install_test.sh) does tests on it with stand-ins. | A POSIX shell |
 | [scripts/cloud-startup.sh](../scripts/cloud-startup.sh) | Installs boxfork at the first start of a new cloud machine. | `install.sh` |

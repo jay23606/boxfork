@@ -22,6 +22,7 @@ This page tells you how the features work together and what to expect from them.
 
 - [Sandboxes kept ready](#sandboxes-kept-ready)
 - [Commands that follow one another](#commands-that-follow-one-another)
+- [Many sandboxes from one program](#many-sandboxes-from-one-program)
 - [Volumes](#volumes)
 - [GPUs](#gpus)
 - [Give it to an agent](#give-it-to-an-agent)
@@ -133,6 +134,38 @@ A command whose output the daemon streams still gets a connection of its own, an
   If a process kills the helper, you lose the commands that ran at that time, and the next command opens a new connection.
   If a process stops the helper, the next command gets an error after ten seconds, and the command after that opens a new connection.
   The daemon does not trust the data that the helper sends.
+
+## Many sandboxes from one program
+
+A trainer for reinforcement learning or an evaluation often runs hundreds of sandboxes at the same time.
+Use the async client of the Python SDK for this. It has each call of the sync client, and one thread can control all sandboxes:
+
+```python
+import asyncio
+from boxfork import AsyncSandbox
+
+async def episode(i):
+    async with AsyncSandbox.create("python:3.12-slim", timeout=600) as sbx:
+        await sbx.files.write("/work/task.txt", f"task {i}")
+        return (await sbx.run("cat /work/task.txt")).stdout
+
+async def main():
+    results = await asyncio.gather(*(episode(i) for i in range(100)), return_exceptions=True)
+    print(sum(not isinstance(r, Exception) for r in results), "of 100 ran")
+
+asyncio.run(main())
+```
+
+What to expect:
+
+- The calls to one daemon share a maximum of 100 connections. `BOXFORK_MAX_CONNECTIONS` changes the limit.
+- `asyncio.wait_for` around a call cancels it. The daemon then stops the command of the call.
+- Use `return_exceptions=True` with `asyncio.gather`. Then one sandbox that fails does not stop the others.
+- The start of the containers is the limit, not the client. 100 sandboxes took 7 to 12 s on a laptop, with the async client and with 100 threads. See [performance.md](performance.md#many-sandboxes-from-one-python-program).
+- A pool removes the start from a create. See [Sandboxes kept ready](#sandboxes-kept-ready).
+- A sandbox with gVisor uses about 30 processes and threads of the host. If the daemon runs in a container, the limit of processes of that container applies to all sandboxes.
+
+`sbx.reset(snapshot)` starts the next episode in the same sandbox. The [Python SDK reference](reference/python-sdk.md#the-async-client) gives the differences of the async client.
 
 ## Volumes
 

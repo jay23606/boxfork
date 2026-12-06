@@ -132,6 +132,17 @@ The commands of a sandbox run on your computer, thus each path in a test is belo
 
 `make test-python` uses `-W error`. A warning from Python, for example for a file that stays open, is a failure.
 
+The two Python clients have one set of tests:
+
+- Each class in the list `CONTRACT` in `test_sdk.py` runs two times. The second class has the name `...Async` and it uses the async client.
+- [sdk/python/tests/clients.py](../sdk/python/tests/clients.py) is the bridge. It runs the async client on an event loop in a thread, so that a test written for the sync client calls it.
+- A test gets the client from `self.c` and its classes from `self.Sandbox`, `self.Pool` and the other attributes. Do not use the module names `Sandbox` or `Pool` in a test of the contract.
+- [sdk/python/tests/test_async.py](../sdk/python/tests/test_async.py) has the tests of the async client only. They check these items:
+  - the async client has the public calls of the sync client
+  - 120 sandboxes from one thread
+  - the limit of connections, and the cancellation.
+- [sdk/python/tests/relay.py](../sdk/python/tests/relay.py) is a TCP relay in front of the test server. It counts the connections, and it can add TLS. The TLS tests need the `openssl` command.
+
 The TypeScript SDK tests use the same test server.
 
 ### The installer

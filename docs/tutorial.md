@@ -235,6 +235,7 @@ Your own programs and agents use the SDK, not the CLI, so this part does the sam
 The package `cowsay` was installed one time, in the original, and each copy has it.
 At the end of the `with` block, the SDK kills the original sandbox.
 [reference/python-sdk.md](reference/python-sdk.md) gives each call of the SDK.
+For many sandboxes at the same time, use `AsyncSandbox`, the async form of `Sandbox`. See the [user guide](guide.md#many-sandboxes-from-one-program).
 
 ## Part 5: give a sandbox to an LLM
 
