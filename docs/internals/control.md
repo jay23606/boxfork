@@ -240,6 +240,7 @@ The API service of a cluster joins as one daemon does. It calls `join.Serve` fro
 ```go
 err := join.Serve(ctx, join.Config{
 	Control: controlURL,          // *url.URL, https://... in production
+	Insecure: false,              // true permits http:// to a different machine
 	Token:   joinToken,           // from boxfork-control token <cluster>
 	Cluster: "gpu-eu",            // the name of the token
 	Labels:  map[string]string{"cloud": "gcp", "region": "europe-west4"},

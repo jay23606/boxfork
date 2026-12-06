@@ -22,6 +22,9 @@ type Config struct {
 	// Control is the address of the control service. https is for use;
 	// http is for tests and for a control service on the same machine.
 	Control *url.URL
+	// Insecure permits an http Control on another machine. The join token
+	// and every request then cross the network as plain text.
+	Insecure bool
 	// Token is the join token the control service made for this cluster.
 	Token string
 	// Cluster, Labels and Version go in the Hello of each connection.
@@ -107,10 +110,18 @@ func (c *Config) check() error {
 	if c.Control == nil || (c.Control.Scheme != "https" && c.Control.Scheme != "http") || c.Control.Host == "" {
 		return errors.New("the address of the control service must be https://host:port, or http:// for a test")
 	}
+	if c.Control.Scheme == "http" && !c.Insecure && !loopback(c.Control.Hostname()) {
+		return fmt.Errorf("the control service at %s would get the join token and every request as plain text: use https://, or http:// to 127.0.0.1 or localhost; --join-insecure (Config.Insecure) permits it", c.Control.Redacted())
+	}
 	if c.Token == "" {
 		return errors.New("joining a control service needs the join token it made for this cluster")
 	}
 	return Hello{Cluster: c.Cluster, Labels: c.Labels}.Check()
+}
+
+func loopback(host string) bool {
+	ip := net.ParseIP(host)
+	return host == "localhost" || ip != nil && ip.IsLoopback()
 }
 
 type dialer struct {

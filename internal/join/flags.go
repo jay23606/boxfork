@@ -21,6 +21,7 @@ const TokenEnv = "BOXFORK_JOIN_TOKEN"
 type Flags struct {
 	control, token, cluster, ca string
 	labels                      labelFlag
+	insecure                    bool
 }
 
 // AddFlags adds the flags to fl.
@@ -31,6 +32,7 @@ func AddFlags(fl *flag.FlagSet) *Flags {
 	fl.StringVar(&f.cluster, "cluster-name", "", "the name of this cluster in the control service, as given to boxfork-control token")
 	fl.Var(f.labels, "cluster-label", "a label of this cluster, as key=value, such as region=eu-west-1; the control service matches the placement of a new sandbox against them; may be repeated")
 	fl.StringVar(&f.ca, "join-ca", "", "a file of PEM certificates to trust for an https control service, in place of the system's")
+	fl.BoolVar(&f.insecure, "join-insecure", false, "permit an http:// --join address on another machine; the join token and every request then cross the network as plain text")
 	return f
 }
 
@@ -42,8 +44,8 @@ func (f *Flags) Config(version string) (*Config, error) {
 		token = os.Getenv(TokenEnv)
 	}
 	if f.control == "" {
-		if f.token != "" || f.cluster != "" || len(f.labels) > 0 || f.ca != "" {
-			return nil, errors.New("--join-token, --cluster-name, --cluster-label and --join-ca are for a daemon that joins a control service: give --join too")
+		if f.token != "" || f.cluster != "" || len(f.labels) > 0 || f.ca != "" || f.insecure {
+			return nil, errors.New("--join-token, --cluster-name, --cluster-label, --join-ca and --join-insecure are for a daemon that joins a control service: give --join too")
 		}
 		return nil, nil
 	}
@@ -57,7 +59,7 @@ func (f *Flags) Config(version string) (*Config, error) {
 	if f.cluster == "" {
 		return nil, errors.New("--join needs --cluster-name")
 	}
-	c := &Config{Control: u, Token: token, Cluster: f.cluster, Labels: f.labels, Version: version}
+	c := &Config{Control: u, Insecure: f.insecure, Token: token, Cluster: f.cluster, Labels: f.labels, Version: version}
 	if f.ca != "" {
 		pem, err := os.ReadFile(f.ca)
 		if err != nil {

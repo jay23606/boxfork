@@ -469,8 +469,27 @@ func TestFlags(t *testing.T) {
 	if c, err := parse("--join", "https://ctl", "--cluster-name", "a"); err != nil || c.Token != "from-env" {
 		t.Fatalf("the token from the environment: %+v %v", c, err)
 	}
+	// http sends the join token as plain text: only to this machine, or
+	// when asked for by name.
+	for _, args := range [][]string{
+		{"--join", "http://127.0.0.1:7080"},
+		{"--join", "http://localhost:7080"},
+		{"--join", "http://[::1]:7080"},
+		{"--join", "http://ctl.example.com:7080", "--join-insecure"},
+		{"--join", "http://10.0.0.2:7080", "--join-insecure"},
+	} {
+		if c, err := parse(append(args, "--cluster-name", "a")...); err != nil || c.Control.Scheme != "http" {
+			t.Errorf("%v: %+v %v", args, c, err)
+		}
+	}
+	for _, addr := range []string{"http://ctl.example.com:7080", "http://10.0.0.2:7080", "http://0.0.0.0:7080", "http://localhost.example.com"} {
+		if c, err := parse("--join", addr, "--cluster-name", "a"); err == nil || !strings.Contains(err.Error(), "--join-insecure") {
+			t.Errorf("%s was accepted: %+v %v", addr, c, err)
+		}
+	}
 	t.Setenv(join.TokenEnv, "")
 	for _, args := range [][]string{
+		{"--join-insecure", "--join-token", "t", "--cluster-name", "a"},              // no --join
 		{"--join", "https://ctl", "--cluster-name", "a"},                             // no token
 		{"--join", "https://ctl", "--join-token", "t"},                               // no name
 		{"--join", "https://ctl", "--join-token", "t", "--cluster-name", "Big_Name"}, // not a DNS label
