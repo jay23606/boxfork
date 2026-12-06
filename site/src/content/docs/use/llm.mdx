@@ -6,7 +6,7 @@ description: Give a boxfork sandbox to an agent app over MCP, to any model that 
 import { Tabs, TabItem, Aside } from '@astrojs/starlight/components';
 import ToolLoop from '../../../components/ToolLoop.astro';
 
-<p class="bf-lede">boxfork contains no model, and the daemon never calls a model. A model gets a sandbox in one of three ways. Select the way that your model or app supports.</p>
+<p class="bf-lede">This page is for builders of agents and LLM apps who want the code of the model to run in a sandbox. boxfork has no model of its own and never calls one: your app keeps the model, and boxfork gives it a sandbox. Find the row for your model or app, then open its tab.</p>
 
 <ToolLoop />
 
@@ -25,14 +25,24 @@ Add the MCP server to the agent app. In Claude Code, use this command:
 claude mcp add boxfork -- boxfork mcp
 ```
 
-All other MCP clients use the same command, `boxfork mcp`.
-The agent gets a sandbox of its own on its first call.
+Other MCP clients use the same command, `boxfork mcp`.
+The agent gets a sandbox of its own on its first call, so it needs no setup.
 When the agent disconnects, `boxfork mcp` removes the sandboxes that the agent started, unless you start it with `--keep`.
+
+**Repeated episodes.** To try a task many times from the same start, the agent calls `sandbox_snapshot` once and keeps the `snapshot_id`.
+Before each try, it calls `sandbox_reset` with that ID:
+
+```json
+{"snapshot_id": "snap_d7k2m5xq4w6zr3pa"}
+```
+
+The sandbox gets the files of the snapshot back and keeps its ID, so the agent does not have to find a new sandbox.
 
 </TabItem>
 <TabItem label="Tool calls">
 
-The tools are plain JSON Schema. This loop works with each API that is compatible with the OpenAI Chat Completions API:
+The tools are plain JSON Schema, so your own loop can send them to the model and run each call that comes back.
+This loop works with each API that is compatible with the OpenAI Chat Completions API:
 
 ```python
 from boxfork import Toolkit
@@ -53,11 +63,25 @@ with Toolkit(image="python:3.12-slim") as kit:
 - `kit.tools("gemini")` gives the tools for the Gemini API.
 - `run_tool_call()` reads the tool calls of all these APIs.
 
+**Repeated episodes.** Prepare the sandbox once, save it as a snapshot, and reset it before each episode.
+The toolkit runs the tools for you with `run_tool()`, and its own sandbox keeps its ID through each reset:
+
+```python
+with Toolkit(image="python:3.12-slim") as kit:
+    kit.run_tool("sandbox_exec", {"command": "pip install -q numpy"})
+    start = kit.run_tool("sandbox_snapshot").data["snapshot_id"]
+    for task in tasks:
+        kit.run_tool("sandbox_reset", {"snapshot_id": start})  # the files of the start again
+        # run the loop above with new messages for this task
+```
+
+If your code holds a `Sandbox` object, call `sandbox.reset(snapshot)` instead. [Reset](/concepts/reset/) shows that loop.
+
 </TabItem>
 <TabItem label="Code blocks">
 
-Some models cannot call tools. Such a model writes code blocks in its answer.
-`run_code_blocks()` runs each Python, shell or JavaScript block in the sandbox, and returns the output as text:
+Some models cannot call tools, so they write code blocks in their answer.
+`run_code_blocks()` runs each Python, shell or JavaScript block in the sandbox and returns the output as text:
 
 ```python
 from boxfork import Toolkit
@@ -67,8 +91,23 @@ with Toolkit(image="python:3.12-slim") as kit:
     # send output back to the model as the next message
 ```
 
+**Repeated episodes.** The code blocks run in the sandbox of the toolkit, so the same reset applies.
+Save the start once, and reset to it before each episode:
+
+```python
+with Toolkit(image="python:3.12-slim") as kit:
+    start = kit.run_tool("sandbox_snapshot").data["snapshot_id"]
+    for task in tasks:
+        kit.run_tool("sandbox_reset", {"snapshot_id": start})
+        output = kit.run_code_blocks(ask_model(task))   # ask_model: your call to the model
+```
+
 </TabItem>
 </Tabs>
+
+<Aside type="caution" title="A reset needs a daemon">
+On Kubernetes, the API service refuses a reset with 501 and `unsupported`. There, kill the sandbox and create a new one from the snapshot. [Reset](/concepts/reset/) gives the details.
+</Aside>
 
 ## The ten tools
 
@@ -100,8 +139,10 @@ In that run, the model got the tools as text in its prompt, not in the `tools` f
 
 ## Rules for the sandboxes of an agent
 
-- The session moves the timeout of a sandbox later while the agent uses it.
-- One API key gives access to all sandboxes. The agent can see and kill the sandboxes of other agents. Give an agent its own daemon when it must not touch them.
+Two rules decide how long a sandbox lives and what an agent can touch:
+
+- **A sandbox lives while the agent uses it.** The session moves the timeout of a sandbox later at each use.
+- **One API key opens all sandboxes.** So an agent can see and kill the sandboxes of other agents. When it must not touch them, give it a daemon of its own.
 
 ## Read more
 
