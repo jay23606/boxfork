@@ -13,6 +13,13 @@
 #      files, under the same ID and the same Sandbox object. A command sent
 #      while it moves waits and runs in the next pod. Its processes do not
 #      move;
+#   h. a client that writes while its sandbox moves: each write that it saw
+#      end is in the next pod, and each other write fails;
+#   i. a move off a node with no node agent fails, the sandbox works on in
+#      its pod, and an uncordon removes the failed move;
+#   j. a next pod that cannot start, as a pod of a different owner has its
+#      name, or no node takes it: the move goes back, the old pod stays and
+#      is paused only while the next pod waits, and the sandbox works on;
 #   e. a node agent told to stop in a save ends the save first, and its
 #      snapshot is Ready;
 #   f. an upgrade of the node agents replaces one at a time;
@@ -35,7 +42,9 @@
 # bf), SYS (the namespace of the agent and the registry, default
 # NS-RELEASE-system), TAG (image tag, default dev), BUILD (no: use the
 # images in the nodes), SAVE_MB (the size of the file of the save that the
-# agent ends when it is told to stop, default 512).
+# agent ends when it is told to stop, default 512), WRITE_MB (the size of
+# the files of the sandbox of check h, default 256), START_LIMIT (seconds,
+# snapshots.moveStartTimeout of the install, default 60).
 set -u
 cd "$(dirname "$0")/../.." || exit 2
 
@@ -46,6 +55,8 @@ SYS="${SYS:-$NS-$RELEASE-system}"
 TAG="${TAG:-dev}"
 BUILD="${BUILD:-yes}"
 SAVE_MB="${SAVE_MB:-512}"
+WRITE_MB="${WRITE_MB:-256}"
+START_LIMIT="${START_LIMIT:-60}"
 [ -n "${KUBECONFIG:-}" ] || { echo "set KUBECONFIG to the kubeconfig of the kind cluster"; exit 2; }
 if [ "${KIND_EXPERIMENTAL_PROVIDER:-}" = podman ]; then ENGINE=podman; else ENGINE=docker; fi
 
@@ -84,6 +95,10 @@ cleanup() {
 		wait "$PF" 2>/dev/null
 	fi
 	kc delete sandbox proof-drain proof-gpu --ignore-not-found --wait=false >/dev/null 2>&1
+	if [ -n "${INFRA:-}" ]; then
+		kubectl taint node "$INFRA" proof.boxfork.dev/block- >/dev/null 2>&1
+		ks patch ds "$RELEASE-agent" --type=json -p '[{"op":"remove","path":"/spec/template/spec/affinity"}]' >/dev/null 2>&1
+	fi
 }
 trap cleanup EXIT
 cordon() { kubectl cordon "$1" >/dev/null && CORDONED="$CORDONED $1"; }
@@ -133,6 +148,7 @@ if helm install "$RELEASE" operator/chart -n "$NS" \
 	--set helperImage.repository=localhost/boxfork-helper --set helperImage.tag="$TAG" \
 	--set "networkPolicy.podCIDRs={$POD_CIDR}" --set "networkPolicy.serviceCIDRs={$SERVICE_CIDR}" \
 	--set "networkPolicy.nodeCIDRs={$NODE_CIDR}" \
+	--set "snapshots.moveStartTimeout=${START_LIMIT}s" \
 	--wait --timeout 8m >"$T/helm" 2>&1; then
 	pass "helm install $RELEASE in the namespace $NS"
 else
@@ -293,6 +309,220 @@ kc logs "deploy/$RELEASE-operator" 2>/dev/null | grep '"a sandbox moved"' | sed 
 note "the operator's moves: $(wc -l <"$T/moves" | tr -d ' '), seconds from the cordon to the next pod under the policy: $(sort -n "$T/moves" | tr '\n' ' ')(median $(median <"$T/moves"))"
 note "the agent's saves: $(ks logs -l app.kubernetes.io/component=agent --tail=-1 2>/dev/null | grep '"snapshot saved"' | grep -- '-move' | sed 's/.*"layer_bytes":\([0-9]*\).*"save_ms":\([0-9]*\).*"push_ms":\([0-9]*\).*/\1 B save \2 ms push \3 ms;/' | tr '\n' ' ')"
 uncordon "$TARGET"
+
+# sandbox_cid <id>: the containerd ID of a sandbox's container.
+sandbox_cid() {
+	c="$(kc get pod "$(sbx "$1" '{.status.podName}')" -o jsonpath='{.status.containerStatuses[?(@.name=="sandbox")].containerID}')"
+	echo "${c#containerd://}"
+}
+# task_state <node> <container ID>: RUNNING, PAUSED, or another state.
+task_state() { $ENGINE exec "$1" ctr -n k8s.io task ls 2>/dev/null | awk -v id="$2" '$1 == id { print $3 }'; }
+# on_target: makes a sandbox on $TARGET and prints its ID.
+on_target() {
+	cordon "$INFRA"
+	id="$(sdk create 2>"$T/err")"
+	uncordon "$INFRA"
+	echo "$id"
+}
+# step_is <id> <step> <seconds>: waits until the move of the sandbox has the
+# step, "" for no move. It fails after the seconds.
+step_is() {
+	k=0
+	until [ "$(sbx "$1" '{.status.move.step}')" = "$2" ]; do
+		[ "$k" -lt "$(($3 * 5))" ] || return 1
+		sleep 0.2
+		k=$((k + 1))
+	done
+}
+
+echo "== h. a client that writes while its sandbox moves loses no write that it saw end"
+w="$(on_target)"
+if [ -n "$w" ] && [ "$(sbx "$w" '{.status.nodeName}')" = "$TARGET" ]; then
+	# Files enough for a save of some seconds: the pause of the move is long.
+	sdk run "$w" sh -c "mkdir -p /work && head -c ${WRITE_MB}000000 /dev/urandom >/work/big && : >/work/writes" >/dev/null 2>"$T/err" ||
+		bad "could not write the files of $w: $(cat "$T/err")"
+	: >"$T/wlog"
+	# Four clients, so that more writes are sent while the move starts.
+	writers=""
+	for c in a b c d; do
+		(
+			i=0
+			while [ ! -e "$T/wstop" ]; do
+				i=$((i + 1))
+				step="$(sbx "$w" '{.status.move.step}')"
+				if sdk run "$w" sh -c "echo w$c$i >>/work/writes" >/dev/null 2>>"$T/werr"; then
+					echo "w$c$i ok ${step:-none}" >>"$T/wlog"
+				else
+					echo "w$c$i failed ${step:-none}" >>"$T/wlog"
+				fi
+			done
+		) &
+		writers="$writers $!"
+	done
+	sleep 2
+	start="$(now)"
+	cordon "$TARGET"
+	step_is "$w" Saving 30
+	if step_is "$w" "" 300 && [ "$(sbx "$w" '{.status.moves} {.status.nodeName}')" = "1 $INFRA" ]; then
+		pass "$w moved to $INFRA in $(since "$start") s while a client wrote to it"
+	else
+		bad "$w did not move: $(sbx "$w" '{.status}')"
+	fi
+	sleep 2
+	touch "$T/wstop"
+	for p in $writers; do
+		wait "$p"
+	done
+	have="$(sdk run "$w" cat /work/writes 2>&1)"
+	lost=""
+	for x in $(awk '$2 == "ok" { print $1 }' "$T/wlog"); do
+		echo "$have" | grep -qx "$x" || lost="$lost $x"
+	done
+	ok="$(awk '$2 == "ok"' "$T/wlog" | wc -l | tr -d ' ')"
+	failed="$(awk '$2 == "failed"' "$T/wlog" | wc -l | tr -d ' ')"
+	in_move="$(awk '$3 != "none"' "$T/wlog" | wc -l | tr -d ' ')"
+	if [ -z "$lost" ] && [ "$ok" -gt 0 ] && [ "$in_move" -gt 0 ]; then
+		pass "of $((ok + failed)) writes, $in_move sent in the move: $ok ended and are each in the next pod, $failed failed and the client saw it ($(awk '{ print $2 "/" $3 }' "$T/wlog" | sort | uniq -c | tr -s ' ' | tr '\n' ',' ))"
+	else
+		bad "writes lost:${lost:- none}; $ok ended, $failed failed, $in_move in the move: $(tr '\n' ' ' <"$T/wlog")"
+	fi
+	note "the errors of the writes that failed: $(sort "$T/werr" 2>/dev/null | uniq -c | head -n 3 | tr -s ' ' | cut -c 1-200 | tr '\n' ';')"
+	uncordon "$TARGET"
+	sdk kill "$w" >/dev/null 2>&1
+else
+	bad "could not make a sandbox on $TARGET: $(cat "$T/err") $w"
+fi
+
+echo "== i. a move off a node with no node agent ends, and the sandbox stays"
+y="$(on_target)"
+if [ -n "$y" ] && [ "$(sbx "$y" '{.status.nodeName}')" = "$TARGET" ]; then
+	sdk run "$y" sh -c 'mkdir -p /work && echo kept >/work/note' >/dev/null 2>"$T/err" || bad "could not write in $y: $(cat "$T/err")"
+	pod="$(sbx "$y" '{.status.podName}')"
+	uid="$(kc get pod "$pod" -o jsonpath='{.metadata.uid}')"
+	ks patch ds "$RELEASE-agent" --type=strategic -p '{"spec":{"template":{"spec":{"affinity":{"nodeAffinity":{"requiredDuringSchedulingIgnoredDuringExecution":{"nodeSelectorTerms":[{"matchExpressions":[{"key":"kubernetes.io/hostname","operator":"NotIn","values":["'"$TARGET"'"]}]}]}}}}}}}' >/dev/null
+	ks rollout status "ds/$RELEASE-agent" --timeout=3m >/dev/null 2>&1
+	k=0
+	until [ -z "$(ks get pods -l app.kubernetes.io/component=agent --field-selector "spec.nodeName=$TARGET" -o name 2>/dev/null)" ] || [ "$k" -ge 120 ]; do
+		sleep 1
+		k=$((k + 1))
+	done
+	start="$(now)"
+	cordon "$TARGET"
+	if step_is "$y" Failed 120; then
+		took="$(since "$start")"
+		msg="$(sbx "$y" '{.status.move.message}')"
+		case "$msg" in
+		*"no node agent runs on node $TARGET"*) pass "with no agent on $TARGET, the move of $y failed in $took s: $(echo "$msg" | cut -c 1-120)" ;;
+		*) bad "the move of $y failed for another reason: $msg" ;;
+		esac
+	else
+		bad "the move of $y off a node without an agent did not end: $(sbx "$y" '{.status.move}')"
+	fi
+	got="$(sdk run "$y" cat /work/note 2>&1)"
+	now_uid="$(kc get pod "$pod" -o jsonpath='{.metadata.uid} {.status.phase} {.spec.nodeName}' 2>&1)"
+	[ "$got" = kept ] && [ "$now_uid" = "$uid Running $TARGET" ] && pass "$y still works in its pod $pod on $TARGET: \"$got\"" ||
+		bad "$y after the failed move: \"$got\", pod $now_uid"
+	uncordon "$TARGET"
+	start="$(now)"
+	step_is "$y" "" 30 && pass "the uncordon removed the failed move of $y in $(since "$start") s" || bad "after the uncordon: $(sbx "$y" '{.status.move}')"
+	ks patch ds "$RELEASE-agent" --type=json -p '[{"op":"remove","path":"/spec/template/spec/affinity"}]' >/dev/null
+	ks rollout status "ds/$RELEASE-agent" --timeout=3m >/dev/null 2>&1 || bad "the agents did not come back: $(ks get pods --no-headers 2>&1)"
+	sdk kill "$y" >/dev/null 2>&1
+else
+	bad "could not make a sandbox on $TARGET: $(cat "$T/err") $y"
+fi
+
+echo "== j. a next pod that cannot start: the move goes back, and the sandbox stays"
+v="$(on_target)"
+if [ -n "$v" ] && [ "$(sbx "$v" '{.status.nodeName}')" = "$TARGET" ]; then
+	name="$(name_of "$v")"
+	sdk run "$v" sh -c 'mkdir -p /work && echo kept >/work/note' >/dev/null 2>"$T/err" || bad "could not write in $v: $(cat "$T/err")"
+	uid="$(kc get pod "$name" -o jsonpath='{.metadata.uid}')"
+	cid="$(sandbox_cid "$v")"
+
+	# A pod of a different owner with the name of the next pod. It waits
+	# for a node that is not there, and never runs.
+	kc apply -f - >/dev/null <<EOF
+apiVersion: v1
+kind: Pod
+metadata:
+  name: $name-m1
+spec:
+  nodeName: no-such-node
+  containers: [{name: c, image: registry.k8s.io/pause:3.10}]
+EOF
+	start="$(now)"
+	cordon "$TARGET"
+	if step_is "$v" Failed 120; then
+		msg="$(sbx "$v" '{.status.move.message}')"
+		case "$msg" in
+		*"is in the way"*) pass "a pod in the way of the next pod: the move of $v failed in $(since "$start") s: $(echo "$msg" | cut -c 1-110)" ;;
+		*) bad "the move of $v failed for another reason: $msg" ;;
+		esac
+	else
+		bad "the move of $v with a pod in the way did not end: $(sbx "$v" '{.status.move}')"
+	fi
+	k=0
+	until [ "$(task_state "$TARGET" "$cid")" = RUNNING ] || [ "$k" -ge 50 ]; do
+		sleep 0.2
+		k=$((k + 1))
+	done
+	got="$(sdk run "$v" cat /work/note 2>&1)"
+	st="$(kc get pod "$name" -o jsonpath='{.metadata.uid} {.status.phase}' 2>&1)"
+	other="$(kc get pod "$name-m1" -o jsonpath='{.spec.nodeName}' 2>&1)"
+	[ "$got" = kept ] && [ "$st" = "$uid Running" ] && [ "$other" = no-such-node ] &&
+		pass "$v still works in its pod $name, its task $(task_state "$TARGET" "$cid"); the pod in the way is not touched" ||
+		bad "$v after the failed move: \"$got\", pod $st, the pod in the way: $other"
+	kc delete pod "$name-m1" --wait=true --timeout=1m >/dev/null 2>&1
+	uncordon "$TARGET"
+	step_is "$v" "" 30 || bad "after the uncordon: $(sbx "$v" '{.status.move}')"
+
+	# A next pod that no node takes: $TARGET is cordoned, and a taint that
+	# does not mark a node to empty keeps it off $INFRA.
+	kubectl taint node "$INFRA" proof.boxfork.dev/block=1:NoSchedule >/dev/null
+	start="$(now)"
+	cordon "$TARGET"
+	if step_is "$v" Starting 120; then
+		sleep 3
+		frozen="$(task_state "$TARGET" "$cid")"
+		next="$(kc get pod "$name-m1" -o jsonpath='{.status.phase} {.status.conditions[?(@.type=="PodScheduled")].reason}' 2>&1)"
+		[ "$frozen" = PAUSED ] && [ "$next" = "Pending Unschedulable" ] &&
+			pass "while the next pod $name-m1 waits ($next), the task of $v on $TARGET is $frozen" ||
+			bad "while the next pod waits: task $frozen, next pod $next"
+	else
+		bad "the move of $v did not get to Starting: $(sbx "$v" '{.status.move}')"
+	fi
+	if step_is "$v" Failed "$((START_LIMIT + 60))"; then
+		msg="$(sbx "$v" '{.status.move.message}')"
+		case "$msg" in
+		*"did not run in"*) pass "the move of $v failed in $(since "$start") s: $(echo "$msg" | cut -c 1-120)" ;;
+		*) bad "the move of $v failed for another reason: $msg" ;;
+		esac
+	else
+		bad "the move of $v with a next pod that waits did not end: $(sbx "$v" '{.status.move}')"
+	fi
+	resumed="$(now)"
+	k=0
+	until [ "$(task_state "$TARGET" "$cid")" = RUNNING ] || [ "$k" -ge 50 ]; do
+		sleep 0.2
+		k=$((k + 1))
+	done
+	thawed="$(since "$resumed")"
+	got="$(sdk run "$v" cat /work/note 2>&1)"
+	st="$(kc get pod "$name" -o jsonpath='{.metadata.uid} {.status.phase}' 2>&1)"
+	gone="$(kc get pod "$name-m1" -o name 2>&1)"
+	case "$st:$got:$gone" in
+	"$uid Running:kept:"*NotFound*) pass "the next pod is deleted, the agent resumed $v in $thawed s, and it works in its pod $name: \"$got\"" ;;
+	*) bad "$v after the move went back: pod $st, \"$got\", next pod: $gone" ;;
+	esac
+	kubectl taint node "$INFRA" proof.boxfork.dev/block- >/dev/null
+	uncordon "$TARGET"
+	start="$(now)"
+	step_is "$v" "" 30 && pass "the uncordon removed the failed move of $v in $(since "$start") s" || bad "after the uncordon: $(sbx "$v" '{.status.move}')"
+	sdk kill "$v" >/dev/null 2>&1
+else
+	bad "could not make a sandbox on $TARGET: $(cat "$T/err") $v"
+fi
 
 echo "== e. a node agent told to stop in a save ends the save first"
 z="$(sdk create 2>"$T/err")"
