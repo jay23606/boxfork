@@ -190,6 +190,7 @@ It removes the headers `Authorization` and `X-API-Key` before it sends a request
 ### A create
 
 1. `readBody` reads the JSON body as a map of fields. Thus a field that the control service does not know goes to the daemon unchanged.
+   The daemon finds the name of a field in all cases of letters, for example `Placement`. `readBody` does the same for the fields that the control service reads. A body with two names for one field, for example `placement` and `Placement`, gets `invalid_request`.
 2. `takePlacement` removes `placement` from the body. Thus a daemon of an earlier version, which refuses unknown fields, also takes the request.
 3. `need` finds the cluster of the snapshot, if the body has one. `volumeOwners` finds the clusters of the volumes.
 4. `place` gives the clusters that can take the object, in sequence. [../clusters.md](../clusters.md) gives the rules.

@@ -844,6 +844,29 @@ func TestAPoolAskedForAgain(t *testing.T) {
 	}
 }
 
+// The daemon reads the name of a field in any case, as Go's JSON does. The
+// control service reads the fields it uses in the same way.
+func TestFieldsInAnyCase(t *testing.T) {
+	ctl, _, b := two(t, options{})
+	inB := ctl.create(t, map[string]any{"Placement": map[string]string{"cloud": "gcp"}})
+	if !b.has(inB) {
+		t.Fatalf("a placement written Placement was not obeyed")
+	}
+	snap, err := ctl.api.Snapshot(bg, inB, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if from := ctl.create(t, map[string]any{"SNAPSHOT": snap.ID}); !b.has(from) {
+		t.Fatalf("a sandbox from a snapshot of b, written SNAPSHOT, is not in b")
+	}
+	// Two spellings of one field: the daemon takes the last, the control
+	// service cannot know which, so it refuses the body.
+	status, body := ctl.do(t, "POST", "/v1/sandboxes", map[string]any{"placement": map[string]string{"cloud": "aws"}, "Placement": map[string]string{"cloud": "gcp"}})
+	if status != http.StatusBadRequest || errCode(body) != "invalid_request" {
+		t.Fatalf("placement twice: %d %v", status, body)
+	}
+}
+
 func TestTools(t *testing.T) {
 	ctl, a, b := two(t, options{})
 	call := func(name string, args map[string]any) tools.Result {
