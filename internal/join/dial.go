@@ -129,7 +129,9 @@ type dialer struct {
 
 	mu sync.Mutex
 	// last is what the log said last, so that four loops that fail the same
-	// way, again and again, say it once.
+	// way, again and again, say it once. Until said, the log said nothing:
+	// the first join that works is in the log too.
+	said   bool
 	last   string
 	gpus   []GPU
 	gpusAt time.Time
@@ -200,10 +202,10 @@ func (d *dialer) report(err error) {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if msg == d.last {
+	if d.said && msg == d.last {
 		return
 	}
-	d.last = msg
+	d.said, d.last = true, msg
 	if err != nil {
 		d.c.Log.Warn("cannot join the control service; trying again", "control", d.c.Control.Redacted(), "error", err)
 		return

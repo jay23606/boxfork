@@ -29,6 +29,11 @@ spec:
     requests:
       storage: {{ .Values.api.persistence.size }}
 ---
+{{- /* A release from before the join has no join values, and helm upgrade
+--reuse-values keeps the values of the release: each value falls back to
+its default in values.yaml here. */}}
+{{- $join := .Values.join | default dict }}
+{{- $caSecret := dig "caSecret" "name" "" $join }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -87,6 +92,22 @@ spec:
             - --snapshots
             - --save-timeout={{ .Values.snapshots.saveTimeout }}
             {{- end }}
+            {{- if $join.control }}
+            - {{ printf "--join=%s" $join.control | quote }}
+            - {{ printf "--cluster-name=%s" (required "join.clusterName is required with join.control: the name of the join token" $join.clusterName) | quote }}
+            {{- range $k, $v := $join.labels }}
+            {{- if or (not (kindIs "string" $v)) (eq $k "true" "false") }}
+            {{- fail (printf "join.labels: YAML read the label %s: %v as a number or a boolean, which is not the label of the join token: put the key and the value in quotes, such as \"zone\": \"012\", or give them with --set-string" $k $v) }}
+            {{- end }}
+            - {{ printf "--cluster-label=%s=%s" $k $v | quote }}
+            {{- end }}
+            {{- if $caSecret }}
+            - {{ printf "--join-ca=/etc/boxfork/join-ca/%s" (dig "caSecret" "key" "" $join | default "ca.crt") | quote }}
+            {{- end }}
+            {{- if $join.insecure }}
+            - --join-insecure
+            {{- end }}
+            {{- end }}
           env:
             - name: POD_NAMESPACE
               valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
@@ -95,6 +116,13 @@ spec:
                 secretKeyRef:
                   name: {{ include "boxfork.apiKeySecret" . }}
                   key: {{ .Values.api.apiKey.key }}
+            {{- if $join.control }}
+            - name: BOXFORK_JOIN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "join.tokenSecret.name is required with join.control: a Secret with the join token" (dig "tokenSecret" "name" "" $join) }}
+                  key: {{ dig "tokenSecret" "key" "" $join | default "token" }}
+            {{- end }}
           ports:
             - {name: http, containerPort: 7070}
           # It starts sandboxes to check gVisor and the network before it
@@ -111,12 +139,20 @@ spec:
             periodSeconds: 20
           volumeMounts:
             - {name: state, mountPath: /var/lib/boxfork}
+            {{- if and $join.control $caSecret }}
+            - {name: join-ca, mountPath: /etc/boxfork/join-ca, readOnly: true}
+            {{- end }}
           resources: {{- toYaml .Values.api.resources | nindent 12 }}
           securityContext: {{- include "boxfork.securityContext" . | nindent 12 }}
       volumes:
         - name: state
           persistentVolumeClaim:
             claimName: {{ .Release.Name }}-api-state
+        {{- if and $join.control $caSecret }}
+        - name: join-ca
+          secret:
+            secretName: {{ $caSecret }}
+        {{- end }}
 ---
 apiVersion: v1
 kind: Service

@@ -38,6 +38,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"boxfork/internal/api"
+	"boxfork/internal/join"
 	"boxfork/internal/sandbox"
 	"boxfork/operator/api/v1alpha1"
 	"boxfork/operator/internal/controller"
@@ -238,6 +239,7 @@ func runAPI(args []string) error {
 	adoptEvery := fl.Duration("adopt-every", 5*time.Second, "how often Sandboxes made with kubectl are looked for")
 	snapshots := fl.Bool("snapshots", false, "save sandboxes' files as SandboxSnapshots, which the node agent puts in a registry (snapshot, fork and suspend)")
 	saveTimeout := fl.Duration("save-timeout", 10*time.Minute, "longest wait for the node agent to save a sandbox's files")
+	joinFlags := join.AddFlags(fl)
 	if err := parse(fl, args); err != nil {
 		return err
 	}
@@ -247,6 +249,13 @@ func runAPI(args []string) error {
 	key := strings.TrimSpace(os.Getenv("BOXFORK_API_KEY"))
 	if len(key) < 16 {
 		return errors.New("the API key must be in $BOXFORK_API_KEY, from a Secret, and have at least 16 characters")
+	}
+	// Read before anything starts: an API service told to join a control
+	// service must not come up without it, or over plain HTTP to another
+	// machine, because of a wrong value.
+	joinConf, err := joinFlags.Config(version)
+	if err != nil {
+		return err
 	}
 	size, err := resource.ParseQuantity(*volumeSize)
 	if err != nil {
@@ -367,10 +376,45 @@ func runAPI(args []string) error {
 	if err != nil {
 		return err
 	}
-	httpSrv := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
 	log.Info("boxfork API service is serving", "address", ln.Addr().String(), "namespace", *namespace,
 		"isolation", det.Isolation, "network_isolated", isolated, "snapshots", noSnapshots == "",
 		"sandboxes", len(mgr.List()), "version", version)
+	return serve(ctx, log, srv, ln, joinConf)
+}
+
+// serve serves the API on ln until ctx ends. With control set, it also joins
+// that control service, as a daemon does, and serves the same routes through
+// the connections it opens there. Those routes do not ask for the API key:
+// the join token made the connections trusted.
+//
+// The Hello reports no GPUs. The API service has no GPU allocator, so it
+// makes no GPU sandbox, and the control service sends a GPU sandbox only to a
+// cluster that reports GPUs.
+func serve(ctx context.Context, log *slog.Logger, srv *api.Server, ln net.Listener, control *join.Config) error {
+	// Both handlers are made before either serves: making one fills in the
+	// defaults of srv.
+	httpSrv := &http.Server{Handler: srv.Handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute}
+	trusted := srv.TrustedHandler()
+	ctx, stop := context.WithCancel(ctx)
+	joined := make(chan struct{})
+	if control != nil {
+		c := *control
+		c.Log = log
+		log.Info("joining a control service", "control", c.Control.Redacted(), "cluster", c.Cluster, "labels", c.Labels)
+		go func() {
+			defer close(joined)
+			if err := join.Serve(ctx, c, trusted); err != nil {
+				log.Error("the join to the control service stopped", "error", err)
+			}
+		}()
+	} else {
+		close(joined)
+	}
+	defer func() {
+		stop()
+		<-joined
+	}()
+
 	errc := make(chan error, 1)
 	go func() { errc <- httpSrv.Serve(ln) }()
 	select {

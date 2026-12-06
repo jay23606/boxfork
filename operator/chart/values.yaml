@@ -72,6 +72,37 @@ api:
     requests: {cpu: 50m, memory: 64Mi}
     limits: {cpu: "1", memory: 512Mi}
 
+# Join a control service, boxfork-control, as one cluster: its one address
+# then serves the sandboxes of this cluster too. The API service opens the
+# connections to the control service, so the cluster needs no open port.
+# The policy of the API service does not limit what goes out of it, so it
+# reaches the control service at any address. See docs/clusters.md.
+join:
+  # The address of the control service, such as
+  # https://control.example.com:7443. Empty: the API service joins none.
+  control: ""
+  # The name of this cluster: the name given to boxfork-control token.
+  clusterName: ""
+  # The labels of this cluster, such as {cloud: aws, region: eu-west-1}.
+  # The placement of a create is matched against them. If the token was
+  # made with --label, give exactly those labels. Quote a key or a value
+  # that YAML reads as a number or a boolean, such as "012" or "yes".
+  labels: {}
+  # The Secret, in the release's namespace, with the join token that
+  # boxfork-control token printed. No value of the chart holds the token.
+  tokenSecret:
+    name: ""
+    key: token
+  # A Secret, in the release's namespace, with the PEM certificates of a
+  # certificate authority to trust for an https control service, in place
+  # of the system's. Empty: the system's authorities.
+  caSecret:
+    name: ""
+    key: ca.crt
+  # Permit an http:// address on another machine. The join token and every
+  # request then cross the network as plain text.
+  insecure: false
+
 # Snapshots, forks and suspensions. The node agent, a DaemonSet, saves the
 # files of a sandbox on its node as an image in a registry. A sandbox then
 # starts from that image on any node.

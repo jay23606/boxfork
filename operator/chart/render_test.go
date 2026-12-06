@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"os"
 	"os/exec"
@@ -74,8 +75,18 @@ func renderGo(t *testing.T, values string) []map[string]any {
 // is that of a template that fails.
 func renderGoIn(t *testing.T, values string, cluster map[string]map[string]any) ([]map[string]any, error) {
 	t.Helper()
-	var base, over map[string]any
+	var base map[string]any
 	read(t, "values.yaml", &base)
+	return renderGoOver(t, base, values, cluster)
+}
+
+// renderGoOver renders the chart with values put over base in place of
+// values.yaml, as helm upgrade --reuse-values puts new values over those of
+// the release. NOTES.txt is rendered too, as helm install renders it, and
+// only its error is kept.
+func renderGoOver(t *testing.T, base map[string]any, values string, cluster map[string]map[string]any) ([]map[string]any, error) {
+	t.Helper()
+	var over map[string]any
 	if err := yaml.Unmarshal([]byte(values), &over); err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +98,8 @@ func renderGoIn(t *testing.T, values string, cluster map[string]map[string]any) 
 		"Chart":   map[string]any{"Name": chart["name"], "Version": chart["version"], "AppVersion": chart["appVersion"]},
 	}
 
-	tpl := template.New("chart")
+	// As Helm: a missing key is nil, and a field of nil is an error.
+	tpl := template.New("chart").Option("missingkey=zero")
 	tpl.Funcs(funcs(tpl))
 	tpl.Funcs(template.FuncMap{"lookup": func(_, kind, _, name string) map[string]any {
 		if o, ok := cluster[kind+"/"+name]; ok {
@@ -111,6 +123,9 @@ func renderGoIn(t *testing.T, values string, cluster map[string]map[string]any) 
 		if strings.HasSuffix(f, ".yaml") {
 			docs = append(docs, f)
 		}
+	}
+	if err := tpl.ExecuteTemplate(io.Discard, "templates/NOTES.txt", data); err != nil {
+		return nil, fmt.Errorf("templates/NOTES.txt: %w", err)
 	}
 	var out strings.Builder
 	for _, f := range docs {
@@ -158,8 +173,21 @@ func funcs(tpl *template.Template) template.FuncMap {
 			return all
 		},
 		"list": func(v ...any) []any { return v },
+		"dict": func(kv ...any) map[string]any {
+			m := map[string]any{}
+			for i := 0; i+1 < len(kv); i += 2 {
+				m[kv[i].(string)] = kv[i+1]
+			}
+			return m
+		},
 		"append": func(l any, v any) []any {
 			return append(append([]any{}, asList(l)...), v)
+		},
+		"kindIs": func(kind string, v any) bool {
+			if v == nil {
+				return kind == "invalid"
+			}
+			return reflect.ValueOf(v).Kind().String() == kind
 		},
 		"contains": func(sub, s string) bool { return strings.Contains(s, sub) },
 		"join": func(sep string, l any) string {

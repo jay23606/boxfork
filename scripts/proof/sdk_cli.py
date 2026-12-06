@@ -1,10 +1,12 @@
 """A small command line on the Python SDK, for proof scripts in shell.
 
 Each command does one thing through the SDK in sdk/python, as it is, and
-prints the result. BOXFORK_URL and BOXFORK_API_KEY name the API.
+prints the result. BOXFORK_URL and BOXFORK_API_KEY name the API. An error of
+the SDK is one line on stderr, its class and its code, and the exit code 1.
 
-    python3 -I scripts/proof/sdk_cli.py create [--no-network] [--snapshot SNAP] [--cpus N] [--suspend-after S] [--time]
+    python3 -I scripts/proof/sdk_cli.py create [--no-network] [--snapshot SNAP] [--cpus N] [--gpu N] [--suspend-after S] [--placement K=V]... [--time]
                                                              prints the id; with --time, also the seconds it took
+    python3 -I scripts/proof/sdk_cli.py list                     prints the ids of the sandboxes, one a line
     python3 -I scripts/proof/sdk_cli.py state ID                 prints its state, such as running or suspended
     python3 -I scripts/proof/sdk_cli.py run ID ARG...            prints stdout; exits with the command's code
     python3 -I scripts/proof/sdk_cli.py write ID PATH TEXT
@@ -37,6 +39,11 @@ def option(args, name, default=None):
     return default
 
 
+def options(args, name):
+    """Each value after --name in args."""
+    return [args[i + 1] for i, a in enumerate(args[:-1]) if a == name]
+
+
 def main(argv):
     if not argv:
         print(__doc__, file=sys.stderr)
@@ -50,11 +57,17 @@ def main(argv):
         cpus = option(args, "--cpus")
         suspend = option(args, "--suspend-after")
         start = time.monotonic()
+        placement = dict(p.split("=", 1) for p in options(args, "--placement"))
+        gpus = option(args, "--gpu")
         sbx = Sandbox.create(network="--no-network" not in args, snapshot=option(args, "--snapshot"),
-                             cpus=float(cpus) if cpus else None, timeout=600,
-                             suspend_after=float(suspend) if suspend else None)
+                             cpus=float(cpus) if cpus else None, gpu=int(gpus) if gpus else 0, timeout=600,
+                             suspend_after=float(suspend) if suspend else None, placement=placement or None)
         took = time.monotonic() - start
         print(sbx.id + (" %.3f" % took if "--time" in args else ""))
+        return 0
+    if cmd == "list" and not args:
+        for sbx in Sandbox.list():
+            print(sbx.id)
         return 0
     if cmd == "run" and len(args) >= 2:
         result = Sandbox.connect(args[0]).run(args[1:], timeout=60)
@@ -128,4 +141,13 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except Exception as e:
+        if not type(e).__module__.startswith("boxfork"):
+            raise
+        # An error of the SDK is one line, with the API's code: what a proof
+        # checks.
+        code = getattr(e, "code", "")
+        print("%s%s: %s" % (type(e).__name__, " " + code if code else "", e), file=sys.stderr)
+        sys.exit(1)
