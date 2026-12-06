@@ -335,6 +335,7 @@ Notes:
 - `mode` is an integer of permission bits, for example `0o644`. `executable=True` gives `0o755` when `mode` is `None`.
 - Without `mode` and `executable`, a new file gets `0644` and a file that exists keeps its mode.
 - `upload` gives the file in the sandbox the permission bits of the local file.
+- `upload` reads the size of the local file first. If the file becomes larger or smaller during the upload, `upload` raises `BoxforkError` and the sandbox keeps no part of the file.
 - `download` gives the local file the permission bits of the file in the sandbox, less your umask.
 - `download` writes a temporary file in the same directory and then renames it. If it fails, it leaves nothing at `local_path`.
 - `read_bytes` and `download` raise `BoxforkError` if the download stops before the end.
@@ -664,6 +665,9 @@ Connections:
 - The calls of one event loop to one address share connections.
 - At most `BOXFORK_MAX_CONNECTIONS` connections are open at one time. The default is 100. A call above the limit waits until a connection is free.
 - The value must be a whole number of 1 or more. A different value makes each call raise `BoxforkError`.
+- A callback of a streamed `run` can call the daemon. A streamed `run` keeps its connection until its callback returns. Thus the calls of a callback do not wait for the connections of the streamed runs.
+- The calls of callbacks have a limit of their own: `BOXFORK_MAX_CONNECTIONS` more connections. Thus a program whose callbacks call the daemon opens a maximum of two times `BOXFORK_MAX_CONNECTIONS` connections.
+- A streamed `run` in a callback adds one more limit for the calls of its own callback, and so on for each level.
 - A connection goes back to the shared set after the client reads its answer to the end. The next call uses it again.
 - When no call is in progress, the client closes all connections. You do not close anything.
 - The rules of [Connection to the daemon](#connection-to-the-daemon) apply: the same `url` and `api_key`, no redirect, and no proxy for a local daemon.
@@ -876,6 +880,7 @@ with Toolkit() as kit:
 
 - The tool kit is sync only. An async program calls it with `asyncio.to_thread`.
 - The async client does not send a request again. If the daemon closes a connection at the time that the client sends on it, the call raises `DaemonUnreachable`. The daemon closes a connection after 2 minutes without a request.
+- An upload of a large file can raise `DaemonUnreachable` for a sandbox that does not exist or for a wrong API key. In a test on one computer, a file of 1 MiB got this error and a file of 300 KiB did not. The daemon sends its 404 or 401 answer before it reads the file, and then closes the connection. Both clients see the closed connection first, and the answer is lost. A small file gets `NotFound` or `Unauthorized`.
 - The SDK does not give the `model` and `min_memory_mb` filters of the `gpu` field of the HTTP API. `gpu` is a number.
 - `Snapshot` has no method to get one snapshot by its identifier. Use `Snapshot.list()`.
 - `GPU` does not have the `memory_used_mb` and `utilization_pct` fields of the HTTP API.

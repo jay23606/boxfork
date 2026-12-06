@@ -14,9 +14,10 @@ arguments; each method that talks to the daemon is awaited::
 
 Many sandboxes are driven from one thread with ``asyncio.gather``. The calls
 of one event loop to one daemon share at most ``BOXFORK_MAX_CONNECTIONS``
-connections (100 unless set). A call that is cancelled, for example by
-``asyncio.wait_for``, closes its connection; the daemon then stops a
-command that the call ran.
+connections (100 unless set); the calls made in callbacks of streamed runs
+have as many more, for each level of callbacks. A call that is cancelled,
+for example by ``asyncio.wait_for``, closes its connection; the daemon then
+stops a command that the call ran.
 """
 
 from __future__ import annotations
@@ -28,7 +29,7 @@ import time
 from typing import Any, Awaitable, Callable, Dict, Generator, Iterable, List, Mapping, Optional, Sequence, Union
 
 from . import _api
-from ._ahttp import AsyncConnection, Cut
+from ._ahttp import AsyncConnection, Cut, callback
 from ._api import GPU, CommandResult, Entry, Mount, PoolFields, SandboxInfo, SnapshotFields, VolumeFields
 from .errors import BoxforkError, NotFound
 
@@ -70,9 +71,10 @@ class AsyncCommands:
                         await res.read()
                     return _api.checked(got, check)
                 if got:
-                    called = got[0](got[1])
-                    if inspect.isawaitable(called):
-                        await called
+                    with callback():
+                        called = got[0](got[1])
+                        if inspect.isawaitable(called):
+                            await called
         raise BoxforkError(_api.STREAM_CUT)
 
 
@@ -111,7 +113,8 @@ class AsyncFiles:
         The local file is read on the event loop's thread."""
         req, size = _api.upload(self._sb.id, local_path, path)
         with open(local_path, "rb") as f:
-            async with self._sb._conn.open(req.method, req.path, query=req.query, body=f, length=size) as res:
+            body = _api.upload_body(f, size, local_path)
+            async with self._sb._conn.open(req.method, req.path, query=req.query, body=body, length=size) as res:
                 return _api.written(await res.read())
 
     async def download(self, path: str, local_path: str) -> int:

@@ -26,6 +26,17 @@ check() { what="$1"; shift; if "$@" >/dev/null 2>&1; then pass "$what"; else bad
 # same <what> <got> <want>
 same() { if [ "$2" = "$3" ]; then pass "$1"; else bad "$1: got [$2], want [$3]"; fi; }
 has() { case "$2" in *"$3"*) pass "$1" ;; *) bad "$1: [$2] does not hold [$3]" ;; esac; }
+# lacks <what> <text> <command...>: the command succeeds, and its output does
+# not hold the text. A listing that failed proves nothing.
+lacks() {
+	what="$1" text="$2"
+	shift 2
+	if ! out="$("$@" 2>&1)"; then
+		bad "$what: [$*] failed: $out"
+		return
+	fi
+	case "$out" in *"$text"*) bad "$what: [$out] holds [$text]" ;; *) pass "$what" ;; esac
+}
 
 export BOXFORK_URL="$URL" BOXFORK_API_KEY="$KEY"
 bx() { "$BOXFORK" "$@"; }
@@ -114,7 +125,7 @@ same "a write in one copy does not reach the original" "$(bx exec "$sb" cat /wor
 bx exec "$sb" 'echo changed > /work/state && touch /work/extra' >/dev/null
 same "reset prints the same id" "$(bx reset "$sb" "$snap")" "$sb"
 same "after reset the file is as in the snapshot" "$(bx exec "$sb" cat /work/state)" original
-check "after reset a file made later is gone" sh -c "! '$BOXFORK' exec '$sb' test -e /work/extra"
+same "after reset a file made later is gone" "$(bx exec "$sb" 'test -e /work/extra; echo $?')" 1
 sdk_snap="$(sdk snapshot "$c2" | cut -d' ' -f1)"
 has "the SDK takes a snapshot that the CLI lists" "$(bx snapshots)" "$sdk_snap"
 sdk fork "$c2" 1 >"$T/sdkfork"
@@ -124,7 +135,7 @@ same "a copy forked by the SDK has the files" "$(sdk read "$sdk_copy" /work/stat
 echo "== 6. kill and the error codes"
 same "kill prints the id" "$(bx kill "$c1")" "$c1"
 check "a killed sandbox is gone, with sandbox_not_found, and its container too" until_true 50 gone "$c1"
-check "ls does not list it" sh -c "! '$BOXFORK' ls | grep -q '$c1'"
+lacks "ls does not list it" "$c1" bx ls
 sdk run "$c1" true 2>"$T/err"
 check "the SDK says sandbox_not_found for it" grep -q sandbox_not_found "$T/err"
 same "the SDK kills a sandbox" "$(sdk kill "$sdk_copy")" killed
@@ -144,12 +155,12 @@ bx kill "$v1" >/dev/null
 v2="$(bx create --volume journeyvol:/data --timeout 10m)"
 same "a file on a volume outlives its sandbox" "$(bx exec "$v2" cat /data/f)" kept
 ro="$(bx create --volume journeyvol:/data:ro --timeout 10m)"
-check "a read-only mount refuses a write" sh -c "! '$BOXFORK' exec '$ro' 'echo x > /data/g' 2>/dev/null"
+same "a read-only mount refuses a write" "$(bx exec "$ro" 'if (echo x > /data/g) 2>/dev/null; then echo written; else echo refused; fi')" refused
 same "a read-only mount reads the file" "$(bx exec "$ro" cat /data/f)" kept
 bx kill "$v2" "$ro" >/dev/null
 has "volumes lists the volume" "$(bx volumes)" journeyvol
 check "rmvolume removes it" bx rmvolume journeyvol
-check "volumes no longer lists it" sh -c "! '$BOXFORK' volumes | grep -q journeyvol"
+lacks "volumes no longer lists it" journeyvol bx volumes
 
 echo "== 8. suspend and wake (SDK)"
 idle="$(sdk create --suspend-after 10)"
@@ -175,6 +186,6 @@ echo "== end"
 bx kill "$sb" "$from" "$c2" "$idle" "$got" >/dev/null
 bx rmsnapshot "$snap" "$sdk_snap" >/dev/null
 check "no container of boxfork stays" until_true 300 sh -c "[ \"\$(docker ps -aq --filter label=boxfork.managed=true | wc -l)\" = 0 ]"
-same "no snapshot stays" "$(bx snapshots --json 2>/dev/null | grep -c '"id"')" 0
+lacks "no snapshot stays" '"id"' bx snapshots --json
 echo "== done, $FAILS failed"
 [ "$FAILS" = 0 ]

@@ -22,20 +22,34 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - id: targets
         run: |
-          targets="$(sed -n 's/^test: *//p' Makefile | jq -Rc 'split(" ") | map(select(length > 0))')"
+          targets="$(sed -n 's/^test: *//p' Makefile | jq -Rsc '[splits("[ \t\n]+")] | map(select(length > 0))')"
           echo "make test runs: $targets"
-          [ "$targets" != "[]" ] && [ -n "$targets" ]
+          # One "test:" line of one or more test-<name> targets, each a target of the Makefile.
+          if [ "$(grep -c '^test:' Makefile)" != 1 ] ||
+            ! jq -e 'length > 0 and all(test("\\Atest-[a-z0-9]+(-[a-z0-9]+)*\\z"))' <<<"$targets" >/dev/null; then
+            echo "::error::the test: line of the Makefile is not a list of test-<name> targets: $targets"
+            exit 1
+          fi
+          for t in $(jq -r '.[]' <<<"$targets"); do
+            grep -q "^$t:" Makefile || { echo "::error::make test runs $t, which the Makefile does not define"; exit 1; }
+          done
           echo "targets=$targets" >>"$GITHUB_OUTPUT"
 
   test:
     needs: plan
-    name: make ${{ matrix.target }}
+    name: make ${{ matrix.target }}${{ matrix.target == 'test-python' && format(' on Python {0}', matrix.python) || '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         target: ${{ fromJSON(needs.plan.outputs.targets) }}
+        # The oldest Python that sdk/python/pyproject.toml accepts.
+        python: ["3.9"]
+        include:
+          # The tests of the Python SDK also run on the newest Python.
+          - target: test-python
+            python: "3.15"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -45,10 +59,9 @@ jobs:
             go.sum
             control/go.sum
             operator/go.sum
-      # The oldest Python that sdk/python/pyproject.toml accepts.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.9"
+          python-version: ${{ matrix.python }}
       # The version that wrote sdk/typescript/bun.lock.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:

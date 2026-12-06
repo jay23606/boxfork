@@ -328,6 +328,7 @@ Other scripts do checks only, through a client:
 | [scripts/proof/journey.sh](../scripts/proof/journey.sh) | The CLI and the Python SDK, through [scripts/proof/sdk_cli.py](../scripts/proof/sdk_cli.py) | The features that a user meets first. See [What CI runs](#what-ci-runs). |
 | [scripts/proof/mcp_e2e.py](../scripts/proof/mcp_e2e.py) | `boxfork mcp` over its standard input and output | The ten MCP tools, as an agent uses them. |
 | [scripts/proof/toolkit_e2e.py](../scripts/proof/toolkit_e2e.py) | `boxfork.Toolkit`, with a scripted model | The tool kit for any LLM. No model API and no API key. |
+| [scripts/proof/aio_e2e.py](../scripts/proof/aio_e2e.py) | `boxfork.aio`, the async Python client | Many sandboxes from one event loop, and the connections that the client keeps. |
 | [scripts/proof/reset-faults.sh](../scripts/proof/reset-faults.sh) | The HTTP API, with an engine that refuses some requests | A reset when the engine does not remove or kill the old container. |
 
 The script [scripts/proof/control-phase3.sh](../scripts/proof/control-phase3.sh) is different: it needs no engine and runs on your computer.
@@ -434,7 +435,8 @@ A pull request must pass both workflows before a merge.
 
 | Job | What it runs |
 |---|---|
-| `make test-go`, `make test-control`, `make test-operator`, `make test-python`, `make test-typescript`, `make test-install` | One job for each part of `make test`. The job `plan` reads the list from the target `test` in the [Makefile](../Makefile). Thus a new part of `make test` gets its job with no change to the workflow. |
+| `make test-go`, `make test-control`, `make test-operator`, `make test-python on Python 3.9`, `make test-typescript`, `make test-install` | One job for each part of `make test`. The job `plan` reads the list from the target `test` in the [Makefile](../Makefile). Thus a new part of `make test` gets its job with no change to the workflow. `plan` fails if a name in the list is not a target `test-<name>` of the Makefile. |
+| `make test-python on Python 3.15` | The tests of the Python SDK again, on the newest Python. |
 | `docs and site` | `make docs-check`, then `npm ci` and `npm run build` in [site/](../site). The build fails on a broken link, a broken anchor or a diagram that shows as code. |
 
 The build of the site in CI does not start a browser.
@@ -447,7 +449,7 @@ The versions are the versions that the project files ask for:
 | Tool | Version | Source |
 |---|---|---|
 | Go | From the line `go` | [go.mod](../go.mod) |
-| Python | 3.9, the oldest version that the SDK supports | [sdk/python/pyproject.toml](../sdk/python/pyproject.toml) |
+| Python | 3.9, the oldest version that the SDK supports. `make test-python` also runs on 3.15, the newest version. | [sdk/python/pyproject.toml](../sdk/python/pyproject.toml) |
 | Bun | 1.3.11 | [sdk/typescript/bun.lock](../sdk/typescript/bun.lock) |
 | Node.js | 24. Astro needs 22.23.4 or later. | [site/package-lock.json](../site/package-lock.json) |
 | Helm | 4.3.2, for the chart tests of `make test-operator`. The runner has an older Helm, whose `install --dry-run=client` asks for a cluster. | [install.md](install.md) |
@@ -459,7 +461,7 @@ The job `one daemon, end to end` does these steps in sequence:
 1. It builds a release with `make dist`.
 2. It installs the release with [scripts/install.sh](../scripts/install.sh) `--from` the archive, `--isolation gvisor` and `--require-daemon`. The installer adds gVisor to Docker.
 3. It runs a container with the runtime `runsc` and keeps the output of `dmesg`. This is the evidence that gVisor works on the runner.
-4. It runs the proof scripts one after the other: `journey.sh`, `mcp_e2e.py`, `toolkit_e2e.py`, `pool.sh`, `conn.sh`, `reset.sh` and `reset-faults.sh`.
+4. It runs the proof scripts one after the other: `journey.sh`, `mcp_e2e.py`, `toolkit_e2e.py`, `aio_e2e.py`, `pool.sh`, `conn.sh`, `reset.sh` and `reset-faults.sh`.
 5. It makes sure that no container of boxfork is left.
 6. If a step failed, it uploads the logs of the scripts and of the daemon as the artifact `proof-logs`.
 
@@ -496,6 +498,8 @@ The times on a runner are not the times of [performance.md](performance.md). The
 | MCP | `mcp_e2e.py`: the ten tools over standard input and output, and the end of the session removes its sandboxes. |
 | Tool kit for any LLM | `toolkit_e2e.py`: a scripted model in the shapes of Chat Completions and Messages, code blocks, error codes, and `close`. |
 | Pools through the SDK | `journey.sh` 9, and `make test-python`. |
+| The async Python client | `aio_e2e.py`: 8 sandboxes at the same time from one event loop, with streamed output, files, a snapshot, a reset and a kill. |
+| The connections of the async client | `aio_e2e.py`: a callback that calls the daemon while streamed commands hold all connections. A connection is used again after 15 seconds, and replaced after 135 seconds, when the daemon closed it. |
 | Kubernetes | Not in CI yet. `make test-operator` runs the operator against fake clients. A run on a cluster comes later, with kind. |
 | Clusters | `control-phase3.sh`: two daemons join one control service, and the SDK places, runs, forks and kills through it. `make test-control`. |
 | Drains | Not in CI yet. A drain moves the sandboxes of a Kubernetes node. It comes with the run on a cluster. |
