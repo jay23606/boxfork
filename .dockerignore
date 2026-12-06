@@ -7,3 +7,4 @@
 !control
 operator/chart
 internal/guestbin/bin/boxfork-guest-*
+operator/boxfork-operator
