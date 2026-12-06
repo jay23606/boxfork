@@ -87,7 +87,8 @@ subjects:
 # The API service makes and deletes Sandboxes and volumes, runs commands in
 # sandbox pods, and reads the network policy it reports on. It reads a pod
 # only to check that its Sandbox controls it before it runs a command in it,
-# and never changes one.
+# and never changes one. It watches the Sandboxes: each open command looks
+# for a move of its sandbox in that cache.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -96,7 +97,7 @@ metadata:
 rules:
   - apiGroups: [boxfork.dev]
     resources: [sandboxes]
-    verbs: [get, list, create, delete]
+    verbs: [get, list, watch, create, delete]
   {{- if .Values.snapshots.enabled }}
   # A snapshot is a SandboxSnapshot; the node agent saves its files.
   - apiGroups: [boxfork.dev]

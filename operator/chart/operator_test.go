@@ -38,3 +38,15 @@ func TestOneOperatorRunsAtATime(t *testing.T) {
 		})
 	}
 }
+
+// The API service watches the Sandboxes: each open command looks at its
+// Sandbox for a move in the cache that the watch keeps.
+func TestTheAPIServiceWatchesTheSandboxes(t *testing.T) {
+	for _, r := range renderers() {
+		t.Run(r.name, func(t *testing.T) {
+			if got := rules(t, r.render(t, ""), release+"-api"); !slices.Contains(got, "boxfork.dev/sandboxes:get,list,watch,create,delete") {
+				t.Errorf("API service rights %v lack the watch of Sandboxes", got)
+			}
+		})
+	}
+}

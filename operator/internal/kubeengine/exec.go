@@ -12,6 +12,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/httpstream"
@@ -107,24 +108,36 @@ func (e *Engine) placed(ctx context.Context, id string) (*v1alpha1.Sandbox, erro
 }
 
 // leaves says why a command in the pod must end now: a move holds the pod,
-// or the sandbox is in another pod. The node agent saves the files of a pod
-// that a move holds, and keeps it frozen from then on; what a command
-// writes there after the save is not in the next pod. A command that is cut
-// ends with an error, and its client runs it again once the move ends. The
-// pod stays frozen until the API service has long seen the move: the agent
-// resumes it only to kill it, after the next pod runs, or after the move
-// failed.
+// the sandbox is in another pod, or that cannot be seen. The node agent
+// saves the files of a pod that a move holds, and keeps it paused from then
+// on; what a command writes there after the save is not in the next pod. A
+// command that is cut ends with an error. Its process is not killed: it is
+// paused, and it runs on if the move fails. So the error says that the
+// command may have run, in part or to its end, and its client runs it again
+// only where that is safe. The pod stays paused until the API service has
+// long seen the move: the agent resumes it only to kill it, after the next
+// pod runs, or after the move failed.
 func (e *Engine) leaves(ctx context.Context, sb *v1alpha1.Sandbox, pod *corev1.Pod) error {
+	r := e.cfg.Sandboxes
+	if r == nil {
+		r = e.cfg.Client
+	}
 	var now v1alpha1.Sandbox
-	if err := e.cfg.Client.Get(ctx, client.ObjectKeyFromObject(sb), &now); err != nil {
-		// Gone, or not read this time: the pod ends with its Sandbox.
-		return nil
+	if err := r.Get(ctx, client.ObjectKeyFromObject(sb), &now); err != nil {
+		if apierrors.IsNotFound(err) {
+			// Gone: the pod ends with its Sandbox.
+			return nil
+		}
+		// A move may hold the pod now.
+		return fmt.Errorf("could not see whether the sandbox moves to another node (%v): the command was cut in the pod %s. "+
+			"It may have run, in part or to its end: run it again only if that is safe", err, pod.Name)
 	}
 	if now.UID != sb.UID {
 		return nil
 	}
 	if now.Status.Move.Holds(pod.UID) || now.Pod() != pod.Name {
-		return fmt.Errorf("the sandbox moves to another node: the command ended in the pod %s that leaves node %s; run it again", pod.Name, pod.Spec.NodeName)
+		return fmt.Errorf("the sandbox moves to another node: the command was cut in the pod %s that leaves node %s. "+
+			"It may have run in part, and to its end if the move fails: run it again only if that is safe", pod.Name, pod.Spec.NodeName)
 	}
 	return nil
 }
@@ -182,6 +195,10 @@ func (e *Engine) Exec(ctx context.Context, id string, spec engine.ExecSpec) (*en
 			case <-tick.C:
 			}
 			if err := e.leaves(sctx, sb, &p); err != nil {
+				if sctx.Err() != nil {
+					// The stream ended meanwhile, and the read with it.
+					return
+				}
 				cut.Store(&err)
 				cancel()
 				return

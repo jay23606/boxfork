@@ -305,6 +305,26 @@ func runAPI(args []string) error {
 	if err != nil {
 		return err
 	}
+	// Each open command looks at its Sandbox each poll, for a move: in a
+	// cache that a watch keeps, not on the API server.
+	sandboxes, err := cache.New(cfg, cache.Options{Scheme: scheme, DefaultNamespaces: map[string]cache.Config{*namespace: {}}})
+	if err != nil {
+		return err
+	}
+	go func() {
+		if err := sandboxes.Start(ctx); err != nil {
+			log.Error("the watch of the Sandboxes stopped", "error", err)
+		}
+	}()
+	watchCtx, cancelWatch := context.WithTimeout(ctx, time.Minute)
+	_, err = sandboxes.GetInformer(watchCtx, &v1alpha1.Sandbox{})
+	if err == nil && !sandboxes.WaitForCacheSync(watchCtx) {
+		err = errors.New("the watch did not start in a minute")
+	}
+	cancelWatch()
+	if err != nil {
+		return fmt.Errorf("watching the Sandboxes of namespace %s: %w", *namespace, err)
+	}
 	kubeVersion := ""
 	if v, err := clientset.Discovery().ServerVersion(); err == nil {
 		kubeVersion = v.GitVersion
@@ -314,7 +334,7 @@ func runAPI(args []string) error {
 		return fmt.Errorf("the address of the Kubernetes API server: %w", err)
 	}
 	eng, err := kubeengine.New(kubeengine.Config{
-		Client: c, Namespace: *namespace, Release: *release,
+		Client: c, Sandboxes: sandboxes, Namespace: *namespace, Release: *release,
 		Exec:        kubeengine.RemoteExec{Config: cfg, REST: clientset.CoreV1().RESTClient()},
 		GVisorClass: *runtimeClass, OfflineClass: *offlineClass, NetworkPolicy: *policy, ProbeImage: *image, APIServer: apiServer,
 		ServerVersion: kubeVersion, StartTimeout: *startTimeout,
