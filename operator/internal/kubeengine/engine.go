@@ -18,6 +18,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	nodev1 "k8s.io/api/node/v1"
@@ -74,6 +75,9 @@ type Config struct {
 	// CloseGrace is how long a closed exec has to end by itself, its stdin
 	// at an end, before its stream is cut.
 	CloseGrace time.Duration
+	// PolicyWait is the longest the network check waits for the operator to
+	// see the network policy in effect on the pods of its sandboxes.
+	PolicyWait time.Duration
 	Log        *slog.Logger
 }
 
@@ -85,6 +89,12 @@ type Engine struct {
 	// enforce the network policy, nil until the check has been made.
 	netMu    sync.Mutex
 	enforced *bool
+	// guarded is set once the network was seen to enforce the policy. From
+	// then on a sandbox is handed out only after the operator saw the policy
+	// in effect on its pod: a network plugin can apply a policy to a new pod
+	// some time after the pod runs, and until then its traffic is not
+	// limited.
+	guarded atomic.Bool
 }
 
 var _ engine.Engine = (*Engine)(nil)
@@ -118,6 +128,9 @@ func New(cfg Config) (*Engine, error) {
 	}
 	if cfg.CloseGrace == 0 {
 		cfg.CloseGrace = 2 * time.Second
+	}
+	if cfg.PolicyWait == 0 {
+		cfg.PolicyWait = 30 * time.Second
 	}
 	return &Engine{cfg: cfg}, nil
 }
@@ -286,7 +299,9 @@ func (e *Engine) CopyIn(ctx context.Context, id string, files []engine.File) err
 	return err
 }
 
-// Start waits until the operator reports the Sandbox's pod running.
+// Start waits until the operator reports the Sandbox's pod running and, once
+// the network was seen to enforce the network policy, the policy in effect
+// on the pod.
 func (e *Engine) Start(ctx context.Context, id string) error {
 	ctx, cancel := context.WithTimeout(ctx, e.cfg.StartTimeout)
 	defer cancel()
@@ -298,9 +313,16 @@ func (e *Engine) Start(ctx context.Context, id string) error {
 			return err
 		}
 		st := sb.Status
+		why := st.Message
 		switch {
 		case st.Phase == v1alpha1.PhaseRunning:
-			return nil
+			if !e.guarded.Load() || policyApplies(st) {
+				return nil
+			}
+			why = "the network policy does not apply to the pod yet"
+			if c := meta.FindStatusCondition(st.Conditions, v1alpha1.ConditionNetworkPolicy); c == nil {
+				why += "; the operator does not report on it: is it run with --network-policy-check, as the Helm chart does?"
+			}
 		case st.Phase.Terminal():
 			return fmt.Errorf("the sandbox's pod ended before it ran: %s", st.Message)
 		}
@@ -309,7 +331,6 @@ func (e *Engine) Start(ctx context.Context, id string) error {
 		}
 		select {
 		case <-ctx.Done():
-			why := st.Message
 			if why == "" {
 				why = "the operator has not reported on it; is boxfork-operator running?"
 			}
@@ -317,6 +338,12 @@ func (e *Engine) Start(ctx context.Context, id string) error {
 		case <-tick.C:
 		}
 	}
+}
+
+// policyApplies reports whether the operator saw the network policy in
+// effect on the pod.
+func policyApplies(st v1alpha1.SandboxStatus) bool {
+	return meta.IsStatusConditionTrue(st.Conditions, v1alpha1.ConditionNetworkPolicy)
 }
 
 // Remove deletes the Sandbox and waits until it is gone, which is after its

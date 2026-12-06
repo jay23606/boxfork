@@ -1,6 +1,8 @@
 package kubeengine
 
 import (
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -65,5 +67,41 @@ func TestFoundListsRunningSandboxesMadeOutsideTheEngine(t *testing.T) {
 	}
 	if _, ok := got[own]; ok {
 		t.Error("the engine's own Sandbox is among those found")
+	}
+}
+
+func TestFoundWaitsForThePolicyOnceTheNetworkEnforcesIt(t *testing.T) {
+	byHand := func(name string, applies *bool) *v1alpha1.Sandbox {
+		sb := &v1alpha1.Sandbox{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+			Spec:       v1alpha1.SandboxSpec{Image: "python:3.12"},
+			Status:     v1alpha1.SandboxStatus{Phase: v1alpha1.PhaseRunning},
+		}
+		if applies != nil {
+			policy(sb, *applies)
+		}
+		return sb
+	}
+	yes, no := true, false
+	b := newBed(t, nil, byHand("applies", &yes), byHand("not-yet", &no), byHand("unprobed", nil))
+	names := func() string {
+		t.Helper()
+		found, err := b.e.Found(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var n []string
+		for _, f := range found {
+			n = append(n, f.ContainerID)
+		}
+		slices.Sort(n)
+		return strings.Join(n, " ")
+	}
+	if got := names(); got != "applies not-yet unprobed" {
+		t.Errorf("before the network was proven: %q", got)
+	}
+	b.e.guarded.Store(true)
+	if got := names(); got != "applies" {
+		t.Errorf("after: %q, want only the Sandbox the policy applies to", got)
 	}
 }

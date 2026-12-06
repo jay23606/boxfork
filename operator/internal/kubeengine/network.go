@@ -17,9 +17,11 @@ import (
 
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 
 	"boxfork/internal/engine"
 	"boxfork/internal/guest"
+	"boxfork/operator/api/v1alpha1"
 )
 
 // EnsureNetwork reports whether sandboxes are kept apart: the network policy
@@ -50,6 +52,7 @@ func (e *Engine) EnsureNetwork(ctx context.Context, name string) (bool, error) {
 			e.log().Warn("the cluster's network does not keep sandboxes apart", "why", why)
 		}
 		e.enforced = &ok
+		e.guarded.Store(ok)
 	}
 	return *e.enforced, nil
 }
@@ -61,7 +64,8 @@ func (e *Engine) log() *slog.Logger {
 	return e.cfg.Log
 }
 
-// proveEnforced starts two sandboxes, a and b. This process connects to a
+// proveEnforced starts two sandboxes, a and b, and waits until the operator
+// sees the network policy in effect on both pods. This process connects to a
 // port of a's where nothing listens, and a's network stack answers at once
 // that it is closed: so a can be reached. Then b does the same through the
 // helper. Under a network policy the network enforces, b gets no answer. It
@@ -116,6 +120,9 @@ func (e *Engine) proveEnforced(ctx context.Context) (bool, string) {
 			return false, "the check could not start its sandboxes: " + s.err.Error()
 		}
 	}
+	if why := e.awaitPolicy(ctx, base+"-a", base+"-b"); why != "" {
+		return false, why
+	}
 	a, err := e.get(ctx, base+"-a")
 	if err != nil || a.Status.PodIP == "" {
 		return false, fmt.Sprintf("the check could not read the address of its sandbox (%v)", err)
@@ -165,5 +172,39 @@ func (e *Engine) ask(ctx context.Context, id string, wait time.Duration, argv ..
 		return "", errors.New("no answer in time")
 	case <-ctx.Done():
 		return "", ctx.Err()
+	}
+}
+
+// awaitPolicy waits, at most PolicyWait, until the operator sees the network
+// policy in effect on the pods of the Sandboxes. If it does not, it says why.
+func (e *Engine) awaitPolicy(ctx context.Context, names ...string) string {
+	ctx, cancel := context.WithTimeout(ctx, e.cfg.PolicyWait)
+	defer cancel()
+	tick := time.NewTicker(e.cfg.Poll)
+	defer tick.Stop()
+	for {
+		missing := ""
+		for _, n := range names {
+			sb, err := e.get(ctx, n)
+			if err != nil {
+				return "the check could not read its sandbox: " + err.Error()
+			}
+			if policyApplies(sb.Status) {
+				continue
+			}
+			missing = "the operator reached the pod of a sandbox for " + e.cfg.PolicyWait.String() +
+				": the cluster's network does not enforce network policies. Install a network plugin that does, such as Calico or Cilium"
+			if meta.FindStatusCondition(sb.Status.Conditions, v1alpha1.ConditionNetworkPolicy) == nil {
+				missing = "the operator does not report whether the network policy applies to a pod: run it with --network-policy-check, as the Helm chart does"
+			}
+		}
+		if missing == "" {
+			return ""
+		}
+		select {
+		case <-ctx.Done():
+			return missing
+		case <-tick.C:
+		}
 	}
 }

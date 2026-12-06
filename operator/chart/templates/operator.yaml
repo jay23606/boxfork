@@ -32,6 +32,11 @@ spec:
             - operator
             - --namespace=$(POD_NAMESPACE)
             - --helper-image={{ .Values.helperImage.repository }}:{{ .Values.helperImage.tag | default .Chart.AppVersion }}
+            {{- if .Values.networkPolicy.enabled }}
+            # The API service hands out a sandbox only once this check saw
+            # the policy in effect on its pod.
+            - --network-policy-check
+            {{- end }}
           env:
             - name: POD_NAMESPACE
               valueFrom: {fieldRef: {fieldPath: metadata.namespace}}

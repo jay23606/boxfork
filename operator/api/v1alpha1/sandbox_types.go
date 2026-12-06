@@ -142,6 +142,12 @@ const (
 	ConditionScheduled = "Scheduled"
 	// ConditionReady is true while the sandbox's container runs.
 	ConditionReady = "Ready"
+	// ConditionNetworkPolicy is true once the operator saw the network
+	// policy in effect on the pod: the pod no longer answered it. A network
+	// plugin can start to apply a policy to a pod some time after the pod
+	// runs, and until then the pod's traffic is not limited. It is there
+	// only when the operator checks it (--network-policy-check).
+	ConditionNetworkPolicy = "NetworkPolicy"
 )
 
 // Reasons of the Ready condition that mean the pod will not start without a

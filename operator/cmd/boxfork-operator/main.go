@@ -107,6 +107,8 @@ func runOperator(args []string) error {
 	namespace := fl.String("namespace", os.Getenv("POD_NAMESPACE"), "the namespace whose Sandboxes are reconciled")
 	helperImage := fl.String("helper-image", "", "the image that puts the boxfork helper in each sandbox pod")
 	health := fl.String("health-address", ":8081", "address of the /healthz and /readyz endpoints")
+	policyCheck := fl.Bool("network-policy-check", false, "check that the network policy of sandboxes applies to each running pod (condition NetworkPolicy); the API service waits for it")
+	probeTimeout := fl.Duration("network-probe-timeout", 500*time.Millisecond, "how long a pod has to answer the network policy check")
 	if err := parse(fl, args); err != nil {
 		return err
 	}
@@ -133,6 +135,10 @@ func runOperator(args []string) error {
 		return err
 	}
 	r := &controller.SandboxReconciler{Client: mgr.GetClient(), Scheme: scheme, HelperImage: *helperImage}
+	if *policyCheck {
+		d := net.Dialer{Timeout: *probeTimeout}
+		r.ProbeNetwork = controller.PolicyProbe(d.DialContext)
+	}
 	if err := r.SetupWithManager(mgr); err != nil {
 		return err
 	}
@@ -142,7 +148,8 @@ func runOperator(args []string) error {
 	if err := mgr.AddReadyzCheck("ping", healthz.Ping); err != nil {
 		return err
 	}
-	log.Info("boxfork-operator is reconciling Sandboxes", "namespace", *namespace, "helper_image", *helperImage, "version", version)
+	log.Info("boxfork-operator is reconciling Sandboxes", "namespace", *namespace, "helper_image", *helperImage,
+		"network_policy_check", *policyCheck, "version", version)
 	return mgr.Start(ctrl.SetupSignalHandler())
 }
 

@@ -7,10 +7,12 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"boxfork/operator/api/v1alpha1"
@@ -24,13 +26,29 @@ type SandboxReconciler struct {
 	// HelperImage is the image the init container of each sandbox pod runs
 	// to put the boxfork helper in it.
 	HelperImage string
+	// ProbeNetwork, when set, tells whether the network policy is in effect
+	// on the pod at an address (see PolicyProbe). The result goes to the
+	// condition NetworkPolicy of each running Sandbox. Unset: no network
+	// policy, and no such condition.
+	ProbeNetwork func(ctx context.Context, ip string) bool
 }
 
+// Before a Sandbox's NetworkPolicy condition is true, its pod is probed again
+// after policyRetry; after policySlow without the policy in effect, only
+// after policyRetrySlow, as the network is then unlikely to enforce it.
+const (
+	policyRetry     = 250 * time.Millisecond
+	policySlow      = 30 * time.Second
+	policyRetrySlow = 10 * time.Second
+)
+
 // SetupWithManager runs the reconciler on Sandboxes and on the pods they own.
+// A probe waits for no answer, so several Sandboxes are reconciled at once.
 func (r *SandboxReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&v1alpha1.Sandbox{}).
 		Owns(&corev1.Pod{}).
+		WithOptions(controller.Options{MaxConcurrentReconciles: 8}).
 		Complete(r)
 }
 
@@ -84,8 +102,18 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		s = observe(&pod)
 	}
 
-	if !apply(&sb, s, owned) {
-		return ctrl.Result{}, nil
+	changed := apply(&sb, s, owned)
+	var result ctrl.Result
+	if r.ProbeNetwork != nil && sb.Status.Phase == v1alpha1.PhaseRunning && sb.Status.PodIP != "" &&
+		!meta.IsStatusConditionTrue(sb.Status.Conditions, v1alpha1.ConditionNetworkPolicy) {
+		c, again := r.probe(ctx, &sb)
+		if meta.SetStatusCondition(&sb.Status.Conditions, c) {
+			changed = true
+		}
+		result.RequeueAfter = again
+	}
+	if !changed {
+		return result, nil
 	}
 	if err := r.Client.Status().Update(ctx, &sb); err != nil {
 		if apierrors.IsConflict(err) {
@@ -94,5 +122,18 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		}
 		return ctrl.Result{}, err
 	}
-	return ctrl.Result{}, nil
+	return result, nil
+}
+
+// probe checks whether the network policy is in effect on a running
+// Sandbox's pod, and says when to look again if it is not.
+func (r *SandboxReconciler) probe(ctx context.Context, sb *v1alpha1.Sandbox) (metav1.Condition, time.Duration) {
+	if r.ProbeNetwork(ctx, sb.Status.PodIP) {
+		return cond(v1alpha1.ConditionNetworkPolicy, true, "Enforced", "the pod does not answer the operator: the network policy applies to it"), 0
+	}
+	again := policyRetry
+	if c := meta.FindStatusCondition(sb.Status.Conditions, v1alpha1.ConditionNetworkPolicy); c != nil && time.Since(c.LastTransitionTime.Time) > policySlow {
+		again = policyRetrySlow
+	}
+	return cond(v1alpha1.ConditionNetworkPolicy, false, "NotYetEnforced", "the pod answers the operator: the network policy does not apply to it yet"), again
 }

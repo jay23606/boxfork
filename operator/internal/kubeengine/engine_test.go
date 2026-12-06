@@ -47,6 +47,21 @@ func runs(sb *v1alpha1.Sandbox) {
 	}
 }
 
+// policy sets the condition the operator gives a running pod it probed.
+func policy(sb *v1alpha1.Sandbox, applies bool) {
+	c := metav1.Condition{Type: v1alpha1.ConditionNetworkPolicy, Status: metav1.ConditionFalse, Reason: "NotYetEnforced", LastTransitionTime: metav1.Now()}
+	if applies {
+		c.Status, c.Reason = metav1.ConditionTrue, "Enforced"
+	}
+	meta.SetStatusCondition(&sb.Status.Conditions, c)
+}
+
+// guarded runs, and the operator saw the network policy in effect on the pod.
+func guarded(sb *v1alpha1.Sandbox) {
+	runs(sb)
+	policy(sb, true)
+}
+
 // execFunc stands in for a process run in a pod.
 type execFunc func(ctx context.Context, pod string, argv []string, stdin io.Reader, stdout, stderr io.Writer) error
 
@@ -99,7 +114,7 @@ func newBed(t *testing.T, ex execFunc, objs ...client.Object) *bed {
 	if ex == nil {
 		ex = func(context.Context, string, []string, io.Reader, io.Writer, io.Writer) error { return nil }
 	}
-	e, err := New(Config{Client: b.c, Namespace: ns, Exec: ex, ProbeImage: "ubuntu:24.04", NetworkPolicy: "boxfork-sandboxes", Poll: 5 * time.Millisecond, StartTimeout: 2 * time.Second, RemoveTimeout: 2 * time.Second, CloseGrace: 100 * time.Millisecond})
+	e, err := New(Config{Client: b.c, Namespace: ns, Exec: ex, ProbeImage: "ubuntu:24.04", NetworkPolicy: "boxfork-sandboxes", Poll: 5 * time.Millisecond, StartTimeout: 2 * time.Second, RemoveTimeout: 2 * time.Second, CloseGrace: 100 * time.Millisecond, PolicyWait: 200 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -557,7 +572,7 @@ func TestVolumesAreClaims(t *testing.T) {
 // network is a cluster for the network check: this process can connect to
 // a sandbox, and what a sandbox gets when it does depends on enforced.
 func network(t *testing.T, sandboxSees string, controlErr error) *bed {
-	policy := &networkingv1.NetworkPolicy{
+	np := &networkingv1.NetworkPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "boxfork-sandboxes", Namespace: ns},
 		Spec:       networkingv1.NetworkPolicySpec{PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress}},
 	}
@@ -567,7 +582,8 @@ func network(t *testing.T, sandboxSees string, controlErr error) *bed {
 		}
 		fmt.Fprintln(stdout, sandboxSees)
 		return nil
-	}, policy)
+	}, np)
+	b.op = guarded
 	b.e.cfg.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if addr != "10.244.0.9:1" {
 			return nil, fmt.Errorf("dialled %s", addr)
@@ -611,6 +627,52 @@ func TestNetworkCheckThatCannotTellSaysNo(t *testing.T) {
 	b.op = func(sb *v1alpha1.Sandbox) { sb.Status.Phase, sb.Status.Message = v1alpha1.PhaseFailed, "gone" }
 	if ok, err := b.e.EnsureNetwork(ctx, "boxfork"); err != nil || ok {
 		t.Fatalf("sandboxes that do not start: got %v %v", ok, err)
+	}
+}
+
+func TestNetworkCheckWaitsForThePolicyOnThePodsOfItsSandboxes(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		op   operator
+		why  string
+	}{
+		{"the pods answer the operator", func(sb *v1alpha1.Sandbox) { runs(sb); policy(sb, false) }, "does not enforce network policies"},
+		{"the operator does not probe", runs, "--network-policy-check"},
+	} {
+		b := network(t, "ERR dial tcp 10.244.0.9:1: i/o timeout", refused)
+		b.op = c.op
+		if ok, why := b.e.proveEnforced(ctx); ok || !strings.Contains(why, c.why) {
+			t.Errorf("%s: got %v %q, want %q", c.name, ok, why, c.why)
+		}
+	}
+}
+
+func TestOnceThePolicyIsProvenASandboxWaitsForItOnItsPod(t *testing.T) {
+	b := newBed(t, nil)
+	id, _ := b.e.Create(ctx, spec("boxfork-sbx_before"))
+	if err := b.e.Start(ctx, id); err != nil {
+		t.Fatalf("before the network check, a running pod is enough: %v", err)
+	}
+
+	b = network(t, "ERR dial tcp 10.244.0.9:1: i/o timeout", refused)
+	if ok, err := b.e.EnsureNetwork(ctx, "boxfork"); !ok || err != nil {
+		t.Fatalf("network check: %v %v", ok, err)
+	}
+	b.e.cfg.StartTimeout = 100 * time.Millisecond
+	b.op = func(sb *v1alpha1.Sandbox) { runs(sb); policy(sb, false) }
+	id, _ = b.e.Create(ctx, spec("boxfork-sbx_window"))
+	if err := b.e.Start(ctx, id); err == nil || !strings.Contains(err.Error(), "network policy does not apply") {
+		t.Errorf("a pod the policy does not apply to yet: %v", err)
+	}
+	b.op = runs
+	id, _ = b.e.Create(ctx, spec("boxfork-sbx_unprobed"))
+	if err := b.e.Start(ctx, id); err == nil || !strings.Contains(err.Error(), "--network-policy-check") {
+		t.Errorf("a pod the operator does not probe: %v", err)
+	}
+	b.op = guarded
+	id, _ = b.e.Create(ctx, spec("boxfork-sbx_after"))
+	if err := b.e.Start(ctx, id); err != nil {
+		t.Errorf("a pod the policy applies to: %v", err)
 	}
 }
 

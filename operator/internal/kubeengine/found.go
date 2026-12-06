@@ -12,8 +12,9 @@ import (
 )
 
 // Found lists the Sandboxes made some other way than by the engine, such as
-// with kubectl, that run now and are not being deleted: what the manager's
-// Adopt takes in.
+// with kubectl, that run now and are not being deleted, and that have the
+// network policy in effect when the engine waits for that: what the
+// manager's Adopt takes in.
 func (e *Engine) Found(ctx context.Context) ([]sandbox.Found, error) {
 	notOurs, err := labels.NewRequirement(v1alpha1.LabelCreatedBy, selection.NotEquals, []string{v1alpha1.CreatedByAPI})
 	if err != nil {
@@ -28,6 +29,11 @@ func (e *Engine) Found(ctx context.Context) ([]sandbox.Found, error) {
 	for i := range list.Items {
 		sb := &list.Items[i]
 		if sb.Labels[v1alpha1.LabelCreatedBy] == v1alpha1.CreatedByAPI || !sb.DeletionTimestamp.IsZero() || sb.Status.Phase != v1alpha1.PhaseRunning {
+			continue
+		}
+		// Not handed out before the network policy applies to it, as Start
+		// does for the engine's own.
+		if e.guarded.Load() && !policyApplies(sb.Status) {
 			continue
 		}
 		f := sandbox.Found{
