@@ -1,15 +1,25 @@
 # Tests
 
-This page tells you how the project does tests and how you add a test for a change.
-It is for a person who changes the code or the scripts.
+This page is for a person who changes the code or the scripts of boxfork.
+It tells you how the project does tests and how you add a test for a change.
+After you read it, you know which kind of test to write, how to show that it can fail, and what to report.
 
-The project has three levels of proof:
+A test that passes does not prove that it can find a defect, and no CI service runs the tests for you.
+Thus the project has three levels of proof:
 
 1. Tests that run on your computer without a container engine. `make test` runs them all.
-2. Break-it checks. They show that a test finds a defect.
-3. Proof scripts. They run on a real engine on a real machine.
+2. Break-it checks, which show that a test finds a defect.
+3. Proof scripts, which run on a real engine on a real machine.
 
 [development.md](development.md) gives the tools and the commands to build.
+
+## In short
+
+- Most tests use the test engine, `Fake`, in memory. It runs the real helper code and real processes, but it has no isolation.
+- The test engine cannot show gVisor, the network, a real commit, a real GPU or time. These need a proof script on a real engine.
+- A test does not wait for a timeout. It moves a fake clock with `Advance`.
+- A break-it check puts a deliberate defect in a copy of one source file, and the `go` flag `-overlay` compiles the copy in its place.
+- Each change needs a test that fails without the change, and a break-it check for each new safety rule. Behavior that the test engine cannot show needs a run on a real engine.
 
 ## The kinds of test
 

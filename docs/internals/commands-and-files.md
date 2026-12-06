@@ -1,12 +1,22 @@
 # Commands and files
 
-This page tells you how the daemon runs a command in a sandbox and how it reads and writes files there.
-It is for a contributor who must change [internal/sandbox/run.go](../../internal/sandbox/run.go) or [internal/sandbox/files.go](../../internal/sandbox/files.go).
+This page is for a contributor who must change [internal/sandbox/run.go](../../internal/sandbox/run.go) or [internal/sandbox/files.go](../../internal/sandbox/files.go).
+It tells you how the daemon runs a command in a sandbox and how it reads and writes files there.
+After you read it, you know the two paths of a command, the limits on input and output, and the rules of a change.
 
 The daemon does not open a network connection to a sandbox.
-For each operation, the daemon tells the engine to start the helper in the container.
-The daemon and the helper then send data on the standard input and the standard output of that process.
-The page [helper.md](helper.md) gives the full frame protocol. The page [engine.md](engine.md) gives the `Exec` call of the engine.
+Instead, for each operation it tells the engine to start the helper in the container.
+The two then send data on the standard input and output of that process.
+The page [helper.md](helper.md) gives the reasons for this design and the full frame protocol. The page [engine.md](engine.md) gives the `Exec` call of the engine.
+
+## In short
+
+- `Manager.Run` gives one `Result` when the command ends, and it tries the kept connection first. `Manager.Exec` streams one event after the other.
+- Each command and each file operation holds a lease from `Manager.use`. Each successful `use` has exactly one call of its `done` function.
+- `Run` keeps the first bytes of each stream up to a limit and then sets `Truncated`. A streamed command has no limit.
+- A write shows the full new file or the old file, never a part.
+- The daemon reads only a bounded quantity of data from the helper, because code in the sandbox can replace the helper.
+- The state file contains no environment variables and no input of a command.
 
 ## The two paths for a command
 

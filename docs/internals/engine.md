@@ -1,11 +1,23 @@
 # The engine layer
 
-This page describes the package `internal/engine`: the interface between the daemon and the engine.
-It is for a contributor who changes the Docker driver, the test engine, or who adds a new backend.
-After you read this page, you know what each method must guarantee and where the tests are.
+This page is for a contributor who changes the Docker driver in [internal/engine/docker.go](../../internal/engine/docker.go) or the test engine, or who adds a new backend.
+It describes the package `internal/engine`: the interface between the daemon and the engine.
+After you read it, you know what each method must guarantee, how the Docker driver keeps those guarantees, and where the tests are.
+
+The layer exists so that the rest of the daemon does not depend on one engine.
+The manager calls only the interface, so the Docker driver, the test engine and a new backend can take its place.
 
 This page uses one more name.
 An **exec** is one process that the engine starts in a container for the daemon, with its standard streams attached.
+
+## In short
+
+- The package `internal/sandbox` uses only the `Engine` interface and does not import the Docker driver.
+- The Docker driver uses only the standard library of Go, so we write each request and each answer type by hand.
+- The callers compare errors with `errors.Is` against `ErrNotFound`, `ErrExists` and `ErrInUse`.
+- The context of `Exec` limits only the start. After the start, the stream lives until the caller closes it.
+- `Detect` does not trust the list of runtimes. `tryRuntime` starts one real container to verify the isolation.
+- When you add a method to `Engine`, add it to `Docker` and to `Fake`.
 
 ## The parts
 

@@ -1,11 +1,24 @@
 # The sandbox manager
 
-This page describes the sandbox manager: the part of the daemon that owns all sandboxes on one machine.
-It is for a contributor who must change how the daemon creates, kills, pauses or restores a sandbox.
+This page is for a contributor who must change how the daemon creates, kills, pauses or restores a sandbox.
+It describes the sandbox manager: the part of the daemon that owns all sandboxes on one machine.
 When you know this page, you can change the code in these two files:
 
 - [internal/sandbox/manager.go](../../internal/sandbox/manager.go): the `Manager` type, its `Config`, the records, the create path, kill, timeouts, pause, resume and the background loops.
 - [internal/sandbox/state.go](../../internal/sandbox/state.go): the state file.
+
+The engine knows only containers, but a client works with sandboxes that have timeouts, GPUs, snapshots and pools.
+The manager keeps that data as records in the state file.
+It also makes the records and the containers of the engine agree, also after a stop of the daemon.
+
+## In short
+
+- The daemon makes one `Manager`. The HTTP API calls it, and it calls the engine, the GPU allocator and the helper. It does not know HTTP.
+- One sandbox has a maximum of one container, with the name `boxfork-<sandbox ID>`. A sandbox is `running`, `paused` or `suspended`.
+- A client cannot see a sandbox before its record is in the state file. A create that fails leaves no container, no held GPU and no record.
+- At the start, `New` compares the state file with the containers of the engine and corrects the differences before the daemon accepts a request.
+- One main lock, `m.mu`, protects all records. No function calls the engine or the GPU allocator while it holds `m.mu`.
+- The manager releases a GPU only after the engine removed the container that held it.
 
 The other files of the package `sandbox` have their own pages:
 
@@ -26,8 +39,8 @@ For the place of the manager in the full system, see [architecture.md](../archit
 
 ## What the manager does
 
-The manager is one Go value of the type `Manager`. The daemon makes one manager when it starts.
-The HTTP API calls the methods of the manager. The manager calls the engine, the GPU allocator and the helper.
+The manager is one Go value of the type `Manager`, and the daemon makes one manager when it starts.
+The HTTP API calls the methods of the manager, and the manager calls the engine, the GPU allocator and the helper.
 
 The manager has these jobs:
 

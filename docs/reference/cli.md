@@ -1,10 +1,10 @@
 # CLI reference
 
-This page gives each command of the `boxfork` program: the syntax, the flags, the output and the exit status.
-The page is for a person who controls sandboxes from a terminal or from a script.
+Use this page when you need the exact syntax, flags, output or exit status of a `boxfork` command.
 
-One program has all the commands. `boxfork serve` starts the daemon.
-`boxfork mcp` starts the MCP server. The other commands are clients of the HTTP API of a daemon.
+It is for a person who controls sandboxes from a terminal or from a script.
+One program, `boxfork`, has all the commands: `boxfork serve` starts the daemon and `boxfork mcp` starts the MCP server.
+The other commands are clients of the HTTP API of a daemon.
 
 Source:
 

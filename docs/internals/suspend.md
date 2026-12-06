@@ -1,21 +1,29 @@
 # Idle suspension and wake
 
-This page describes how the daemon suspends an idle sandbox and how the daemon wakes it.
-It is for a contributor who must change the rules for "idle", the suspension, the wake, or the release of GPUs.
+This page is for a contributor who must change the rules for "idle", the suspension, the wake, or the release of GPUs in [internal/sandbox/suspend.go](../../internal/sandbox/suspend.go).
+It describes how the daemon suspends an idle sandbox and how it wakes that sandbox again.
+After you read it, you know when a sandbox is idle, the steps of a suspension and a wake, and the races in the code.
 
-The code is in [internal/sandbox/suspend.go](../../internal/sandbox/suspend.go).
-It uses the manager in [internal/sandbox/manager.go](../../internal/sandbox/manager.go) and the snapshot code in [internal/sandbox/snapshot.go](../../internal/sandbox/snapshot.go).
-Read [manager.md](manager.md) first. It explains the records, the lock `m.mu`, the lock `opMu` and the function `boot`.
+The code uses the manager in [internal/sandbox/manager.go](../../internal/sandbox/manager.go) and the snapshot code in [internal/sandbox/snapshot.go](../../internal/sandbox/snapshot.go).
+Read [manager.md](manager.md) first: it explains the records, the lock `m.mu`, the lock `opMu` and the function `boot`.
+
+## In short
+
+- Suspension frees the memory and the GPUs of a sandbox that does nothing. It is off by default.
+- The daemon saves the files of an idle sandbox as a snapshot, removes the container and releases the GPUs. The sandbox keeps its ID and its record.
+- A sandbox is idle only when no command or file operation was in progress for its idle time. The helper must also report that no process runs.
+- The next call that needs the sandbox wakes it from the saved files. Processes and memory are lost.
+- Each suspension adds one layer to the image, and the daemon does not suspend a sandbox that has `MaxLayers` (100) layers.
 
 ## The idea
 
 A sandbox that does nothing holds the memory of its container and, more important, its GPUs.
 To suspend a sandbox, the daemon saves the files of the sandbox, removes the container and releases the GPUs.
-The sandbox keeps its ID and its record. The next call that needs the sandbox wakes it from the saved files.
+The sandbox keeps its ID and its record, and the next call that needs the sandbox wakes it from the saved files.
 
 The design has a cost:
 
-- A suspension keeps files only. It does not keep processes or memory. Thus the daemon suspends a sandbox only when no process runs in it.
+- A suspension keeps files only, not processes or memory. Thus the daemon suspends a sandbox only when no process runs in it.
 - The first call after a suspension waits for a full start of a container.
 - Each suspension adds one layer to the image below the container. An engine refuses an image with too many layers.
 - The saved files use disk space until the daemon removes the sandbox.

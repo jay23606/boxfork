@@ -1,8 +1,13 @@
 # What a sandbox can reach on the network
 
-This page describes what a sandbox can reach on the network and which code enforces each rule.
-It is for a contributor who changes the sandbox network, the host firewall rules, the name servers or the listen address of the daemon.
+This page is for a contributor who changes the sandbox network, the firewall rules in [internal/hostfw](../../internal/hostfw), the name servers or the listen address.
+It describes what a sandbox can reach on the network and which code enforces each rule.
 The last sections say which rules we checked on which engine, and which rules are not proven.
+
+The rules exist because the traffic of a sandbox goes out through the host.
+With no rule, code in a sandbox can send packets to a different sandbox.
+It can also ask the metadata service of a cloud for the credentials of the machine.
+The table below is the summary of the page: one row for each destination.
 
 ## Summary
 
@@ -15,8 +20,7 @@ The last sections say which rules we checked on which engine, and which rules ar
 | A service that listens on the host | Permitted. Not blocked | None | See "Limits" |
 | Anything, from a sandbox with networking off | No network | `NetworkMode` `none` | `Manager.boot` |
 
-The daemon itself never opens a network connection to a sandbox.
-It controls each sandbox through the engine. See [helper.md](helper.md).
+The daemon itself never opens a network connection to a sandbox, because it controls each sandbox through the engine. See [helper.md](helper.md).
 Thus a sandbox needs no open port, and `Docker.Create` publishes no port of a container to the host.
 
 ```mermaid

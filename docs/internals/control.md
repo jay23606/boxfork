@@ -1,8 +1,20 @@
 # The control service
 
-This page tells you how the control service and the join of a daemon work.
-It is for a contributor who must change [internal/join](../../internal/join) or the module [control/](../../control).
+This page is for a contributor who must change [internal/join](../../internal/join) or the module [control/](../../control).
+It tells you how the control service and the join of a daemon work.
+After you read it, you know how a request gets to the correct daemon, what the SQLite file records, and what a failure does.
+
+The control service puts many daemons behind one address, so a client uses one URL and one API key for all of them.
+A daemon that joins opens the connections itself and does not listen for the control service.
 The page [clusters.md](../clusters.md) tells a user how to set it up. The page [decisions.md](../decisions.md) gives the reasons in decisions 17 and 18.
+
+## In short
+
+- A daemon keeps 4 idle connections open to the control service. Each connection carries exactly one request and its answer, and then it closes.
+- The join token makes a connection trusted. The control service keeps the SHA-256 of the token with each connection and checks it before each use.
+- The SQLite file records the clusters and the cluster of each sandbox, snapshot and pool. The first cluster that has an id in the file keeps it.
+- The router places a create with `place` and sends each other request to the cluster of its object. A list goes to each cluster at the same time.
+- If a cluster has no idle connection, a request waits for a maximum of `--wait`, 30 seconds by default, and then gets `cluster_unavailable`.
 
 ## The parts
 
@@ -17,9 +29,9 @@ The page [clusters.md](../clusters.md) tells a user how to set it up. The page [
 | The HTTP API of the control service | [control/internal/router/router.go](../../control/internal/router/router.go), [tools.go](../../control/internal/router/tools.go) | `Server.Handler`: each route of the API. |
 | The binary | [control/cmd/boxfork-control/main.go](../../control/cmd/boxfork-control/main.go) | `serve`, `token`, `forget`, `version`. |
 
-The package `internal/join` uses only the standard library. Thus the daemon stays without dependencies.
-The module `control/` uses `modernc.org/sqlite`, a SQLite driver in pure Go. Thus the build needs no C compiler.
-The module `control/` imports packages of `boxfork/internal`. Go permits this, because `boxfork/control` is below `boxfork`.
+The package `internal/join` uses only the standard library, so the daemon stays without dependencies.
+The module `control/` uses `modernc.org/sqlite`, a SQLite driver in pure Go, so the build needs no C compiler.
+It also imports packages of `boxfork/internal`. Go permits this, because `boxfork/control` is below `boxfork`.
 
 ## The connections of a daemon
 

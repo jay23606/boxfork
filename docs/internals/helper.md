@@ -1,12 +1,11 @@
 # The helper
 
-This page describes the helper: the small program `/.boxfork/guest` that the daemon puts in each sandbox.
-It is for a contributor who changes the helper, its protocol, or the daemon code that talks to the helper.
-After you read this page, you can add a mode or a frame type and keep the sandboxes that run now.
+This page is for a contributor who changes the helper in [internal/guest](../../internal/guest), its protocol, or the daemon code that talks to the helper.
+It describes the helper: the small program `/.boxfork/guest` that the daemon puts in each sandbox.
+After you read it, you can add a mode or a frame type and keep the sandboxes that run now.
 
 This page uses one more name.
-An **exec** is one process that the engine starts in a container for the daemon.
-The method `Engine.Exec` starts an exec. See [engine.md](engine.md).
+An **exec** is one process that the engine starts in a container for the daemon, and the method `Engine.Exec` starts it. See [engine.md](engine.md).
 
 The page [commands-and-files.md](commands-and-files.md) describes commands and file operations from the side of the daemon.
 The page [decisions.md](../decisions.md) gives the reason for the helper in decision 5.
@@ -14,20 +13,28 @@ The page [decisions.md](../decisions.md) gives the reason for the helper in deci
 ## Why the helper exists
 
 The daemon does not open a network connection to a sandbox.
-For each operation, the daemon tells the engine to start the helper as an exec.
-The daemon and the helper talk through the standard input and the standard output of the exec.
+Instead, for each operation it tells the engine to start the helper as an exec.
+The two then talk through the standard input and output of that exec.
 
 This design has three results:
 
-- A sandbox with networking off has all functions. The daemon controls it only through the engine.
-- An idle sandbox runs only its first process. No server listens in the sandbox.
+- A sandbox with networking off has all functions, because the daemon controls it only through the engine.
+- An idle sandbox runs only its first process, and no server listens in the sandbox.
 - The helper is one static program. It needs a shell from the image only for a command given as `cmd`.
 
-The design has a cost.
-The engine needs time to start each exec.
+The design has a cost: the engine needs time to start each exec.
 On the test machine, a command with its own exec took a median of 13 ms.
-The `serve` mode decreases this cost: the daemon keeps one exec open and sends many commands through it.
-On the test machine, a command after the first in a sandbox took a median of 4 ms.
+The `serve` mode decreases this cost, because the daemon keeps one exec open and sends many commands through it.
+On the test machine, a command after the first in a sandbox then took a median of 4 ms.
+
+## In short
+
+- The first argument of the helper is its mode: `init`, `run`, `serve`, `fs`, `dial`, `procs`, `gpus`, `dns`, `own` or `version`.
+- The helper is also the first process of each sandbox, in its `init` mode. `Manager.boot` copies it into the container before the start.
+- The modes `run` and `fs` use plain frames with a 5-byte header. The mode `serve` uses multiplexed frames with a 9-byte header.
+- One payload has a maximum of 4 MiB (`MaxFrame`). Each receiver ignores a frame type that it does not know.
+- Do not trust the helper: code in the sandbox can replace it. The daemon puts a limit on each read from the helper.
+- A sandbox keeps the helper of the build that started its container, so a new daemon build can meet a helper of an earlier build.
 
 ## Source files
 

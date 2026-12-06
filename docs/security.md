@@ -1,19 +1,29 @@
 # Security model
 
-This page gives the threat model of boxfork: what the daemon trusts, what it does not trust and what it does not protect.
-It is for an operator who decides where to run the daemon, and for a person who changes the code.
+This page is for an operator who decides where to run the daemon, and for a person who changes the code.
+It gives the threat model of boxfork: what the daemon trusts, what it does not trust and what it does not protect.
+At the end, you know what a sandbox can and cannot do to your host, and which flags close some of the gaps.
+
+An agent writes code and runs it, often before a person reads it.
+That code can be wrong, and an attacker can change it with text that the agent reads.
+Thus you must treat the code in a sandbox as code from an unknown source.
+A set of boundaries keeps such code away from the host, the other sandboxes and the cloud account of the host.
+This page gives each boundary, how the daemon makes sure that it holds, and where it does not hold.
 
 To report a security problem, read [../SECURITY.md](../SECURITY.md). Do not open a public issue.
 
-## Summary
+## In short
 
-- The daemon does not trust the code that runs in a sandbox. This includes the helper process there.
+- The daemon does not trust the code that runs in a sandbox, and this includes the helper process there.
 - The project trusts the host, the engine, the daemon and each holder of the API key.
 - gVisor is the boundary between a sandbox and the host kernel. Without gVisor, a sandbox is a plain container.
+- A sandbox gets no path of the host, no published port and no privileged mode.
 - The daemon makes sure that the engine did what it asked. It does not rely on the answer of the engine to the request.
 - The section "What is not protected" lists the gaps. Read it before you run code from an unknown source.
 
 ## Trusted and not trusted
+
+The project trusts each party that controls the host or holds the API key, and it trusts nothing that comes from a sandbox:
 
 | Party | Trusted | Reason |
 |---|---|---|
@@ -27,15 +37,16 @@ To report a security problem, read [../SECURITY.md](../SECURITY.md). Do not open
 | Each process in a sandbox | No | It runs the code of the agent. |
 | The helper in a sandbox | No | Code in the sandbox can stop it, replace its file or write to its output. |
 
-The helper is the file `/.boxfork/guest` in the sandbox.
-The daemon copies it there, but after the start the file belongs to the sandbox.
+The daemon does not trust the helper, although it puts the helper in the sandbox.
+It is the file `/.boxfork/guest`, and after the start the file belongs to the sandbox.
 Thus the daemon reads each byte from a helper as data from the sandbox.
 
 ## Boundary 1: a sandbox and the host kernel
 
 ### The isolation
 
-`Detect` in [internal/sandbox/manager.go](../internal/sandbox/manager.go) selects the isolation at the start of the daemon.
+The isolation keeps the code of an agent away from the host kernel.
+`Detect` in [internal/sandbox/manager.go](../internal/sandbox/manager.go) selects it at the start of the daemon:
 
 | `--isolation` | Behavior |
 |---|---|
@@ -44,16 +55,17 @@ Thus the daemon reads each byte from a helper as data from the sandbox.
 | `container` | The daemon uses plain containers. |
 
 With gVisor, the engine runs each sandbox with the runtime `runsc`.
-The system calls of the sandbox go to the kernel of gVisor in user space, not directly to the host kernel.
+The system calls of the sandbox then go to the kernel of gVisor in user space, not directly to the host kernel.
+Without gVisor, they go to the host kernel. A defect in that kernel is then a way out of the sandbox (see [What is not protected](#what-is-not-protected)).
 
 ### How the daemon verifies the isolation
 
-An engine can list a `runsc` runtime that does not work.
-An engine can also accept the name and then use a different runtime. The API of Podman does this.
-Thus the daemon does not rely on the list.
+The daemon does not rely on the list of runtimes of the engine, because the list can be wrong.
+An engine can list a `runsc` runtime that does not work, and an engine can also accept the name and then use a different runtime.
+The API of Podman does this. Thus the daemon checks the runtime that each container got:
 
-- At the start, `tryRuntime` starts a trial container with `runsc`. The trial container has no network.
-- The daemon then inspects the trial container and reads the runtime that the engine used.
+- At the start, `tryRuntime` starts a trial container with `runsc` and no network.
+  The daemon then inspects the trial container and reads the runtime that the engine used.
 - If the runtime is different, or the container stops immediately, gVisor does not work.
 - At each create, `boot` inspects the new container again. If the runtime is not the expected one, the daemon removes the container and the create fails.
 
@@ -62,7 +74,8 @@ Each path that starts a container uses `boot`: a create, a fork, the start of a 
 
 ### Limits on each container
 
-`Create` in [internal/engine/docker.go](../internal/engine/docker.go) sends these settings for each sandbox, with gVisor and without it:
+These limits apply with gVisor and without it.
+`Create` in [internal/engine/docker.go](../internal/engine/docker.go) sends them for each sandbox:
 
 | Setting | Effect |
 |---|---|
@@ -78,9 +91,12 @@ It accepts an image reference only if the reference matches a fixed pattern and 
 
 ## Boundary 2: a client and the daemon
 
+This boundary decides who can use the daemon.
+Each client with the API key can do each operation, and a client without it can use only `/v1/health`.
+
 ### The API key
 
-Each route but `/v1/health` needs the API key. `auth` in [internal/api/server.go](../internal/api/server.go) does the check.
+Each route but `/v1/health` needs the API key, and `auth` in [internal/api/server.go](../internal/api/server.go) does the check:
 
 - The client sends the key as `Authorization: Bearer <key>` or as `X-API-Key`.
 - The daemon calculates the SHA-256 of the two keys and compares the results with `subtle.ConstantTimeCompare`.
@@ -91,18 +107,17 @@ Each route but `/v1/health` needs the API key. `auth` in [internal/api/server.go
 
 - The key is `abx_` and 24 random bytes from the system, as 48 hex characters.
 - The file is `api-key` in the data directory. The directory has mode 0700 and the file has mode 0600.
-- The daemon makes the file with `O_EXCL`. Two daemons that start at the same time cannot each make a different key.
-- The daemon does not start if other users can read the file.
-- The daemon does not start if the key has less than 16 characters.
+- The daemon makes the file with `O_EXCL`, so two daemons that start at the same time cannot each make a different key.
+- The daemon does not start if other users can read the file, or if the key has less than 16 characters.
 - The daemon prints a new key one time, and only if its output is a terminal. In a log it writes only the path of the file.
 
 ### The connection
 
-- The default address is `127.0.0.1:7070`. Only programs on the host can connect.
+- The default address is `127.0.0.1:7070`, so only programs on the host can connect.
 - `--tls-cert` and `--tls-key` switch on HTTPS, with TLS 1.2 as the minimum.
-- If the address is not a loopback address and TLS is off, the daemon starts and writes a warning.
+- If the address is not a loopback address and TLS is off, the daemon starts but writes a warning.
   On that connection, a person on the network can read the key and all data.
-- The Go client and the Python SDK do not follow an HTTP redirect. Thus the API key does not go to a different server.
+- The Go client and the Python SDK do not follow an HTTP redirect, so the API key does not go to a different server.
 - `BOXFORK_PIN_CERT` makes a client accept only one certificate. `PinEnv` in [internal/client/client.go](../internal/client/client.go) has the details.
 
 ### Requests
@@ -118,7 +133,8 @@ Each route but `/v1/health` needs the API key. `auth` in [internal/api/server.go
 All traffic between the daemon and a sandbox goes through the engine, as the input and the output of a helper process.
 The daemon opens no network connection into a sandbox, and no port of a sandbox is necessary.
 
-Each read from a sandbox has a limit of size, a limit of time, or both:
+Code in the sandbox controls what the helper sends.
+Thus each read from a sandbox has a limit of size, a limit of time, or both:
 
 | What the daemon reads | Limit | Source |
 |---|---|---|
@@ -133,7 +149,7 @@ Each read from a sandbox has a limit of size, a limit of time, or both:
 
 Other rules for this boundary:
 
-- The daemon ignores a frame of a type that it does not know. It does not stop.
+- The daemon ignores a frame of a type that it does not know, and it does not stop.
 - A helper that is stopped or that lies can break only the commands of its own sandbox.
   The client then gets an error, and the daemon opens a new connection for the next command.
 - The daemon starts a file operation as one helper process with arguments. It does not build a shell command from a path.
@@ -141,11 +157,12 @@ Other rules for this boundary:
 
 ## Boundary 4: the network
 
+A sandbox with a network can try to reach other sandboxes, the host, the metadata service of a cloud and the internet.
+This section gives what the daemon stops, and [What is not protected](#what-is-not-protected) gives what it does not stop.
 `CheckNetwork` in [internal/sandbox/manager.go](../internal/sandbox/manager.go) makes the network `boxfork` at the start.
 
-- **Between sandboxes.** The daemon makes the bridge with the option `com.docker.network.bridge.enable_icc=false`.
-  It then reads the network back. If the option is not there, it writes a warning, and `boxfork info` reports it.
-  Docker supports the option. Podman drops it.
+- **Between sandboxes.** The daemon makes the bridge with the option `com.docker.network.bridge.enable_icc=false`, and then it reads the network back.
+  If the option is not there, it writes a warning, and `boxfork info` reports it. Docker supports the option, but Podman drops it.
 - **No raw sockets.** Without `NET_RAW`, a sandbox cannot make packets with a false address on the bridge.
 - **No network.** A sandbox that a client creates with `network: false` gets the network mode `none`.
 - **Into a sandbox.** The daemon publishes no port.
@@ -156,6 +173,7 @@ Other rules for this boundary:
 
 The rules for the metadata service need Linux, root, `iptables` and the `DOCKER-USER` chain of Docker.
 The daemon sets them again each 30 seconds and before a sandbox goes on a new network range.
+`--block-metadata` controls what the daemon does when it cannot set them:
 
 | `--block-metadata` | Behavior if the daemon cannot set the rules |
 |---|---|
@@ -165,11 +183,11 @@ The daemon sets them again each 30 seconds and before a sandbox goes on a new ne
 
 ## Boundary 5: GPUs
 
-The GPU allocator in [internal/gpu/gpu.go](../internal/gpu/gpu.go) gives full GPUs only. One GPU has one owner.
+The GPU allocator in [internal/gpu/gpu.go](../internal/gpu/gpu.go) gives full GPUs only, and one GPU has one owner.
 
 - A request gets all its GPUs or none.
-- The daemon sets `NVIDIA_VISIBLE_DEVICES` itself. A sandbox without a GPU gets the value `void`.
-  A client cannot set this variable. On a host where the NVIDIA runtime is the default, the value `all` gives each GPU.
+- The daemon sets `NVIDIA_VISIBLE_DEVICES` itself, and a client cannot set this variable.
+  A sandbox without a GPU gets the value `void`. On a host where the NVIDIA runtime is the default, the value `all` gives each GPU.
 - After the start of a sandbox with GPUs, the daemon asks the helper which GPUs the container sees.
   If the list is not the list that the daemon gave, the daemon removes the container. `--gpu-check` controls this check.
 - The daemon releases a GPU only when the engine confirms that the container is gone.
@@ -177,12 +195,13 @@ The GPU allocator in [internal/gpu/gpu.go](../internal/gpu/gpu.go) gives full GP
 - The daemon does not hand out a GPU on which a program outside boxfork uses more memory than `--gpu-busy-mb`.
 - After a restart, the daemon reads the label `boxfork.gpus` of the containers that it cannot remove, and keeps their GPUs out of use.
 
-The check that asks the helper is a check of the configuration of the engine.
-It finds an engine that gives the incorrect devices. It is not a defense against a sandbox, because the helper is in the sandbox.
+The check that asks the helper is a check of the configuration of the engine: it finds an engine that gives the incorrect devices.
+It is not a defense against a sandbox, because the helper is in the sandbox.
 
 ## Boundary 6: volumes and the model cache
 
-[internal/sandbox/volume.go](../internal/sandbox/volume.go) has the rules.
+A volume stays when a sandbox goes, so its data can go from one sandbox to the next.
+[internal/sandbox/volume.go](../internal/sandbox/volume.go) has the rules that limit volumes:
 
 - A volume name must match `^[a-z0-9][a-z0-9_.-]{0,62}$`. The name on the engine is `boxfork-vol-<name>`.
 - The daemon uses and deletes only volumes that have its labels and the correct name. It does not touch other volumes of the engine.
@@ -191,7 +210,8 @@ It finds an engine that gives the incorrect devices. It is not a defense against
 - The helper gives an empty volume to the user of the sandbox with `Lstat` and `Lchown`. It does not follow a symbolic link.
 
 The model cache is a volume that the operator gives with the flag `--volume`, for example `--volume models:/models:ro`.
-Each new sandbox then gets the volume at that path. With `:ro` the mount is read-only, and the engine applies this.
+Each new sandbox then gets the volume at that path.
+With `:ro` the mount is read-only, and the engine applies this.
 Thus code in one sandbox cannot change the model files that the next sandbox reads.
 
 The read-only rule applies to the default mount, not to the volume.
@@ -199,40 +219,43 @@ A holder of the API key can mount the same volume in a sandbox without `:ro` and
 
 ## Boundary 7: paths in file operations
 
-A file operation names a path in the sandbox. `runFS` in [internal/guest/fs.go](../internal/guest/fs.go) does the operation.
+A file operation names a path in the sandbox, and `runFS` in [internal/guest/fs.go](../internal/guest/fs.go) does the operation.
+The risk is a path that leads out of the sandbox, and these rules stop it:
 
-- The helper process runs in the container, as the user of the image. Thus a path can name only a file that the sandbox can see.
+- The helper process runs in the container as the user of the image, so a path names only a file that the sandbox can see.
   A path with `..` or a symbolic link stays in the sandbox, because the process has no view of the host.
 - The daemon sends the path as data in one argument. No shell reads it.
 - `remove` refuses the path `/`.
 - `read` opens only regular files, and it does not block on a named pipe. For a file that reports no size, the limit is 16 MiB.
-- `write` writes a temporary file and then renames it. A reader does not see half of a file.
+- `write` writes a temporary file and then renames it, so a reader does not see half of a file.
 
-The CLI command `cp` writes on the computer of the client.
-There the path is the one that the user gave. A sandbox does not select it.
+The CLI command `cp` writes on the computer of the client, at the path that the user gave. A sandbox does not select it.
 
 ## What the daemon does at its start
+
+At its start, the daemon removes the containers that it left from an earlier run.
+These rules limit what it removes and what it reads:
 
 - It removes each container that has the label `boxfork.managed=true`, a name that starts with `boxfork-` and no record in the state file.
   It does not remove a container that has only the label or only the name.
 - It filters the list of containers itself. It does not rely on the label filter of the engine.
-- It does not start with a state file that it cannot read. It does not replace the file with an empty one.
+- It does not start with a state file that it cannot read, and it does not replace the file with an empty one.
 
 ## What is not protected
 
-This list is as important as the lists above.
+This list is as important as the lists above: each item is a gap that boxfork does not close.
 
 - **One API key for all clients.** The key has no scopes, no users and no expiry. Each holder can read, change and kill each sandbox, snapshot, volume and pool.
   To change the key, stop the daemon, delete the file and start the daemon. [decisions.md](decisions.md) gives the reason for one key.
 - **The fallback to plain containers.** With `--isolation auto`, a host where gVisor does not work runs sandboxes on the host kernel.
-  A defect in the kernel is then a way out of the sandbox. The daemon writes a warning but starts. Use `--isolation gvisor` to make the daemon refuse.
+  A defect in the kernel is then a way out of the sandbox, and the daemon only writes a warning and starts. Use `--isolation gvisor` to make the daemon refuse.
 - **The GPU driver.** A sandbox with a GPU sends calls to the NVIDIA driver in the host kernel.
   With gVisor, the installer switches on the `nvproxy` function of `runsc` for this.
-  A defect in the driver is then a way out of the sandbox. Nobody tested this surface for this project.
-- **The memory of a GPU.** The daemon does not clear the memory of a GPU between two sandboxes. No code in this repository does it.
-- **No limit on the size of a volume.** The daemon sends no size to the engine. A sandbox can fill the disk of the host through a volume.
+  A defect in the driver is then a way out of the sandbox, and nobody tested this surface for this project.
+- **The memory of a GPU.** The daemon does not clear the memory of a GPU between two sandboxes, and no code in this repository does it.
+- **No limit on the size of a volume.** The daemon sends no size to the engine, so a sandbox can fill the disk of the host through a volume.
 - **No limit on the disk of a sandbox.** The daemon sends no disk limit for the files that a sandbox writes in its container.
-- **Traffic between sandboxes on Podman.** Podman drops the network option. Sandboxes on one host can then connect to each other.
+- **Traffic between sandboxes on Podman.** Podman drops the network option, so sandboxes on one host can connect to each other.
 - **Services on the engine host.** A sandbox with a network can connect to a service that listens on the host of the engine.
   The firewall rules of the daemon apply only to traffic that the host forwards.
 - **The internet.** A sandbox with a network can connect to each address on the internet. The daemon has no list of permitted addresses.
@@ -241,10 +264,10 @@ This list is as important as the lists above.
 - **Plain HTTP.** Without TLS on an address that is not loopback, a person on the network can read the key. The daemon only warns.
 - **Local users.** A user of the host who can use the engine socket can do all that the daemon can do.
   The environment variables of a sandbox are in the configuration of its container, and such a user can read them.
-- **Snapshots.** A snapshot is an image on the engine. It contains all files of the sandbox, also secrets that a command wrote to a file.
-- **Two daemons on one engine.** The second daemon removes the sandboxes of the first one. No code refuses the second daemon.
+- **Snapshots.** A snapshot is an image on the engine, and it contains all files of the sandbox, also secrets that a command wrote to a file.
+- **Two daemons on one engine.** The second daemon removes the sandboxes of the first one, and no code refuses the second daemon.
 - **Images.** The daemon does not verify a signature of an image. It pulls the reference that the client gives.
-- **The helper as a witness.** The answers of the helper about GPUs and processes come from the sandbox. Code there can change them.
+- **The helper as a witness.** The answers of the helper about GPUs and processes come from the sandbox, and code there can change them.
   The effect stays in that sandbox: for example, a sandbox can stop its own suspend.
 - **Records of use.** The daemon keeps no audit record of which client did which request. The log has one line for a create and one for a removal.
 
