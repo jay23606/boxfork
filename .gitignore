@@ -8,3 +8,4 @@ __pycache__/
 *.egg-info/
 sdk/typescript/dist/
 .venv/
+/operator/boxfork-operator
