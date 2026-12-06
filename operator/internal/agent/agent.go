@@ -40,6 +40,11 @@ type Request struct {
 	// reports it in the pod's status: name@digest, or the digest of its
 	// config. The image's tag can name another image on the node by now.
 	ImageID string
+	// Created is when the new image says it was made: when its
+	// SandboxSnapshot was. A second save of the same files then gives the
+	// same image, and the registry keeps no manifest of the first that no
+	// tag names.
+	Created time.Time
 }
 
 // Registry is where the saved images go.
@@ -162,6 +167,7 @@ func (a *Agent) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, e
 	}
 
 	start := a.now()
+	save.Created = snap.CreationTimestamp.Time
 	img, err := a.Saver.Save(ctx, save)
 	if err != nil {
 		return ctrl.Result{}, a.finish(ctx, &snap, v1alpha1.SnapshotFailed, "saving the files of the sandbox: "+err.Error())

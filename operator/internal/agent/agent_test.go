@@ -120,9 +120,12 @@ func running(name, node, containerID string) []client.Object {
 	return []client.Object{sb, pod}
 }
 
+// created is when each SandboxSnapshot of the tests was made.
+var created = metav1.NewTime(time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC))
+
 func snapshotOf(name, sandbox string, labels map[string]string) *v1alpha1.SandboxSnapshot {
 	return &v1alpha1.SandboxSnapshot{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: labels},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns, Labels: labels, CreationTimestamp: created},
 		Spec:       v1alpha1.SandboxSnapshotSpec{Sandbox: sandbox},
 	}
 }
@@ -154,6 +157,10 @@ func TestTheAgentOfTheSandboxsNodeSavesItsFiles(t *testing.T) {
 	// by digest: its tag may name another image on the node by now.
 	if got := b.saver.requests[0].ImageID; got != imageID {
 		t.Fatalf("saved on the image %q, want %q", got, imageID)
+	}
+	// The image says it was made when its SandboxSnapshot was.
+	if got := b.saver.requests[0].Created; !got.Equal(created.Time) {
+		t.Fatalf("the image is made at %v, want %v", got, created.Time)
 	}
 	// Ready is an end: a second run saves nothing.
 	b.reconcile(a, "snap-a")

@@ -53,9 +53,10 @@ type Image struct {
 func (img *Image) Layers() int { return len(img.Blobs) - 1 }
 
 // stack makes the config and manifest of the image that is base, of which
-// manifest and config are given, with one layer more on top. The config
-// keeps every field it has, also those the image spec does not name.
-func stack(manifest ocispec.Manifest, config []byte, layer ocispec.Descriptor, diffID digest.Digest, now time.Time) (out []byte, mediaType string, cfg Blob, err error) {
+// manifest and config are given, with one layer more on top, made at
+// created. The config keeps every field it has, also those the image spec
+// does not name.
+func stack(manifest ocispec.Manifest, config []byte, layer ocispec.Descriptor, diffID digest.Digest, created time.Time) (out []byte, mediaType string, cfg Blob, err error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(config, &fields); err != nil {
 		return nil, "", Blob{}, fmt.Errorf("reading the config of the image: %w", err)
@@ -71,7 +72,7 @@ func stack(manifest ocispec.Manifest, config []byte, layer ocispec.Descriptor, d
 	}
 	rootfs.Type = "layers"
 	rootfs.DiffIDs = append(rootfs.DiffIDs, diffID)
-	created := now.UTC()
+	created = created.UTC()
 	set := func(key string, v any) error {
 		b, err := json.Marshal(v)
 		fields[key] = b

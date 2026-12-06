@@ -58,7 +58,6 @@ type Containerd struct {
 	// from, for the layers the node no longer keeps: containerd can drop a
 	// layer once it is unpacked (discard_unpacked_layers).
 	Origin remotes.Resolver
-	Now    func() time.Time
 
 	// diffing holds a lock for each container in a diff: two saves of one
 	// container at once would each resume it in the other's diff.
@@ -174,12 +173,8 @@ func (c *Containerd) Save(ctx context.Context, req Request) (_ *Image, err error
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now
-	if c.Now != nil {
-		now = c.Now
-	}
 	layer := ocispec.Descriptor{Digest: sum, Size: size}
-	out, mediaType, cfg, err := stack(manifest, config, layer, diffID, now())
+	out, mediaType, cfg, err := stack(manifest, config, layer, diffID, req.Created)
 	if err != nil {
 		return nil, err
 	}

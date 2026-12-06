@@ -31,6 +31,8 @@ import (
 	"github.com/opencontainers/image-spec/identity"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
+
+	"boxfork/operator/internal/registry"
 )
 
 // fakeNode is the containerd of a node in memory, as the agent sees it: the
@@ -571,5 +573,41 @@ func TestTwoSavesOfOneSandboxAtOnceEachReadItPaused(t *testing.T) {
 	}
 	if st, calls := c.task.state(); st != containerd.Running {
 		t.Errorf("the sandbox is %s after both saves (%v)", st, calls)
+	}
+}
+
+// Two saves of the same files for one SandboxSnapshot, as after an agent
+// restarted in the push, give one image, by digest. The image says it was
+// made when its SandboxSnapshot was, so the registry keeps no manifest of
+// the first save that no tag names.
+func TestTwoSavesOfTheSameFilesGiveOneImage(t *testing.T) {
+	n := newFakeNode(t)
+	base, chain := n.addImage("docker.io/library/base:1", tarOf(t, []entry{{name: "etc/os-release", body: "base 1"}}))
+	n.addContainer("c1", "docker.io/library/base:1", chain, tarOf(t, []entry{{name: "work/a.txt", body: "from-A"}}))
+	when := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	req := Request{Container: "c1", ImageID: n.imageID(base), Created: when}
+
+	saver := n.saver()
+	var digests []string
+	for range 2 {
+		img, err := saver.Save(context.Background(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		digests = append(digests, registry.Digest(img.Manifest))
+		rc, err := img.Blobs[len(img.Blobs)-1].Open(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cfg ocispec.Image
+		err = json.NewDecoder(rc).Decode(&cfg)
+		rc.Close()
+		img.Release()
+		if err != nil || cfg.Created == nil || !cfg.Created.Equal(when) {
+			t.Fatalf("the image says it was made at %v (%v), want %v", cfg.Created, err, when)
+		}
+	}
+	if digests[0] != digests[1] {
+		t.Fatalf("two images of the same files: %v", digests)
 	}
 }
