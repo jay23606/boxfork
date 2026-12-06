@@ -78,7 +78,7 @@ Many environments run at the same time, and each episode starts from the same st
 | Item | State |
 |---|---|
 | Reset a sandbox to a snapshot ([#13](https://github.com/mvplab-ai/boxfork/issues/13)) | Built on a daemon. Not built on Kubernetes: the API service refuses it. Not proven with a GPU. See [internals/reset.md](docs/internals/reset.md). |
-| Async Python SDK ([#14](https://github.com/mvplab-ai/boxfork/issues/14)) | Open |
+| Async Python SDK ([#14](https://github.com/mvplab-ai/boxfork/issues/14)) | Built. `AsyncSandbox` has each call of `Sandbox`. 100 sandboxes from one thread took 7 to 12 s on a laptop, the same as 100 threads; the start of the containers is the limit. The tool kit stays sync only. See decision 22 in [decisions.md](docs/decisions.md). |
 | Environment wrapper with `reset()` and `step()` ([#15](https://github.com/mvplab-ai/boxfork/issues/15)) | Open |
 | A "trusted" isolation level for your own code, which the administrator must permit ([#16](https://github.com/mvplab-ai/boxfork/issues/16)) | Open |
 | Shared-GPU mode for trusted sandboxes ([#17](https://github.com/mvplab-ai/boxfork/issues/17)) | Open |

@@ -117,6 +117,45 @@ What limits the time:
 
 **Not proven:** We did not measure a reset with a GPU, with a large snapshot, or with many resets at the same time.
 
+### Many sandboxes from one Python program
+
+[sdk/python/examples/async_many.py](../sdk/python/examples/async_many.py) starts 100 sandboxes at the same time. Each sandbox runs `echo`, gets a small file written and read, and is killed.
+With `--sync`, the program does the same work with the sync client and 100 threads.
+
+These numbers come from a different machine: Docker with gVisor in a container of a Podman machine, on a laptop with an arm64 chip.
+The machine had 9 CPUs and 12 GB of memory. The daemon was the build `0.1.0-main-r13`, with no pool.
+The client ran on the same machine, in a container of `python:3.12-slim`.
+
+We measured on 6 December 2026. Each row is one run of 100 sandboxes.
+
+| Client | Wall time | CPU time of the client | Create, median | Create, 95th percentile | Kill, median |
+|---|---|---|---|---|---|
+| Async, one thread | 10.76 s | 0.14 s | 7.57 s | 9.80 s | 0.64 s |
+| Async, one thread | 12.17 s | 0.21 s | 5.51 s | 9.70 s | 1.62 s |
+| Async, one thread | 10.22 s | 0.17 s | 5.89 s | 8.91 s | 1.77 s |
+| Async, one thread | 9.95 s | 0.18 s | 5.80 s | 9.07 s | 0.78 s |
+| Async, one thread | 7.06 s | 0.12 s | 3.95 s | 6.03 s | 0.64 s |
+| Sync, 100 threads | 8.90 s | 0.88 s | 4.82 s | 7.88 s | 0.74 s |
+| Sync, 100 threads | 10.34 s | 1.15 s | 6.40 s | 9.29 s | 0.78 s |
+| Sync, 100 threads | 20.59 s | 3.14 s | 12.49 s | 18.82 s | 1.80 s |
+| Sync, 100 threads | 9.68 s | 1.01 s | 5.94 s | 9.06 s | 1.16 s |
+| Sync, 100 threads | 7.11 s | 0.76 s | 4.07 s | 6.08 s | 0.59 s |
+
+The command, the write and the read each took a median of 0.12 to 0.34 s in all runs. These calls overlap with the creates of other sandboxes.
+One more async run stopped with an error from the daemon: "bad answer from the sandbox helper". We did not find the cause.
+
+What limits the time:
+
+- The start of the containers. One create alone took 0.15 s. With 100 at the same time, the median create took 4 to 8 s, because the engine starts the containers in a queue.
+- While the containers started, `top` showed the CPU about 70 % busy and 10 to 20 % idle.
+  The long-lived processes with the most CPU time were the processes of gVisor, `dockerd` and `containerd`. The daemon of boxfork had about 4 % of that time.
+- The client is not the limit. The async client used 0.12 to 0.21 s of CPU for 100 sandboxes, from one thread. The sync client used 0.76 to 3.14 s of CPU in 100 threads.
+- Thus the two clients take the same wall time on this machine. The async client needs one thread, less CPU, and it can cancel a call.
+- 100 sandboxes with gVisor used up to 3,636 processes and threads, about 30 for each sandbox.
+  The container of the daemon had a limit of 2,048. With that limit, gVisor stopped with "resource temporarily unavailable" when about 50 sandboxes ran. We set the limit to 8,192 for these runs.
+
+**Not proven:** We did not measure more than 100 sandboxes, with a pool, on real hardware, or with a client on a different machine.
+
 ## On Kubernetes
 
 These numbers come from a different machine: a kind cluster on Podman, on a laptop with an arm64 chip.
@@ -208,8 +247,15 @@ They need a Linux machine on which the installer put the daemon, and they need r
    KEY="$(cat /var/lib/boxfork/api-key)" N=30 sh reset-phases.sh
    ```
 
-7. Read the last lines. Each script prints `== done, 0 failed` when all checks pass. `reset-phases.sh` has no checks: it prints only a table of medians.
-8. Record the numbers on this page, with the machine and the build.
+7. Run the example of many sandboxes. Run it as root on the machine of the daemon, with the SDK on `PYTHONPATH`:
+
+   ```sh
+   python3 sdk/python/examples/async_many.py -n 100
+   python3 sdk/python/examples/async_many.py -n 100 --sync
+   ```
+
+8. Read the last lines. Each script prints `== done, 0 failed` when all checks pass. `reset-phases.sh` has no checks: it prints only a table of medians.
+9. Record the numbers on this page, with the machine and the build.
 
 Each script prints `PASS` or `FAIL` for each check, and then a table of times.
 A check that fails is more important than a time: correct the cause before you compare numbers.

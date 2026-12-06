@@ -73,6 +73,29 @@ The result keeps the first 4 MiB of each stream and sets `truncated` if there wa
 
 `upload` and `download` keep the permissions of a file.
 
+## Many sandboxes from one thread
+
+`AsyncSandbox` has each call of `Sandbox` for `asyncio`. Use `await` with each call that goes to the daemon:
+
+```python
+import asyncio
+from boxfork import AsyncSandbox
+
+async def one(i):
+    async with AsyncSandbox.create("python:3.12") as sbx:
+        return (await sbx.run(f"echo {i}")).stdout
+
+async def main():
+    print(await asyncio.gather(*(one(i) for i in range(100))))
+
+asyncio.run(main())
+```
+
+The calls of one event loop share a maximum of 100 connections to a daemon. `BOXFORK_MAX_CONNECTIONS` changes the limit.
+A cancelled call closes its connection, and the daemon stops its command.
+[examples/async_many.py](examples/async_many.py) runs 100 sandboxes and prints the times.
+The tool kit is sync only. In an async program, use `asyncio.to_thread(kit.run_tool_call, call)`.
+
 ## Tools for a model
 
 ```python

@@ -220,6 +220,7 @@ The daemon removes the snapshot of a fork when it kills the last copy.
 The package `cowsay` was installed one time, in the original. Each copy has it.
 At the end of the `with` block, the SDK kills the original sandbox.
 [reference/python-sdk.md](reference/python-sdk.md) gives each call of the SDK.
+For many sandboxes at the same time, use `AsyncSandbox`, the async form of `Sandbox`. See the [user guide](guide.md#many-sandboxes-from-one-program).
 
 ## Part 5: give a sandbox to an LLM
 
