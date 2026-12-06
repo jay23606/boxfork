@@ -25,6 +25,7 @@ import (
 	"github.com/go-logr/logr"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/klog/v2"
@@ -134,10 +135,27 @@ func runOperator(args []string) error {
 	if err != nil {
 		return err
 	}
+	ctx := ctrl.SetupSignalHandler()
 	r := &controller.SandboxReconciler{Client: mgr.GetClient(), Scheme: scheme, HelperImage: *helperImage}
 	if *policyCheck {
+		own := types.NamespacedName{Namespace: *namespace, Name: os.Getenv("POD_NAME")}
+		if own.Name == "" {
+			return errors.New("--network-policy-check needs the operator's own pod name in $POD_NAME")
+		}
+		direct, err := client.New(cfg, client.Options{Scheme: scheme})
+		if err != nil {
+			return err
+		}
 		d := net.Dialer{Timeout: *probeTimeout}
-		r.ProbeNetwork = controller.PolicyProbe(d.DialContext)
+		if err := controller.ProveProbe(ctx, direct, d.DialContext, own, *helperImage, 3*time.Minute, time.Second); err != nil {
+			*policyCheck = false
+			log.Error("the network policy check is OFF: the operator could not show that a pod no network policy covers answers it, "+
+				"so a sandbox's pod that does not answer would not show that its policy applies. The API service gets no NetworkPolicy "+
+				"condition: it reports sandboxes as not kept apart, and makes a sandbox without network only with the gVisor "+
+				"RuntimeClass that has no network.", "error", err)
+		} else {
+			r.ProbeNetwork = controller.PolicyProbe(d.DialContext)
+		}
 	}
 	if err := r.SetupWithManager(mgr); err != nil {
 		return err
@@ -150,7 +168,7 @@ func runOperator(args []string) error {
 	}
 	log.Info("boxfork-operator is reconciling Sandboxes", "namespace", *namespace, "helper_image", *helperImage,
 		"network_policy_check", *policyCheck, "version", version)
-	return mgr.Start(ctrl.SetupSignalHandler())
+	return mgr.Start(ctx)
 }
 
 func runAPI(args []string) error {

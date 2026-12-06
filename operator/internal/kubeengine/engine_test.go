@@ -510,7 +510,9 @@ func TestClosingAnExecEndsItsStdinBeforeItsStream(t *testing.T) {
 
 func TestExecRefusesWhatKubernetesCannotDo(t *testing.T) {
 	b := newBed(t, nil)
-	b.op = func(sb *v1alpha1.Sandbox) { sb.Status.Phase, sb.Status.Message = v1alpha1.PhasePending, "the pod is starting" }
+	b.op = func(sb *v1alpha1.Sandbox) {
+		sb.Status.Phase, sb.Status.Message = v1alpha1.PhasePending, "the pod is starting"
+	}
 	pending, _ := b.e.Create(ctx, spec("boxfork-sbx_abc"))
 	if _, err := b.e.Exec(ctx, pending, engine.ExecSpec{Argv: []string{"x"}}); err == nil || !strings.Contains(err.Error(), "not running") {
 		t.Errorf("pending: %v", err)
@@ -615,6 +617,20 @@ func TestNetworkCheckSeesAPolicyNotEnforced(t *testing.T) {
 	b := network(t, "ERR dial tcp 10.244.0.9:1: connect: connection refused", refused)
 	if ok, err := b.e.EnsureNetwork(ctx, "boxfork"); err != nil || ok {
 		t.Fatalf("got %v %v", ok, err)
+	}
+}
+
+// Only no answer in time shows the policy. A sandbox with no route to the
+// other has shown nothing about it.
+func TestNetworkCheckCountsOnlyNoAnswerInTime(t *testing.T) {
+	for _, line := range []string{
+		"ERR dial tcp 10.244.0.9:1: connect: no route to host",
+		"ERR dial tcp 10.244.0.9:1: connect: network is unreachable",
+	} {
+		b := network(t, line, refused)
+		if ok, why := b.e.proveEnforced(ctx); ok || !strings.Contains(why, line) {
+			t.Errorf("%s: got %v %q", line, ok, why)
+		}
 	}
 }
 

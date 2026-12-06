@@ -95,22 +95,33 @@ func dialer(conn net.Conn, err error) Dial {
 	}
 }
 
-func TestThePolicyAppliesOnlyWhenThePodDoesNotAnswer(t *testing.T) {
+// Only a pod that gives no answer in time is under the policy. Any other
+// failure says nothing about the policy: a route that is missing, or a check
+// that was called off, must not let a sandbox out before its policy applies.
+func TestThePolicyAppliesOnlyWhenThePodDoesNotAnswerInTime(t *testing.T) {
 	ours, theirs := net.Pipe()
 	defer theirs.Close()
-	sys := func(err error) error { return &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", err)} }
+	sys := func(err error) error {
+		return &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", err)}
+	}
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
 	for _, c := range []struct {
 		name    string
+		ctx     context.Context
 		conn    net.Conn
 		err     error
 		applies bool
 	}{
-		{"a connection", ours, nil, false},
-		{"connection refused", nil, sys(syscall.ECONNREFUSED), false},
-		{"no answer", nil, &net.OpError{Op: "dial", Net: "tcp", Err: context.DeadlineExceeded}, true},
-		{"unreachable", nil, sys(syscall.EHOSTUNREACH), true},
+		{"a connection", context.Background(), ours, nil, false},
+		{"connection refused", context.Background(), nil, sys(syscall.ECONNREFUSED), false},
+		{"no answer in time", context.Background(), nil, &net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}, true},
+		{"no route to the host", context.Background(), nil, sys(syscall.EHOSTUNREACH), false},
+		{"no route to the network", context.Background(), nil, sys(syscall.ENETUNREACH), false},
+		{"a check called off", cancelled, nil, &net.OpError{Op: "dial", Net: "tcp", Err: context.Canceled}, false},
+		{"a check called off as it timed out", cancelled, nil, &net.OpError{Op: "dial", Net: "tcp", Err: os.ErrDeadlineExceeded}, false},
 	} {
-		if got := PolicyProbe(dialer(c.conn, c.err))(context.Background(), "10.244.0.7"); got != c.applies {
+		if got := PolicyProbe(dialer(c.conn, c.err))(c.ctx, "10.244.0.7"); got != c.applies {
 			t.Errorf("%s: the policy applies = %v, want %v", c.name, got, c.applies)
 		}
 	}

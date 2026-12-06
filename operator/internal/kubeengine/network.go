@@ -144,10 +144,12 @@ func (e *Engine) proveEnforced(ctx context.Context) (bool, string) {
 		return false, "the check could not run its probe: " + err.Error()
 	case line == "OK" || strings.Contains(line, "connection refused"):
 		return false, "one sandbox reached another (" + line + "): the cluster's network does not enforce network policies. Install a network plugin that does, such as Calico or Cilium"
-	case strings.HasPrefix(line, "ERR "):
+	case strings.HasPrefix(line, "ERR ") && strings.HasSuffix(line, "i/o timeout"):
 		return true, ""
 	}
-	return false, "the probe gave an answer that is not understood: " + line
+	// Only no answer in time shows the policy; no route to the other
+	// sandbox, say, shows nothing about it.
+	return false, "the probe gave an answer that does not show the policy: " + line
 }
 
 // ask runs a command in a sandbox and returns the first line it writes.
