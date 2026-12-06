@@ -15,6 +15,7 @@ import (
 	"github.com/containerd/containerd/v2/core/leases"
 	"github.com/containerd/containerd/v2/core/remotes"
 	"github.com/containerd/containerd/v2/core/remotes/docker"
+	"github.com/containerd/containerd/v2/core/snapshots"
 	"github.com/containerd/containerd/v2/pkg/namespaces"
 	"github.com/containerd/containerd/v2/pkg/rootfs"
 	"github.com/containerd/errdefs"
@@ -25,11 +26,24 @@ import (
 // Namespace is containerd's namespace of the containers of Kubernetes.
 const Namespace = "k8s.io"
 
+// Client is what the agent uses of the node's containerd.
+// *containerd.Client is one.
+type Client interface {
+	WithLease(ctx context.Context, opts ...leases.Opt) (context.Context, func(context.Context) error, error)
+	LoadContainer(ctx context.Context, id string) (containerd.Container, error)
+	ContentStore() content.Store
+	ImageService() images.Store
+	SnapshotService(snapshotter string) snapshots.Snapshotter
+	DiffService() containerd.DiffService
+}
+
+var _ Client = (*containerd.Client)(nil)
+
 // Containerd saves the containers of the node's containerd, through its
 // socket. containerd itself reads the files and writes their difference; the
 // agent mounts nothing.
 type Containerd struct {
-	Client *containerd.Client
+	Client Client
 	// TempDir holds each new layer until it is in the registry.
 	TempDir string
 	// Origin fetches the layers of an image from the registry the image came
