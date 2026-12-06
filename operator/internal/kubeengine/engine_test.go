@@ -79,6 +79,10 @@ type bed struct {
 	mu  sync.Mutex
 	op  operator
 	nmk int // Sandboxes made
+	// For the network check: what a sandbox gets when it dials the
+	// Kubernetes API server, and what this process gets.
+	apiSees string
+	apiErr  error
 }
 
 func newBed(t *testing.T, ex execFunc, objs ...client.Object) *bed {
@@ -114,7 +118,7 @@ func newBed(t *testing.T, ex execFunc, objs ...client.Object) *bed {
 	if ex == nil {
 		ex = func(context.Context, string, []string, io.Reader, io.Writer, io.Writer) error { return nil }
 	}
-	e, err := New(Config{Client: b.c, Namespace: ns, Exec: ex, ProbeImage: "ubuntu:24.04", NetworkPolicy: "boxfork-sandboxes", Poll: 5 * time.Millisecond, StartTimeout: 2 * time.Second, RemoveTimeout: 2 * time.Second, CloseGrace: 100 * time.Millisecond, PolicyWait: 200 * time.Millisecond})
+	e, err := New(Config{Client: b.c, Namespace: ns, Exec: ex, ProbeImage: "ubuntu:24.04", NetworkPolicy: "boxfork-sandboxes", APIServer: apiServer, Poll: 5 * time.Millisecond, StartTimeout: 2 * time.Second, RemoveTimeout: 2 * time.Second, CloseGrace: 100 * time.Millisecond, PolicyWait: 200 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -648,21 +652,67 @@ func network(t *testing.T, sandboxSees string, controlErr error) *bed {
 		ObjectMeta: metav1.ObjectMeta{Name: "boxfork-sandboxes", Namespace: ns},
 		Spec:       networkingv1.NetworkPolicySpec{PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress}},
 	}
-	b := newBed(t, func(_ context.Context, _ string, argv []string, _ io.Reader, stdout, _ io.Writer) error {
-		if len(argv) != 3 || argv[0] != guest.Path || argv[1] != "dial" || argv[2] != "10.244.0.9:1" {
+	var b *bed
+	b = newBed(t, func(_ context.Context, _ string, argv []string, _ io.Reader, stdout, _ io.Writer) error {
+		if len(argv) != 3 || argv[0] != guest.Path || argv[1] != "dial" {
 			return fmt.Errorf("unexpected probe %v", argv)
 		}
-		fmt.Fprintln(stdout, sandboxSees)
+		switch argv[2] {
+		case "10.244.0.9:1":
+			fmt.Fprintln(stdout, sandboxSees)
+		case apiServer:
+			fmt.Fprintln(stdout, b.apiSees)
+		default:
+			return fmt.Errorf("unexpected probe %v", argv)
+		}
 		return nil
 	}, np)
 	b.op = guarded
+	b.apiSees = "ERR dial tcp " + apiServer + ": i/o timeout"
 	b.e.cfg.Dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		if addr != "10.244.0.9:1" {
-			return nil, fmt.Errorf("dialled %s", addr)
+		switch addr {
+		case "10.244.0.9:1":
+			return nil, controlErr
+		case apiServer:
+			if b.apiErr != nil {
+				return nil, b.apiErr
+			}
+			ours, theirs := net.Pipe()
+			theirs.Close()
+			return ours, nil
 		}
-		return nil, controlErr
+		return nil, fmt.Errorf("dialled %s", addr)
 	}
 	return b
+}
+
+const apiServer = "10.96.0.1:443"
+
+// The policy keeps sandboxes from the Kubernetes API server, which this
+// process reaches. A sandbox that gets no answer from it shows that the
+// network enforces what goes out of a sandbox, not only what comes in: only
+// then are sandboxes kept from the metadata service.
+func TestNetworkCheckProvesWhatGoesOutToo(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		sees    string
+		err     error
+		apiAddr string
+		why     string
+	}{
+		{"the sandbox reaches it", "OK", nil, apiServer, "reached the Kubernetes API server"},
+		{"the sandbox is refused", "ERR dial tcp " + apiServer + ": connect: connection refused", nil, apiServer, "reached the Kubernetes API server"},
+		{"no route", "ERR dial tcp " + apiServer + ": connect: no route to host", nil, apiServer, "does not show the policy"},
+		{"this process does not reach it", "ERR dial tcp " + apiServer + ": i/o timeout", errors.New("i/o timeout"), apiServer, "could not reach the Kubernetes API server"},
+		{"no address to check with", "", nil, "", "no address"},
+	} {
+		b := network(t, "ERR dial tcp 10.244.0.9:1: i/o timeout", refused)
+		b.apiSees, b.apiErr, b.e.cfg.APIServer = c.sees, c.err, c.apiAddr
+		ok, why := b.e.proveEnforced(ctx)
+		if ok || !strings.Contains(why, c.why) {
+			t.Errorf("%s: got %v %q, want %q", c.name, ok, why, c.why)
+		}
+	}
 }
 
 var refused = &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}

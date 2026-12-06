@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -171,6 +172,26 @@ func runOperator(args []string) error {
 	return mgr.Start(ctx)
 }
 
+// hostPort is the host:port of a server's address, such as the API server's
+// https://10.96.0.1:443.
+func hostPort(raw string) (string, error) {
+	if !strings.Contains(raw, "://") {
+		raw = "https://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", err
+	}
+	if u.Port() != "" {
+		return u.Host, nil
+	}
+	port := "443"
+	if u.Scheme == "http" {
+		port = "80"
+	}
+	return net.JoinHostPort(u.Hostname(), port), nil
+}
+
 func runAPI(args []string) error {
 	fl := flag.NewFlagSet("boxfork-operator api", flag.ContinueOnError)
 	listen := fl.String("listen", "0.0.0.0:7070", "address to serve the API on")
@@ -233,10 +254,14 @@ func runAPI(args []string) error {
 	if v, err := clientset.Discovery().ServerVersion(); err == nil {
 		kubeVersion = v.GitVersion
 	}
+	apiServer, err := hostPort(cfg.Host)
+	if err != nil {
+		return fmt.Errorf("the address of the Kubernetes API server: %w", err)
+	}
 	eng, err := kubeengine.New(kubeengine.Config{
 		Client: c, Namespace: *namespace,
 		Exec:        kubeengine.RemoteExec{Config: cfg, REST: clientset.CoreV1().RESTClient()},
-		GVisorClass: *runtimeClass, OfflineClass: *offlineClass, NetworkPolicy: *policy, ProbeImage: *image,
+		GVisorClass: *runtimeClass, OfflineClass: *offlineClass, NetworkPolicy: *policy, ProbeImage: *image, APIServer: apiServer,
 		ServerVersion: kubeVersion, StartTimeout: *startTimeout,
 		VolumeSize: size, StorageClass: *storageClass, VolumeAccess: *volumeAccess,
 		Log: log,
@@ -304,7 +329,7 @@ func runAPI(args []string) error {
 		Manager: mgr, Key: key, Log: log,
 		// The same policy keeps sandboxes from each other and from the
 		// metadata service's addresses, and the network was seen to enforce
-		// it.
+		// both what comes in and what goes out.
 		MetadataBlocked: func() bool { return isolated },
 		Info: api.Info{
 			Version: version, Isolation: det.Isolation, NetworkIsolated: isolated, Snapshots: noSnapshots == "",

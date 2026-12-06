@@ -60,6 +60,11 @@ type Config struct {
 	NetworkPolicy string
 	// ProbeImage is the image of the two sandboxes the network check starts.
 	ProbeImage string
+	// APIServer is the address, host:port, of the Kubernetes API server as
+	// this process reaches it. The policy keeps sandboxes from it, so the
+	// network check dials it from a sandbox to see the policy's egress rules
+	// enforced.
+	APIServer string
 	// Dial connects from this process, for the network check.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 	// ServerVersion is the version of Kubernetes, for Info.

@@ -68,8 +68,11 @@ func (e *Engine) log() *slog.Logger {
 // sees the network policy in effect on both pods. This process connects to a
 // port of a's where nothing listens, and a's network stack answers at once
 // that it is closed: so a can be reached. Then b does the same through the
-// helper. Under a network policy the network enforces, b gets no answer. It
-// reports whether that is so, and if not, why.
+// helper. Under a network policy the network enforces, b gets no answer.
+// That shows what comes in. For what goes out, this process connects to the
+// Kubernetes API server, and b does the same: the policy keeps sandboxes from
+// it, so b must get no answer either. It reports whether all that is so, and
+// if not, why.
 func (e *Engine) proveEnforced(ctx context.Context) (bool, string) {
 	var suffix [4]byte
 	rand.Read(suffix[:])
@@ -144,12 +147,37 @@ func (e *Engine) proveEnforced(ctx context.Context) (bool, string) {
 		return false, "the check could not run its probe: " + err.Error()
 	case line == "OK" || strings.Contains(line, "connection refused"):
 		return false, "one sandbox reached another (" + line + "): the cluster's network does not enforce network policies. Install a network plugin that does, such as Calico or Cilium"
-	case strings.HasPrefix(line, "ERR ") && strings.HasSuffix(line, "i/o timeout"):
-		return true, ""
+	case !noAnswer(line):
+		return false, "the probe gave an answer that does not show the policy: " + line
 	}
-	// Only no answer in time shows the policy; no route to the other
-	// sandbox, say, shows nothing about it.
-	return false, "the probe gave an answer that does not show the policy: " + line
+
+	if e.cfg.APIServer == "" {
+		return false, "the check has no address of the Kubernetes API server, so it cannot see the policy keep sandboxes from anything"
+	}
+	dctx, cancel = context.WithTimeout(ctx, 5*time.Second)
+	conn, err = e.cfg.Dial(dctx, "tcp", e.cfg.APIServer)
+	cancel()
+	if err != nil {
+		return false, "the API service could not reach the Kubernetes API server at " + e.cfg.APIServer + ", so the check cannot tell whether a sandbox can: " + err.Error()
+	}
+	conn.Close()
+	line, err = e.ask(ctx, base+"-b", 20*time.Second, guest.Path, "dial", e.cfg.APIServer)
+	switch {
+	case err != nil:
+		return false, "the check could not run its probe: " + err.Error()
+	case line == "OK" || strings.Contains(line, "connection refused"):
+		return false, "a sandbox reached the Kubernetes API server at " + e.cfg.APIServer + " (" + line + "), which the network policy keeps sandboxes from: " +
+			"the network plugin does not enforce what goes out of a pod, or the chart's networkPolicy.serviceCIDRs and nodeCIDRs do not hold that address"
+	case !noAnswer(line):
+		return false, "the probe gave an answer that does not show the policy: " + line
+	}
+	return true, ""
+}
+
+// noAnswer reports whether the helper's dial got no answer in time. Only that
+// shows the policy: no route to an address, say, shows nothing about it.
+func noAnswer(line string) bool {
+	return strings.HasPrefix(line, "ERR ") && strings.HasSuffix(line, "i/o timeout")
 }
 
 // ask runs a command in a sandbox and returns the first line it writes.
