@@ -418,6 +418,7 @@ The kept connection ends in these cases:
 - `keptFor` closes a connection that belongs to an old container, after a suspend and a wake.
 - The helper does not take a frame in `keptStall`. `cmdConn.send` ends the connection.
 - The helper sends a frame that is not correct. `cmdConn.read` ends the connection.
+- On Kubernetes, `Engine.Exec` ends the stream of the connection when the sandbox moves to a different node. See "The API service during a move" in [internals/kubernetes.md](internals/kubernetes.md#the-api-service-during-a-move).
 
 A program in the sandbox can stop the helper.
 In that case the helper sends nothing for a new command.

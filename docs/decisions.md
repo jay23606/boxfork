@@ -393,18 +393,24 @@ The node agent of decision 19 can save these files, and a pod can start from the
   `kubectl drain` tries again each 5 seconds.
 - The operator watches the nodes. A marked node is cordoned, or it has the taint of the cluster autoscaler or of Karpenter for a node to remove.
 - The operator moves each running sandbox off a marked node:
-  1. It makes a SandboxSnapshot, and the node agent saves the files of the sandbox.
-  2. It deletes the pod that leaves, and makes the next pod from the saved files. The next pod has the name `<sandbox>-m<moves>`.
-  3. The move ends when the next pod runs under the network policy. The drain then finds no pod of the sandbox on the node.
+  1. It makes a SandboxSnapshot. The node agent pauses the sandbox, saves its files, and keeps it paused.
+  2. It makes the next pod from the saved files. The next pod has the name `<sandbox>-m<moves>`. The pod that leaves stays, paused.
+  3. When the next pod runs under the network policy, the operator deletes the pod that leaves. The drain then finds no pod of the sandbox on the node.
+- A move that cannot end goes back: the operator deletes the next pod, and the agent resumes the sandbox in the pod that leaves.
+  The move is then `Failed`, and the drain waits. Limits of time end a save or a start that does not end.
 - The Sandbox object, and thus the ID of the sandbox, does not change. The API service holds a command until the move ends.
+  It stops each command in the pod that a move holds, so the client sees the failure.
 - The processes of the sandbox do not move. As with snapshots, forks and suspensions, only the files move. See decision 7.
 - With `snapshots.enabled=false` or `snapshots.moveOnDrain=false`, the operator makes no budget and moves nothing.
+  It deletes the budgets that it made before, and ends each move under way.
 
 **Reason.**
 
 - The budget uses only what Kubernetes has. Each tool that empties a node uses the eviction API, and each one obeys a budget.
 - Each of these tools marks the node before the first eviction. Thus the operator sees the drain in the node object, with a right to read nodes.
 - The phase of the Sandbox stays `Running`. The node agent, the engine and `Manager.Adopt` see one sandbox through the move.
+- The sandbox is paused from the save to the end of the move, so no write that a client saw end is lost.
+- The pod that leaves goes only when the next pod runs. Thus a move never leaves the sandbox without a pod.
 - The next pod gets a new name because `kubectl drain` evicts a pod by its name, with no UID.
   A next pod with the old name on a different node gets the same eviction, and its budget refuses it for ever. We read the eviction loop in `k8s.io/kubectl/pkg/drain` to find this.
 
@@ -414,16 +420,23 @@ The node agent of decision 19 can save these files, and a pod can start from the
   Not selected: the webhook needs a TLS certificate, a Service and a port on the operator, and the API server must reach that port.
   If the webhook does not answer, either each eviction of the namespace fails, or the sandboxes lose their files.
 - The same name for the next pod. Not selected: see the reasons above.
+- The delete of the pod that leaves before the start of the next pod. This order needs no space in a quota for one more pod, and lets a `ReadWriteOnce` volume move.
+  Not selected: a next pod that cannot start then leaves the sandbox without a pod, and the move cannot go back.
 - A move in the API service, with a suspension and a wake. Not selected: the manager has no record of a Sandbox object that kubectl made, and a wake makes a new Sandbox object.
 - One budget for all sandbox pods. Not selected: for the pods of an owner that is not a workload, Kubernetes accepts only an integer `minAvailable`. That integer must then follow the number of sandboxes.
 
 **Cost.**
 
 - A cordon alone also moves the sandboxes of the node, and the sandboxes lose their processes. There is no cordon that keeps them where they are.
-- A drain waits for the operator and the node agent. If the operator does not run, or the save fails 3 times, the drain waits until a person acts.
+- A drain waits for the operator and the node agent. If the operator does not run, or the move fails, the drain waits until a person acts.
   `kubectl drain --disable-eviction` deletes the pods past the budget, and the sandboxes lose their files.
-- The operator gets more rights: delete pods and make PodDisruptionBudgets and SandboxSnapshots in the namespace of the release, and read nodes.
-- The cluster autoscaler does not remove a node with a sandbox: the budget blocks it. A GPU node with an idle sandbox stays until the sandbox ends or a person drains the node.
+- The operator gets more rights: delete pods and PodDisruptionBudgets, and make PodDisruptionBudgets and SandboxSnapshots in the namespace of the release.
+  It also reads nodes, and lists the pods of the node agent.
+- The cluster autoscaler does not remove a node with a sandbox: the budget blocks it. Karpenter does not remove such a node for a consolidation or a drift.
+  A GPU node with an idle sandbox stays until the sandbox ends or a person drains the node.
+- Karpenter marks a node with a sandbox only for a forced disruption, such as the expiry of the node. It waits for the budget only until its `terminationGracePeriod`.
+- During a move, the sandbox has two pods. A quota must have space for one more pod.
+  A sandbox with a `ReadWriteOnce` volume cannot move: the next pod cannot attach the volume while the pod that leaves uses it.
+- The node agent must run on each node where sandboxes run. A move off a node without an agent fails.
 - Each move keeps a SandboxSnapshot, and its image in the registry, until the Sandbox is deleted.
-- A command waits while the sandbox moves, for a maximum of `--start-timeout`. A command that runs when the move starts stops with its process.
-- While the node agent saves the files, a command over the kept connection still runs in the old pod. A file that it writes after the save is lost.
+- A command waits while the sandbox moves, for a maximum of `--start-timeout`. A command that runs when the move starts fails, and the client must run it again.

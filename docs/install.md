@@ -586,9 +586,12 @@ The script [scripts/proof/control-k8s.sh](../scripts/proof/control-k8s.sh) joins
 When a node goes out of use, the operator moves each running sandbox on it to a different node.
 The node agent saves the files of the sandbox, and the next pod starts from them. The ID of the sandbox does not change.
 The processes of the sandbox stop: a move keeps the files only, as a snapshot does.
-A file that a command writes while the node agent saves the files can be lost. Do not drain a node while a client writes files that it needs.
+
+The sandbox is paused from the save to the end of the move. A command that runs at that time fails, and a new command waits for the move.
+Thus the client must run a command again when it fails because of a move. A write that the client saw end is not lost.
 
 The operator starts a move when the node is cordoned, or when the cluster autoscaler or Karpenter marks the node to remove it.
+The budget of a sandbox stops the cluster autoscaler and Karpenter. They do not mark its node for a scale-down, a consolidation or a drift.
 Each sandbox has a PodDisruptionBudget, so an eviction waits until the sandbox moved.
 To drain a node, do these steps:
 
@@ -606,6 +609,8 @@ To drain a node, do these steps:
    ```
 
 3. If a move has the step `Failed`, read its message. Then delete the sandbox, or uncordon the node to keep the sandbox there.
+   A move fails when the save fails 3 times, or takes more than `snapshots.saveTimeout`. It also fails when no node agent runs on the node.
+   A move also fails when the next pod does not run in `snapshots.moveStartTimeout`, 5 minutes by default. The sandbox then continues on its node.
 4. When the work on the node is done, uncordon it:
 
    ```sh
@@ -615,14 +620,23 @@ To drain a node, do these steps:
 **Caution:** Do not use `kubectl drain --disable-eviction` or `kubectl delete pod` on a sandbox pod. The sandbox loses its files.
 
 A cordon alone also moves the sandboxes of the node.
-To turn the moves off, give `--set snapshots.moveOnDrain=false`. A drain then evicts the sandbox pods, and the sandboxes lose their files.
-A sandbox with a volume on storage that only its node reaches, such as `local-path`, cannot move. Its next pod waits until the node is in use again.
+To turn the moves off, give `--set snapshots.moveOnDrain=false`. The operator then deletes the PodDisruptionBudgets that it made, and ends each move under way.
+A drain then evicts the sandbox pods, and the sandboxes lose their files.
+
+During a move, the next pod starts before the operator deletes the old pod. Thus these limits apply:
+
+- A ResourceQuota of the namespace must have space for one more sandbox pod.
+- A sandbox with a `ReadWriteOnce` volume cannot move: the next pod on a different node cannot attach the volume. The move fails, and the drain waits.
+- A sandbox with a volume on storage that only its node reaches, such as `local-path`, cannot move. The move fails, and the drain waits.
+
+The node agent must run on each node where sandboxes run. It tolerates the taint `nvidia.com/gpu`.
+If your nodes have other taints, add them to `snapshots.agent.tolerations`.
 
 A `helm upgrade` replaces the node agent on one node at a time.
 A stopped agent ends the save that it is in, for a maximum of `snapshots.agent.stopGracePeriodSeconds`, 330 seconds by default.
 Give it at least the time of your largest save.
 
-The cluster autoscaler adds a GPU node for the pod of a sandbox that waits for a GPU. It does not remove a node with a sandbox.
+The cluster autoscaler adds a GPU node for the pod of a sandbox that waits for a GPU. It does not remove a node with a sandbox, and Karpenter removes one only for a forced disruption.
 To remove a GPU node, drain it. [internals/kubernetes.md](internals/kubernetes.md#gpu-node-pools) gives the details.
 
 ### What does not work on Kubernetes yet
