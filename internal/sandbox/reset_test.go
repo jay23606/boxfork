@@ -1395,3 +1395,37 @@ func TestInputToACommandAResetCutIsToldSo(t *testing.T) {
 		t.Fatalf("a signal after the reset: %v", err)
 	}
 }
+
+// When the old container runs on after the reset, a command on its kept
+// connection does not finish there as if nothing happened: the reset closes
+// the connection, and the command is told of the reset.
+func TestAKeptCommandInAnOldContainerThatRunsOnIsToldOfTheReset(t *testing.T) {
+	e := setup(t, 0, nil)
+	e.m.stopWait = 200 * time.Millisecond
+	ctx := context.Background()
+	sb := mustCreate(t, e.m, CreateRequest{})
+	snap := mustSnapshot(t, e.m, sb.ID)
+	old := containerIDOf(e, sb.ID)
+	dir := t.TempDir()
+	errs := make(chan error, 1)
+	go func() {
+		_, err := e.m.Run(ctx, sb.ID, guest.RunSpec{Cmd: "touch " + dir + "/started; sleep 1; echo done"}, nil, 1<<20)
+		errs <- err
+	}()
+	waitFor(t, filepath.Join(dir, "started"))
+	allow := refuseRemoveOf(e, old)
+	defer allow()
+	e.eng.SetFail("Kill", errors.New("the engine is busy"))
+	defer e.eng.SetFail("Kill", nil)
+	if _, err := e.m.Reset(ctx, sb.ID, ResetRequest{Snapshot: snap.ID}); err == nil {
+		t.Fatal("the reset did not say that the old container may still run")
+	}
+	select {
+	case err := <-errs:
+		if !errors.Is(err, ErrReset) {
+			t.Fatalf("the command on the kept connection got %v, want ErrReset", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the command did not end")
+	}
+}

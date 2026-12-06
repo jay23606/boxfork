@@ -3,7 +3,9 @@
 # the files come back under the same id; the settings, volumes and timeout
 # stay; a command under way is told; a snapshot of another sandbox, a
 # suspended sandbox, a paused one, a kill and a daemon restart in the middle;
-# then resets timed with no pool and from a pool of the snapshot.
+# no process of the old container after the answer; commands of the old
+# container leave those of the new one alone; then resets timed with no
+# pool and from a pool of the snapshot.
 # Asks the daemon's HTTP API directly, so no CLI start-up is in the numbers.
 #
 #   URL=http://127.0.0.1:7070 KEY=abx_... N=30 sh reset.sh
@@ -188,7 +190,45 @@ while [ "$i" -lt 8 ]; do
 done
 check "no container is left that no sandbox has" [ "$(boxes)" = 1 ]
 
-echo "== 6. times"
+echo "== 6. no process of the old container goes on after the answer"
+# A process of the old container writes to the volume ten times a second.
+run "$src" "(while true; do echo x >> /data/tick; sleep 0.1; done > /dev/null 2>&1 &)" >/dev/null
+sleep 1
+call POST "/v1/sandboxes/$src/reset" "{\"snapshot\":\"$snap\"}" >/dev/null
+check "the reset answers 200" [ "$(code)" = 200 ]
+a="$(run "$src" "wc -c < /data/tick")"
+sleep 1
+b="$(run "$src" "wc -c < /data/tick")"
+check "the file that it wrote in the volume stops growing at the answer ($a, then $b bytes)" [ -n "$a" -a "$a" != 0 -a "$a" = "$b" ]
+run "$src" "rm /data/tick" >/dev/null
+
+echo "== 7. commands of the old container leave those of the new container alone"
+# Each round: ten commands on the kept connection of the old container, a
+# reset in their middle, then ten commands in the new container. The
+# commands of the old container end with 409; none may end a command of the
+# new container.
+: >"$T/new-codes"
+i=0
+while [ "$i" -lt 5 ]; do
+	i=$((i + 1))
+	j=0
+	while [ "$j" -lt 10 ]; do
+		j=$((j + 1))
+		( curl -sS -o /dev/null -X POST -H "Authorization: Bearer $KEY" -d '{"cmd":"sleep 0.3"}' "$URL/v1/sandboxes/$src/exec" ) &
+	done
+	sleep 0.1
+	call POST "/v1/sandboxes/$src/reset" "{\"snapshot\":\"$snap\"}" >/dev/null
+	[ "$(code)" = 200 ] || bad "reset in round $i: $(cat "$T/body")"
+	j=0
+	while [ "$j" -lt 10 ]; do
+		j=$((j + 1))
+		( curl -sS -o "$T/new-$j" -w '%{http_code}\n' -X POST -H "Authorization: Bearer $KEY" -d '{"cmd":"sleep 0.5; echo ok"}' "$URL/v1/sandboxes/$src/exec" >>"$T/new-codes"; grep -q '"stdout":"ok' "$T/new-$j" || echo "not ok: $(cat "$T/new-$j")" >>"$T/new-codes" ) &
+	done
+	wait
+done
+check "all 50 commands of the new containers answer 200 with their output ($(sort "$T/new-codes" | uniq -c | tr -s ' ' | tr '\n' ';'))" [ "$(grep -c '^200$' "$T/new-codes")" = 50 -a "$(wc -l <"$T/new-codes" | tr -d ' ')" = 50 ]
+
+echo "== 8. times"
 : >"$T/plain-reset"; : >"$T/kill"; : >"$T/fromsnap"
 # The same shape as the pool below: 1 CPU, 512 MiB, network, no volume.
 timed="$(call POST /v1/sandboxes "{\"snapshot\":\"$snap\",\"timeout_seconds\":1800,\"cpus\":1,\"memory_mb\":512}" | field id)"

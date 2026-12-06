@@ -185,15 +185,28 @@ The tests are in [internal/sandbox/reset_test.go](../../internal/sandbox/reset_t
 | `TestASuspendedSandboxWhoseOldContainerStaysIsNotResetYet` | A suspended sandbox whose old container is in `orphans` is not reset until that container is gone. |
 | `TestAResetTakesNoStoppedContainerFromAPool` | A container of a pool that stopped is not given to the sandbox. |
 | `TestInputToACommandAResetCutIsToldSo` | Input and a signal to a command after the cut give `ErrReset`. |
+| `TestAKeptCommandInAnOldContainerThatRunsOnIsToldOfTheReset` | When the old container runs on, a command on its kept connection gets `ErrReset`, because the reset closes the connection. |
 
 The tests of the layers above are in [internal/api/reset_test.go](../../internal/api/reset_test.go), [internal/client/reset_test.go](../../internal/client/reset_test.go), [cmd/boxfork/reset_test.go](../../cmd/boxfork/reset_test.go), [internal/tools/reset_test.go](../../internal/tools/reset_test.go), [operator/internal/kubeengine/reset_test.go](../../operator/internal/kubeengine/reset_test.go) and [control/internal/router/reset_test.go](../../control/internal/router/reset_test.go).
 The proof on a real engine with gVisor is [scripts/proof/reset.sh](../../scripts/proof/reset.sh).
-On 6 December 2026 it passed 66 of 66 checks on the test machine of [performance.md](../performance.md), with Docker and gVisor.
+On 6 December 2026 it passed 69 of 69 checks with the build `0.1.0-reset2`, on the test machine of [performance.md](../performance.md), with Docker and gVisor.
 It kills a reset at 5 points, and it stops the daemon with `SIGKILL` at 8 points of a reset. Each time, the sandbox had one container after the restart.
+It also examines a file that a process of the old container writes in a volume: the file stops growing when the reset answers.
+
+The script also sends commands to the old and the new container at each reset. With the build `0.1.0-reset`, this check did not find the fault of `keptFor`. Thus it does not prove the correction. The test engine proves it.
+
+[scripts/proof/reset-faults.sh](../../scripts/proof/reset-faults.sh) runs the daemon through [scripts/proof/faultproxy](../../scripts/proof/faultproxy/main.go). The proxy refuses the removal, and then the kill, of an old container.
+With the build `0.1.0-reset2` it passed 15 of 15 checks. With the build `0.1.0-reset`, 4 checks failed: the old container continued to run and to write to the volume after the answer 200.
 
 ## Break-it checks
 
-20 changes to the code each made at least one test fail. These are examples:
+Three sets of changes to the code were tried, each on a copy of the code of this page. A change is killed when at least one test fails:
+
+- The 20 changes of the first author: 20 killed. One of them was adapted to the new removal of the old container.
+- The 22 changes of the review: 21 killed. One of them was adapted to the new `resetting` map. The change that lets a reset take a sandbox that waits in a pool is not killed. A second check under `opMu` refuses that reset also.
+- 11 changes to the corrections of the review: 10 killed. The change that removes the first check of the cut in `runKept` is not killed. A cut always comes with a new container, so `keptFor` returns nil and the second check gives `ErrReset`. The first check only prevents a wait for the connection.
+
+These are examples of killed changes:
 
 - no cut of the leases, or no wait in `use`
 - no reference to the snapshot during the reset
@@ -201,6 +214,9 @@ It kills a reset at 5 points, and it stops the daemon with `SIGKILL` at 8 points
 - the removal of the old container after the answer
 - no record of the old container in `orphans`
 - no close of the kept connection
+- no stop of an old container that the engine does not remove
+- a kept connection that a command of the old container closes
+- GPUs freed while a container of the sandbox is still there
 
 ## Not proven
 
