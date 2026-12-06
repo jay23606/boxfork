@@ -140,7 +140,7 @@ The tool kit for models ran with one live model, GLM 5.4. Other models are not t
 boxfork runs on one machine. The first step of Kubernetes support is built: a `Sandbox` resource, its operator and the API service.
 The proof ran on one kind cluster with gVisor. See [the Kubernetes section of install.md](docs/install.md#on-kubernetes).
 
-More than one boxfork daemon can join one control service, `boxfork-control`. You then use one address for all of them. See [clusters.md](docs/clusters.md).
+More than one boxfork daemon or Kubernetes cluster can join one control service, `boxfork-control`. You then use one address for all of them, and a label such as `region=eu` chooses where a sandbox runs. See [clusters.md](docs/clusters.md).
 On Kubernetes, snapshots, forks and pools work too: a fork can start on another node. See [the Kubernetes section of install.md](docs/install.md#on-kubernetes).
 
 The work on version 2 started.

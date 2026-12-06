@@ -16,7 +16,7 @@ If you want to work on an item, write a comment on its issue first. See [CONTRIB
 | Version 1 | A GPU sandbox that works on one machine | Built. The proof on real hardware is not complete. |
 | Proof of version 1 | Run version 1 on real hardware and real cloud accounts, and measure it | Open |
 | Version 2 | Faster and complete | Started. The speed work is built. |
-| Version 3 | Clusters: Kubernetes, and more than one cluster or cloud | In progress. Steps 1, 2 and 4 are built. Next: a Kubernetes cluster joins the control service, then step 5. |
+| Version 3 | Clusters: Kubernetes, and more than one cluster or cloud | In progress. Steps 1, 2 and 4 are built. Next: step 5, then step 3. |
 | Later | A microVM backend, a hosted service, CI/CD | Not started |
 
 ## Version 1: a GPU sandbox that works on one machine
@@ -146,7 +146,7 @@ These items make the project easy to contribute to and safe to publish.
 ## Version 3: clusters and Kubernetes
 
 Versions 1 and 2 run on one machine.
-Step 1 of version 3 is built: [internals/kubernetes.md](docs/internals/kubernetes.md) describes it.
+Steps 1, 2 and 4 of version 3 are built: [internals/kubernetes.md](docs/internals/kubernetes.md) describes it.
 Version 3 runs boxfork on Kubernetes, and joins more than one cluster or cloud.
 The mode with one machine stays as it is: one binary, no database, no Kubernetes.
 [Decision 17](docs/decisions.md#17-clusters-run-on-kubernetes-with-boxfork-resources-of-their-own) gives the design.
@@ -156,7 +156,7 @@ The mode with one machine stays as it is: one binary, no database, no Kubernetes
 | 1 | The operator and the `Sandbox` resource: each sandbox is a gVisor pod with CPU and GPUs ([#71](https://github.com/mvplab-ai/boxfork/issues/71)) | Built. An independent review found 10 defects. All are fixed, each with a test. 38 live checks pass on one kind cluster with gVisor. GPUs on a real node are not proven. |
 | 2 | Snapshots, forks and pools on Kubernetes: `SandboxSnapshot` and a node agent; pools stay in the manager ([#74](https://github.com/mvplab-ai/boxfork/issues/74)) | Built. An independent review found 9 defects. All are fixed, each with a test. 56 live checks pass on a kind cluster with two worker nodes. Not proven: a real or cloud cluster, large snapshots, network plugins other than kindnet. |
 | 3 | A guide for a few plain machines with k3s ([#75](https://github.com/mvplab-ai/boxfork/issues/75)) | Open. Needs machines. |
-| 4 | More than one cluster or cloud under one control service, with one SQLite file ([#38](https://github.com/mvplab-ai/boxfork/issues/38)) | Built: `boxfork-control`, the join of a daemon or of the API service of a Kubernetes cluster, `placement` ([docs/clusters.md](docs/clusters.md)). An independent review of the part for daemons found 8 defects. All are fixed, each with a test. 21 checks pass with test servers. 32 checks pass with two kind clusters and a test server, all on one computer. Not proven: two machines, a real network, a cloud cluster, GPUs. The API service of a cluster reports no GPUs. |
+| 4 | More than one cluster or cloud under one control service, with one SQLite file ([#38](https://github.com/mvplab-ai/boxfork/issues/38)) | Built: `boxfork-control`, the join of a daemon or of the API service of a Kubernetes cluster, `placement` ([docs/clusters.md](docs/clusters.md)). An independent review of the part for daemons found 8 defects, and a review of the join of a cluster found 5. All are fixed, each with a test. 21 checks pass with test servers. 32 checks pass with two kind clusters and a test server, all on one computer. Not proven: two machines, a real network, a cloud cluster, GPUs. The API service of a cluster reports no GPUs. |
 | 5 | The operator keeps sandboxes safe through node drains, upgrades and changes to GPU node pools ([#76](https://github.com/mvplab-ai/boxfork/issues/76)) | Open |
 
 ## Later
