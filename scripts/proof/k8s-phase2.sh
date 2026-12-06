@@ -23,7 +23,13 @@
 #   i. a sandbox that sits idle is suspended, and comes back with its files;
 #   j. the node agent and the registry are in a namespace of their own, out
 #      of the reach of the API service's rights, and the release's
-#      namespace refuses a pod with a hostPath, also from the operator.
+#      namespace refuses a pod with a hostPath, also from the operator;
+#   k. an agent killed (SIGKILL) while a sandbox is paused for its save:
+#      the next agent resumes the sandbox, and the snapshot fails with the
+#      reason, not tried again;
+#   l. a snapshot after the tag of the sandbox's image moved on its node to
+#      another image: a sandbox from it has the image the sandbox started
+#      from.
 #
 # Run scripts/proof/k8s-phase1.sh against the same cluster for the checks of
 # phase 1: no network, the isolation of sandboxes, gVisor, the release.
@@ -58,6 +64,7 @@ T="$(mktemp -d)"
 FAILS=0
 PF=""
 CORDONED=""
+RETAG=""
 pass() { echo "PASS  $*"; }
 bad() { echo "FAIL  $*"; FAILS=$((FAILS + 1)); }
 note() { echo "      $*"; }
@@ -105,6 +112,11 @@ registry() {
 		"http://localhost:$REG_PORT$3" 2>&1
 }
 cleanup() {
+	if [ -n "$RETAG" ]; then
+		# shellcheck disable=SC2086
+		set -- $RETAG
+		$ENGINE exec "$1" ctr -n k8s.io images tag --force "$3" "$2" >/dev/null 2>&1
+	fi
 	if [ -n "$CORDONED" ]; then
 		kubectl uncordon "$CORDONED" >/dev/null 2>&1
 	fi
@@ -412,12 +424,13 @@ fi
 
 echo "== j. the node agent and the registry, out of the API service's reach"
 api_sa="system:serviceaccount:$NS:$RELEASE-api"
+# The subresource needs --subresource: "pods/exec" alone is the pod named exec.
 for verb in create get; do
-	out="$(kubectl auth can-i "$verb" pods/exec -n "$SYS" --as="$api_sa" 2>&1)"
+	out="$(kubectl auth can-i "$verb" pods --subresource=exec -n "$SYS" --as="$api_sa" 2>&1)"
 	[ "$out" = no ] && pass "the API service cannot $verb pods/exec in $SYS, where the agent runs (can-i: $out)" ||
 		bad "the API service can $verb pods/exec in $SYS: $out"
 done
-out="$(kubectl auth can-i create pods/exec -n "$NS" --as="$api_sa" 2>&1)"
+out="$(kubectl auth can-i create pods --subresource=exec -n "$NS" --as="$api_sa" 2>&1)"
 [ "$out" = yes ] && pass "it still can in $NS, where the sandboxes run (can-i: $out)" || bad "the API service cannot exec in $NS: $out"
 agent_ns="$(kubectl get pods -A -l app.kubernetes.io/component=agent -o jsonpath='{range .items[*]}{.metadata.namespace}{"\n"}{end}' | sort -u | tr '\n' ' ')"
 [ "$agent_ns" = "$SYS " ] && pass "the agent pods are in $SYS only" || bad "the agent pods are in: $agent_ns"
@@ -442,6 +455,115 @@ case "$out" in
 *) bad "helm install into a namespace without the label: $out" ;;
 esac
 kubectl delete namespace "$NS-unlabelled" --ignore-not-found --wait=false >/dev/null 2>&1
+
+echo "== k. an agent killed while a sandbox is paused for its save"
+# sandbox_cid <id>: the containerd ID of a sandbox's container.
+sandbox_cid() {
+	c="$(kc get pod "$(name_of "$1")" -o jsonpath='{.status.containerStatuses[?(@.name=="sandbox")].containerID}')"
+	echo "${c#containerd://}"
+}
+# task_state <node> <container ID>: RUNNING, PAUSED, or another state.
+task_state() { $ENGINE exec "$1" ctr -n k8s.io task ls 2>/dev/null | awk -v id="$2" '$1 == id { print $3 }'; }
+z="$(sdk create 2>"$T/err")"
+if [ -n "$z" ]; then
+	node_z="$(node_of "$z")"
+	cid="$(sandbox_cid "$z")"
+	# About 1 GiB of new files: containerd takes seconds to write their
+	# difference, and the sandbox is paused all that time.
+	sdk run "$z" sh -c 'dd if=/dev/urandom of=/root/big bs=1M count=1024 2>/dev/null; echo kept >/root/small' >/dev/null 2>"$T/err"
+	agent="$(ks get pod -l app.kubernetes.io/component=agent --field-selector spec.nodeName="$node_z" -o jsonpath='{.items[0].metadata.name}')"
+	acid="$(ks get pod "$agent" -o jsonpath='{.status.containerStatuses[0].containerID}')"
+	restarts="$(ks get pod "$agent" -o jsonpath='{.status.containerStatuses[0].restartCount}')"
+	sdk snapshot "$z" >"$T/ksnap" 2>&1 &
+	snap_pid=$!
+	state=""
+	k=0
+	while [ "$k" -lt 300 ]; do
+		state="$(task_state "$node_z" "$cid")"
+		[ "$state" = PAUSED ] && break
+		sleep 0.1
+		k=$((k + 1))
+	done
+	if [ "$state" = PAUSED ]; then
+		# At once, with no SIGTERM first, as the OOM killer or an eviction
+		# past its grace: the agent cannot resume the sandbox on its way out.
+		$ENGINE exec "$node_z" crictl stop -t 0 "${acid#containerd://}" >/dev/null 2>&1
+		pass "the agent $agent on $node_z was killed while sandbox $z was paused for its save (state: $(task_state "$node_z" "$cid"))"
+		k=0
+		while [ "$k" -lt 120 ]; do
+			now="$(ks get pod "$agent" -o jsonpath='{.status.containerStatuses[0].restartCount} {.status.containerStatuses[0].ready}')"
+			[ "$now" = "$((restarts + 1)) true" ] && break
+			sleep 1
+			k=$((k + 1))
+		done
+		note "the agent: restarts and ready: $now, after $k s"
+		k=0
+		while [ "$k" -lt 60 ]; do
+			state="$(task_state "$node_z" "$cid")"
+			[ "$state" = RUNNING ] && break
+			sleep 1
+			k=$((k + 1))
+		done
+		[ "$state" = RUNNING ] && pass "after the agent started again, the sandbox runs (task $state)" || bad "the sandbox after the agent started again: task $state"
+		out="$(ks logs "$agent" 2>&1 | grep -m 1 'resumed sandboxes')"
+		case "$out" in
+		*"$cid"*) pass "the new agent resumed it at its start: $(echo "$out" | cut -c 1-160)" ;;
+		*) bad "the new agent did not say it resumed $cid: $out" ;;
+		esac
+		out="$(sdk run "$z" cat /root/small 2>&1)"
+		[ "$out" = kept ] && pass "the sandbox runs commands and has its files: \"$out\"" || bad "the sandbox after it was resumed: $out"
+		if wait "$snap_pid"; then
+			bad "the snapshot the killed agent was saving did not fail: $(cat "$T/ksnap")"
+		else
+			case "$(cat "$T/ksnap")" in
+			*"did not end"*) pass "the snapshot fails with the reason, and no agent tries it again: $(grep -o 'the save of the files.*evicted' "$T/ksnap" | head -n 1)" ;;
+			*) bad "the snapshot failed for another reason: $(cat "$T/ksnap")" ;;
+			esac
+		fi
+	else
+		bad "the sandbox was not seen paused in its save (task $state); the save: $(cat "$T/ksnap")"
+		wait "$snap_pid"
+	fi
+	sdk kill "$z" >/dev/null 2>&1
+else
+	bad "could not make a sandbox: $(cat "$T/err")"
+fi
+
+echo "== l. a snapshot after the tag of the sandbox's image moved on its node"
+w="$(sdk create 2>"$T/err")"
+if [ -n "$w" ]; then
+	node_w="$(node_of "$w")"
+	pod_w="$(name_of "$w")"
+	tag="$(kc get pod "$pod_w" -o jsonpath='{.status.containerStatuses[?(@.name=="sandbox")].image}')"
+	id="$(kc get pod "$pod_w" -o jsonpath='{.status.containerStatuses[?(@.name=="sandbox")].imageID}')"
+	sdk write "$w" /root/l.txt from-W >/dev/null 2>&1
+	# The tag now names another image on the node: the helper's.
+	if $ENGINE exec "$node_w" ctr -n k8s.io images tag --force "localhost/boxfork-helper:$TAG" "$tag" >/dev/null 2>"$T/err"; then
+		RETAG="$node_w $tag $id"
+		note "on $node_w, $tag now names $($ENGINE exec "$node_w" ctr -n k8s.io images ls "name==$tag" 2>/dev/null | awk 'NR == 2 { print $3 }'), not $id"
+		out="$(sdk snapshot "$w" 2>"$T/err")"
+		$ENGINE exec "$node_w" ctr -n k8s.io images tag --force "$id" "$tag" >/dev/null 2>&1 && RETAG=""
+		s2="${out% *}"
+		if [ -n "$s2" ]; then
+			c="$(sdk create --snapshot "$s2" 2>"$T/err")"
+			got="$(sdk run "$c" sh -c '. /etc/os-release; echo "$ID $VERSION_ID $(cat /root/l.txt)"' 2>&1)"
+			[ "$got" = "ubuntu 24.04 from-W" ] && pass "a sandbox from snapshot $s2 has the image $w started from and its file: $got" ||
+				bad "a sandbox from the snapshot after the tag moved: $got"
+			sdk kill "$c" >/dev/null 2>&1
+			sdk delete-snapshot "$s2" >/dev/null 2>&1
+		else
+			case "$(cat "$T/err")" in
+			*"not the one under the container"*) pass "the snapshot fails with a clear reason: $(cat "$T/err")" ;;
+			*) bad "the snapshot after the tag moved: $(cat "$T/err")" ;;
+			esac
+		fi
+	else
+		bad "could not move the tag $tag on $node_w: $(cat "$T/err")"
+	fi
+	sdk kill "$w" >/dev/null 2>&1
+else
+	bad "could not make a sandbox: $(cat "$T/err")"
+fi
 
 echo
 if [ "$FAILS" -eq 0 ]; then
