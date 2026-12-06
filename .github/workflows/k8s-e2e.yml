@@ -121,9 +121,14 @@ jobs:
           CLUSTER=boxfork2 WORKERS=1 KUBECONFIG_OUT="$KUBECONFIG_B" sh scripts/kind-gvisor.sh 2>&1 | tee "$LOGS/kind-gvisor-b.log"
       - name: pods reach 127.0.0.1 of the runner at the gateway of the network kind
         run: |
-          gw="$(docker network inspect kind -f '{{range .IPAM.Config}}{{.Gateway}} {{end}}' | tr ' ' '\n' | grep -m 1 '^[0-9.]*$')"
+          # The gateway is the IPv4 address of the network's bridge on the runner.
           bridge="br-$(docker network inspect kind -f '{{.Id}}' | cut -c 1-12)"
-          [ -n "$gw" ] && ip link show "$bridge" >/dev/null
+          gw="$(ip -4 -o addr show "$bridge" | awk '{ split($4, a, "/"); print a[1]; exit }')"
+          if [ -z "$gw" ]; then
+            ip addr show "$bridge" || true
+            echo "the bridge $bridge of the network kind has no IPv4 address"
+            exit 1
+          fi
           sudo sysctl -w net.ipv4.conf.all.route_localnet=1 "net.ipv4.conf.$bridge.route_localnet=1"
           sudo iptables -t nat -I PREROUTING -i "$bridge" -d "$gw" -p tcp --dport 1024:65535 -j DNAT --to-destination 127.0.0.1
           echo "HOST=$gw" >>"$GITHUB_ENV"
