@@ -92,7 +92,12 @@ type Config struct {
 	// PolicyWait is the longest the network check waits for the operator to
 	// see the network policy in effect on the pods of its sandboxes.
 	PolicyWait time.Duration
-	Log        *slog.Logger
+	// Snapshots is set where the node agent runs on the nodes and saves
+	// sandboxes' files in a registry. Without it the engine saves nothing.
+	Snapshots bool
+	// SaveTimeout is the longest Commit waits for the node agent.
+	SaveTimeout time.Duration
+	Log         *slog.Logger
 }
 
 // Engine is an engine.Engine on Kubernetes.
@@ -148,6 +153,9 @@ func New(cfg Config) (*Engine, error) {
 	}
 	if cfg.PolicyWait == 0 {
 		cfg.PolicyWait = 30 * time.Second
+	}
+	if cfg.SaveTimeout == 0 {
+		cfg.SaveTimeout = 10 * time.Minute
 	}
 	return &Engine{cfg: cfg}, nil
 }
@@ -228,11 +236,6 @@ func (e *Engine) EnsureImage(ctx context.Context, ref string) (engine.Image, err
 	return engine.Image{Arch: runtime.GOARCH, OS: "linux"}, nil
 }
 
-// LocalImage finds nothing: the engine keeps no images of its own.
-func (e *Engine) LocalImage(ctx context.Context, ref string) (engine.Image, error) {
-	return engine.Image{}, fmt.Errorf("%w: image %s: the Kubernetes engine keeps no images of its own", engine.ErrNotFound, ref)
-}
-
 func (e *Engine) NetworkSubnets(ctx context.Context, name string) ([]string, error) {
 	return nil, unsupported("reading the address ranges of the sandbox network")
 }
@@ -301,13 +304,17 @@ func (e *Engine) Create(ctx context.Context, spec engine.CreateSpec) (string, er
 	if err != nil {
 		return "", err
 	}
+	image, err := e.image(ctx, spec.Image)
+	if err != nil {
+		return "", err
+	}
 	sb := &v1alpha1.Sandbox{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: objectName(spec.Name), Namespace: e.cfg.Namespace,
 			Labels: e.ourLabels(),
 		},
 		Spec: v1alpha1.SandboxSpec{
-			Image:            spec.Image,
+			Image:            image,
 			Command:          spec.Entrypoint,
 			Env:              maps.Clone(spec.Env),
 			MemoryMB:         int32(spec.MemoryMB),
@@ -441,18 +448,6 @@ func (e *Engine) Pause(ctx context.Context, id string) error {
 
 func (e *Engine) Unpause(ctx context.Context, id string) error {
 	return unsupported("resuming a paused sandbox")
-}
-
-func (e *Engine) Commit(ctx context.Context, id, ref string) error {
-	return unsupported("saving a sandbox's files (snapshot, fork and suspend)")
-}
-
-// RemoveImage removes nothing, and that is no error: the engine never made
-// an image, and a missing image is not an error. An error here would have
-// the manager try again for ever to delete the image its snapshot check
-// named.
-func (e *Engine) RemoveImage(ctx context.Context, ref string) error {
-	return nil
 }
 
 func (e *Engine) container(sb *v1alpha1.Sandbox) engine.Container {

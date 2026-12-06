@@ -219,6 +219,8 @@ func runAPI(args []string) error {
 	storageClass := fl.String("storage-class", "", "storage class of volumes (empty: the cluster's default)")
 	volumeAccess := fl.String("volume-access-mode", "ReadWriteOnce", "access mode of volumes: ReadWriteOnce, or ReadWriteMany where sandboxes on many nodes share one")
 	adoptEvery := fl.Duration("adopt-every", 5*time.Second, "how often Sandboxes made with kubectl are looked for")
+	snapshots := fl.Bool("snapshots", false, "save sandboxes' files as SandboxSnapshots, which the node agent puts in a registry (snapshot, fork and suspend)")
+	saveTimeout := fl.Duration("save-timeout", 10*time.Minute, "longest wait for the node agent to save a sandbox's files")
 	if err := parse(fl, args); err != nil {
 		return err
 	}
@@ -271,6 +273,7 @@ func runAPI(args []string) error {
 		GVisorClass: *runtimeClass, OfflineClass: *offlineClass, NetworkPolicy: *policy, ProbeImage: *image, APIServer: apiServer,
 		ServerVersion: kubeVersion, StartTimeout: *startTimeout,
 		VolumeSize: size, StorageClass: *storageClass, VolumeAccess: *volumeAccess,
+		Snapshots: *snapshots, SaveTimeout: *saveTimeout,
 		Log: log,
 	})
 	if err != nil {
