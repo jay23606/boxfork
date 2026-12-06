@@ -1,5 +1,8 @@
 # boxfork
 
+[![fast](https://github.com/mvplab-ai/boxfork/actions/workflows/fast.yml/badge.svg?branch=main)](https://github.com/mvplab-ai/boxfork/actions/workflows/fast.yml)
+[![e2e](https://github.com/mvplab-ai/boxfork/actions/workflows/e2e.yml/badge.svg?branch=main)](https://github.com/mvplab-ai/boxfork/actions/workflows/e2e.yml)
+
 **The open-source AI sandbox for agents: CPU and GPU sandboxes that you can snapshot and fork, on your own machine.**
 
 [![Watch how boxfork works, in 84 seconds](site/public/media/boxfork-poster.jpg)](https://boxfork.dev/)

@@ -78,17 +78,18 @@ git switch -c <name of your branch>
 - **One topic.** Put a second topic in a second pull request.
 - **A test that fails without the change.** For a defect, the test shows the defect. For a feature, the test shows the new behavior.
 - **The documentation, in the same pull request.** This includes the page in `docs/`, the help text of a flag and `README.md`, where the change touches them.
-- **A clean `make test`.** It runs the Go tests, the tests of the two SDKs and the tests of the installer.
+- **A clean `make test`.** It runs the Go tests, the tests of the operator, the tests of the two SDKs and the tests of the installer.
+- **A pull request that passes CI.** The workflows `fast` and `e2e` must pass. A maintainer does not merge a pull request with a failed job.
 - **A clean `make docs-check`.** It applies the mechanical rules of [docs/STYLE.md](docs/STYLE.md) to each Markdown file.
+- **An end-to-end check of the outcome of a new feature.** Add a check to a proof script that CI runs, for example [scripts/proof/journey.sh](scripts/proof/journey.sh). The check reads what a user sees: output, files, ids, exit codes or error codes. [docs/testing.md](docs/testing.md#what-ci-runs) maps each feature to its check.
 - **A break-it check for each new safety rule.** Give the defect that you put in and the test that found it.
 - **A run on a real engine**, when the test engine cannot show the behavior. Give the engine, its version, the isolation, the chip type and the output.
 - **A clear statement of what you did not prove.**
 
 The template for a pull request has a checklist with these items.
 
-No continuous integration (CI) service runs the tests at this time.
-The reviewer runs the tests on a different machine.
-Thus the results in your pull request are important: copy the last lines of the output of each command.
+GitHub Actions runs the tests for each push and each pull request. [docs/testing.md](docs/testing.md#what-ci-runs) tells what each job runs.
+CI has no GPU and no Kubernetes cluster. For a change to these parts, the results in your pull request are important: copy the last lines of the output of each command.
 
 ## The test bar
 
@@ -264,7 +265,7 @@ Send a private report with the form "Report a vulnerability" in the Security tab
 These things are not proven at this time. A report of a run on one of them is a useful contribution.
 
 - Nobody did a run on a machine with an NVIDIA GPU. The GPU code ran only against stand-ins.
-- Nobody did a run on x86_64.
+- On x86_64, only CI did a run: a GitHub-hosted runner with Docker and gVisor.
 - Nobody did a run on a real AWS account or a real Google Cloud project.
 - The runs on a real engine were on Docker with gVisor on arm64, in a nested virtual machine, and on Podman.
-- No CI service runs the tests.
+- CI has no GPU and no Kubernetes cluster. GPU and Kubernetes changes need a run on a real machine.

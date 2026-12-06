@@ -1,0 +1,721 @@
+"""The shapes of the daemon's API, for the sync and the async client.
+
+This is the one module that knows what a request holds and how an answer
+reads. The two clients send what the builders here return and read answers
+with the parsers here, so that they cannot drift apart. Nothing here talks to
+the network.
+"""
+
+from __future__ import annotations
+
+import base64
+import codecs
+import contextlib
+import json
+import os
+import re
+import secrets
+import time
+import urllib.parse
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import (Any, BinaryIO, Callable, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Sequence,
+                    Tuple, Union)
+
+from .errors import APIError, BoxforkError, CommandError, from_response
+
+_FRACTION = re.compile(r"\.(\d+)")
+
+#: The most of one output stream a streamed command's result keeps.
+_KEEP = 4 << 20
+
+#: The bytes of an upload read from its file at one time.
+_PIECE = 1 << 16
+
+
+class Request(NamedTuple):
+    method: str
+    path: str
+    query: Optional[Dict[str, str]] = None
+    json_body: Any = None
+
+
+def _time(value: Optional[str]) -> Optional[datetime]:
+    if not value:
+        return None
+    # Python before 3.11 reads neither "Z" nor nine decimals of a second.
+    value = value.replace("Z", "+00:00")
+    value = _FRACTION.sub(lambda m: "." + m.group(1)[:6].ljust(6, "0"), value, count=1)
+    return datetime.fromisoformat(value)
+
+
+def _quote(name: str) -> str:
+    return urllib.parse.quote(name, safe="")
+
+
+def sandbox_path(sandbox_id: str, rest: str = "") -> str:
+    return "/v1/sandboxes/" + _quote(sandbox_id) + rest
+
+
+# ---- errors ----
+
+def api_error(status: int, reason: str, raw: bytes) -> APIError:
+    """The exception for an answer with an error status."""
+    try:
+        err = json.loads(raw)["error"]
+        code, message = err["code"], err["message"]
+    except (ValueError, KeyError, TypeError):
+        # Not an answer of the daemon: its status is all there is to say.
+        code, message = "http_error", f"the daemon answered {status} {reason}"
+    return from_response(status, code, message)
+
+
+#: The statuses of a redirect. The daemon never sends one, and no client follows one.
+REDIRECTS = (301, 302, 303, 307, 308)
+
+
+def redirect_refused(status: int, url: str, location: str) -> APIError:
+    origin = "{0.scheme}://{0.netloc}".format(urllib.parse.urlsplit(url))
+    return from_response(status, "http_error", (
+        f"{origin} answered with a redirect to {location!r}, which the boxfork daemon never does; "
+        "it was not followed, so that the API key goes nowhere else. Check the address."))
+
+
+def unreachable_message(url: str, reason: Any) -> str:
+    return f'the boxfork daemon at {url} could not be reached ({reason}); is "boxfork serve" running?'
+
+
+def not_the_daemon(url: str, what: Any) -> BoxforkError:
+    return BoxforkError(f"{url} did not answer as the boxfork daemon does: {what}")
+
+
+def content_length(url: str, value: Optional[str]) -> Optional[int]:
+    """The Content-Length of an answer, or None if it has none. A value
+    that is not a whole number raises: the daemon never sends one, and the
+    end of the answer is then not known."""
+    if value is None:
+        return None
+    value = value.strip()
+    if not (value.isascii() and value.isdigit()):
+        raise not_the_daemon(url, f"Content-Length: {value[:40]!r}")
+    return int(value)
+
+
+def cut_answer(url: str, why: Any) -> BoxforkError:
+    return BoxforkError(f"the answer of the daemon at {url} was cut short ({why})")
+
+
+# ---- values ----
+
+@dataclass(frozen=True)
+class GPU:
+    """A GPU of the host."""
+    index: int
+    uuid: str
+    name: str
+    memory_mb: int
+    #: The sandbox that has it, or "" if it is free.
+    sandbox_id: str = ""
+    #: True when a program outside boxfork is using it.
+    busy: bool = False
+    #: True when the driver no longer lists it. It is not handed out.
+    missing: bool = False
+    #: True when the last sandbox given it could not use it. It is handed
+    #: out only when no other GPU will do.
+    suspect: bool = False
+
+
+def gpu_list(d: Mapping[str, Any]) -> List[GPU]:
+    return [GPU(index=g["index"], uuid=g["uuid"], name=g["name"], memory_mb=g["memory_mb"],
+                sandbox_id=g.get("sandbox_id", ""), busy=g.get("busy", False),
+                missing=g.get("missing", False), suspect=g.get("suspect", False))
+            for g in d["gpus"]]
+
+
+@dataclass(frozen=True)
+class Mount:
+    """A volume at a path in a sandbox."""
+    #: The volume's name.
+    name: str
+    #: Where it is in the sandbox: an absolute path.
+    path: str
+    #: True if the sandbox can read the volume but not write to it.
+    read_only: bool = False
+
+    @classmethod
+    def parse(cls, text: str) -> "Mount":
+        """Read a mount written as on the command line: ``"name:/path"``,
+        or ``"name:/path:ro"`` for read-only."""
+        parts = text.split(":")
+        if len(parts) not in (2, 3) or not parts[0] or not parts[1] or (len(parts) == 3 and parts[2] not in ("ro", "rw")):
+            raise ValueError(f"{text!r} is not a volume to mount: write it as name:/path, "
+                             "or name:/path:ro to mount it read-only")
+        return cls(name=parts[0], path=parts[1], read_only=len(parts) == 3 and parts[2] == "ro")
+
+
+def _mounts(volumes: Optional[Iterable[Union[Mount, str]]]) -> List[Dict[str, Any]]:
+    if isinstance(volumes, (str, Mount)):
+        volumes = [volumes]
+    out = []
+    for v in volumes or ():
+        if isinstance(v, str):
+            v = Mount.parse(v)
+        if not isinstance(v, Mount):
+            raise TypeError(f"a volume to mount is a Mount or a string like 'name:/path', not {type(v).__name__}")
+        out.append({"name": v.name, "path": v.path, "read_only": v.read_only})
+    return out
+
+
+def _placement(placement: Mapping[str, str]) -> Dict[str, str]:
+    if not isinstance(placement, Mapping):
+        raise TypeError(f"placement is a mapping of labels, such as {{'region': 'eu-west-1'}}, not {type(placement).__name__}")
+    for k, v in placement.items():
+        if not isinstance(k, str) or not isinstance(v, str):
+            raise TypeError(f"a placement label and its value are strings, not {k!r}: {v!r}")
+    return dict(placement)
+
+
+@dataclass(frozen=True)
+class SandboxInfo:
+    """What the daemon knows about a sandbox."""
+    id: str
+    image: str
+    state: str
+    isolation: str
+    cpus: float
+    memory_mb: int
+    gpus: List[GPU]
+    network: bool
+    metadata: Dict[str, str]
+    created_at: Optional[datetime]
+    #: When the sandbox is removed. None if it never expires, or while paused.
+    expires_at: Optional[datetime]
+    #: The snapshot it was started from, or "".
+    snapshot: str
+    #: True when the sandbox itself was asked which GPUs it sees and named
+    #: exactly the ones in ``gpus``.
+    gpu_verified: bool = False
+    #: Seconds it may sit idle before it is suspended; 0, never.
+    suspend_after: int = 0
+    #: Directories its image keeps in volumes of their own. What is written
+    #: there is not in a snapshot or a copy of the sandbox, and a sandbox
+    #: that has any is never suspended.
+    unsaved_paths: Tuple[str, ...] = ()
+    #: The volumes it has mounted: its own and the host's defaults.
+    volumes: Tuple[Mount, ...] = ()
+
+    @classmethod
+    def _from(cls, d: Mapping[str, Any]) -> "SandboxInfo":
+        return cls(
+            id=d["id"], image=d.get("image", ""), state=d.get("state", ""), isolation=d.get("isolation", ""),
+            cpus=d.get("cpus", 0), memory_mb=d.get("memory_mb", 0),
+            gpus=[GPU(index=g["index"], uuid=g["uuid"], name=g["name"], memory_mb=g["memory_mb"], sandbox_id=d["id"])
+                  for g in d.get("gpus") or []],
+            network=d.get("network", False), metadata=dict(d.get("metadata") or {}),
+            created_at=_time(d.get("created_at")), expires_at=_time(d.get("expires_at")),
+            snapshot=d.get("snapshot", ""), gpu_verified=bool(d.get("gpu_verified", False)),
+            suspend_after=int(d.get("suspend_after_seconds", 0)),
+            unsaved_paths=tuple(d.get("unsaved_paths") or ()),
+            volumes=tuple(Mount(name=v["name"], path=v["path"], read_only=bool(v.get("read_only", False)))
+                          for v in d.get("volumes") or ()))
+
+
+def sandbox_list(d: Mapping[str, Any]) -> List[SandboxInfo]:
+    return [SandboxInfo._from(s) for s in d["sandboxes"]]
+
+
+@dataclass(frozen=True)
+class CommandResult:
+    """How a command ended."""
+    stdout: str
+    stderr: str
+    exit_code: int
+    #: The signal that ended it, such as "SIGKILL", or "".
+    signal: str = ""
+    timed_out: bool = False
+    #: True when the output was longer than the daemon keeps and its end was dropped.
+    truncated: bool = False
+
+    @property
+    def ok(self) -> bool:
+        return self.exit_code == 0 and not self.signal and not self.timed_out
+
+
+@dataclass(frozen=True)
+class Entry:
+    """A file or directory in a sandbox."""
+    name: str
+    path: str
+    #: "file", "dir", "symlink" or "other".
+    type: str
+    size: int
+    #: Permission bits as octal text, such as "0644".
+    mode: str
+    modified_at: Optional[datetime]
+
+    @classmethod
+    def _from(cls, d: Mapping[str, Any]) -> "Entry":
+        return cls(name=d["name"], path=d["path"], type=d["type"], size=d["size"], mode=d["mode"],
+                   modified_at=_time(d.get("mtime")))
+
+
+@dataclass(frozen=True)
+class SnapshotFields:
+    """The fields of :class:`Snapshot` and :class:`AsyncSnapshot`."""
+    id: str
+    #: The sandbox it was taken of.
+    sandbox_id: str
+    image: str
+    metadata: Dict[str, str]
+    created_at: Optional[datetime]
+    _conn: Any = field(repr=False, compare=False)
+    #: Directories of the sandbox that are not in the snapshot: where it had
+    #: volumes mounted, and what its image keeps in volumes of its own.
+    excluded_paths: Tuple[str, ...] = ()
+
+    @classmethod
+    def _from(cls, d: Mapping[str, Any], conn: Any):
+        return cls(id=d["id"], sandbox_id=d.get("sandbox_id", ""), image=d.get("image", ""),
+                   metadata=dict(d.get("metadata") or {}), created_at=_time(d.get("created_at")), _conn=conn,
+                   excluded_paths=tuple(d.get("excluded_paths") or ()))
+
+
+@dataclass(frozen=True)
+class VolumeFields:
+    """The fields of :class:`Volume` and :class:`AsyncVolume`."""
+    name: str
+    created_at: Optional[datetime]
+    #: The ids of the sandboxes that have it mounted.
+    sandboxes: Tuple[str, ...]
+    #: Where every new sandbox gets it mounted, when the host was set up to
+    #: share it that way; otherwise "".
+    default_path: str
+    _conn: Any = field(repr=False, compare=False)
+
+    @classmethod
+    def _from(cls, d: Mapping[str, Any], conn: Any):
+        return cls(name=d["name"], created_at=_time(d.get("created_at")), sandboxes=tuple(d.get("sandboxes") or ()),
+                   default_path=d.get("default_path", ""), _conn=conn)
+
+    def at(self, path: str, *, read_only: bool = False) -> Mount:
+        """This volume at a path, to pass to ``Sandbox.create(volumes=[...])``."""
+        return Mount(name=self.name, path=path, read_only=read_only)
+
+
+@dataclass(frozen=True)
+class PoolFields:
+    """The fields of :class:`Pool` and :class:`AsyncPool`."""
+    id: str
+    #: The image its sandboxes start from; "" for a pool of a snapshot.
+    image: str
+    #: The snapshot its sandboxes start from; "" for a pool of an image.
+    snapshot: str
+    #: How many sandboxes the pool keeps ready.
+    size: int
+    cpus: float
+    memory_mb: int
+    network: bool
+    created_at: Optional[datetime]
+    #: How many were ready when this was read; see :meth:`refresh`.
+    ready: int
+    #: Why the last sandbox for the pool could not be started; "" when the
+    #: last one could. The host tries again every half minute.
+    last_error: str
+    _conn: Any = field(repr=False, compare=False)
+
+    @classmethod
+    def _from(cls, d: Mapping[str, Any], conn: Any):
+        return cls(id=d["id"], image=d.get("image", ""), snapshot=d.get("snapshot", ""), size=d.get("size", 0),
+                   cpus=d.get("cpus", 0), memory_mb=d.get("memory_mb", 0), network=d.get("network", False),
+                   created_at=_time(d.get("created_at")), ready=d.get("ready", 0),
+                   last_error=d.get("last_error", ""), _conn=conn)
+
+
+# ---- requests ----
+
+def _snapshot_id(snapshot: Any) -> str:
+    return snapshot.id if isinstance(snapshot, SnapshotFields) else snapshot
+
+
+def create_sandbox(*, image=None, snapshot=None, gpu=0, cpus=None, memory_mb=None, timeout=None, env=None,
+                   metadata=None, network=True, suspend_after=None, volumes=None, placement=None) -> Request:
+    body: Dict[str, Any] = {}
+    if image:
+        body["image"] = image
+    if snapshot:
+        body["snapshot"] = _snapshot_id(snapshot)
+    if gpu:
+        body["gpu"] = int(gpu)
+    if cpus:
+        body["cpus"] = cpus
+    if memory_mb:
+        body["memory_mb"] = memory_mb
+    if timeout is not None:
+        body["timeout_seconds"] = timeout
+    if env:
+        body["env"] = dict(env)
+    if metadata:
+        body["metadata"] = dict(metadata)
+    if not network:
+        body["network"] = False
+    if suspend_after is not None:
+        body["suspend_after_seconds"] = suspend_after
+    if volumes:
+        body["volumes"] = _mounts(volumes)
+    if placement:
+        body["placement"] = _placement(placement)
+    return Request("POST", "/v1/sandboxes", json_body=body)
+
+
+def get_sandbox(sandbox_id: str) -> Request:
+    return Request("GET", sandbox_path(sandbox_id))
+
+
+LIST_SANDBOXES = Request("GET", "/v1/sandboxes")
+LIST_SNAPSHOTS = Request("GET", "/v1/snapshots")
+LIST_VOLUMES = Request("GET", "/v1/volumes")
+LIST_POOLS = Request("GET", "/v1/pools")
+GPUS = Request("GET", "/v1/gpus")
+INFO = Request("GET", "/v1/info")
+
+
+def snapshot(sandbox_id: str, metadata: Optional[Mapping[str, str]]) -> Request:
+    return Request("POST", sandbox_path(sandbox_id, "/snapshot"), json_body={"metadata": dict(metadata)} if metadata else {})
+
+
+def fork(sandbox_id: str, count: int, gpu: Optional[int], timeout: Optional[float],
+         metadata: Optional[Mapping[str, str]]) -> Request:
+    body: Dict[str, Any] = {"count": count}
+    if gpu is not None:
+        body["gpu"] = int(gpu)
+    if timeout is not None:
+        body["timeout_seconds"] = timeout
+    if metadata:
+        body["metadata"] = dict(metadata)
+    return Request("POST", sandbox_path(sandbox_id, "/fork"), json_body=body)
+
+
+def forked(d: Mapping[str, Any]) -> List[SandboxInfo]:
+    return [SandboxInfo._from(s) for s in d["sandboxes"]]
+
+
+def reset(sandbox_id: str, snapshot: Any, env: Optional[Mapping[str, str]]) -> Request:
+    body: Dict[str, Any] = {"snapshot": _snapshot_id(snapshot)}
+    if env:
+        body["env"] = dict(env)
+    return Request("POST", sandbox_path(sandbox_id, "/reset"), json_body=body)
+
+
+def pause(sandbox_id: str) -> Request:
+    return Request("POST", sandbox_path(sandbox_id, "/pause"))
+
+
+def resume(sandbox_id: str) -> Request:
+    return Request("POST", sandbox_path(sandbox_id, "/resume"))
+
+
+def set_timeout(sandbox_id: str, seconds: float) -> Request:
+    return Request("POST", sandbox_path(sandbox_id, "/timeout"), json_body={"timeout_seconds": seconds})
+
+
+def kill(sandbox_id: str) -> Request:
+    return Request("DELETE", sandbox_path(sandbox_id))
+
+
+def delete_snapshot(snapshot_id: str) -> Request:
+    return Request("DELETE", "/v1/snapshots/" + snapshot_id)
+
+
+def snapshot_list(d: Mapping[str, Any]) -> List[Mapping[str, Any]]:
+    return d["snapshots"]
+
+
+def create_volume(name: str, placement: Optional[Mapping[str, str]]) -> Request:
+    body: Dict[str, Any] = {"name": name}
+    if placement:
+        body["placement"] = _placement(placement)
+    return Request("POST", "/v1/volumes", json_body=body)
+
+
+def volume_list(d: Mapping[str, Any]) -> List[Mapping[str, Any]]:
+    return d["volumes"]
+
+
+def delete_volume(name: str) -> Request:
+    return Request("DELETE", "/v1/volumes/" + _quote(name))
+
+
+def create_pool(*, image=None, size, snapshot=None, cpus=None, memory_mb=None, network=True,
+                placement=None) -> Request:
+    body: Dict[str, Any] = {"size": int(size)}
+    if image:
+        body["image"] = image
+    if snapshot:
+        body["snapshot"] = _snapshot_id(snapshot)
+    if cpus:
+        body["cpus"] = cpus
+    if memory_mb:
+        body["memory_mb"] = memory_mb
+    if not network:
+        body["network"] = False
+    if placement:
+        body["placement"] = _placement(placement)
+    return Request("POST", "/v1/pools", json_body=body)
+
+
+def pool_list(d: Mapping[str, Any]) -> List[Mapping[str, Any]]:
+    return d["pools"]
+
+
+def get_pool(pool_id: str) -> Request:
+    return Request("GET", "/v1/pools/" + _quote(pool_id))
+
+
+def resize_pool(pool_id: str, size: int) -> Request:
+    return Request("PATCH", "/v1/pools/" + _quote(pool_id), json_body={"size": int(size)})
+
+
+def delete_pool(pool_id: str) -> Request:
+    return Request("DELETE", "/v1/pools/" + _quote(pool_id))
+
+
+#: How long :meth:`Pool.wait` sleeps between two looks.
+POOL_POLL = 0.05
+
+
+def pool_done(pool: PoolFields, deadline: float, timeout: float) -> bool:
+    """For :meth:`Pool.wait`: True when the pool is full; raises when waiting is useless or too long."""
+    if pool.ready >= pool.size:
+        return True
+    if pool.last_error:
+        raise BoxforkError("the pool's sandboxes cannot be started: " + pool.last_error)
+    if time.monotonic() >= deadline:
+        raise TimeoutError("pool %s has %d of %d sandboxes ready after %g seconds"
+                           % (pool.id, pool.ready, pool.size, timeout))
+    return False
+
+
+# ---- commands ----
+
+def exec_request(sandbox_id: str, cmd: Union[str, Sequence[str]], *, cwd: Optional[str],
+                 env: Optional[Mapping[str, str]], timeout: Optional[float],
+                 stdin: Union[None, str, bytes], stream: bool) -> Request:
+    body: Dict[str, Any] = {}
+    if isinstance(cmd, str):
+        body["cmd"] = cmd
+    else:
+        body["argv"] = list(cmd)
+    if cwd:
+        body["cwd"] = cwd
+    if env:
+        body["env"] = dict(env)
+    if timeout:
+        body["timeout_seconds"] = timeout
+    if isinstance(stdin, (bytes, bytearray, memoryview)):
+        # As bytes: input need not be text.
+        body["stdin_base64"] = base64.b64encode(bytes(stdin)).decode("ascii")
+    elif stdin is not None:
+        body["stdin"] = stdin
+    if stream:
+        body["stream"] = True
+    return Request("POST", sandbox_path(sandbox_id, "/exec"), json_body=body)
+
+
+def command_result(d: Mapping[str, Any]) -> CommandResult:
+    if d.get("error"):
+        raise BoxforkError("the command could not be started: " + d["error"])
+    return CommandResult(stdout=d["stdout"], stderr=d["stderr"], exit_code=d["exit_code"],
+                         signal=d.get("signal", ""), timed_out=d.get("timed_out", False),
+                         truncated=d.get("truncated", False))
+
+
+def checked(result: CommandResult, check: bool) -> CommandResult:
+    if check and not result.ok:
+        raise CommandError(result)
+    return result
+
+
+STREAM_CUT = "the connection ended before the command did; whether it finished is not known"
+
+
+class ExecStream:
+    """Reads the events of a streamed command, one line of JSON at a time.
+
+    :meth:`feed` returns the output to hand to a callback, as (callback,
+    text), or the result once the command ended.
+    """
+
+    def __init__(self, on_stdout: Optional[Callable[[str], Any]], on_stderr: Optional[Callable[[str], Any]]):
+        self._callbacks = {"stdout": on_stdout, "stderr": on_stderr}
+        # What is kept for the result is bounded, as the daemon bounds it
+        # when it is not streamed: a command that never stops printing must
+        # not fill this process's memory.
+        self._kept: Dict[str, List[bytes]] = {"stdout": [], "stderr": []}
+        self._room = {"stdout": _KEEP, "stderr": _KEEP}
+        self._truncated = False
+        # Output is cut into pieces at arbitrary bytes; a character split
+        # across two pieces must still come out whole.
+        self._decoders = {"stdout": codecs.getincrementaldecoder("utf-8")("replace"),
+                          "stderr": codecs.getincrementaldecoder("utf-8")("replace")}
+
+    def feed(self, line: bytes) -> Union[None, CommandResult, Tuple[Callable[[str], Any], str]]:
+        if not line.strip():
+            return None
+        ev = json.loads(line)
+        kind = ev.get("type")
+        if kind in ("stdout", "stderr"):
+            data = base64.b64decode(ev.get("data") or "")
+            if len(data) > self._room[kind]:
+                self._truncated = True
+            if self._room[kind] > 0:
+                self._kept[kind].append(data[:self._room[kind]])
+                self._room[kind] -= len(self._kept[kind][-1])
+            text = self._decoders[kind].decode(data)
+            callback = self._callbacks[kind]
+            return (callback, text) if callback and text else None
+        if kind == "exit":
+            if ev.get("error"):
+                raise BoxforkError("the command could not be started: " + ev["error"])
+            return CommandResult(stdout=b"".join(self._kept["stdout"]).decode("utf-8", "replace"),
+                                 stderr=b"".join(self._kept["stderr"]).decode("utf-8", "replace"),
+                                 exit_code=ev.get("exit_code", -1), signal=ev.get("signal", ""),
+                                 timed_out=ev.get("timed_out", False), truncated=self._truncated)
+        if kind == "error":
+            if ev.get("code"):
+                # The status said 200 before this happened; the code says what it was.
+                raise from_response(200, ev["code"], ev.get("message") or "the command failed")
+            raise BoxforkError(ev.get("message") or "the command failed")
+        return None
+
+
+# ---- files ----
+
+def files_path(sandbox_id: str, rest: str = "") -> str:
+    return sandbox_path(sandbox_id, "/files" + rest)
+
+
+def read_file(sandbox_id: str, path: str) -> Request:
+    return Request("GET", files_path(sandbox_id), {"path": path})
+
+
+def write_file(sandbox_id: str, path: str, *, executable: bool = False, mode: Optional[int] = None) -> Request:
+    query = {"path": path}
+    if mode is None and executable:
+        mode = 0o755
+    if mode is not None:
+        query["mode"] = format(mode, "o")
+    return Request("PUT", files_path(sandbox_id), query)
+
+
+def written(raw: bytes) -> int:
+    return json.loads(raw)["size"]
+
+
+def list_dir(sandbox_id: str, path: str) -> Request:
+    return Request("GET", files_path(sandbox_id, "/list"), {"path": path})
+
+
+def entries(d: Mapping[str, Any]) -> List[Entry]:
+    return [Entry._from(e) for e in d["entries"]]
+
+
+def stat(sandbox_id: str, path: str) -> Request:
+    return Request("GET", files_path(sandbox_id, "/stat"), {"path": path})
+
+
+def remove(sandbox_id: str, path: str) -> Request:
+    return Request("DELETE", files_path(sandbox_id), {"path": path})
+
+
+def make_dir(sandbox_id: str, path: str) -> Request:
+    return Request("POST", files_path(sandbox_id, "/mkdir"), json_body={"path": path})
+
+
+def rename(sandbox_id: str, old_path: str, new_path: str) -> Request:
+    return Request("POST", files_path(sandbox_id, "/rename"), json_body={"from": old_path, "to": new_path})
+
+
+def is_no_such_file(e: APIError) -> bool:
+    # Only "no such file" means it does not exist. A missing sandbox, or
+    # anything else that was not found, is an error.
+    return e.code == "not_found"
+
+
+def cut_short(path: str, why: Any) -> BoxforkError:
+    return BoxforkError(f"the download of {path} was cut short ({why})")
+
+
+def check_length(path: str, got: int, want: Optional[str]) -> None:
+    if want is not None and got != int(want):
+        raise BoxforkError(f"the download of {path} was cut short: {got} of {want} bytes arrived")
+
+
+class Download:
+    """The local side of a download: a hidden file next to the target,
+    renamed over it only when every byte arrived.
+
+    Used as a ``with`` block; if the block fails, nothing is left."""
+
+    def __init__(self, path: str, local_path: str, headers: Mapping[str, str]):
+        self.path, self.local_path = path, local_path
+        self.want = headers.get("Content-Length")
+        try:
+            mode = int(headers.get("X-Boxfork-Mode") or "", 8) & 0o777
+        except ValueError:
+            mode = 0
+        folder = os.path.dirname(os.path.abspath(local_path))
+        self._tmp = os.path.join(folder, ".boxfork-download-" + secrets.token_hex(8))
+        # Created with the mode it is to have: the system takes the umask off.
+        self._file = os.fdopen(os.open(self._tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode or 0o666), "wb")
+        self.size = 0
+
+    def write(self, chunk: bytes) -> None:
+        self._file.write(chunk)
+        self.size += len(chunk)
+
+    def __enter__(self) -> "Download":
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        self._file.close()
+        if exc_type is None:
+            try:
+                check_length(self.path, self.size, self.want)
+                os.replace(self._tmp, self.local_path)
+                return
+            except BaseException:
+                self._discard()
+                raise
+        self._discard()
+
+    def _discard(self) -> None:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(self._tmp)
+
+
+def upload(sandbox_id: str, local_path: str, path: str) -> Tuple[Request, int]:
+    """The request of an upload, which keeps the file's permissions, and the file's size."""
+    st = os.stat(local_path)
+    return Request("PUT", files_path(sandbox_id), {"path": path, "mode": format(st.st_mode & 0o777, "o")}), st.st_size
+
+
+def upload_body(f: BinaryIO, size: int, local_path: str) -> Iterator[bytes]:
+    """The bytes of an upload: exactly ``size``, the Content-Length sent.
+
+    A file that is no longer that size fails the upload before its last
+    piece is sent. The daemon then never has the whole body, and keeps no
+    part of the file; the connection is closed, not used again.
+    """
+    held, left = b"", size
+    while left:
+        piece = f.read(min(_PIECE, left))
+        if not piece:
+            raise BoxforkError(f"{local_path} changed size during the upload: it had {size} bytes, now it has fewer")
+        left -= len(piece)
+        if held:
+            yield held
+        held = piece
+    if f.read(1):
+        raise BoxforkError(f"{local_path} changed size during the upload: it had {size} bytes, now it has more")
+    if held:
+        yield held

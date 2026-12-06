@@ -99,6 +99,10 @@ func TestCommandsAfterTheFirstStartNoProcessInTheEngine(t *testing.T) {
 func TestACommandIsAnsweredTheSameEitherWay(t *testing.T) {
 	dir := t.TempDir()
 	big := strings.Repeat("0123456789abcdef", 8<<10) // 128 KiB
+	// The command makes big itself: as text in the command line it would be
+	// longer than Linux takes for one argument (128 KiB), and sh -c would
+	// not start.
+	printBig := "yes 0123456789abcdef | head -n 8192 | tr -d '\\n'"
 	for _, tc := range []struct {
 		name  string
 		spec  guest.RunSpec
@@ -116,7 +120,7 @@ func TestACommandIsAnsweredTheSameEitherWay(t *testing.T) {
 		{"killed by a signal", guest.RunSpec{Cmd: "kill -TERM $$"}, nil, 1 << 20},
 		{"cannot start", guest.RunSpec{Argv: []string{"/no/such/binary"}}, nil, 1 << 20},
 		{"no such directory", guest.RunSpec{Cmd: "true", Cwd: "/no/such/dir"}, nil, 1 << 20},
-		{"output cut at the limit", guest.RunSpec{Cmd: "printf %s " + big + "; printf %s " + big + " >&2"}, nil, 1000},
+		{"output cut at the limit", guest.RunSpec{Cmd: printBig + "; " + printBig + " >&2"}, nil, 1000},
 		{"output of exactly the limit", guest.RunSpec{Cmd: "printf 1234567890"}, nil, 10},
 		{"output that is not text", guest.RunSpec{Cmd: `printf 'a\377b'`}, nil, 1 << 20},
 		{"a limit of nothing", guest.RunSpec{Cmd: "echo x"}, nil, 0},
@@ -158,7 +162,7 @@ func TestACommandIsAnsweredTheSameEitherWay(t *testing.T) {
 	if res := run(guest.RunSpec{Argv: []string{"/no/such/binary"}}, nil, 1<<20); res.ExitCode != 127 || res.Error == "" {
 		t.Errorf("cannot start: %+v", res)
 	}
-	if res := run(guest.RunSpec{Cmd: "printf %s " + big + "; printf %s " + big + " >&2"}, nil, 1000); !res.Truncated || res.Stdout != big[:1000] || res.Stderr != big[:1000] {
+	if res := run(guest.RunSpec{Cmd: printBig + "; " + printBig + " >&2"}, nil, 1000); !res.Truncated || res.Stdout != big[:1000] || res.Stderr != big[:1000] {
 		t.Errorf("cut at the limit: %d and %d bytes, truncated %v", len(res.Stdout), len(res.Stderr), res.Truncated)
 	}
 	if res := run(guest.RunSpec{Cmd: "printf 1234567890"}, nil, 10); res.Truncated || res.Stdout != "1234567890" {

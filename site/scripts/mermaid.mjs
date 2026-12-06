@@ -3,6 +3,7 @@
 // Each diagram is kept in src/mermaid/<hash>.svg, and the hash covers the source and the theme below.
 // A build reads a kept SVG and starts a browser only for a diagram that changed.
 // The browser is Chromium through Playwright: BOXFORK_CHROME, or Google Chrome, or the browser of Playwright.
+// With BOXFORK_MERMAID_CACHE_ONLY set, as in CI, a diagram that is not kept stops the build and no browser starts.
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
@@ -119,6 +120,13 @@ export async function renderMermaid(sources) {
   mkdirSync(cacheDir, { recursive: true });
   const keys = sources.map(keyOf);
   const missing = [...new Set(keys.map((k, i) => (existsSync(join(cacheDir, k + ".svg")) ? null : i)).filter((i) => i !== null))];
+  if (missing.length && process.env.BOXFORK_MERMAID_CACHE_ONLY) {
+    const list = missing.map((i) => `  src/mermaid/${keys[i]}.svg, for:\n${sources[i]}`).join("\n");
+    throw new Error(
+      `mermaid: ${missing.length} diagram(s) changed and BOXFORK_MERMAID_CACHE_ONLY forbids a browser here.\n` +
+        `Run "npm run build" in site/ on a computer with Chrome and commit the new files in site/src/mermaid/:\n${list}`,
+    );
+  }
   if (missing.length) {
     const { createMermaidRenderer } = await import("mermaid-isomorphic");
     const candidates = [process.env.BOXFORK_CHROME, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/chromium"];

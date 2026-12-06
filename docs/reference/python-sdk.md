@@ -4,7 +4,8 @@ This page gives each public class, function and exception of the Python SDK of b
 The page is for a person who writes a Python program that uses sandboxes.
 
 The SDK is a client of the HTTP API of the daemon. It uses only the standard library of Python.
-All calls are synchronous. The SDK has no `async` interface.
+The SDK has two clients with the same calls: a sync client and an async client for `asyncio`.
+This page describes the sync client. [The async client](#the-async-client) gives the differences.
 
 Source:
 
@@ -12,6 +13,8 @@ Source:
 - [sdk/python/src/boxfork/toolkit.py](../../sdk/python/src/boxfork/toolkit.py) has the tool kit for a model.
 - [sdk/python/src/boxfork/errors.py](../../sdk/python/src/boxfork/errors.py) has the exceptions.
 - [sdk/python/src/boxfork/_http.py](../../sdk/python/src/boxfork/_http.py) has the connection to the daemon.
+- [sdk/python/src/boxfork/aio.py](../../sdk/python/src/boxfork/aio.py) has the async client, and [sdk/python/src/boxfork/_ahttp.py](../../sdk/python/src/boxfork/_ahttp.py) has its connection to the daemon.
+- [sdk/python/src/boxfork/_api.py](../../sdk/python/src/boxfork/_api.py) makes the requests and reads the answers, for the two clients.
 
 The repository also has a TypeScript SDK in `sdk/typescript`. This page does not describe it. It does not have the pool calls. Issue [#55](https://github.com/mvplab-ai/boxfork/issues/55) brings it level.
 
@@ -54,6 +57,7 @@ with Sandbox.create("python:3.12") as sbx:
 | `Toolkit` | class | Give the sandbox tools to a model. |
 | `ToolResult` | data class | The result of a tool call. |
 | `BoxforkError` and six more | exceptions | See [Exceptions](#exceptions). |
+| `AsyncSandbox`, `AsyncSnapshot`, `AsyncVolume`, `AsyncPool` | classes | The async client. See [The async client](#the-async-client). |
 
 All data classes are frozen: you cannot change their fields.
 
@@ -79,6 +83,7 @@ Rules:
 - The SDK does not follow a redirect. It raises `APIError` with the code `http_error`.
 - For a local daemon, the SDK ignores a proxy that the environment names.
 - The SDK does not read the `BOXFORK_PIN_CERT` variable.
+- The async client opens a maximum of `BOXFORK_MAX_CONNECTIONS` connections to one address from one event loop. See [The async client](#the-async-client).
 
 ```python
 from boxfork import Sandbox
@@ -330,6 +335,7 @@ Notes:
 - `mode` is an integer of permission bits, for example `0o644`. `executable=True` gives `0o755` when `mode` is `None`.
 - Without `mode` and `executable`, a new file gets `0644` and a file that exists keeps its mode.
 - `upload` gives the file in the sandbox the permission bits of the local file.
+- `upload` reads the size of the local file first. If the file becomes larger or smaller during the upload, `upload` raises `BoxforkError` and the sandbox keeps no part of the file.
 - `download` gives the local file the permission bits of the file in the sandbox, less your umask.
 - `download` writes a temporary file in the same directory and then renames it. If it fails, it leaves nothing at `local_path`.
 - `read_bytes` and `download` raise `BoxforkError` if the download stops before the end.
@@ -615,6 +621,80 @@ else:
         sbx.kill()
 ```
 
+## The async client
+
+The async client has the calls of the sync client for `asyncio`. Use it to control many sandboxes from one thread.
+`boxfork.aio` has the async client. `from boxfork import AsyncSandbox` also works.
+
+| Sync client | Async client |
+|---|---|
+| `Sandbox` | `AsyncSandbox` |
+| `Snapshot` | `AsyncSnapshot` |
+| `Volume` | `AsyncVolume` |
+| `Pool` | `AsyncPool` |
+| `boxfork.gpus`, `boxfork.host_info` | `boxfork.aio.gpus`, `boxfork.aio.host_info` |
+| `sbx.commands`, `sbx.files` | `sbx.commands`, `sbx.files`, with the same methods |
+
+```python
+import asyncio
+from boxfork import AsyncSandbox
+
+async def one(i):
+    async with AsyncSandbox.create("python:3.12-slim") as sbx:
+        await sbx.files.write("/work/n.txt", str(i))
+        return (await sbx.run("cat /work/n.txt")).stdout
+
+async def main():
+    print(await asyncio.gather(*(one(i) for i in range(100))))
+
+asyncio.run(main())
+```
+
+Each async class has the methods of its sync twin, with the same names, the same arguments and the same results. A test in [sdk/python/tests/test_async.py](../../sdk/python/tests/test_async.py) makes sure of this.
+The differences:
+
+- Each method that calls the daemon is a coroutine. Use `await`.
+- `AsyncSandbox.create(...)` gives an object that you can use with `await` or with `async with`. The end of an `async with` block kills the sandbox, also after an exception.
+- `info` is a property that gives a coroutine. Write `(await sbx.info).state`.
+- `AsyncVolume.at(path)` does not call the daemon. Do not use `await` with it.
+- `on_stdout` and `on_stderr` can be functions or coroutine functions. The client waits for a coroutine function before it reads more output.
+- The results are the same classes: `SandboxInfo`, `CommandResult`, `Entry`, `Mount` and `GPU`. The exceptions are the same.
+
+Connections:
+
+- The calls of one event loop to one address share connections.
+- At most `BOXFORK_MAX_CONNECTIONS` connections are open at one time. The default is 100. A call above the limit waits until a connection is free.
+- The value must be a whole number of 1 or more. A different value makes each call raise `BoxforkError`.
+- A callback of a streamed `run` can call the daemon. A streamed `run` keeps its connection until its callback returns. Thus the calls of a callback do not wait for the connections of the streamed runs.
+- The calls of callbacks have a limit of their own: `BOXFORK_MAX_CONNECTIONS` more connections. Thus a program whose callbacks call the daemon opens a maximum of two times `BOXFORK_MAX_CONNECTIONS` connections.
+- A streamed `run` in a callback adds one more limit for the calls of its own callback, and so on for each level.
+- A connection goes back to the shared set after the client reads its answer to the end. The next call uses it again.
+- When no call is in progress, the client closes all connections. You do not close anything.
+- The rules of [Connection to the daemon](#connection-to-the-daemon) apply: the same `url` and `api_key`, no redirect, and no proxy for a local daemon.
+
+Time limits and cancellation:
+
+- The client does not set a time limit on a request. Use `asyncio.wait_for`, or `asyncio.timeout` on Python 3.11 and later.
+- A cancelled call closes its connection. Thus the daemon stops the command of a cancelled `run`.
+- A call that waits for a free connection and is cancelled sends nothing.
+- A cancelled `download` removes its temporary file. The file at `local_path` does not change.
+- A cancelled `write` or `upload` can leave a part of the file in the sandbox.
+
+```python
+try:
+    await asyncio.wait_for(sbx.run("python3 train.py"), 60)
+except asyncio.TimeoutError:
+    pass   # the daemon stopped train.py
+```
+
+The tool kit has no async form. In an async program, call it in a thread:
+
+```python
+result = await asyncio.to_thread(kit.run_tool_call, call)
+```
+
+[sdk/python/examples/async_many.py](../../sdk/python/examples/async_many.py) runs 100 sandboxes at the same time from one thread. [performance.md](../performance.md#many-sandboxes-from-one-python-program) gives its times.
+
 ## Tool kit
 
 A `Toolkit` gives a model the sandbox tools and does the tool calls of the model.
@@ -798,7 +878,9 @@ with Toolkit() as kit:
 
 ## Limits
 
-- The SDK is synchronous. An `async` interface is not built.
+- The tool kit is sync only. An async program calls it with `asyncio.to_thread`.
+- The async client does not send a request again. If the daemon closes a connection at the time that the client sends on it, the call raises `DaemonUnreachable`. The daemon closes a connection after 2 minutes without a request.
+- An upload of a large file can raise `DaemonUnreachable` for a sandbox that does not exist or for a wrong API key. In a test on one computer, a file of 1 MiB got this error and a file of 300 KiB did not. The daemon sends its 404 or 401 answer before it reads the file, and then closes the connection. Both clients see the closed connection first, and the answer is lost. A small file gets `NotFound` or `Unauthorized`.
 - The SDK does not give the `model` and `min_memory_mb` filters of the `gpu` field of the HTTP API. `gpu` is a number.
 - `Snapshot` has no method to get one snapshot by its identifier. Use `Snapshot.list()`.
 - `GPU` does not have the `memory_used_mb` and `utilization_pct` fields of the HTTP API.
@@ -808,3 +890,6 @@ with Toolkit() as kit:
 
 - Nobody did a test of the tool kit with a live model. The tests use recorded tool calls.
 - The GPU parameters ran only against stand-ins, not against a real GPU.
+- The async client ran with the event loop of the standard library only, not with `uvloop`.
+- No test cancels a `download` in the middle. A test makes a download fail in the middle, and the client removes its temporary file. A cancel goes through the same code.
+- The tests of the async client through a proxy check the `CONNECT` request and that the key does not go to the proxy. No test sends a request through a real proxy to a daemon with TLS.

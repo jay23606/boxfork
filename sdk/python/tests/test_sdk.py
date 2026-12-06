@@ -3,9 +3,13 @@
 Run from the repository root with `make test-python`, which builds the test
 server first. Its sandboxes are ordinary processes of this machine, so every
 path used here is under the server's own temporary directory.
+
+The classes listed in CONTRACT run two times: against the sync client, and
+against the async client as the bridge in clients.py drives it.
 """
 
 import gc
+import inspect
 import json
 import os
 import socket
@@ -23,6 +27,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 import boxfork  # noqa: E402
 from boxfork import (BoxforkError, APIError, CommandError, DaemonUnreachable, GPUUnavailable, NotFound,  # noqa: E402
                       Mount, Pool, Sandbox, Snapshot, Toolkit, Unauthorized, Volume)
+import clients
+from relay import Relay, certificate
 
 SERVER = None
 DIR = ""
@@ -39,17 +45,31 @@ def setUpModule():
 
 
 def tearDownModule():
+    clients.close()
     SERVER.stdin.close()
     SERVER.wait(timeout=10)
     SERVER.stdout.close()
 
 
+#: Where the files of the client under test go: the async run has a folder of its own.
+FILES = ""
+
+
 def path(*parts):
-    return os.path.join(DIR, *parts)
+    return os.path.join(FILES, *parts)
 
 
 class Base(unittest.TestCase):
+    #: The client under test; see CONTRACT at the end.
+    client = "sync"
+
     def setUp(self):
+        global FILES
+        FILES = DIR if self.client == "sync" else os.path.join(DIR, self.client)
+        os.makedirs(FILES, exist_ok=True)
+        self.c = clients.CLIENTS[self.client]
+        self.Sandbox, self.Pool, self.Snapshot, self.Volume = self.c.Sandbox, self.c.Pool, self.c.Snapshot, self.c.Volume
+        self.gpus, self.host_info = self.c.gpus, self.c.host_info
         self.addCleanup(self.remove_everything)
 
     def remove_everything(self):
@@ -63,7 +83,7 @@ class Base(unittest.TestCase):
             volume.delete()
 
     def sandbox(self, *args, **kwargs):
-        return Sandbox.create(*args, **kwargs)
+        return self.Sandbox.create(*args, **kwargs)
 
 
 class TestCommands(Base):
@@ -76,8 +96,8 @@ class TestCommands(Base):
                          ("python:3.12", "running", 2, 512, False, {"job": "7"}))
         self.assertAlmostEqual(info.expires_at.timestamp(), before + 600, delta=10)
         self.assertAlmostEqual(info.created_at.timestamp(), before, delta=10)
-        self.assertEqual([s.id for s in Sandbox.list()], [sbx.id])
-        self.assertEqual(Sandbox.connect(sbx.id).info.metadata, {"job": "7"})
+        self.assertEqual([s.id for s in self.Sandbox.list()], [sbx.id])
+        self.assertEqual(self.Sandbox.connect(sbx.id).info.metadata, {"job": "7"})
         # 0 means it never expires; left out, the host's default applies.
         self.assertIsNone(self.sandbox(timeout=0).info.expires_at)
         self.assertIsNotNone(self.sandbox().info.expires_at)
@@ -88,7 +108,7 @@ class TestCommands(Base):
         self.assertEqual(self.sandbox(suspend_after=0).info.suspend_after, 0)
         with self.assertRaises(boxfork.APIError) as bad:
             self.sandbox(suspend_after=2)
-        self.assertEqual((bad.exception.code, len(Sandbox.list())), ("invalid_request", 5))
+        self.assertEqual((bad.exception.code, len(self.Sandbox.list())), ("invalid_request", 5))
 
     def test_run(self):
         sbx = self.sandbox()
@@ -223,6 +243,27 @@ class TestFiles(Base):
             sbx.files.download(path("up", "nope"), os.path.join(target, "nope"))
         self.assertEqual(os.listdir(target), [])
 
+    def test_a_file_that_changes_size_during_an_upload(self):
+        """The size is read before the bytes are: a file that grows or shrinks in between fails the upload."""
+        sbx = self.sandbox()
+        local = path("changes.txt")
+        with open(local, "wb") as f:
+            f.write(b"A" * 100)
+        real = boxfork._api.upload
+        for change, word in ((-20, "more"), (+20, "fewer")):
+            # As if the file had 80 or 120 bytes when the upload asked its size.
+            def stale(*args, change=change):
+                req, size = real(*args)
+                return req, size + change
+            with mock.patch.object(boxfork._api, "upload", stale), self.assertRaises(BoxforkError) as raised:
+                sbx.files.upload(local, path("changed.txt"))
+            self.assertEqual(type(raised.exception), BoxforkError)
+            self.assertIn("changed size during the upload", str(raised.exception))
+            self.assertIn(word, str(raised.exception))
+            # No part of the file is kept, and the next call works.
+            self.assertFalse(sbx.files.exists(path("changed.txt")))
+            self.assertEqual(sbx.run("echo next").stdout, "next\n")
+
     def test_a_download_cut_short(self):
         """A daemon that promises 100 bytes and hangs up after 10."""
         listener = socket.create_server(("127.0.0.1", 0))
@@ -238,8 +279,8 @@ class TestFiles(Base):
         threading.Thread(target=serve, daemon=True).start()
 
         real = self.sandbox()
-        from boxfork._http import Connection
-        broken = Sandbox(real._info, Connection("http://127.0.0.1:%d" % listener.getsockname()[1], "abx_some_key_0000000000000"))
+        broken = self.Sandbox(real._info, self.c.Connection("http://127.0.0.1:%d" % listener.getsockname()[1],
+                                                            "abx_some_key_0000000000000"))
         with self.assertRaises(BoxforkError) as raised:
             broken.files.read_bytes("/any")
         self.assertIn("cut short", str(raised.exception))
@@ -260,7 +301,7 @@ class TestFiles(Base):
                 with self.assertRaises(NotFound):
                     sbx.files.read(path("no-such-file"))
                 with self.assertRaises(APIError):
-                    Sandbox.create(gpu=99)
+                    self.Sandbox.create(gpu=99)
             gc.collect()
         leaks = [str(w.message) for w in seen if issubclass(w.category, ResourceWarning)]
         self.assertEqual(leaks, [])
@@ -278,10 +319,10 @@ class TestLifecycle(Base):
         snap = sbx.snapshot(metadata={"why": "before the risky step"})
         self.assertTrue(snap.id.startswith("snap_"))
         self.assertEqual((snap.sandbox_id, snap.metadata), (sbx.id, {"why": "before the risky step"}))
-        self.assertEqual([s.id for s in Snapshot.list()], [snap.id])
+        self.assertEqual([s.id for s in self.Snapshot.list()], [snap.id])
 
         for start in (snap, snap.id):  # the object or its id
-            child = Sandbox.create(snapshot=start)
+            child = self.Sandbox.create(snapshot=start)
             self.assertEqual(child.info.snapshot, snap.id)
         # A snapshot in use cannot be deleted.
         with self.assertRaises(APIError) as raised:
@@ -298,7 +339,7 @@ class TestLifecycle(Base):
         with self.assertRaises(APIError):
             sbx.fork(10000)
         with self.assertRaises(NotFound):
-            Sandbox.create(snapshot="snap_nope")
+            self.Sandbox.create(snapshot="snap_nope")
 
     def test_an_image_that_keeps_files_in_a_volume(self):
         # What is written there is in no snapshot, and the sandbox and the
@@ -313,8 +354,8 @@ class TestLifecycle(Base):
         self.assertEqual((plain.info.unsaved_paths, plain.snapshot().excluded_paths), ((), ()))
 
     def test_pools(self):
-        self.assertEqual(Pool.list(), [])
-        pool = Pool.create(size=3)
+        self.assertEqual(self.Pool.list(), [])
+        pool = self.Pool.create(size=3)
         self.assertTrue(pool.id.startswith("pool_"))
         self.assertEqual((pool.image, pool.snapshot, pool.size, pool.cpus, pool.memory_mb, pool.network, pool.last_error),
                          ("ubuntu:24.04", "", 3, 2, 1024, True, ""))
@@ -322,12 +363,12 @@ class TestLifecycle(Base):
         pool = pool.wait(10)
         self.assertEqual((pool.ready, pool.size), (3, 3))
         # What waits is nobody's sandbox yet.
-        self.assertEqual(Sandbox.list(), [])
+        self.assertEqual(self.Sandbox.list(), [])
 
         # A create with no arguments is a create of the pool's kind: it is
         # one of the three, and the pool is filled again behind it.
         sbx = self.sandbox(metadata={"job": "7"}, timeout=600)
-        self.assertEqual([s.id for s in Sandbox.list()], [sbx.id])
+        self.assertEqual([s.id for s in self.Sandbox.list()], [sbx.id])
         self.assertEqual((sbx.info.image, sbx.info.metadata), ("ubuntu:24.04", {"job": "7"}))
         self.assertAlmostEqual(sbx.info.expires_at.timestamp(), time.time() + 600, delta=10)
         self.assertEqual(sbx.run("echo hi").stdout, "hi\n")
@@ -338,16 +379,16 @@ class TestLifecycle(Base):
         self.assertEqual(pool.refresh().ready, 3)
 
         # Asked for again, it is the same pool with another size.
-        same = Pool.create("ubuntu:24.04", size=1, cpus=2, memory_mb=1024)
+        same = self.Pool.create("ubuntu:24.04", size=1, cpus=2, memory_mb=1024)
         self.assertEqual((same.id, same.size), (pool.id, 1))
-        self.assertEqual([p.id for p in Pool.list()], [pool.id])
+        self.assertEqual([p.id for p in self.Pool.list()], [pool.id])
         grown = same.resize(2).wait(10)
         self.assertEqual((grown.id, grown.size, grown.ready), (pool.id, 2, 2))
 
         # A pool of a snapshot serves creates from that snapshot.
         sbx.files.write(path("pooled.txt"), "kept")
         snap = sbx.snapshot()
-        of_snap = Pool.create(snapshot=snap, size=1, network=False).wait(10)
+        of_snap = self.Pool.create(snapshot=snap, size=1, network=False).wait(10)
         self.assertEqual((of_snap.snapshot, of_snap.image, of_snap.network), (snap.id, "", False))
         self.assertNotEqual(of_snap.id, pool.id)
         copy = self.sandbox(snapshot=snap, network=False)
@@ -359,13 +400,13 @@ class TestLifecycle(Base):
 
         for bad in (dict(size=0), dict(size=1, cpus=-1), dict(image="not an image", size=1)):
             with self.assertRaises(APIError) as raised:
-                Pool.create(**bad)
+                self.Pool.create(**bad)
             self.assertEqual(raised.exception.code, "invalid_request", bad)
         with self.assertRaises(NotFound):
-            Pool.create(snapshot="snap_nope", size=1)
+            self.Pool.create(snapshot="snap_nope", size=1)
 
         # A pool that cannot be filled says why, and wait() does not sit it out.
-        broken = Pool.create("registry.invalid/none:1", size=1)
+        broken = self.Pool.create("registry.invalid/none:1", size=1)
         with self.assertRaises(BoxforkError) as raised:
             broken.wait(10)
         self.assertIn("cannot be started", str(raised.exception))
@@ -373,7 +414,7 @@ class TestLifecycle(Base):
 
         # The host keeps so many ready in all its pools, and no more.
         with self.assertRaises(APIError) as raised:
-            Pool.create("python:3.12", size=64)
+            self.Pool.create("python:3.12", size=64)
         self.assertEqual((raised.exception.status, raised.exception.code), (429, "limit_reached"))
         with self.assertRaises(APIError) as raised:
             grown.resize(64)
@@ -381,9 +422,10 @@ class TestLifecycle(Base):
         self.assertEqual(grown.refresh().size, 2)
 
         # wait() gives up when told to, and says how far the pool got.
-        behind = Pool._from({"id": grown.id, "size": 9}, grown._conn)
+        behind = self.Pool._from({"id": grown.id, "size": 9}, grown._conn)
         started = time.monotonic()
-        with mock.patch.object(Pool, "refresh", lambda self: behind), self.assertRaises(TimeoutError) as raised:
+        with mock.patch.object(clients.unwrap(self.Pool), "refresh", self.c.returns(behind)), \
+                self.assertRaises(TimeoutError) as raised:
             behind.wait(0.2)
         self.assertIn("0 of 9", str(raised.exception))
         self.assertLess(time.monotonic() - started, 5)
@@ -394,34 +436,34 @@ class TestLifecycle(Base):
         # Resizing a pool that is gone does not make it again.
         with self.assertRaises(NotFound):
             of_snap.resize(1)
-        self.assertNotIn(of_snap.id, [p.id for p in Pool.list()])
-        self.assertEqual(len(Pool.list()), 2)
+        self.assertNotIn(of_snap.id, [p.id for p in self.Pool.list()])
+        self.assertEqual(len(self.Pool.list()), 2)
         with self.assertRaises(NotFound):
             of_snap.delete()
         # The sandboxes handed out stay.
-        self.assertEqual(Sandbox.connect(copy.id).id, copy.id)
-        self.assertEqual(Sandbox.connect(sbx.id).id, sbx.id)
+        self.assertEqual(self.Sandbox.connect(copy.id).id, copy.id)
+        self.assertEqual(self.Sandbox.connect(sbx.id).id, sbx.id)
 
     def test_volumes(self):
-        self.assertEqual(Volume.list(), [])
-        data = Volume.create("data")
+        self.assertEqual(self.Volume.list(), [])
+        data = self.Volume.create("data")
         self.assertEqual((data.name, data.sandboxes, data.default_path), ("data", (), ""))
         self.assertLess(abs(data.created_at.timestamp() - time.time()), 10 * 366 * 86400)
         with self.assertRaises(APIError) as raised:
-            Volume.create("data")
+            self.Volume.create("data")
         self.assertEqual((raised.exception.status, raised.exception.code), (409, "already_exists"))
         with self.assertRaises(APIError) as raised:
-            Volume.create("Not A Name")
+            self.Volume.create("Not A Name")
         self.assertEqual(raised.exception.code, "invalid_request")
 
         # Mounted three ways: from the volume, as a Mount, and as written
         # on a command line.
-        models = Volume.create("models")
+        models = self.Volume.create("models")
         sbx = self.sandbox(volumes=[data.at("/data"), Mount("data", "/again", read_only=True), "models:/models:ro"])
         want = (Mount("data", "/again", True), Mount("data", "/data", False), Mount("models", "/models", True))
         self.assertEqual(sbx.info.volumes, want)
-        self.assertEqual(Sandbox.connect(sbx.id).info.volumes, want)
-        self.assertEqual([(v.name, v.sandboxes) for v in Volume.list()], [("data", (sbx.id,)), ("models", (sbx.id,))])
+        self.assertEqual(self.Sandbox.connect(sbx.id).info.volumes, want)
+        self.assertEqual([(v.name, v.sandboxes) for v in self.Volume.list()], [("data", (sbx.id,)), ("models", (sbx.id,))])
         # A snapshot leaves out what is on the volumes, and says so; a copy
         # mounts the same volumes.
         self.assertEqual(sbx.snapshot().excluded_paths, ("/again", "/data", "/models"))
@@ -448,21 +490,21 @@ class TestLifecycle(Base):
             self.sandbox(volumes=[{"name": "data", "path": "/data"}])
         self.assertEqual(Mount.parse("a:/b:rw"), Mount("a", "/b", False))
 
-        for box in Sandbox.list():
-            Sandbox.connect(box.id).kill()
+        for box in self.Sandbox.list():
+            self.Sandbox.connect(box.id).kill()
         data.delete()
         with self.assertRaises(NotFound):
             data.delete()
-        self.assertEqual([v.name for v in Volume.list()], ["models"])
+        self.assertEqual([v.name for v in self.Volume.list()], ["models"])
 
     def test_gpus(self):
-        self.assertEqual([(g.name, g.sandbox_id, g.missing, g.suspect) for g in boxfork.gpus()], [("NVIDIA A100", "", False, False)])
+        self.assertEqual([(g.name, g.sandbox_id, g.missing, g.suspect) for g in self.gpus()], [("NVIDIA A100", "", False, False)])
         sbx = self.sandbox(gpu=1)
         self.assertEqual([g.name for g in sbx.gpus], ["NVIDIA A100"])
         # The sandbox was asked which GPU it sees, and it is this one.
         self.assertTrue(sbx.info.gpu_verified)
         self.assertFalse(self.sandbox().info.gpu_verified)
-        self.assertEqual([g.sandbox_id for g in boxfork.gpus()], [sbx.id])
+        self.assertEqual([g.sandbox_id for g in self.gpus()], [sbx.id])
         with self.assertRaises(GPUUnavailable):
             self.sandbox(gpu=1)
         # Each copy of a GPU sandbox wants a GPU of its own...
@@ -471,23 +513,30 @@ class TestLifecycle(Base):
         # ...unless the copies are asked for without one.
         self.assertEqual(sbx.fork(2, gpu=0)[0].gpus, [])
         sbx.kill()
-        self.assertEqual([g.sandbox_id for g in boxfork.gpus()], [""])
+        self.assertEqual([g.sandbox_id for g in self.gpus()], [""])
         self.assertEqual(self.sandbox().gpus, [])
-        self.assertEqual(boxfork.host_info()["gpus"], 1)
+        self.assertEqual(self.host_info()["gpus"], 1)
 
     def test_placement(self):
         """A control service picks a cluster by the placement; one host takes it and ignores it."""
         sent = []
-        real = boxfork.sandbox.Connection.call
+        real = self.c.Connection.call
 
-        def call(conn, method, path, **kwargs):
+        def note(method, path, kwargs):
             if method == "POST":
                 sent.append((path, (kwargs.get("json_body") or {}).get("placement")))
-            return real(conn, method, path, **kwargs)
-        with mock.patch.object(boxfork.sandbox.Connection, "call", call):
+        if inspect.iscoroutinefunction(real):
+            async def call(conn, method, path, **kwargs):
+                note(method, path, kwargs)
+                return await real(conn, method, path, **kwargs)
+        else:
+            def call(conn, method, path, **kwargs):
+                note(method, path, kwargs)
+                return real(conn, method, path, **kwargs)
+        with mock.patch.object(self.c.Connection, "call", call):
             sbx = self.sandbox(placement={"region": "eu-west-1", "cloud": "aws"})
-            Volume.create("placed", placement={"region": "eu-west-1"})
-            Pool.create(size=1, placement={"cloud": "aws"})
+            self.Volume.create("placed", placement={"region": "eu-west-1"})
+            self.Pool.create(size=1, placement={"cloud": "aws"})
             self.sandbox()
         self.assertEqual(sbx.run("echo placed").stdout, "placed\n")
         self.assertEqual(sent, [("/v1/sandboxes", {"region": "eu-west-1", "cloud": "aws"}),
@@ -497,7 +546,7 @@ class TestLifecycle(Base):
         for bad in ("eu-west-1", {"region": 1}, [("region", "eu")]):
             with self.assertRaises(TypeError):
                 self.sandbox(placement=bad)
-        self.assertEqual(len(Sandbox.list()), 2)
+        self.assertEqual(len(self.Sandbox.list()), 2)
 
     def test_pause_timeout_and_kill(self):
         sbx = self.sandbox(timeout=600)
@@ -519,27 +568,27 @@ class TestLifecycle(Base):
         with self.assertRaises(NotFound):
             sbx.run("true")
         with self.assertRaises(NotFound):
-            Sandbox.connect(sbx.id)
+            self.Sandbox.connect(sbx.id)
 
     def test_with_block_removes_the_sandbox(self):
         with self.sandbox() as sbx:
             sid = sbx.id
             self.assertTrue(sbx.run("true").ok)
-        self.assertEqual(Sandbox.list(), [])
+        self.assertEqual(self.Sandbox.list(), [])
         with self.assertRaises(ZeroDivisionError):
             with self.sandbox() as sbx:
                 1 / 0
-        self.assertEqual(Sandbox.list(), [])
+        self.assertEqual(self.Sandbox.list(), [])
         self.assertTrue(sid)
 
     def test_connection_errors(self):
         with self.assertRaises(Unauthorized):
-            Sandbox.list(api_key="abx_not_the_key_0000000000")
+            self.Sandbox.list(api_key="abx_not_the_key_0000000000")
         with self.assertRaises(DaemonUnreachable) as raised:
-            Sandbox.list(url="http://127.0.0.1:1")
+            self.Sandbox.list(url="http://127.0.0.1:1")
         self.assertIn("boxfork serve", str(raised.exception))
         with self.assertRaises(BoxforkError):
-            Sandbox.list(url="ftp://example.com")
+            self.Sandbox.list(url="ftp://example.com")
 
     def test_where_the_key_comes_from(self):
         saved = {k: os.environ.pop(k) for k in ("BOXFORK_URL", "BOXFORK_API_KEY")}
@@ -547,7 +596,8 @@ class TestLifecycle(Base):
         os.makedirs(home, exist_ok=True)
         os.environ["BOXFORK_DATA_DIR"] = home
         try:
-            from boxfork._http import DEFAULT_URL, Connection
+            from boxfork._http import DEFAULT_URL
+            Connection = self.c.Connection
             with self.assertRaises(BoxforkError) as raised:
                 Connection()
             self.assertIn("BOXFORK_API_KEY", str(raised.exception))
@@ -901,10 +951,6 @@ class TestToolkit(Base):
         json.dumps(messages)  # everything handed back is plain JSON
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class Listener:
     """A server of this machine that records each request's first line and
     whether a key came with it, and answers every one the same way."""
@@ -957,26 +1003,25 @@ class TestTheKeyGoesNowhereElse(Base):
         self.assertEqual(sbx.files.read(path("proxied.txt")), "x")
         with Toolkit() as kit:
             self.assertFalse(kit.run_tool("sandbox_exec", {"command": "true"}).is_error)
-        self.assertEqual(len(Sandbox.list()), 1)
+        self.assertEqual(len(self.Sandbox.list()), 1)
         self.assertEqual(proxy.heard, [])
         # By each of its names.
         port = os.environ["BOXFORK_URL"].rsplit(":", 1)[1]
-        self.assertEqual(len(Sandbox.list(url="http://localhost:" + port)), 1)
+        self.assertEqual(len(self.Sandbox.list(url="http://localhost:" + port)), 1)
         self.assertEqual(proxy.heard, [])
 
     def test_a_daemon_elsewhere_is_reached_as_the_environment_says(self):
         """Only the local case is special: a proxy is still how the world outside is reached."""
         proxy = Listener(self)
         self.proxied(proxy)
-        self.assertEqual(Sandbox.list(url="http://sandboxes.example.com:7070", api_key="abx_some_key_0000000000000"), [])
+        self.assertEqual(self.Sandbox.list(url="http://sandboxes.example.com:7070", api_key="abx_some_key_0000000000000"), [])
         self.assertEqual(proxy.heard, [("GET http://sandboxes.example.com:7070/v1/sandboxes HTTP/1.1", True)])
 
     def test_the_key_does_not_follow_a_redirect(self):
-        from boxfork._http import Connection
         elsewhere = Listener(self)
         for status in (301, 302, 303, 307, 308):
             not_the_daemon = Listener(self, status, ["Location: " + elsewhere.url + "/v1/sandboxes"], b"")
-            conn = Connection(not_the_daemon.url, "abx_some_key_0000000000000")
+            conn = self.c.conn(not_the_daemon.url, "abx_some_key_0000000000000")
             calls = (lambda: conn.call("GET", "/v1/sandboxes"),
                      lambda: conn.call("POST", "/v1/tools/sandbox_list", json_body={}),
                      lambda: conn.open("PUT", "/v1/sandboxes/sbx_1/files", query={"path": "/f"}, body=b"x", length=1))
@@ -1198,3 +1243,102 @@ class TestToolkitRules(Base):
             # Each call either did its work before the close or says it was closed.
             for r in results:
                 self.assertIn(r.code, ("", "closed", "sandbox_not_found"), r.text)
+
+
+class TestTransport(Base):
+    """What goes over the wire, the same for both clients."""
+
+    def test_tls(self):
+        import ssl
+        cert, key = certificate(FILES)
+        tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+        tls.load_cert_chain(cert, key)
+        trusted, other = Relay(self, tls), Relay(self, tls)
+        saved = os.environ.get("SSL_CERT_FILE")
+        os.environ["SSL_CERT_FILE"] = cert
+        try:
+            url = "https://localhost:%d" % trusted.port
+            sbx = self.Sandbox.create(url=url)
+            self.assertEqual(sbx.run("echo over tls").stdout, "over tls\n")
+            self.assertEqual(sbx.run("echo streamed", on_stdout=lambda _t: None).stdout, "streamed\n")
+            blob = os.urandom(1 << 20)
+            sbx.files.write(path("tls.bin"), blob)
+            self.assertEqual(sbx.files.read_bytes(path("tls.bin")), blob)
+            self.assertTrue(sbx.kill())
+            self.assertGreater(trusted.accepted, 0)
+        finally:
+            if saved is None:
+                os.environ.pop("SSL_CERT_FILE")
+            else:
+                os.environ["SSL_CERT_FILE"] = saved
+        # A certificate that nothing vouches for is refused, and the key is not sent.
+        with self.assertRaises(DaemonUnreachable) as raised:
+            self.Sandbox.list(url="https://localhost:%d" % other.port)
+        self.assertIn("CERTIFICATE_VERIFY_FAILED", str(raised.exception))
+
+    def test_error_answers(self):
+        """Each error answer is the same exception from both clients."""
+        def answer(code, message):
+            return json.dumps({"error": {"code": code, "message": message}}).encode()
+        cases = [
+            (401, answer("unauthorized", "the key is wrong"), Unauthorized, "unauthorized", "the key is wrong"),
+            (404, answer("sandbox_not_found", "no sandbox sbx_1"), NotFound, "sandbox_not_found", "no sandbox sbx_1"),
+            (409, answer("gpu_unavailable", "no free GPU"), GPUUnavailable, "gpu_unavailable", "no free GPU"),
+            (409, answer("sandbox_reset", "it was reset"), boxfork.SandboxReset, "sandbox_reset", "it was reset"),
+            (429, answer("limit_reached", "too many"), APIError, "limit_reached", "too many"),
+            (500, b"oops", APIError, "http_error", "the daemon answered 500 X"),
+            (300, b"", APIError, "http_error", "the daemon answered 300 X"),
+        ]
+        for status, body, kind, code, message in cases:
+            daemon = Listener(self, status, body=body)
+            with self.assertRaises(APIError) as raised:
+                self.Sandbox.list(url=daemon.url, api_key="abx_some_key_0000000000000")
+            e = raised.exception
+            self.assertEqual((type(e), e.status, e.code, str(e)), (kind, status, code, message))
+
+    def test_answers_that_break_the_rules_of_http(self):
+        """An answer that the daemon would never give is an error of the SDK, the same from both clients."""
+        head = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+        cases = [
+            (head + b"Content-Length: abc\r\n\r\n{}", "did not answer as the boxfork daemon does"),
+            (head + b"Content-Length: -5\r\n\r\n{}", "did not answer as the boxfork daemon does"),
+            (head + b"Transfer-Encoding: chunked\r\n\r\n" + b"0" * 70000 + b"2\r\n{}\r\n0\r\n\r\n", "cut short"),
+        ]
+        for answer, message in cases:
+            listener = socket.create_server(("127.0.0.1", 0))
+            self.addCleanup(listener.close)
+
+            def serve(listener=listener, answer=answer):
+                conn, _addr = listener.accept()
+                with conn:
+                    conn.recv(65536)
+                    conn.sendall(answer)
+            threading.Thread(target=serve, daemon=True).start()
+            with self.assertRaises(BoxforkError) as raised:
+                self.Sandbox.list(url="http://127.0.0.1:%d" % listener.getsockname()[1],
+                                  api_key="abx_some_key_0000000000000")
+            self.assertEqual(type(raised.exception), BoxforkError, answer[:90])
+            self.assertIn(message, str(raised.exception))
+
+    def test_a_daemon_elsewhere_over_tls_is_reached_through_a_tunnel(self):
+        """Through a proxy, TLS goes from end to end: the proxy sees where to, never the key."""
+        proxy = Listener(self)
+        TestTheKeyGoesNowhereElse.proxied(self, proxy)
+        with self.assertRaises(DaemonUnreachable):  # the stand-in proxy does not speak TLS
+            self.Sandbox.list(url="https://sandboxes.example.com:7443", api_key="abx_some_key_0000000000000")
+        self.assertEqual(len(proxy.heard), 1)
+        line, sent_key = proxy.heard[0]
+        self.assertTrue(line.startswith("CONNECT sandboxes.example.com:7443 HTTP/1."), line)
+        self.assertFalse(sent_key)
+
+
+#: The classes that run against both clients.
+CONTRACT = [TestCommands, TestFiles, TestLifecycle, TestReset, TestTheKeyGoesNowhereElse, TestBytesAndModes,
+            TestTransport]
+for _cls in CONTRACT:
+    globals()[_cls.__name__ + "Async"] = type(_cls.__name__ + "Async", (_cls,), {"client": "async"})
+del _cls  # else the loader finds the last class a second time under this name
+
+
+if __name__ == "__main__":
+    unittest.main()

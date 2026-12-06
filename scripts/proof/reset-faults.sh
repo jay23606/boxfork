@@ -92,3 +92,4 @@ kill "$proxy"
 check "the daemon runs again on the Docker socket" sh -c "! grep -q faultydocker /etc/boxfork/boxfork.env"
 check "nothing of boxfork runs at the end" [ "$(docker ps -aq --filter label=boxfork.managed=true | wc -l)" = 0 ]
 echo "== done, $FAILS failed"
+[ "$FAILS" = 0 ]

@@ -139,6 +139,10 @@ run "$idle" "true" >/dev/null
 k=0
 while [ "$k" -lt 120 ] && ! call GET "/v1/sandboxes/$idle" | grep -q '"state":"suspended"'; do sleep 1; k=$((k + 1)); done
 check "a sandbox idle for 10 seconds is suspended" grep -q '"state":"suspended"' "$T/body"
+# The state is suspended from the start of the suspend; the container goes
+# after its files are saved.
+k=0
+while [ "$k" -lt 300 ] && [ "$(containers "$idle")" != 0 ]; do sleep 0.1; k=$((k + 1)); done
 check "with no container" [ "$(containers "$idle")" = 0 ]
 call POST "/v1/sandboxes/$idle/reset" "{\"snapshot\":\"$snap\"}" >/dev/null
 has "a suspended sandbox is reset and runs" "$(cat "$T/body")" "\"state\":\"running\""

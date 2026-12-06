@@ -259,3 +259,4 @@ stats "$T/snap-plain" "create from a snapshot, no pool"
 stats "$T/snap-pooled" "create from a snapshot, from its pool"
 stats "$T/refill" "pool full again after a hand-out"
 echo "== done, $FAILS failed"
+[ "$FAILS" = 0 ]

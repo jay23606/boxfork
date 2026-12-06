@@ -4,12 +4,14 @@ This page is for a person who changes the code or the scripts of boxfork.
 It tells you how the project does tests and how you add a test for a change.
 After you read it, you know which kind of test to write, how to show that it can fail, and what to report.
 
-A test that passes does not prove that it can find a defect, and no CI service runs the tests for you.
+A test that passes does not prove that it can find a defect.
 Thus the project has three levels of proof:
 
 1. Tests that run on your computer without a container engine. `make test` runs them all.
 2. Break-it checks, which show that a test finds a defect.
 3. Proof scripts, which run on a real engine on a real machine.
+
+GitHub Actions runs the first and the third level for each push and each pull request. See [What CI runs](#what-ci-runs).
 
 [development.md](development.md) gives the tools and the commands to build.
 
@@ -35,6 +37,7 @@ Thus the project has three levels of proof:
 | CLI tests | [cmd/boxfork](../cmd/boxfork) | A daemon from [internal/apitest](../internal/apitest) | `go test ./cmd/boxfork/` |
 | Tests of the connections to a control service | [internal/join](../internal/join) | Daemons from [internal/apitest](../internal/apitest), a hub on a real port, TLS from `httptest` | `go test ./internal/join/` |
 | Tests of the control service | [control/](../control) | A SQLite file in a temporary directory, two daemons from [internal/apitest](../internal/apitest) that join through real connections | `make test-control` |
+| Tests of the Kubernetes operator | [operator/](../operator) | Fake clients of Kubernetes, a containerd in memory and a registry in memory. No cluster. | `make test-operator` |
 | Python SDK tests | [sdk/python/tests](../sdk/python/tests) | `bin/boxfork-testserver` | `make test-python` |
 | TypeScript SDK tests | [sdk/typescript/test](../sdk/typescript/test) | `bin/boxfork-testserver` | `make test-typescript` |
 | Installer tests | [scripts/install_test.sh](../scripts/install_test.sh) | Stand-ins for Docker, gVisor, the NVIDIA tools, systemd and the network | `make test-install` |
@@ -44,7 +47,7 @@ Thus the project has three levels of proof:
 `make test-go` runs `go vet ./...` and then `go test -race -count=1 ./...`.
 The flag `-race` finds data races. The flag `-count=1` stops Go from the use of a cached result.
 
-No CI service runs these tests. Run `make test` before you send a change.
+Run `make test` before you send a change. CI runs it again for each push.
 
 ## The test engine
 
@@ -128,6 +131,17 @@ The class `Base` removes all pools, sandboxes, snapshots and volumes after each 
 The commands of a sandbox run on your computer, thus each path in a test is below the temporary directory of the server.
 
 `make test-python` uses `-W error`. A warning from Python, for example for a file that stays open, is a failure.
+
+The two Python clients have one set of tests:
+
+- Each class in the list `CONTRACT` in `test_sdk.py` runs two times. The second class has the name `...Async` and it uses the async client.
+- [sdk/python/tests/clients.py](../sdk/python/tests/clients.py) is the bridge. It runs the async client on an event loop in a thread, so that a test written for the sync client calls it.
+- A test gets the client from `self.c` and its classes from `self.Sandbox`, `self.Pool` and the other attributes. Do not use the module names `Sandbox` or `Pool` in a test of the contract.
+- [sdk/python/tests/test_async.py](../sdk/python/tests/test_async.py) has the tests of the async client only. They check these items:
+  - the async client has the public calls of the sync client
+  - 120 sandboxes from one thread
+  - the limit of connections, and the cancellation.
+- [sdk/python/tests/relay.py](../sdk/python/tests/relay.py) is a TCP relay in front of the test server. It counts the connections, and it can add TLS. The TLS tests need the `openssl` command.
 
 The TypeScript SDK tests use the same test server.
 
@@ -304,8 +318,18 @@ In the pull request, give the line, the defect and the name of the test that fai
 ## Proof scripts
 
 A proof script does checks on a real engine. It also measures times.
-The three scripts are [scripts/proof/pool.sh](../scripts/proof/pool.sh), [scripts/proof/conn.sh](../scripts/proof/conn.sh) and [scripts/proof/reset.sh](../scripts/proof/reset.sh).
-Each script sends requests directly to the HTTP API with `curl`. Thus the start of the CLI is not in the times.
+The scripts that measure times are [scripts/proof/pool.sh](../scripts/proof/pool.sh), [scripts/proof/conn.sh](../scripts/proof/conn.sh) and [scripts/proof/reset.sh](../scripts/proof/reset.sh).
+Each of them sends requests directly to the HTTP API with `curl`. Thus the start of the CLI is not in the times.
+
+Other scripts do checks only, through a client:
+
+| Script | Client | What it proves |
+|---|---|---|
+| [scripts/proof/journey.sh](../scripts/proof/journey.sh) | The CLI and the Python SDK, through [scripts/proof/sdk_cli.py](../scripts/proof/sdk_cli.py) | The features that a user meets first. See [What CI runs](#what-ci-runs). |
+| [scripts/proof/mcp_e2e.py](../scripts/proof/mcp_e2e.py) | `boxfork mcp` over its standard input and output | The ten MCP tools, as an agent uses them. |
+| [scripts/proof/toolkit_e2e.py](../scripts/proof/toolkit_e2e.py) | `boxfork.Toolkit`, with a scripted model | The tool kit for any LLM. No model API and no API key. |
+| [scripts/proof/aio_e2e.py](../scripts/proof/aio_e2e.py) | `boxfork.aio`, the async Python client | Many sandboxes from one event loop, and the connections that the client keeps. |
+| [scripts/proof/reset-faults.sh](../scripts/proof/reset-faults.sh) | The HTTP API, with an engine that refuses some requests | A reset when the engine does not remove or kill the old container. |
 
 The script [scripts/proof/control-phase3.sh](../scripts/proof/control-phase3.sh) is different: it needs no engine and runs on your computer.
 It starts a control service and two test servers, and does its checks through the Python SDK. See [internals/control.md](internals/control.md).
@@ -348,8 +372,7 @@ Then compare the settings file with your settings and run `systemctl restart box
 Each check prints one line that starts with `PASS` or `FAIL`.
 The section `== timings` at the end gives the median, the 90th percentile and the maximum of each measurement.
 
-The exit status of `conn.sh` and of `reset.sh` is not zero if a check failed.
-The exit status of `pool.sh` is zero also when a check failed. Read its last line.
+The exit status of each script is not zero if a check failed.
 
 ### What `pool.sh` proves
 
@@ -398,6 +421,89 @@ The script counts the processes `/.boxfork/guest serve` in a container. One such
 - Put each setting back that the script changes.
 - End with an exit status that is not zero if a check failed.
 
+## What CI runs
+
+GitHub Actions runs two workflows. Each check reads what a user sees: output, files, ids, exit codes and error codes.
+A pull request must pass both workflows before a merge.
+
+| Workflow | When | Machine |
+|---|---|---|
+| [fast](../.github/workflows/fast.yml) | Each push to a branch, and each pull request | A GitHub-hosted `ubuntu-24.04` runner. No container engine is used. |
+| [e2e](../.github/workflows/e2e.yml) | Each pull request, and each push to `main` | A GitHub-hosted `ubuntu-24.04` runner, x86_64, with Docker and gVisor |
+
+### The jobs of `fast`
+
+| Job | What it runs |
+|---|---|
+| `make test-go`, `make test-control`, `make test-operator`, `make test-python on Python 3.9`, `make test-typescript`, `make test-install` | One job for each part of `make test`. The job `plan` reads the list from the target `test` in the [Makefile](../Makefile). Thus a new part of `make test` gets its job with no change to the workflow. `plan` fails if a name in the list is not a target `test-<name>` of the Makefile. |
+| `make test-python on Python 3.15` | The tests of the Python SDK again, on the newest Python. |
+| `docs and site` | `make docs-check`, then `npm ci` and `npm run build` in [site/](../site). The build fails on a broken link, a broken anchor or a diagram that shows as code. |
+
+The build of the site in CI does not start a browser.
+It sets `BOXFORK_MERMAID_CACHE_ONLY`, and it uses the SVG files in [site/src/mermaid](../site/src/mermaid).
+If you change a Mermaid diagram, the build in CI fails and names the diagram.
+Run `npm run build` in `site/` on a computer with Chrome, and commit the new SVG files.
+
+The versions are the versions that the project files ask for:
+
+| Tool | Version | Source |
+|---|---|---|
+| Go | From the line `go` | [go.mod](../go.mod) |
+| Python | 3.9, the oldest version that the SDK supports. `make test-python` also runs on 3.15, the newest version. | [sdk/python/pyproject.toml](../sdk/python/pyproject.toml) |
+| Bun | 1.3.11 | [sdk/typescript/bun.lock](../sdk/typescript/bun.lock) |
+| Node.js | 24. Astro needs 22.23.4 or later. | [site/package-lock.json](../site/package-lock.json) |
+| Helm | 4.3.2, for the chart tests of `make test-operator`. The runner has an older Helm, whose `install --dry-run=client` asks for a cluster. | [install.md](install.md) |
+
+### The jobs of `e2e`
+
+The job `one daemon, end to end` does these steps in sequence:
+
+1. It builds a release with `make dist`.
+2. It installs the release with [scripts/install.sh](../scripts/install.sh) `--from` the archive, `--isolation gvisor` and `--require-daemon`. The installer adds gVisor to Docker.
+3. It runs a container with the runtime `runsc` and keeps the output of `dmesg`. This is the evidence that gVisor works on the runner.
+4. It runs the proof scripts one after the other: `journey.sh`, `mcp_e2e.py`, `toolkit_e2e.py`, `aio_e2e.py`, `pool.sh`, `conn.sh`, `reset.sh` and `reset-faults.sh`.
+5. It makes sure that no container of boxfork is left.
+6. If a step failed, it uploads the logs of the scripts and of the daemon as the artifact `proof-logs`.
+
+The proof scripts use their default values. The API key stays in `/var/lib/boxfork/api-key`, and the workflow hides it in the logs.
+
+The job `control service with two daemons` runs [scripts/proof/control-phase3.sh](../scripts/proof/control-phase3.sh). It needs no engine.
+
+gVisor works on the GitHub-hosted runner, and the e2e workflow runs all sandboxes under gVisor.
+On 6 December 2026 the installer put gVisor `release-20261130.0` on the runner. Docker then listed the runtime `runsc`.
+gVisor used its default platform, `systrap`.
+In a sandbox, `uname -r` gave `4.19.0-gvisor`. The host kernel was `7.0.0-1020-azure`.
+
+The daemon started with `--isolation gvisor`, and `journey.sh` makes sure that the engine runs each sandbox with `runsc`.
+The times on a runner are not the times of [performance.md](performance.md). The workflow does not compare them with a limit.
+
+### Which check proves which feature
+
+| Feature | The check in CI that proves it |
+|---|---|
+| Create | `journey.sh` 1: `create` prints an id, `ls` lists it, a container has its label. `mcp_e2e.py`: `sandbox_create`. |
+| Run a command | `journey.sh` 1: the output and the exit status. `mcp_e2e.py` and `toolkit_e2e.py`: the output and the exit code reach the agent. |
+| Stream the output | `journey.sh` 2: the first line arrives before the command ends. `reset.sh`: a streamed command gets the news of a reset. |
+| Files | `journey.sh` 3: a binary file of 1 MiB goes in and out the same, through the CLI and the SDK. `mcp_e2e.py`: write and read. |
+| Timeout | `journey.sh` 4: a command past its timeout exits with 124. A sandbox past its timeout is gone, with `sandbox_not_found`. |
+| Kill | `journey.sh` 6: the sandbox and its container go, and the CLI and the SDK say why. `mcp_e2e.py`: `sandbox_kill`. |
+| Snapshot | `journey.sh` 5: a sandbox from the snapshot has the files. `mcp_e2e.py` and `toolkit_e2e.py`: `sandbox_snapshot`. |
+| Fork | `journey.sh` 5: each copy has the files, and a write in one copy does not reach the others. `mcp_e2e.py`: `sandbox_fork`. |
+| Warm pool | `pool.sh`: all sections. `journey.sh` 9: a create through the SDK gets a container that ran before the request. |
+| Kept connection | `conn.sh`: all sections. |
+| Suspend and wake | `journey.sh` 8: the container of an idle sandbox goes, and a command wakes it with its files. `conn.sh` 9. |
+| Volumes | `journey.sh` 7: a file outlives its sandbox, and a read-only mount refuses a write. `reset.sh`: the volumes stay through a reset. |
+| Reset | `reset.sh` and `reset-faults.sh`: all sections. `journey.sh` 5, `mcp_e2e.py` and `toolkit_e2e.py`: the files of the snapshot under the same id. |
+| GPU | Not in CI yet. The GitHub-hosted runners have no GPU. `make test-go` runs the GPU allocator against a stand-in for `nvidia-smi`. |
+| MCP | `mcp_e2e.py`: the ten tools over standard input and output, and the end of the session removes its sandboxes. |
+| Tool kit for any LLM | `toolkit_e2e.py`: a scripted model in the shapes of Chat Completions and Messages, code blocks, error codes, and `close`. |
+| Pools through the SDK | `journey.sh` 9, and `make test-python`. |
+| The async Python client | `aio_e2e.py`: 8 sandboxes at the same time from one event loop, with streamed output, files, a snapshot, a reset and a kill. |
+| The connections of the async client | `aio_e2e.py`: a callback that calls the daemon while streamed commands hold all connections. A connection is used again after 15 seconds, and replaced after 135 seconds, when the daemon closed it. |
+| Kubernetes | Not in CI yet. `make test-operator` runs the operator against fake clients. A run on a cluster comes later, with kind. |
+| Clusters | `control-phase3.sh`: two daemons join one control service, and the SDK places, runs, forks and kills through it. `make test-control`. |
+| Drains | Not in CI yet. A drain moves the sandboxes of a Kubernetes node. It comes with the run on a cluster. |
+
 ## The rule for a change
 
 Each change needs these three things, as applicable:
@@ -414,9 +520,9 @@ In the pull request, say what you ran and on which machine. Say what you did not
 ## Not proven
 
 - Nobody ran a test or a proof script on a machine with an NVIDIA GPU. All GPU tests use stand-ins.
-- Nobody ran a test or a proof script on x86_64.
+- On x86_64, only CI ran the tests and the proof scripts of one daemon: a GitHub-hosted runner with Docker and gVisor.
 - Nobody ran the guides for AWS and Google Cloud on a real account.
-- The runs on a real engine were on Docker with gVisor on arm64, in a nested virtual machine, and on Podman.
+- The runs on a real engine were on Docker with gVisor on arm64, in a nested virtual machine, on Podman, and in CI.
   A nested virtual machine changes the times. Do not compare its numbers with numbers from a different machine.
 - Nobody ran the installer on a system without `apt`. Nobody ran the tools with a live model.
-- No CI service runs the tests.
+- CI has no GPU and no Kubernetes cluster. The proof scripts for GPUs and for Kubernetes run only by hand.
