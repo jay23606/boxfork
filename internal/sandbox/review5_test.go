@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -111,6 +112,7 @@ func TestTheHostIsAskedBeforeASandboxJoinsTheNetwork(t *testing.T) {
 	ctx := context.Background()
 	var eng *enginetest.Fake
 	var asked []int // how many containers there were, each time
+	var mu sync.Mutex // the copies of a fork are made at once
 	var refuse error
 	e := setup(t, 0, func(c *Config) {
 		eng = c.Engine.(*enginetest.Fake)
@@ -118,6 +120,8 @@ func TestTheHostIsAskedBeforeASandboxJoinsTheNetwork(t *testing.T) {
 			if !slices.Contains(eng.Networks(), NetworkName) {
 				t.Error("asked before the network was there")
 			}
+			mu.Lock()
+			defer mu.Unlock()
 			asked = append(asked, len(eng.Containers()))
 			return refuse
 		}

@@ -35,8 +35,9 @@ func (e *Engine) Found(ctx context.Context) ([]sandbox.Found, error) {
 			continue
 		}
 		// Not handed out before the network policy applies to it, as Start
-		// does for the engine's own.
-		if e.guarded.Load() && !policyApplies(sb.Status) {
+		// does for the engine's own. A Sandbox that moves stays: a command
+		// waits for the move, which ends once the policy applies.
+		if e.guarded.Load() && !policyApplies(sb.Status) && !sb.Moving() {
 			continue
 		}
 		// Without network only where that holds: under gVisor without

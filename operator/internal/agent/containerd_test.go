@@ -14,6 +14,7 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -213,6 +214,19 @@ type fakeTask struct {
 	mu     sync.Mutex
 	status containerd.ProcessStatus
 	calls  []string
+	// refuseKillPaused is runsc's way: a paused container takes no signal.
+	refuseKillPaused bool
+}
+
+func (t *fakeTask) Kill(_ context.Context, _ syscall.Signal, _ ...containerd.KillOpts) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.calls = append(t.calls, "kill")
+	if t.status == containerd.Paused && t.refuseKillPaused {
+		return errPaused
+	}
+	t.status = containerd.Stopped
+	return nil
 }
 
 func (t *fakeTask) Status(context.Context) (containerd.Status, error) {
@@ -448,7 +462,7 @@ func TestASandboxAKilledAgentLeftPausedRunsWhenTheAgentStarts(t *testing.T) {
 
 	// The agent starts again.
 	restarted := n.saver()
-	resumed, err := restarted.ResumeSandboxes(context.Background(), ns)
+	resumed, err := restarted.Thaw(context.Background(), ns, func(context.Context, PodRef) (Fate, error) { return Resume, nil })
 	if err != nil || strings.Join(resumed, ",") != "c1" {
 		t.Fatalf("resumed %v: %v", resumed, err)
 	}

@@ -47,6 +47,15 @@ spec:
             # The pods pull the images of snapshots with it.
             - --image-pull-secret={{ . }}
             {{- end }}
+            {{- if .Values.snapshots.moveOnDrain }}
+            # A sandbox on a node that is drained moves to another node,
+            # with its files.
+            - --move-on-drain
+            - --move-save-timeout={{ .Values.snapshots.saveTimeout }}
+            - --move-start-timeout={{ .Values.snapshots.moveStartTimeout }}
+            # A move off a node with no agent fails at once.
+            - --agent-namespace={{ include "boxfork.systemNamespace" . }}
+            {{- end }}
             {{- end }}
           env:
             - name: POD_NAMESPACE

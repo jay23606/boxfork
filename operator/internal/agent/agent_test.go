@@ -34,6 +34,7 @@ type fakeSaver struct {
 	requests []Request
 	err      error
 	released int
+	thawed   []string
 }
 
 func (s *fakeSaver) Save(_ context.Context, req Request) (*Image, error) {
@@ -49,6 +50,10 @@ func (s *fakeSaver) Save(_ context.Context, req Request) (*Image, error) {
 		Base:  "docker.io/library/ubuntu:24.04", Size: 9,
 		Release: func() { s.released++ },
 	}, nil
+}
+
+func (s *fakeSaver) Thaw(context.Context, string, func(context.Context, PodRef) (Fate, error)) ([]string, error) {
+	return s.thawed, nil
 }
 
 type bed struct {
@@ -305,7 +310,7 @@ func TestTheContainerRunsAfterItsFilesAreRead(t *testing.T) {
 	} {
 		task := &fakeTask{status: tc.status}
 		var during containerd.ProcessStatus
-		_, err := frozen(context.Background(), task, func() (int, error) {
+		_, err := frozen(context.Background(), task, false, func() (int, error) {
 			during, _ = task.state()
 			if tc.fail {
 				return 0, errors.New("diff failed")

@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	containerd "github.com/containerd/containerd/v2/client"
@@ -25,6 +26,7 @@ import (
 	"github.com/containerd/platforms"
 	"github.com/opencontainers/image-spec/identity"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"boxfork/operator/api/v1alpha1"
 )
@@ -62,9 +64,18 @@ type Containerd struct {
 	// for which the kubelet would evict the agent in each save of it.
 	MaxSize int64
 
-	// diffing holds a lock for each container in a diff: two saves of one
-	// container at once would each resume it in the other's diff.
+	// diffing holds a lock for each container in a diff, or in a look of
+	// Thaw: two saves of one container at once would each resume it in the
+	// other's diff.
 	diffing locks
+
+	mu sync.Mutex
+	// held are the containers that saves for moves left frozen, with their
+	// pods: Thaw looks at them again.
+	held map[string]PodRef
+	// scanned is set once Thaw looked at each container of the node, as it
+	// does first: an agent that died left some frozen.
+	scanned bool
 }
 
 // locks holds one lock for each key in use.
@@ -148,7 +159,13 @@ func (c *Containerd) Save(ctx context.Context, req Request) (_ *Image, err error
 	cs := c.Client.ContentStore()
 
 	unlock := c.diffing.lock(req.Container)
-	diffDesc, err := c.diff(ctx, cont, info.Snapshotter, info.SnapshotKey)
+	// A container that a move holds stays frozen, also after the save of
+	// another snapshot.
+	hold := req.Hold || c.isHeld(req.Container)
+	if hold {
+		c.setHeld(req.Container, podOf(info.Labels))
+	}
+	diffDesc, err := c.diff(ctx, cont, info.Snapshotter, info.SnapshotKey, hold)
 	unlock()
 	if err != nil {
 		return nil, err
@@ -239,13 +256,14 @@ func (c *Containerd) image(ctx context.Context, id string) (images.Image, error)
 }
 
 // diff has containerd write the difference between the container's files
-// and its image's, uncompressed, while the container is frozen.
-func (c *Containerd) diff(ctx context.Context, cont containerd.Container, snapshotter, key string) (ocispec.Descriptor, error) {
+// and its image's, uncompressed, while the container is frozen. With hold
+// it stays frozen after.
+func (c *Containerd) diff(ctx context.Context, cont containerd.Container, snapshotter, key string, hold bool) (ocispec.Descriptor, error) {
 	task, err := cont.Task(ctx, nil)
 	if err != nil {
 		return ocispec.Descriptor{}, fmt.Errorf("the container does not run: %w", err)
 	}
-	return frozen(ctx, task, func() (ocispec.Descriptor, error) {
+	return frozen(ctx, task, hold, func() (ocispec.Descriptor, error) {
 		return rootfs.CreateDiff(ctx, key, c.Client.SnapshotService(snapshotter), c.Client.DiffService(),
 			diff.WithMediaType(ocispec.MediaTypeImageLayer))
 	})
@@ -261,8 +279,9 @@ type pausable interface {
 // frozen runs read with the task paused, and resumes it after, whatever
 // read did and whatever became of ctx. A task paused already is resumed
 // too: nothing on Kubernetes pauses a sandbox but a save, so a paused one
-// was left so by an agent that died in a save.
-func frozen[T any](ctx context.Context, task pausable, read func() (T, error)) (out T, err error) {
+// was left so by an agent that died in a save. With hold the task stays
+// paused, whatever read did: Thaw decides when it runs again.
+func frozen[T any](ctx context.Context, task pausable, hold bool, read func() (T, error)) (out T, err error) {
 	st, err := task.Status(ctx)
 	if err != nil {
 		return out, err
@@ -271,6 +290,9 @@ func frozen[T any](ctx context.Context, task pausable, read func() (T, error)) (
 		if err := task.Pause(ctx); err != nil {
 			return out, fmt.Errorf("freezing the container: %w", err)
 		}
+	}
+	if hold {
+		return read()
 	}
 	defer func() {
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
@@ -286,53 +308,148 @@ func frozen[T any](ctx context.Context, task pausable, read func() (T, error)) (
 const (
 	labelContainer    = "io.kubernetes.container.name"
 	labelPodNamespace = "io.kubernetes.pod.namespace"
+	labelPodName      = "io.kubernetes.pod.name"
+	labelPodUID       = "io.kubernetes.pod.uid"
 )
 
-// ResumeSandboxes resumes each paused sandbox container of the namespace
-// on this node, and returns their IDs. Nothing on Kubernetes pauses a
-// sandbox but a save, so a paused one was left so by an agent that died
-// between the pause and the resume. The agent calls it when it starts,
-// before any save.
-func (c *Containerd) ResumeSandboxes(ctx context.Context, namespace string) ([]string, error) {
+func podOf(labels map[string]string) PodRef {
+	return PodRef{Namespace: labels[labelPodNamespace], Name: labels[labelPodName], UID: types.UID(labels[labelPodUID])}
+}
+
+func (c *Containerd) isHeld(id string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, ok := c.held[id]
+	return ok
+}
+
+func (c *Containerd) setHeld(id string, p PodRef) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.held == nil {
+		c.held = map[string]PodRef{}
+	}
+	c.held[id] = p
+}
+
+func (c *Containerd) unhold(id string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.held, id)
+}
+
+// Thaw asks fate what becomes of each paused sandbox container of the
+// namespace, and does it: it stays paused, it runs on, or it ends. Its first
+// run looks at each container of the node: an agent that died in a save
+// left its sandbox paused. Later runs look at those that this agent's saves
+// left frozen for a move. It returns the IDs of those it resumed or ended.
+func (c *Containerd) Thaw(ctx context.Context, namespace string, fate func(context.Context, PodRef) (Fate, error)) ([]string, error) {
 	ctx = namespaces.WithNamespace(ctx, Namespace)
-	list, err := c.Client.Containers(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("listing the containers of the node: %w", err)
+	c.mu.Lock()
+	ids := make([]string, 0, len(c.held))
+	for id := range c.held {
+		ids = append(ids, id)
 	}
-	var resumed []string
+	scan := !c.scanned
+	c.mu.Unlock()
 	var errs []error
-	for _, cont := range list {
-		info, err := cont.Info(ctx, containerd.WithoutRefreshedMetadata)
+	if scan {
+		list, err := c.Client.Containers(ctx)
 		if err != nil {
-			errs = append(errs, err)
-			continue
+			return nil, fmt.Errorf("listing the containers of the node: %w", err)
 		}
-		if info.Labels[labelContainer] != v1alpha1.ContainerName || info.Labels[labelPodNamespace] != namespace {
-			continue
+		for _, cont := range list {
+			info, err := cont.Info(ctx, containerd.WithoutRefreshedMetadata)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			if info.Labels[labelContainer] == v1alpha1.ContainerName && info.Labels[labelPodNamespace] == namespace && !c.isHeld(cont.ID()) {
+				ids = append(ids, cont.ID())
+			}
 		}
-		task, err := cont.Task(ctx, nil)
-		if errdefs.IsNotFound(err) {
-			continue
-		}
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		st, err := task.Status(ctx)
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		if st.Status != containerd.Paused {
-			continue
-		}
-		if err := task.Resume(ctx); err != nil {
-			errs = append(errs, fmt.Errorf("resuming the sandbox container %s: %w", cont.ID(), err))
-			continue
-		}
-		resumed = append(resumed, cont.ID())
 	}
-	return resumed, errors.Join(errs...)
+	var done []string
+	for _, id := range ids {
+		ended, err := c.thaw(ctx, id, fate)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("the sandbox container %s: %w", id, err))
+		}
+		if ended {
+			done = append(done, id)
+		}
+	}
+	if scan && len(errs) == 0 {
+		c.mu.Lock()
+		c.scanned = true
+		c.mu.Unlock()
+	}
+	return done, errors.Join(errs...)
+}
+
+// thaw does the fate of one paused container, and reports whether it
+// resumed or ended it. It holds the container's lock: a save does not
+// pause or resume it meanwhile.
+func (c *Containerd) thaw(ctx context.Context, id string, fate func(context.Context, PodRef) (Fate, error)) (bool, error) {
+	unlock := c.diffing.lock(id)
+	defer unlock()
+	cont, err := c.Client.LoadContainer(ctx, id)
+	if errdefs.IsNotFound(err) {
+		c.unhold(id)
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	info, err := cont.Info(ctx, containerd.WithoutRefreshedMetadata)
+	if err != nil {
+		return false, err
+	}
+	task, err := cont.Task(ctx, nil)
+	if errdefs.IsNotFound(err) {
+		c.unhold(id)
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	st, err := task.Status(ctx)
+	if err != nil {
+		return false, err
+	}
+	if st.Status != containerd.Paused {
+		c.unhold(id)
+		return false, nil
+	}
+	pod := podOf(info.Labels)
+	f, err := fate(ctx, pod)
+	if err != nil {
+		return false, err
+	}
+	switch f {
+	case Keep:
+		c.setHeld(id, pod)
+		return false, nil
+	case Resume:
+		if err := task.Resume(ctx); err != nil {
+			return false, fmt.Errorf("resuming it: %w", err)
+		}
+	case End:
+		// runc kills a paused container. runsc takes no signal for one: it
+		// is resumed and killed at once. What runs in between cannot reach
+		// a client: the API service cut each command of a pod that a move
+		// holds.
+		if err := task.Kill(ctx, syscall.SIGKILL); err != nil {
+			if rerr := task.Resume(ctx); rerr != nil {
+				return false, fmt.Errorf("ending it: %w; resuming it to kill it: %w", err, rerr)
+			}
+			if err := task.Kill(ctx, syscall.SIGKILL); err != nil {
+				return false, fmt.Errorf("killing it: %w", err)
+			}
+		}
+	}
+	c.unhold(id)
+	return true, nil
 }
 
 // opener reads a layer of the image from the node, or, where the node no

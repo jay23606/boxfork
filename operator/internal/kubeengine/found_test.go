@@ -109,6 +109,38 @@ func TestFoundWaitsForThePolicyOnceTheNetworkEnforcesIt(t *testing.T) {
 	}
 }
 
+// A Sandbox made with kubectl that moves off a drained node has no network
+// policy seen on its next pod until the move ends. It stays found meanwhile,
+// so its ID keeps working: a command waits for the move, which ends only
+// under the policy.
+func TestFoundKeepsASandboxThatMoves(t *testing.T) {
+	byHand := func(name string, step v1alpha1.MoveStep) *v1alpha1.Sandbox {
+		sb := &v1alpha1.Sandbox{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+			Spec:       v1alpha1.SandboxSpec{Image: "python:3.12"},
+			Status: v1alpha1.SandboxStatus{Phase: v1alpha1.PhaseRunning, Moves: 1,
+				Move: &v1alpha1.SandboxMove{Step: step, From: "node-a"}},
+		}
+		policy(sb, false)
+		return sb
+	}
+	b := newBed(t, nil, byHand("starting", v1alpha1.MoveStarting), byHand("saving", v1alpha1.MoveSaving),
+		byHand("failed", v1alpha1.MoveFailed))
+	b.e.guarded.Store(true)
+	found, err := b.e.Found(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var n []string
+	for _, f := range found {
+		n = append(n, f.ContainerID)
+	}
+	slices.Sort(n)
+	if got := strings.Join(n, " "); got != "saving starting" {
+		t.Errorf("found %q, want the two that move, and not the one whose move failed without the policy", got)
+	}
+}
+
 // A Sandbox made with kubectl is shown without network only where that holds:
 // under gVisor without network, or under a network policy seen enforced.
 func TestFoundSaysNoNetworkOnlyWhereItHolds(t *testing.T) {

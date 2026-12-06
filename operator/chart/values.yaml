@@ -108,8 +108,22 @@ join:
 # starts from that image on any node.
 snapshots:
   enabled: true
-  # The longest wait for the agent to save a sandbox's files.
+  # The operator moves each running sandbox off a node that is cordoned, as
+  # kubectl drain does first, or that an autoscaler marks to be removed. The
+  # node agent saves its files, and its next pod starts from them on another
+  # node, under the same ID. Its processes do not move. Each sandbox has a
+  # PodDisruptionBudget that refuses the eviction of its pod meanwhile.
+  # false: the operator deletes the budgets it made, and ends each move
+  # under way. The sandbox stays on its node, or, if its pod is gone,
+  # starts from the files saved.
+  moveOnDrain: true
+  # The longest wait for the agent to save a sandbox's files, for a snapshot
+  # and for a move. A move that waits longer fails, and the sandbox stays
+  # on its node.
   saveTimeout: 5m
+  # The longest a move waits for the next pod of a sandbox to run. The next
+  # pod is then deleted, the move fails, and the sandbox stays on its node.
+  moveStartTimeout: 5m
   # The namespace of the node agent and the registry. The agent has the
   # socket of containerd, which is root on the node, and the API service may
   # run commands in each pod of the release's namespace: the agent is not
@@ -129,6 +143,9 @@ snapshots:
     # How long the agents of other nodes wait before they delete the image
     # of a deleted SandboxSnapshot, when the agent that saved it is gone.
     grace: 2m
+    # How long a stopped agent has to end the save it is in, as in an
+    # upgrade, which replaces the agent of one node at a time.
+    stopGracePeriodSeconds: 330
     # Room for the layers of the saves, until they are in the registry. The
     # agent saves two at once: give at least twice maxSize.
     tempSize: 10Gi
@@ -138,6 +155,10 @@ snapshots:
     # networkPolicy (blocked, pods, services, nodes). Name here the hosts of
     # registries inside your network, as the images name them.
     originAllow: []
+    # The agent must run on each node where sandboxes run: a move off a
+    # node without an agent fails. The agent always tolerates the taint
+    # nvidia.com/gpu, as sandboxes with GPUs do. Add here the other taints
+    # of nodes where sandboxes run.
     nodeSelector: {}
     tolerations: []
     resources:

@@ -120,6 +120,10 @@ func runOperator(args []string) error {
 	pullSecret := fl.String("image-pull-secret", "", "the secret each sandbox pod logs in to the registry of snapshots with")
 	podSecurity := fl.Bool("pod-security-check", true, "at the start, show that the namespace admits the pod of a sandbox and refuses the same pod with a hostPath (dry runs); do not start if it admits a hostPath")
 	disk := fl.String("sandbox-ephemeral-storage", "", "the most disk each sandbox writes, its files and its logs, such as 10Gi; the kubelet evicts a sandbox that writes more (empty: no limit)")
+	moves := fl.Bool("move-on-drain", false, "move each running sandbox off a node that is cordoned or that an autoscaler marks to be removed: the node agent saves its files, and its next pod starts from them on another node; each Sandbox gets a PodDisruptionBudget that refuses the eviction of its pod meanwhile (needs the node agent). Off, the operator deletes the budgets it made and ends each move under way")
+	saveTimeout := fl.Duration("move-save-timeout", 5*time.Minute, "the longest a move waits for the node agent to save the files of a sandbox; then the move fails and the sandbox stays")
+	startTimeout := fl.Duration("move-start-timeout", 5*time.Minute, "the longest a move waits for the next pod of a sandbox to run; then the next pod is deleted, the move fails and the sandbox stays")
+	agentNamespace := fl.String("agent-namespace", "", "the namespace of the node agents: a move off a node where no agent runs fails at once, and says so (empty: no check)")
 	if err := parse(fl, args); err != nil {
 		return err
 	}
@@ -155,7 +159,10 @@ func runOperator(args []string) error {
 	}
 	ctx := ctrl.SetupSignalHandler()
 	r := &controller.SandboxReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Scheme: scheme, HelperImage: *helperImage, Release: *release, PullSecret: *pullSecret,
-		EphemeralStorage: ephemeral}
+		EphemeralStorage: ephemeral, Moves: *moves, SaveTimeout: *saveTimeout, StartTimeout: *startTimeout}
+	if *moves && *agentNamespace != "" {
+		r.AgentOn = controller.AgentOn(mgr.GetAPIReader(), *agentNamespace, *release)
+	}
 	if *podSecurity {
 		// A write goes to the API server: the cache is not needed yet.
 		if err := r.CheckPodSecurity(ctx, *namespace); err != nil {
@@ -192,7 +199,7 @@ func runOperator(args []string) error {
 		return err
 	}
 	log.Info("boxfork-operator is reconciling Sandboxes", "namespace", *namespace, "helper_image", *helperImage,
-		"network_policy_check", *policyCheck, "pod_security_check", *podSecurity, "version", version)
+		"network_policy_check", *policyCheck, "pod_security_check", *podSecurity, "move_on_drain", *moves, "version", version)
 	return mgr.Start(ctx)
 }
 

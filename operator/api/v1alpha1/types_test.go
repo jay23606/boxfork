@@ -141,3 +141,36 @@ func TestRuntimeClassAndNetworkDefaults(t *testing.T) {
 		t.Errorf("got %q", s.NetworkMode())
 	}
 }
+
+func TestEachMoveGivesThePodANewName(t *testing.T) {
+	var sb Sandbox
+	sb.Name = "box"
+	if got := sb.Pod(); got != "box" {
+		t.Errorf("before a move: pod %q, want the Sandbox's name", got)
+	}
+	seen := map[string]bool{"box": true}
+	for moves := int32(1); moves <= 3; moves++ {
+		sb.Status.Moves = moves
+		got := sb.Pod()
+		if seen[got] {
+			t.Errorf("after %d moves: pod %q, a name an earlier pod had", moves, got)
+		}
+		seen[got] = true
+	}
+	if got := PodName("box", 2); got != "box-m2" {
+		t.Errorf("PodName(box, 2) = %q", got)
+	}
+}
+
+func TestOnlyAMoveUnderWayIsMoving(t *testing.T) {
+	var sb Sandbox
+	if sb.Moving() {
+		t.Error("no move: moving")
+	}
+	for step, want := range map[MoveStep]bool{MoveSaving: true, MoveStarting: true, MoveFailed: false} {
+		sb.Status.Move = &SandboxMove{Step: step}
+		if sb.Moving() != want {
+			t.Errorf("step %s: moving %v, want %v", step, sb.Moving(), want)
+		}
+	}
+}

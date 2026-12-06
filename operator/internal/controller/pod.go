@@ -11,6 +11,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	"boxfork/internal/guest"
 	"boxfork/operator/api/v1alpha1"
@@ -105,13 +106,25 @@ func podFor(sb *v1alpha1.Sandbox, helperImage, pullSecret string, disk resource.
 	if rel, ok := sb.Labels[v1alpha1.LabelRelease]; ok {
 		labels[v1alpha1.LabelRelease] = rel
 	}
+	// After a move the pod starts from the files saved on the node it left.
+	image := spec.Image
+	if sb.Status.Image != "" {
+		image = sb.Status.Image
+	}
+	// The pod's name changes with each move; the host name in the sandbox
+	// stays that of the Sandbox.
+	var hostname string
+	if len(validation.IsDNS1123Label(sb.Name)) == 0 {
+		hostname = sb.Name
+	}
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      sb.Name,
+			Name:      sb.Pod(),
 			Namespace: sb.Namespace,
 			Labels:    labels,
 		},
 		Spec: corev1.PodSpec{
+			Hostname:         hostname,
 			RuntimeClassName: sb.RuntimeClass(),
 			RestartPolicy:    corev1.RestartPolicyNever,
 			// The sandbox runs code nobody vouched for: it gets no
@@ -152,7 +165,7 @@ func podFor(sb *v1alpha1.Sandbox, helperImage, pullSecret string, disk resource.
 			}},
 			Containers: []corev1.Container{{
 				Name:    v1alpha1.ContainerName,
-				Image:   spec.Image,
+				Image:   image,
 				Command: command,
 				// No args: the image's own CMD is not appended to the command.
 				Env:          env,

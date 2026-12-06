@@ -18,6 +18,9 @@ const (
 	// it on its own.
 	LabelCreatedBy = "boxfork.dev/created-by"
 	CreatedByAPI   = "api"
+	// CreatedByOperator is on each SandboxSnapshot that the operator made
+	// to move a sandbox to another node.
+	CreatedByOperator = "operator"
 	// LabelRelease names the release of the chart a Sandbox is for: its
 	// API service made it, or its operator runs it. A Sandbox made with
 	// kubectl without it is run by any operator in its namespace.
@@ -145,6 +148,22 @@ type SandboxStatus struct {
 	// Message says why the sandbox is not running, when it is not.
 	// +optional
 	Message string `json:"message,omitempty"`
+	// Moves is how many times the sandbox moved to another node. Its pod
+	// has a new name after each move: see PodName.
+	// +optional
+	Moves int32 `json:"moves,omitempty"`
+	// Saves is how many SandboxSnapshots the operator made to move the
+	// sandbox, the failed ones too. Each has a name of its own from it.
+	// +optional
+	Saves int32 `json:"saves,omitempty"`
+	// Image is the image the pod runs in place of spec.image after a move:
+	// the files the sandbox had when it last moved, as the image of a
+	// SandboxSnapshot, by digest.
+	// +optional
+	Image string `json:"image,omitempty"`
+	// Move is the move to another node that is under way, if one is.
+	// +optional
+	Move *SandboxMove `json:"move,omitempty"`
 	// Conditions are Scheduled and Ready.
 	// +listType=map
 	// +listMapKey=type
@@ -191,6 +210,8 @@ var StuckReasons = map[string]bool{
 // +kubebuilder:printcolumn:name="IP",type=string,JSONPath=`.status.podIP`
 // +kubebuilder:printcolumn:name="Runtime",type=string,JSONPath=`.status.runtime`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
+// +kubebuilder:printcolumn:name="Moves",type=integer,JSONPath=`.status.moves`,priority=1
+// +kubebuilder:printcolumn:name="Move",type=string,JSONPath=`.status.move.step`,priority=1
 // +kubebuilder:printcolumn:name="Message",type=string,JSONPath=`.status.message`,priority=1
 type Sandbox struct {
 	metav1.TypeMeta   `json:",inline"`

@@ -7,6 +7,8 @@ package v1alpha1
 //
 // A sandbox that has ended never runs again, and one that has run never
 // waits again: a pod lost after it ran is Failed, not made a second time.
+// A move to another node is the one exception: the phase stays Running
+// while the next pod starts from the files the node agent saved.
 // +kubebuilder:validation:Enum=Pending;Running;Succeeded;Failed
 type Phase string
 
