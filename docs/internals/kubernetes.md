@@ -975,9 +975,14 @@ Snapshots on Kubernetes need this, as on one machine. See [snapshots-and-forks.m
   - the moves: the budget, the marked nodes, and each step of a move
   - a move with saves that fail, with a sandbox that ends in the save, and with a cache that is late
   - a move that goes back: a slow save or next pod, no agent, a quota, a pod in the way, an uncordon, and moves off
+  - a short error, which does not end a move, and a failed move that starts again 3 times
+  - the budget, which counts only the pod that the sandbox runs in
+  - a next pod of an earlier move: the operator deletes it, and no move ends in it, also with a cache that is late
+  - one operator at a time: the strategy `Recreate`, the lease, and its rights
   - the pod that leaves, deleted only when the next pod runs, and a move that continues when that pod is gone
   - the agent: a sandbox that a move holds stays paused, and the agent resumes or kills it when the move ends
   - a command and a snapshot during a move, and a Sandbox from `kubectl` that the engine finds while it moves
+  - a command that stops when its Sandbox object cannot be read, and open commands that read the cache of a watch
   - the stop of an agent in a save
   - the chart with and without `snapshots.moveOnDrain`, and the strategy of the upgrade of the agent
 - The CRD test fails when `go generate` was not run after a change to the types.
@@ -993,6 +998,9 @@ Snapshots on Kubernetes need this, as on one machine. See [snapshots-and-forks.m
   - a command while a sandbox moves, and the stop of an agent in a save of 512 MB
   - a command that writes in the pause of a move: its file is in the next pod, or the command fails
   - a move off a node without an agent, and a next pod that cannot start. Each move fails, the sandbox continues on its node, and an uncordon removes the move.
+  - a drain while the next pod runs and the network policy does not apply to it yet. The budget counts 1 pod, and the drain does not evict the pod that leaves.
+  - a pod with the name of the next pod and older files. The operator deletes it, and the move ends in a next pod of its own save.
+  - the lease of the operator, and the strategy `Recreate` of its Deployment
   - a rolling upgrade of the agents, and the pod of a sandbox that waits for a GPU
 - [scripts/proof/control-k8s.sh](../../scripts/proof/control-k8s.sh) installs the chart with the join values on two kind clusters, and starts one control service and one test server on the computer.
   Through the control service, the SDK puts a sandbox on each cluster by its labels, and `kubectl` finds it there.
