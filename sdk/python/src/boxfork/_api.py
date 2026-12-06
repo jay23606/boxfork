@@ -19,7 +19,8 @@ import time
 import urllib.parse
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Callable, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Tuple, Union
+from typing import (Any, BinaryIO, Callable, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Sequence,
+                    Tuple, Union)
 
 from .errors import APIError, BoxforkError, CommandError, from_response
 
@@ -27,6 +28,9 @@ _FRACTION = re.compile(r"\.(\d+)")
 
 #: The most of one output stream a streamed command's result keeps.
 _KEEP = 4 << 20
+
+#: The bytes of an upload read from its file at one time.
+_PIECE = 1 << 16
 
 
 class Request(NamedTuple):
@@ -79,6 +83,26 @@ def redirect_refused(status: int, url: str, location: str) -> APIError:
 
 def unreachable_message(url: str, reason: Any) -> str:
     return f'the boxfork daemon at {url} could not be reached ({reason}); is "boxfork serve" running?'
+
+
+def not_the_daemon(url: str, what: Any) -> BoxforkError:
+    return BoxforkError(f"{url} did not answer as the boxfork daemon does: {what}")
+
+
+def content_length(url: str, value: Optional[str]) -> Optional[int]:
+    """The Content-Length of an answer, or None if it has none. A value
+    that is not a whole number raises: the daemon never sends one, and the
+    end of the answer is then not known."""
+    if value is None:
+        return None
+    value = value.strip()
+    if not (value.isascii() and value.isdigit()):
+        raise not_the_daemon(url, f"Content-Length: {value[:40]!r}")
+    return int(value)
+
+
+def cut_answer(url: str, why: Any) -> BoxforkError:
+    return BoxforkError(f"the answer of the daemon at {url} was cut short ({why})")
 
 
 # ---- values ----
@@ -673,3 +697,25 @@ def upload(sandbox_id: str, local_path: str, path: str) -> Tuple[Request, int]:
     """The request of an upload, which keeps the file's permissions, and the file's size."""
     st = os.stat(local_path)
     return Request("PUT", files_path(sandbox_id), {"path": path, "mode": format(st.st_mode & 0o777, "o")}), st.st_size
+
+
+def upload_body(f: BinaryIO, size: int, local_path: str) -> Iterator[bytes]:
+    """The bytes of an upload: exactly ``size``, the Content-Length sent.
+
+    A file that is no longer that size fails the upload before its last
+    piece is sent. The daemon then never has the whole body, and keeps no
+    part of the file; the connection is closed, not used again.
+    """
+    held, left = b"", size
+    while left:
+        piece = f.read(min(_PIECE, left))
+        if not piece:
+            raise BoxforkError(f"{local_path} changed size during the upload: it had {size} bytes, now it has fewer")
+        left -= len(piece)
+        if held:
+            yield held
+        held = piece
+    if f.read(1):
+        raise BoxforkError(f"{local_path} changed size during the upload: it had {size} bytes, now it has more")
+    if held:
+        yield held

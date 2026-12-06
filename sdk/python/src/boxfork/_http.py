@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import contextlib
+import http.client
 import json
 import os
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, BinaryIO, Mapping, Optional, Tuple, Union
+from typing import Any, Iterable, Mapping, Optional, Tuple, Union
 
-from ._api import REDIRECTS, Request, api_error, redirect_refused, sandbox_path, unreachable_message
+from ._api import (REDIRECTS, Request, api_error, content_length, cut_answer, redirect_refused, sandbox_path,
+                   unreachable_message)
 from .errors import BoxforkError, DaemonUnreachable
 
 DEFAULT_URL = "http://127.0.0.1:7070"
@@ -81,9 +83,10 @@ class Connection:
         self._opener = urllib.request.build_opener(*handlers)
 
     def open(self, method: str, path: str, *, query: Optional[Mapping[str, str]] = None,
-             body: Union[None, bytes, BinaryIO] = None, json_body: Any = None,
+             body: Union[None, bytes, Iterable[bytes]] = None, json_body: Any = None,
              length: Optional[int] = None):
-        """Send a request and return the open response. The caller closes it."""
+        """Send a request and return the open response. The caller closes it.
+        A body of pieces needs its ``length``."""
         url = self.url + path
         if query:
             url += "?" + urllib.parse.urlencode(query)
@@ -97,7 +100,7 @@ class Connection:
                 headers["Content-Length"] = str(length)
         req = urllib.request.Request(url, data=body, method=method, headers=headers)
         try:
-            return self._opener.open(req, timeout=self.request_timeout)
+            res = self._opener.open(req, timeout=self.request_timeout)
         except urllib.error.HTTPError as e:
             with e:  # an error answer is a response too, and is closed like one
                 raw = e.read(1 << 20)
@@ -106,12 +109,21 @@ class Connection:
             raise api_error(e.code, e.reason, raw) from None
         except (urllib.error.URLError, OSError) as e:
             raise DaemonUnreachable(unreachable_message(self.url, getattr(e, "reason", e))) from None
+        try:
+            content_length(self.url, res.headers.get("Content-Length"))
+        except BoxforkError:
+            res.close()
+            raise
+        return res
 
     def call(self, method: str, path: str, *, query: Optional[Mapping[str, str]] = None,
              json_body: Any = None) -> Any:
         """Send a request and return its JSON answer, or None if it has none."""
         with self.open(method, path, query=query, json_body=json_body) as res:
-            raw = res.read()
+            try:
+                raw = res.read()
+            except (http.client.HTTPException, OSError) as e:
+                raise cut_answer(self.url, e) from None
         return json.loads(raw) if raw.strip() else None
 
     def send(self, req: Request) -> Any:

@@ -149,8 +149,12 @@ check "and quickly again ($(cat "$T/time") s)" awk '{ exit !($1 < 0.5) }' "$T/ti
 call DELETE "/v1/sandboxes/$st" >/dev/null
 echo "== 7. a sandbox killed while its command runs"
 k="$(new)"
-curl -sS --max-time 60 -o "$T/cut" -w '%{http_code}' -X POST -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' -d '{"cmd":"sleep 30"}' "$URL/v1/sandboxes/$k/exec" >"$T/cutstatus" &
-sleep 1
+kc="$(cid "$k")"
+curl -sS --max-time 60 -o "$T/cut" -w '%{http_code}' -X POST -H "Authorization: Bearer $KEY" -H 'Content-Type: application/json' -d '{"cmd":"touch /root/started; exec sleep 30"}' "$URL/v1/sandboxes/$k/exec" >"$T/cutstatus" &
+# The kill comes only after the command made its file: it runs, it is not still on its way.
+i=0
+while [ "$i" -lt 300 ] && ! docker exec "$kc" test -e /root/started 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
+check "the command runs before the kill" docker exec "$kc" test -e /root/started
 call DELETE "/v1/sandboxes/$k" >/dev/null
 wait
 check "the command is told there is no such sandbox (status $(cat "$T/cutstatus"), $(cut -c1-80 "$T/cut"))" [ "$(cat "$T/cutstatus")" = 404 ]

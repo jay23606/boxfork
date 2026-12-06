@@ -8,15 +8,20 @@ daemon on this machine is never reached through a proxy.
 
 Connections to one address are shared by every call made on one event loop.
 At most ``BOXFORK_MAX_CONNECTIONS`` (100 unless set) are open at once; a call
-beyond that waits for one to come free. A connection is used again by the
-next call, and closed once no call is under way, so that there is nothing to
-close by hand.
+beyond that waits for one to come free. A call made in a callback of a
+streamed run takes its connection from a limit of its own, one level deeper:
+the streamed run holds a connection until its callback returns, and streamed
+runs that hold every connection of their level must not wait for their own
+callbacks. A connection is used again by the next call, and closed once no
+call is under way, so that there is nothing to close by hand.
 """
 
 from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
+import contextvars
 import http.client
 import json
 import os
@@ -25,9 +30,10 @@ import ssl
 import urllib.parse
 import urllib.request
 import weakref
-from typing import Any, BinaryIO, Dict, List, Mapping, NamedTuple, Optional, Tuple, Union
+from typing import Any, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Tuple, Union
 
-from ._api import REDIRECTS, Request, api_error, redirect_refused, unreachable_message
+from ._api import (REDIRECTS, Request, api_error, content_length, cut_answer, not_the_daemon, redirect_refused,
+                   unreachable_message)
 from ._http import is_local, settings
 from .errors import BoxforkError, DaemonUnreachable
 
@@ -39,6 +45,21 @@ _PIECE = 1 << 16
 
 class Cut(Exception):
     """The answer ended before its body did."""
+
+
+#: How many callbacks of streamed runs the running task is inside of.
+_level: "contextvars.ContextVar[int]" = contextvars.ContextVar("boxfork_level", default=0)
+
+
+@contextlib.contextmanager
+def callback() -> Iterator[None]:
+    """Around a callback of a streamed run: the calls it makes take their
+    connections from the next level, never from the one the run holds."""
+    token = _level.set(_level.get() + 1)
+    try:
+        yield
+    finally:
+        _level.reset(token)
 
 
 def _max_connections() -> int:
@@ -113,17 +134,18 @@ class _Pool:
     """
 
     def __init__(self, loop: asyncio.AbstractEventLoop, origin: _Origin, limit: int):
-        self._loop, self.origin = loop, origin
-        self._slots = asyncio.Semaphore(limit)
+        self._loop, self.origin, self._limit = loop, origin, limit
+        # The connections each level may hold; see callback().
+        self._slots: Dict[int, asyncio.Semaphore] = {}
         self._idle: List[_Link] = []
         # Calls that hold a connection or wait for one.
         self._users = 0
         self._tls = _tls_context() if origin.scheme == "https" else None
 
-    async def get(self) -> _Link:
+    async def get(self, level: int) -> _Link:
         self._users += 1
         try:
-            await self._slots.acquire()
+            await self._slots.setdefault(level, asyncio.Semaphore(self._limit)).acquire()
         except BaseException:
             self._users -= 1
             self._loop.call_soon(self._close_idle)
@@ -136,15 +158,15 @@ class _Pool:
                 link.abort()
             return await self._connect()
         except BaseException:
-            self.put(None)
+            self.put(None, level)
             raise
 
-    def put(self, link: Optional[_Link]) -> None:
+    def put(self, link: Optional[_Link], level: int) -> None:
         """Give back a connection's slot, and the connection itself if it can be used again."""
         self._users -= 1
         if link is not None:
             self._idle.append(link)
-        self._slots.release()
+        self._slots[level].release()
         # Not at once: the call that gave it back often makes its next
         # request straight away, and that one uses the same connection.
         self._loop.call_soon(self._close_idle)
@@ -224,7 +246,7 @@ class Response:
     """An answer whose status and headers arrived; its body is read with :meth:`read` or :meth:`readline`."""
 
     def __init__(self, reader: asyncio.StreamReader, status: int, reason: str, version: str,
-                 headers: http.client.HTTPMessage, method: str):
+                 headers: http.client.HTTPMessage, method: str, length: Optional[int]):
         self._r = reader
         self.status, self.reason, self.headers = status, reason, headers
         self._buf = bytearray()
@@ -236,8 +258,8 @@ class Response:
             self._mode, self._done = "none", True
         elif "chunked" in (headers.get("Transfer-Encoding") or "").lower():
             self._mode = "chunked"
-        elif headers.get("Content-Length") is not None:
-            self._mode, self._left = "length", int(headers["Content-Length"])
+        elif length is not None:
+            self._mode, self._left = "length", length
             self._done = self._left == 0
         else:
             self._mode, self.keep = "close", False
@@ -250,7 +272,7 @@ class Response:
         """The next bytes of the body, b"" at its end."""
         try:
             return await self._next()
-        except (OSError, asyncio.IncompleteReadError, ValueError) as e:
+        except (OSError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, ValueError) as e:
             raise Cut(str(e) or type(e).__name__) from None
 
     async def _next(self) -> bytes:
@@ -311,19 +333,21 @@ class _Exchange:
     """One request and its answer, as an ``async with`` block. Its
     connection is used again only if the answer was read to its end."""
 
-    def __init__(self, conn: "AsyncConnection", method: str, target: str, body: Union[None, bytes, BinaryIO],
+    def __init__(self, conn: "AsyncConnection", method: str, target: str, body: Union[None, bytes, Iterable[bytes]],
                  headers: Dict[str, str], length: Optional[int]):
         self._conn, self._method, self._target = conn, method, target
         self._body, self._headers, self._length = body, headers, length
+        self._level = 0
         self._pool: Optional[_Pool] = None
         self._link: Optional[_Link] = None
         self._res: Optional[Response] = None
 
     async def __aenter__(self) -> Response:
         self._pool = _pool(self._conn.origin)
+        self._level = _level.get()
         try:
-            self._link = await self._pool.get()
-        except OSError as e:
+            self._link = await self._pool.get(self._level)
+        except (OSError, asyncio.TimeoutError) as e:  # not an OSError before Python 3.11
             raise DaemonUnreachable(unreachable_message(self._conn.url, e)) from None
         try:
             res = await self._send()
@@ -355,7 +379,7 @@ class _Exchange:
         if not reuse:
             link.abort()
         assert self._pool is not None
-        self._pool.put(link if reuse else None)
+        self._pool.put(link if reuse else None, self._level)
 
     async def _send(self) -> Response:
         assert self._link is not None
@@ -375,11 +399,8 @@ class _Exchange:
             if isinstance(body, (bytes, bytearray, memoryview)):
                 w.write(body)
             elif body is not None:
-                # A local file: read here, a piece at a time.
-                while True:
-                    piece = body.read(_PIECE)
-                    if not piece:
-                        break
+                # Pieces of a local file, read here one at a time.
+                for piece in body:
                     w.write(piece)
                     await w.drain()
             await w.drain()
@@ -387,7 +408,7 @@ class _Exchange:
                 status_line = await r.readuntil(b"\n")
                 parts = status_line.decode("latin-1").rstrip("\r\n").split(None, 2)
                 if len(parts) < 2 or not parts[0].startswith("HTTP/") or not parts[1].isdigit():
-                    raise BoxforkError(f"{self._conn.url} did not answer as the boxfork daemon does: {status_line[:80]!r}")
+                    raise not_the_daemon(self._conn.url, repr(status_line[:80]))
                 headers = http.client.HTTPMessage()
                 line = await r.readuntil(b"\n")
                 while line not in (b"\r\n", b"\n"):
@@ -396,7 +417,8 @@ class _Exchange:
                     line = await r.readuntil(b"\n")
                 status = int(parts[1])
                 if not 100 <= status < 200:
-                    return Response(r, status, parts[2] if len(parts) > 2 else "", parts[0], headers, self._method)
+                    return Response(r, status, parts[2] if len(parts) > 2 else "", parts[0], headers, self._method,
+                                    content_length(self._conn.url, headers.get("Content-Length")))
         except (OSError, asyncio.IncompleteReadError, asyncio.LimitOverrunError) as e:
             raise DaemonUnreachable(unreachable_message(self._conn.url, e)) from None
 
@@ -414,9 +436,10 @@ class AsyncConnection:
         self.host_header = host if self.origin.port == default else f"{host}:{self.origin.port}"
 
     def open(self, method: str, path: str, *, query: Optional[Mapping[str, str]] = None,
-             body: Union[None, bytes, BinaryIO] = None, json_body: Any = None,
+             body: Union[None, bytes, Iterable[bytes]] = None, json_body: Any = None,
              length: Optional[int] = None) -> _Exchange:
-        """Send a request; ``async with`` it for the answer. A status other than 2xx raises."""
+        """Send a request; ``async with`` it for the answer. A status other than 2xx raises.
+        A body of pieces needs its ``length``."""
         target = self._prefix + path
         if query:
             target += "?" + urllib.parse.urlencode(query)
@@ -438,7 +461,7 @@ class AsyncConnection:
             try:
                 raw = await res.read()
             except Cut as e:
-                raise BoxforkError(f"the answer of the daemon at {self.url} was cut short ({e})") from None
+                raise cut_answer(self.url, e) from None
         return json.loads(raw) if raw.strip() else None
 
     async def send(self, req: Request) -> Any:

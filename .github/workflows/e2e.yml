@@ -77,6 +77,12 @@ jobs:
           BOXFORK_API_KEY="$(sudo cat /var/lib/boxfork/api-key)" BOXFORK_URL="$URL" \
             python3 -I scripts/proof/toolkit_e2e.py 2>&1 | tee "$LOGS/toolkit.log"
 
+      - name: "the async Python client (scripts/proof/aio_e2e.py)"
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          BOXFORK_API_KEY="$(sudo cat /var/lib/boxfork/api-key)" BOXFORK_URL="$URL" \
+            python3 -I scripts/proof/aio_e2e.py 2>&1 | tee "$LOGS/aio.log"
+
       - name: "warm pool (scripts/proof/pool.sh)"
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |

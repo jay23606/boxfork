@@ -16,12 +16,13 @@ import sys
 import threading
 import time
 import unittest
+from unittest import mock
 import warnings
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 import boxfork
-from boxfork import aio, sandbox
+from boxfork import _api, aio, sandbox
 from boxfork import AsyncSandbox, Sandbox
 from boxfork._ahttp import DEFAULT_MAX_CONNECTIONS
 from relay import Relay
@@ -206,6 +207,37 @@ class TestManyAtOnce(Base):
             self.assertIn("BOXFORK_MAX_CONNECTIONS", str(raised.exception))
 
 
+    def test_callbacks_that_call_the_daemon(self):
+        """A callback of a streamed run may call the daemon, also when streamed runs hold every connection."""
+        relay = Relay(self)
+
+        async def one(sbx):
+            async def note(text):
+                await sbx.files.write(os.path.join(DIR, f"note-{sbx.id}"), text)
+
+                async def deeper(more):
+                    await sbx.files.write(os.path.join(DIR, f"deeper-{sbx.id}"), more)
+                await sbx.run("echo deeper", on_stdout=deeper)
+            return (await sbx.run("echo hi", on_stdout=note)).stdout
+
+        async def main():
+            sbxs = [await AsyncSandbox.create(url=relay.url) for _ in range(2)]
+            got = await asyncio.wait_for(asyncio.gather(*(one(s) for s in sbxs)), 20)
+            files = [(await s.files.read(os.path.join(DIR, f"note-{s.id}")),
+                      await s.files.read(os.path.join(DIR, f"deeper-{s.id}"))) for s in sbxs]
+            for s in sbxs:
+                await s.kill()
+            return got, files
+
+        with max_connections(2):
+            got, files = run(main)
+        self.assertEqual(got, ["hi\n", "hi\n"])
+        self.assertEqual(files, [("hi\n", "deeper\n")] * 2)
+        # Each level of callbacks has up to 2 connections of its own: 3 levels here.
+        self.assertLessEqual(relay.most, 6)
+        self.assertTrue(closed(relay))
+
+
 class TestCancel(Base):
     def test_a_cancelled_command_is_stopped(self):
         for streamed in (False, True):
@@ -308,6 +340,43 @@ class TestAsyncOnly(Base):
         run(main)
         self.assertEqual(relay.accepted, 1)
         self.assertTrue(closed(relay))
+
+    def test_an_upload_that_fails_leaves_no_bytes_on_the_connection(self):
+        """A file that grew after its size was read: no byte past the size is sent, and the call after it works."""
+        local = os.path.join(DIR, "grew.txt")
+        with open(local, "wb") as f:
+            f.write(b"A" * 100)
+        real = _api.upload
+
+        def stale(*args):
+            req, size = real(*args)
+            return req, size - 20
+
+        async def main():
+            sbx = await AsyncSandbox.create()
+            with mock.patch.object(_api, "upload", stale), self.assertRaises(boxfork.BoxforkError) as raised:
+                await sbx.files.upload(local, os.path.join(DIR, "grew-up.txt"))
+            # At once, on the same loop: the call that comes next uses a connection of the pool.
+            after = await asyncio.wait_for(sbx.run("echo after"), 10)
+            await sbx.kill()
+            return str(raised.exception), after.stdout
+
+        with max_connections(1):
+            message, after = run(main)
+        self.assertIn("changed size during the upload", message)
+        self.assertEqual(after, "after\n")
+        self.assertFalse(os.path.exists(os.path.join(DIR, "grew-up.txt")))
+
+
+class TestErrors(unittest.TestCase):
+    def test_a_tls_handshake_that_times_out(self):
+        """asyncio.TimeoutError is not an OSError before Python 3.11; it is DaemonUnreachable all the same."""
+        async def main():
+            with mock.patch("asyncio.open_connection", side_effect=asyncio.TimeoutError()):
+                await AsyncSandbox.list(url="https://localhost:1", api_key="abx_some_key_0000000000000")
+
+        with self.assertRaises(boxfork.DaemonUnreachable):
+            run(main)
 
 
 if __name__ == "__main__":

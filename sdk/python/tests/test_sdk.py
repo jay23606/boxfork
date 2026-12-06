@@ -243,6 +243,27 @@ class TestFiles(Base):
             sbx.files.download(path("up", "nope"), os.path.join(target, "nope"))
         self.assertEqual(os.listdir(target), [])
 
+    def test_a_file_that_changes_size_during_an_upload(self):
+        """The size is read before the bytes are: a file that grows or shrinks in between fails the upload."""
+        sbx = self.sandbox()
+        local = path("changes.txt")
+        with open(local, "wb") as f:
+            f.write(b"A" * 100)
+        real = boxfork._api.upload
+        for change, word in ((-20, "more"), (+20, "fewer")):
+            # As if the file had 80 or 120 bytes when the upload asked its size.
+            def stale(*args, change=change):
+                req, size = real(*args)
+                return req, size + change
+            with mock.patch.object(boxfork._api, "upload", stale), self.assertRaises(BoxforkError) as raised:
+                sbx.files.upload(local, path("changed.txt"))
+            self.assertEqual(type(raised.exception), BoxforkError)
+            self.assertIn("changed size during the upload", str(raised.exception))
+            self.assertIn(word, str(raised.exception))
+            # No part of the file is kept, and the next call works.
+            self.assertFalse(sbx.files.exists(path("changed.txt")))
+            self.assertEqual(sbx.run("echo next").stdout, "next\n")
+
     def test_a_download_cut_short(self):
         """A daemon that promises 100 bytes and hangs up after 10."""
         listener = socket.create_server(("127.0.0.1", 0))
@@ -1274,6 +1295,30 @@ class TestTransport(Base):
                 self.Sandbox.list(url=daemon.url, api_key="abx_some_key_0000000000000")
             e = raised.exception
             self.assertEqual((type(e), e.status, e.code, str(e)), (kind, status, code, message))
+
+    def test_answers_that_break_the_rules_of_http(self):
+        """An answer that the daemon would never give is an error of the SDK, the same from both clients."""
+        head = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+        cases = [
+            (head + b"Content-Length: abc\r\n\r\n{}", "did not answer as the boxfork daemon does"),
+            (head + b"Content-Length: -5\r\n\r\n{}", "did not answer as the boxfork daemon does"),
+            (head + b"Transfer-Encoding: chunked\r\n\r\n" + b"0" * 70000 + b"2\r\n{}\r\n0\r\n\r\n", "cut short"),
+        ]
+        for answer, message in cases:
+            listener = socket.create_server(("127.0.0.1", 0))
+            self.addCleanup(listener.close)
+
+            def serve(listener=listener, answer=answer):
+                conn, _addr = listener.accept()
+                with conn:
+                    conn.recv(65536)
+                    conn.sendall(answer)
+            threading.Thread(target=serve, daemon=True).start()
+            with self.assertRaises(BoxforkError) as raised:
+                self.Sandbox.list(url="http://127.0.0.1:%d" % listener.getsockname()[1],
+                                  api_key="abx_some_key_0000000000000")
+            self.assertEqual(type(raised.exception), BoxforkError, answer[:90])
+            self.assertIn(message, str(raised.exception))
 
     def test_a_daemon_elsewhere_over_tls_is_reached_through_a_tunnel(self):
         """Through a proxy, TLS goes from end to end: the proxy sees where to, never the key."""

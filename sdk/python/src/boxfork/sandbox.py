@@ -91,7 +91,8 @@ class Files:
         """Copy a file of this machine into the sandbox, keeping its permissions."""
         req, size = _api.upload(self._sb.id, local_path, path)
         with open(local_path, "rb") as f:
-            with self._sb._conn.open(req.method, req.path, query=req.query, body=f, length=size) as res:
+            body = _api.upload_body(f, size, local_path)
+            with self._sb._conn.open(req.method, req.path, query=req.query, body=body, length=size) as res:
                 return _api.written(res.read())
 
     def download(self, path: str, local_path: str) -> int:
