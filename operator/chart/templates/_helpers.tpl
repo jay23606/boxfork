@@ -52,7 +52,7 @@ http://{{ .Release.Name }}-registry.{{ include "boxfork.systemNamespace" . }}.sv
 
 {{- define "boxfork.registryLoginSecret" -}}
 {{- if .Values.snapshots.registry.create -}}
-{{ .Release.Name }}-registry-login
+{{ .Values.snapshots.registry.loginSecret | default (printf "%s-registry-login" .Release.Name) }}
 {{- else -}}
 {{ .Values.snapshots.registry.loginSecret }}
 {{- end -}}
@@ -60,8 +60,51 @@ http://{{ .Release.Name }}-registry.{{ include "boxfork.systemNamespace" . }}.sv
 
 {{- define "boxfork.registryPullSecret" -}}
 {{- if .Values.snapshots.registry.create -}}
-{{ .Release.Name }}-registry-pull
+{{ .Values.snapshots.registry.pullSecret | default (printf "%s-registry-pull" .Release.Name) }}
 {{- else -}}
 {{ .Values.snapshots.registry.pullSecret }}
 {{- end -}}
+{{- end -}}
+
+{{- /* The pull login of the chart's registry, which its read-only registry
+       checks: a Secret with the key htpasswd. */}}
+{{- define "boxfork.registryPullLoginSecret" -}}
+{{ .Values.snapshots.registry.pullLoginSecret | default (printf "%s-registry-pull-login" .Release.Name) }}
+{{- end -}}
+
+{{- /* The settings of the chart's two registries, on the same files. The
+       push registry takes the agent's pushes and deletes. The pull
+       registry is read-only: it has no method to change or delete an
+       image, and mounts the files read-only. It reads each blob from the
+       disk, with no cache, as the push registry deletes. */}}
+{{- define "boxfork.registryConfig" -}}
+push.yml: |
+  version: 0.1
+  log:
+    fields: {service: registry-push}
+  storage:
+    filesystem: {rootdirectory: /var/lib/registry}
+    delete: {enabled: true}
+    cache: {blobdescriptor: inmemory}
+  http:
+    addr: ":5000"
+    headers:
+      X-Content-Type-Options: [nosniff]
+  auth:
+    htpasswd: {realm: boxfork, path: /auth/push/htpasswd}
+pull.yml: |
+  version: 0.1
+  log:
+    fields: {service: registry-pull}
+  storage:
+    filesystem: {rootdirectory: /var/lib/registry}
+    maintenance:
+      readonly: {enabled: true}
+      uploadpurging: {enabled: false}
+  http:
+    addr: ":5001"
+    headers:
+      X-Content-Type-Options: [nosniff]
+  auth:
+    htpasswd: {realm: boxfork, path: /auth/pull/htpasswd}
 {{- end -}}

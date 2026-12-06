@@ -4,6 +4,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -482,6 +484,127 @@ func TestTheRegistryHasALoginForEachRight(t *testing.T) {
 				t.Errorf("API rights: %v", got)
 			}
 		})
+	}
+}
+
+// podAnnotations are the annotations of the pod template of a Deployment
+// or a DaemonSet.
+func podAnnotations(t *testing.T, objs []map[string]any, kind, name string) map[string]string {
+	t.Helper()
+	var w struct {
+		Spec struct {
+			Template corev1.PodTemplateSpec `json:"template"`
+		} `json:"spec"`
+	}
+	if !find(t, objs, kind, name, &w) {
+		t.Fatalf("no %s %s", kind, name)
+	}
+	return w.Spec.Template.Annotations
+}
+
+// The agent reads its login once, at its start, and the registry its
+// hashes. A render with other logins, as helm template gives at each run,
+// gives the agent and the registry other pod templates, so that they
+// start again with the logins of their Secrets. A render that keeps the
+// logins, as helm upgrade does, keeps the pod templates, though each hash
+// has another salt.
+func TestTheAgentAndTheRegistryStartAgainWithNewLogins(t *testing.T) {
+	pods := func(objs []map[string]any) [2]map[string]string {
+		return [2]map[string]string{
+			podAnnotations(t, objs, "DaemonSet", release+"-agent"),
+			podAnnotations(t, objs, "Deployment", release+"-registry"),
+		}
+	}
+	for _, r := range renderers() {
+		t.Run(r.name, func(t *testing.T) {
+			one, two := pods(r.render(t, "")), pods(r.render(t, ""))
+			for i, what := range []string{"agent", "registry"} {
+				if len(one[i]) == 0 || maps.Equal(one[i], two[i]) {
+					t.Errorf("the %s's pod template is the same with other logins: %v, %v", what, one[i], two[i])
+				}
+			}
+		})
+	}
+	// helm upgrade: the logins are in the cluster.
+	first, err := renderGoIn(t, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cluster := map[string]map[string]any{}
+	for _, o := range first {
+		if o["kind"] == "Secret" {
+			cluster["Secret/"+o["metadata"].(map[string]any)["name"].(string)] = o
+		}
+	}
+	again, err := renderGoIn(t, "", cluster)
+	if err != nil {
+		t.Fatal(err)
+	}
+	one, two := pods(first), pods(again)
+	for i, what := range []string{"agent", "registry"} {
+		if len(one[i]) == 0 || !maps.Equal(one[i], two[i]) {
+			t.Errorf("the %s's pod template changes with the same logins: %v, %v", what, one[i], two[i])
+		}
+	}
+	if u, p := login(t, again, release+"-registry-login"); u+p == "" {
+		t.Error("no login")
+	} else if u0, p0 := login(t, first, release+"-registry-login"); u0 != u || p0 != p {
+		t.Error("the upgrade made a new push login")
+	}
+}
+
+// helm template, as GitOps tools run it, cannot see the logins in the
+// cluster. Name Secrets of your own, and the chart makes none and renders
+// the same at each run.
+func TestTheLoginsOfTheRegistryFromSecretsOfYourOwn(t *testing.T) {
+	values := `snapshots:
+  registry: {loginSecret: my-push, pullLoginSecret: my-pull-login, pullSecret: my-pull}
+`
+	for _, r := range renderers() {
+		t.Run(r.name, func(t *testing.T) {
+			objs := r.render(t, values)
+			for _, o := range objs {
+				if name := o["metadata"].(map[string]any)["name"].(string); o["kind"] == "Secret" && strings.Contains(name, "registry") {
+					t.Errorf("the chart makes the Secret %s", name)
+				}
+			}
+			var reg appsv1.Deployment
+			find(t, objs, "Deployment", release+"-registry", &reg)
+			got := mounted(reg.Spec.Template.Spec)
+			if !slices.Contains(got["push"], "secret/my-push:ro") || !slices.Contains(got["pull"], "secret/my-pull-login:ro") {
+				t.Errorf("the registry mounts %v", got)
+			}
+			var ds appsv1.DaemonSet
+			find(t, objs, "DaemonSet", release+"-agent", &ds)
+			for _, e := range ds.Spec.Template.Spec.Containers[0].Env {
+				if e.ValueFrom != nil && e.ValueFrom.SecretKeyRef != nil && e.ValueFrom.SecretKeyRef.Name != "my-push" {
+					t.Errorf("the agent's %s is from %s", e.Name, e.ValueFrom.SecretKeyRef.Name)
+				}
+			}
+			if a := args(objs, release+"-operator"); !slices.Contains(a, "--image-pull-secret=my-pull") {
+				t.Errorf("operator arguments: %v", a)
+			}
+			// The same at each run, but for the API key, which has a value of
+			// its own for this: api.apiKey.existingSecret.
+			again := r.render(t, values)
+			strip := func(objs []map[string]any) []map[string]any {
+				var out []map[string]any
+				for _, o := range objs {
+					if o["metadata"].(map[string]any)["name"] != release+"-api-key" {
+						out = append(out, o)
+					}
+				}
+				return out
+			}
+			if !reflect.DeepEqual(strip(objs), strip(again)) {
+				t.Error("two runs render other objects")
+			}
+		})
+	}
+	// All three, or none.
+	_, err := renderGoIn(t, "snapshots: {registry: {loginSecret: my-push}}", nil)
+	if err == nil || !strings.Contains(err.Error(), "pullLoginSecret") {
+		t.Errorf("a push login of your own without the others: %v", err)
 	}
 }
 

@@ -141,10 +141,21 @@ snapshots:
     # namespace of the agent. pullSecret names a Secret of type
     # kubernetes.io/dockerconfigjson for the nodes, in the release's
     # namespace, where the sandboxes are.
+    #
+    # With create: true, the chart makes the two logins of its registry and
+    # keeps them on upgrades. helm template, as GitOps tools run it, cannot
+    # see them in the cluster and makes new ones at each run. There, make
+    # the Secrets yourself and name all three: loginSecret, the push login
+    # (username, password, htpasswd), and pullLoginSecret, the pull login
+    # (htpasswd), both in the namespace of the agent; pullSecret, the pull
+    # login as kubernetes.io/dockerconfigjson for localhost:<nodePort>, in
+    # the release's namespace. After you change them, restart the agent and
+    # the registry.
     pull: ""
     endpoint: ""
     loginSecret: ""
     pullSecret: ""
+    pullLoginSecret: ""
 
 # Network policies that keep sandboxes from each other and from the cloud's
 # metadata service. They work only with a network plugin that enforces

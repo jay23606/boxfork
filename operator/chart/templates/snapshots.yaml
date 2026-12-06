@@ -15,11 +15,23 @@ metadata:
     pod-security.kubernetes.io/enforce: privileged
 ---
 {{- end }}
+{{- /* What each pod reads at its start, as a sum: a new login gives a new
+       pod template, and the pod starts again with it. */}}
+{{- $loginSum := "" }}
+{{- $registrySum := "" }}
 {{- if $reg.create }}
-{{- /* Two logins, made once and kept on upgrades: the agent pushes and
-       deletes with the one; the kubelet pulls with the other. */}}
 {{- $pushSecret := include "boxfork.registryLoginSecret" . }}
-{{- $pullSecret := printf "%s-registry-pull-login" .Release.Name }}
+{{- $pullSecret := include "boxfork.registryPullLoginSecret" . }}
+{{- $own := list $reg.loginSecret $reg.pullLoginSecret $reg.pullSecret | compact }}
+{{- if and $own (ne (len $own) 3) }}
+{{- fail "snapshots.registry: name all three Secrets of your own, loginSecret, pullLoginSecret and pullSecret, or none" }}
+{{- end }}
+{{- $registrySum = include "boxfork.registryConfig" . }}
+{{- if not $own }}
+{{- /* Two logins, made once and kept on upgrades: the agent pushes and
+       deletes with the one; the kubelet pulls with the other. helm
+       template cannot see them in the cluster and makes new ones at each
+       run: there, name Secrets of your own. */}}
 {{- $pushUser := "boxfork-push" }}
 {{- $pullUser := "boxfork-pull" }}
 {{- $pushPass := randAlphaNum 40 }}
@@ -32,6 +44,8 @@ metadata:
 {{- if and $old (index $old.data "password") }}
 {{- $pullPass = index $old.data "password" | b64dec }}
 {{- end }}
+{{- $loginSum = printf "%s:%s" $pushUser $pushPass | sha256sum }}
+{{- $registrySum = printf "%s\n%s\n%s:%s" $registrySum $loginSum $pullUser $pullPass | sha256sum }}
 {{- $pull := include "boxfork.registryPull" . }}
 # The push login: the agent pushes and deletes with it, at the push
 # registry, which checks it against the hash.
@@ -70,11 +84,9 @@ type: kubernetes.io/dockerconfigjson
 data:
   .dockerconfigjson: {{ printf "{\"auths\":{%q:{\"username\":%q,\"password\":%q,\"auth\":%q}}}" $pull $pullUser $pullPass (printf "%s:%s" $pullUser $pullPass | b64enc) | b64enc }}
 ---
-# The settings of the two registries, on the same files. The push registry
-# takes the agent's pushes and deletes. The pull registry is read-only: it
-# has no method to change or delete an image, and mounts the files
-# read-only. It reads each blob from the disk, with no cache, as the push
-# registry deletes.
+{{- else }}
+{{- $registrySum = $registrySum | sha256sum }}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -82,35 +94,7 @@ metadata:
   namespace: {{ $sys }}
   labels: {{- include "boxfork.labels" . | nindent 4 }}
 data:
-  push.yml: |
-    version: 0.1
-    log:
-      fields: {service: registry-push}
-    storage:
-      filesystem: {rootdirectory: /var/lib/registry}
-      delete: {enabled: true}
-      cache: {blobdescriptor: inmemory}
-    http:
-      addr: ":5000"
-      headers:
-        X-Content-Type-Options: [nosniff]
-    auth:
-      htpasswd: {realm: boxfork, path: /auth/push/htpasswd}
-  pull.yml: |
-    version: 0.1
-    log:
-      fields: {service: registry-pull}
-    storage:
-      filesystem: {rootdirectory: /var/lib/registry}
-      maintenance:
-        readonly: {enabled: true}
-        uploadpurging: {enabled: false}
-    http:
-      addr: ":5001"
-      headers:
-        X-Content-Type-Options: [nosniff]
-    auth:
-      htpasswd: {realm: boxfork, path: /auth/pull/htpasswd}
+  {{- include "boxfork.registryConfig" . | nindent 2 }}
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -150,6 +134,8 @@ spec:
       labels:
         {{- include "boxfork.selector" . | nindent 8 }}
         app.kubernetes.io/component: registry
+      annotations:
+        boxfork.dev/logins-and-settings: {{ $registrySum | quote }}
     spec:
       automountServiceAccountToken: false
       securityContext:
@@ -196,11 +182,11 @@ spec:
             items: [{key: pull.yml, path: config.yml}]
         - name: push-auth
           secret:
-            secretName: {{ $pushSecret }}
+            secretName: {{ include "boxfork.registryLoginSecret" . }}
             items: [{key: htpasswd, path: htpasswd}]
         - name: pull-auth
           secret:
-            secretName: {{ $pullSecret }}
+            secretName: {{ include "boxfork.registryPullLoginSecret" . }}
             items: [{key: htpasswd, path: htpasswd}]
         - name: tmp
           emptyDir: {}
@@ -303,6 +289,10 @@ spec:
       labels:
         {{- include "boxfork.selector" . | nindent 8 }}
         app.kubernetes.io/component: agent
+      {{- with $loginSum }}
+      annotations:
+        boxfork.dev/login: {{ . | quote }}
+      {{- end }}
     spec:
       serviceAccountName: {{ .Release.Name }}-agent
       {{- with $agent.nodeSelector }}

@@ -2,7 +2,9 @@ package chart
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math/rand/v2"
@@ -176,7 +178,20 @@ func funcs(tpl *template.Template) template.FuncMap {
 		// Nothing exists to look up: as helm template, which has no cluster.
 		"lookup": func(...any) map[string]any { return map[string]any{} },
 		"fail":   func(msg string) (string, error) { return "", errors.New(msg) },
-		"dict":   func() map[string]any { return map[string]any{} },
+		"sha256sum": func(s string) string {
+			sum := sha256.Sum256([]byte(s))
+			return hex.EncodeToString(sum[:])
+		},
+		// compact l: l without its empty entries.
+		"compact": func(l any) []any {
+			var out []any
+			for _, v := range asList(l) {
+				if v != nil && v != "" {
+					out = append(out, v)
+				}
+			}
+			return out
+		},
 		// dig "a" "b" default m: m.a.b, or default where a key is missing.
 		"dig": func(args ...any) any {
 			m, _ := args[len(args)-1].(map[string]any)
@@ -202,7 +217,7 @@ func funcs(tpl *template.Template) template.FuncMap {
 			}
 			return string(b)
 		},
-		"b64enc":       func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) },
+		"b64enc": func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) },
 		"b64dec": func(s string) (string, error) {
 			b, err := base64.StdEncoding.DecodeString(s)
 			return string(b), err
