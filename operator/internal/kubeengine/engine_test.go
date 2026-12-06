@@ -93,6 +93,9 @@ type bed struct {
 	// Whether the helper's listener in sandbox a takes connections. It
 	// does from its "OK" until its input ends.
 	listening bool
+	// bindsLate: the listener says "OK" but takes no connections until
+	// probing sets listening.
+	bindsLate bool
 	// probing, if set, runs when a sandbox dials addr, before it gets its
 	// answer.
 	probing func(addr string)
@@ -703,7 +706,7 @@ func network(t *testing.T, sandboxSees string, controlErr error) *bed {
 	var b *bed
 	b = newBed(t, func(_ context.Context, _ string, argv []string, stdin io.Reader, stdout, _ io.Writer) error {
 		if len(argv) == 3 && argv[0] == guest.Path && argv[1] == "listen" && argv[2] == "2" {
-			b.setListening(b.listenSays == "OK")
+			b.setListening(b.listenSays == "OK" && !b.bindsLate)
 			fmt.Fprintln(stdout, b.listenSays)
 			io.Copy(io.Discard, stdin)
 			b.setListening(false)
@@ -871,10 +874,44 @@ func TestNetworkCheckSeesTheAddressTakeConnectionsAfterTheProbe(t *testing.T) {
 	}
 }
 
+// The same before the probe: an address that starts to take connections
+// only after the probe refused the sandbox by itself.
+func TestNetworkCheckSeesTheAddressTakeConnectionsBeforeTheProbe(t *testing.T) {
+	b := network(t, "OK", nil)
+	b.bindsLate = true
+	b.probing = func(addr string) {
+		if addr == "10.244.0.9:2" {
+			b.setListening(true)
+		}
+	}
+	if ok, why := b.e.proveEnforced(ctx); ok || !strings.Contains(why, "could not connect to a sandbox's pod") {
+		t.Errorf("the listener started after the probe: got %v %q", ok, why)
+	}
+
+	b = network(t, "ERR dial tcp 10.244.0.9:2: i/o timeout", nil)
+	b.apiErr = refused
+	b.apiSees = "ERR dial tcp " + apiServer + ": connect: connection refused"
+	b.probing = func(addr string) {
+		if addr == apiServer {
+			b.mu.Lock()
+			b.apiErr = nil
+			b.mu.Unlock()
+		}
+	}
+	if ok, why := b.e.proveEnforced(ctx); ok || !strings.Contains(why, "could not connect to the Kubernetes API server") {
+		t.Errorf("the API server started after the probe: got %v %q", ok, why)
+	}
+}
+
 func TestNetworkCheckSeesAPolicyNotEnforced(t *testing.T) {
 	b := network(t, "OK", nil)
 	if ok, err := b.e.EnsureNetwork(ctx, "boxfork"); err != nil || ok {
 		t.Fatalf("got %v %v", ok, err)
+	}
+	// The reason, which the API service logs, says what happened.
+	b = network(t, "OK", nil)
+	if ok, why := b.e.proveEnforced(ctx); ok || !strings.Contains(why, "one sandbox reached another") {
+		t.Fatalf("got %v %q", ok, why)
 	}
 }
 

@@ -205,7 +205,7 @@ func outsideThePod(target string) bool {
 		return false
 	}
 	ip, err := netip.ParseAddr(host)
-	return err == nil && ip.Unmap().IsGlobalUnicast()
+	return err == nil && ip.IsGlobalUnicast()
 }
 
 // connect makes a connection from this process to addr and closes it.
