@@ -284,6 +284,12 @@ spec:
     matchLabels:
       {{- include "boxfork.selector" . | nindent 6 }}
       app.kubernetes.io/component: agent
+  # An upgrade replaces the agent of one node at a time. The saves of the
+  # other nodes go on meanwhile, and those of that node wait for its next
+  # agent.
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate: {maxUnavailable: 1, maxSurge: 0}
   template:
     metadata:
       labels:
@@ -295,6 +301,8 @@ spec:
       {{- end }}
     spec:
       serviceAccountName: {{ .Release.Name }}-agent
+      # A stopped agent ends the save it is in before it exits.
+      terminationGracePeriodSeconds: {{ $agent.stopGracePeriodSeconds }}
       {{- with $agent.nodeSelector }}
       nodeSelector: {{- toYaml . | nindent 8 }}
       {{- end }}
@@ -324,6 +332,7 @@ spec:
             - --temp-dir=/tmp
             - --max-size={{ .Values.snapshots.maxSize }}
             - --grace={{ $agent.grace }}
+            - --stop-grace={{ $agent.stopGracePeriodSeconds }}s
             {{- $np := .Values.networkPolicy }}
             - --origin-deny={{ join "," (concat $np.blockedIPv4 $np.blockedIPv6 $np.podCIDRs $np.serviceCIDRs $np.nodeCIDRs) }}
             {{- with $agent.originAllow }}

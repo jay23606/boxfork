@@ -47,6 +47,11 @@ spec:
             # The pods pull the images of snapshots with it.
             - --image-pull-secret={{ . }}
             {{- end }}
+            {{- if .Values.snapshots.moveOnDrain }}
+            # A sandbox on a node that is drained moves to another node,
+            # with its files.
+            - --move-on-drain
+            {{- end }}
             {{- end }}
           env:
             - name: POD_NAMESPACE

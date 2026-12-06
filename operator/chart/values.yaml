@@ -108,6 +108,12 @@ join:
 # starts from that image on any node.
 snapshots:
   enabled: true
+  # The operator moves each running sandbox off a node that is cordoned, as
+  # kubectl drain does first, or that an autoscaler marks to be removed. The
+  # node agent saves its files, and its next pod starts from them on another
+  # node, under the same ID. Its processes do not move. Each sandbox has a
+  # PodDisruptionBudget that refuses the eviction of its pod meanwhile.
+  moveOnDrain: true
   # The longest wait for the agent to save a sandbox's files.
   saveTimeout: 5m
   # The namespace of the node agent and the registry. The agent has the
@@ -129,6 +135,9 @@ snapshots:
     # How long the agents of other nodes wait before they delete the image
     # of a deleted SandboxSnapshot, when the agent that saved it is gone.
     grace: 2m
+    # How long a stopped agent has to end the save it is in, as in an
+    # upgrade, which replaces the agent of one node at a time.
+    stopGracePeriodSeconds: 330
     # Room for the layers of the saves, until they are in the registry. The
     # agent saves two at once: give at least twice maxSize.
     tempSize: 10Gi

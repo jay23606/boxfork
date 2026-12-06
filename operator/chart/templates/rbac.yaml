@@ -14,8 +14,11 @@ metadata:
   labels: {{- include "boxfork.labels" . | nindent 4 }}
 automountServiceAccountToken: true
 ---
+{{- $moves := and .Values.snapshots.enabled .Values.snapshots.moveOnDrain }}
 # The operator reads Sandboxes, writes their status, and makes their pods.
-# It deletes nothing: a pod goes with its Sandbox, by the garbage collector.
+# A pod goes with its Sandbox, by the garbage collector. With moves, the
+# operator also deletes the pod that a moved sandbox left, after the node
+# agent saved its files.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -33,9 +36,24 @@ rules:
   - apiGroups: [boxfork.dev]
     resources: [sandboxes/finalizers]
     verbs: [update]
+  {{- if $moves }}
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch, create, delete]
+  # Each Sandbox's budget refuses the eviction of its pod while the
+  # operator moves it.
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: [get, list, watch, create]
+  # The node agent saves the files of a sandbox that moves.
+  - apiGroups: [boxfork.dev]
+    resources: [sandboxsnapshots]
+    verbs: [get, list, watch, create]
+  {{- else }}
   - apiGroups: [""]
     resources: [pods]
     verbs: [get, list, watch, create]
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -101,6 +119,34 @@ subjects:
     name: {{ .Release.Name }}-api
     namespace: {{ .Release.Namespace }}
 ---
+{{- if $moves }}
+# The operator moves the sandboxes off a node that is cordoned, or that an
+# autoscaler marks to be removed: it reads the nodes.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-{{ .Release.Name }}-operator-nodes
+  labels: {{- include "boxfork.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-{{ .Release.Name }}-operator-nodes
+  labels: {{- include "boxfork.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-{{ .Release.Name }}-operator-nodes
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}-operator
+    namespace: {{ .Release.Namespace }}
+---
+{{- end }}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
