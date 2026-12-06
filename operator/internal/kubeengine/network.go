@@ -65,13 +65,13 @@ func (e *Engine) log() *slog.Logger {
 
 // proveEnforced starts two sandboxes, a and b, and waits until the operator
 // sees the network policy in effect on both pods. The helper in a listens on
-// a port, and this process connects to it: so a can be reached. Then b tries
-// the same through the helper. Under a network policy the network enforces,
-// b gets no answer, or a refusal from a network that rejects what it denies.
-// That shows what comes in. For what goes out, this process connects to the
-// Kubernetes API server, and b tries the same: the policy keeps sandboxes
-// from it, so b must not connect either. It reports whether all that is so,
-// and if not, why.
+// a port, and this process connects to it before and after b tries the same
+// through the helper: so a can be reached all through. Under a network policy
+// the network enforces, b gets no answer, or a refusal from a network that
+// rejects what it denies. That shows what comes in. For what goes out, this
+// process and b do the same with the Kubernetes API server: the policy keeps
+// sandboxes from it, so b must not connect either. It reports whether all
+// that is so, and if not, why.
 func (e *Engine) proveEnforced(ctx context.Context) (bool, string) {
 	var suffix [4]byte
 	rand.Read(suffix[:])
@@ -137,20 +137,10 @@ func (e *Engine) proveEnforced(ctx context.Context) (bool, string) {
 	if line, err := firstLine(ctx, listener, 20*time.Second); err != nil || line != "OK" {
 		return false, fmt.Sprintf("the check's listener did not start (%q, %v)", line, err)
 	}
-	target := net.JoinHostPort(a.Status.PodIP, probePort)
-
-	dctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	conn, err := e.cfg.Dial(dctx, "tcp", target)
-	cancel()
-	if err != nil {
-		return false, "the API service could not connect to a sandbox's pod, so the check cannot tell whether the policy is enforced: " + err.Error()
-	}
-	conn.Close()
-
-	line, err := e.ask(ctx, base+"-b", 20*time.Second, guest.Path, "dial", target)
+	line, why := e.probe(ctx, base+"-b", "a sandbox's pod", net.JoinHostPort(a.Status.PodIP, probePort))
 	switch {
-	case err != nil:
-		return false, "the check could not run its probe: " + err.Error()
+	case why != "":
+		return false, why
 	case line == "OK":
 		return false, "one sandbox reached another (" + line + "): the cluster's network does not enforce network policies. Install a network plugin that does, such as Calico or Cilium"
 	case !kept(line):
@@ -160,17 +150,10 @@ func (e *Engine) proveEnforced(ctx context.Context) (bool, string) {
 	if e.cfg.APIServer == "" {
 		return false, "the check has no address of the Kubernetes API server, so it cannot see the policy keep sandboxes from anything"
 	}
-	dctx, cancel = context.WithTimeout(ctx, 5*time.Second)
-	conn, err = e.cfg.Dial(dctx, "tcp", e.cfg.APIServer)
-	cancel()
-	if err != nil {
-		return false, "the API service could not reach the Kubernetes API server at " + e.cfg.APIServer + ", so the check cannot tell whether a sandbox can: " + err.Error()
-	}
-	conn.Close()
-	line, err = e.ask(ctx, base+"-b", 20*time.Second, guest.Path, "dial", e.cfg.APIServer)
+	line, why = e.probe(ctx, base+"-b", "the Kubernetes API server", e.cfg.APIServer)
 	switch {
-	case err != nil:
-		return false, "the check could not run its probe: " + err.Error()
+	case why != "":
+		return false, why
 	case line == "OK":
 		return false, "a sandbox reached the Kubernetes API server at " + e.cfg.APIServer + " (" + line + "), which the network policy keeps sandboxes from: " +
 			"the network plugin does not enforce what goes out of a pod, or the chart's networkPolicy.serviceCIDRs and nodeCIDRs do not hold that address"
@@ -183,12 +166,45 @@ func (e *Engine) proveEnforced(ctx context.Context) (bool, string) {
 // probePort is the port of the check's listener in sandbox a.
 const probePort = "2"
 
+// probe has the helper in sandbox b dial target, the address of what. This
+// process connects to target before and after that, so a refusal that b gets
+// is the network's: the address took connections all through. probe returns
+// b's answer, or why the check cannot use it.
+func (e *Engine) probe(ctx context.Context, b, what, target string) (line, why string) {
+	if err := e.connect(ctx, target); err != nil {
+		return "", "the API service could not connect to " + what + " at " + target + ", so the check cannot tell whether a sandbox can: " + err.Error()
+	}
+	line, err := e.ask(ctx, b, 20*time.Second, guest.Path, "dial", target)
+	if err != nil {
+		return "", "the check could not run its probe: " + err.Error()
+	}
+	if !kept(line) {
+		return line, ""
+	}
+	if err := e.connect(ctx, target); err != nil {
+		return "", "the API service could not connect to " + what + " at " + target + " after the probe, so the probe's answer can be from the address, not from the network: " + err.Error()
+	}
+	return line, ""
+}
+
+// connect makes a connection from this process to addr and closes it.
+func (e *Engine) connect(ctx context.Context, addr string) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	conn, err := e.cfg.Dial(ctx, "tcp", addr)
+	if err != nil {
+		return err
+	}
+	conn.Close()
+	return nil
+}
+
 // kept reports whether the helper's dial to an address that this process
-// reached was kept from it. No answer in time shows the policy, where the
-// network drops what it denies. So does "connection refused", where the
-// network rejects it with an error, as kube-router in k3s does: the address
-// takes connections, so the refusal is the network's. No route to an
-// address, say, shows nothing about the policy.
+// reached before and after was kept from it. No answer in time shows the
+// policy, where the network drops what it denies. So does "connection
+// refused", where the network rejects it with an error, as kube-router in
+// k3s does: the address took connections, so the refusal is the network's.
+// No route to an address, say, shows nothing about the policy.
 func kept(line string) bool {
 	return strings.HasPrefix(line, "ERR ") && (strings.HasSuffix(line, "i/o timeout") || strings.HasSuffix(line, "connection refused"))
 }

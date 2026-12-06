@@ -90,6 +90,25 @@ type bed struct {
 	apiSees    string
 	apiErr     error
 	listenSays string
+	// Whether the helper's listener in sandbox a takes connections. It
+	// does from its "OK" until its input ends.
+	listening bool
+	// probing, if set, runs when a sandbox dials addr, before it gets its
+	// answer.
+	probing func(addr string)
+}
+
+// setListening says whether the listener in sandbox a takes connections.
+func (b *bed) setListening(up bool) {
+	b.mu.Lock()
+	b.listening = up
+	b.mu.Unlock()
+}
+
+func (b *bed) isListening() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.listening
 }
 
 func newBed(t *testing.T, ex execFunc, objs ...client.Object) *bed {
@@ -671,8 +690,11 @@ func TestVolumesAreClaims(t *testing.T) {
 }
 
 // network is a cluster for the network check: the helper of a sandbox
-// listens, this process connects to it unless controlErr, and a sandbox gets
-// sandboxSees when it tries the same.
+// listens until its input ends, this process connects to it while it listens
+// unless controlErr, and a sandbox gets sandboxSees when it tries the same.
+// Once the listener is gone, the pod's kernel refuses a connection that the
+// network lets through: a sandbox then gets "connection refused", unless
+// the network drops what it got.
 func network(t *testing.T, sandboxSees string, controlErr error) *bed {
 	np := &networkingv1.NetworkPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: "boxfork-sandboxes", Namespace: ns},
@@ -681,15 +703,24 @@ func network(t *testing.T, sandboxSees string, controlErr error) *bed {
 	var b *bed
 	b = newBed(t, func(_ context.Context, _ string, argv []string, stdin io.Reader, stdout, _ io.Writer) error {
 		if len(argv) == 3 && argv[0] == guest.Path && argv[1] == "listen" && argv[2] == "2" {
+			b.setListening(b.listenSays == "OK")
 			fmt.Fprintln(stdout, b.listenSays)
 			io.Copy(io.Discard, stdin)
+			b.setListening(false)
 			return nil
 		}
 		if len(argv) != 3 || argv[0] != guest.Path || argv[1] != "dial" {
 			return fmt.Errorf("unexpected probe %v", argv)
 		}
+		if b.probing != nil {
+			b.probing(argv[2])
+		}
 		switch argv[2] {
 		case "10.244.0.9:2":
+			if !b.isListening() && !strings.HasSuffix(sandboxSees, "i/o timeout") {
+				fmt.Fprintln(stdout, "ERR dial tcp 10.244.0.9:2: connect: connection refused")
+				return nil
+			}
 			fmt.Fprintln(stdout, sandboxSees)
 		case apiServer:
 			fmt.Fprintln(stdout, b.apiSees)
@@ -707,12 +738,18 @@ func network(t *testing.T, sandboxSees string, controlErr error) *bed {
 			if controlErr != nil {
 				return nil, controlErr
 			}
+			if !b.isListening() {
+				return nil, refused
+			}
 			ours, theirs := net.Pipe()
 			theirs.Close()
 			return ours, nil
 		case apiServer:
-			if b.apiErr != nil {
-				return nil, b.apiErr
+			b.mu.Lock()
+			err := b.apiErr
+			b.mu.Unlock()
+			if err != nil {
+				return nil, err
 			}
 			ours, theirs := net.Pipe()
 			theirs.Close()
@@ -739,7 +776,7 @@ func TestNetworkCheckProvesWhatGoesOutToo(t *testing.T) {
 	}{
 		{"the sandbox reaches it", "OK", nil, apiServer, "reached the Kubernetes API server"},
 		{"no route", "ERR dial tcp " + apiServer + ": connect: no route to host", nil, apiServer, "does not show the policy"},
-		{"this process does not reach it", "ERR dial tcp " + apiServer + ": i/o timeout", errors.New("i/o timeout"), apiServer, "could not reach the Kubernetes API server"},
+		{"this process does not reach it", "ERR dial tcp " + apiServer + ": i/o timeout", errors.New("i/o timeout"), apiServer, "could not connect to the Kubernetes API server"},
 		{"no address to check with", "", nil, "", "no address"},
 	} {
 		b := network(t, "ERR dial tcp 10.244.0.9:2: i/o timeout", nil)
@@ -778,6 +815,35 @@ func TestNetworkCheckCountsARejectAsKeptApart(t *testing.T) {
 	b.apiSees = "ERR dial tcp " + apiServer + ": connect: connection refused"
 	if ok, why := b.e.proveEnforced(ctx); !ok {
 		t.Fatalf("a policy that rejects: got %v %q", ok, why)
+	}
+}
+
+// A refusal shows the policy only if the address took connections before the
+// probe and still takes them after it. A listener that ends during the probe
+// refuses by itself, also on a network that lets everything through. So does
+// an API server that stops.
+func TestNetworkCheckSeesTheAddressTakeConnectionsAfterTheProbe(t *testing.T) {
+	b := network(t, "OK", nil)
+	b.probing = func(addr string) {
+		if addr == "10.244.0.9:2" {
+			b.setListening(false)
+		}
+	}
+	if ok, why := b.e.proveEnforced(ctx); ok || !strings.Contains(why, "after the probe") {
+		t.Errorf("the listener ended during the probe: got %v %q", ok, why)
+	}
+
+	b = network(t, "ERR dial tcp 10.244.0.9:2: connect: connection refused", nil)
+	b.apiSees = "ERR dial tcp " + apiServer + ": connect: connection refused"
+	b.probing = func(addr string) {
+		if addr == apiServer {
+			b.mu.Lock()
+			b.apiErr = refused
+			b.mu.Unlock()
+		}
+	}
+	if ok, why := b.e.proveEnforced(ctx); ok || !strings.Contains(why, "after the probe") {
+		t.Errorf("the API server stopped during the probe: got %v %q", ok, why)
 	}
 }
 
