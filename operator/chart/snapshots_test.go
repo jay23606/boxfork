@@ -10,6 +10,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -110,6 +111,37 @@ func TestTheNodeAgentHasTheLeastRights(t *testing.T) {
 				if !slices.Contains(a, w) {
 					t.Errorf("agent arguments %v lack %s", a, w)
 				}
+			}
+		})
+	}
+}
+
+// A sandbox writes at most a limit of disk, and a snapshot holds at most a
+// limit of bytes, which the agent's temporary folder holds twice: the agent
+// saves two snapshots at once. A larger one fails its save; it does not get
+// the agent evicted.
+func TestTheLimitsOfDisk(t *testing.T) {
+	for _, r := range renderers() {
+		t.Run(r.name, func(t *testing.T) {
+			objs := r.render(t, "")
+			if a := args(objs, release+"-operator"); !slices.Contains(a, "--sandbox-ephemeral-storage=10Gi") {
+				t.Errorf("operator arguments: %v", a)
+			}
+			if a := args(objs, release+"-agent"); !slices.Contains(a, "--max-size=4Gi") {
+				t.Errorf("agent arguments: %v", a)
+			}
+			var ds appsv1.DaemonSet
+			find(t, objs, "DaemonSet", release+"-agent", &ds)
+			var temp *resource.Quantity
+			for _, v := range ds.Spec.Template.Spec.Volumes {
+				if v.Name == "tmp" && v.EmptyDir != nil {
+					temp = v.EmptyDir.SizeLimit
+				}
+			}
+			max := resource.MustParse("4Gi")
+			max.Add(max)
+			if temp == nil || temp.Cmp(max) < 0 {
+				t.Errorf("the agent's temporary folder, %v, holds less than two snapshots of the largest size", temp)
 			}
 		})
 	}

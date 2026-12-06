@@ -15,6 +15,7 @@ import (
 
 	"github.com/opencontainers/go-digest"
 	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 
 	"boxfork/operator/internal/registry"
 )
@@ -26,6 +27,9 @@ const (
 	dockerConfig   = "application/vnd.docker.container.image.v1+json"
 	dockerLayer    = "application/vnd.docker.image.rootfs.diff.tar.gzip"
 )
+
+// ErrTooLarge is a save of more files than a snapshot may hold.
+var ErrTooLarge = errors.New("the files of the sandbox are more than a snapshot may hold")
 
 // Blob is one blob of an image: a layer or its config.
 type Blob struct {
@@ -126,11 +130,12 @@ func stack(manifest ocispec.Manifest, config []byte, layer ocispec.Descriptor, d
 // compress writes the layer of saved files, a tar, as gzip to w, without the
 // entries under the paths that drop names. It returns the digest of the
 // tar it wrote (the layer's diff ID), and the digest and size of what went
-// to w.
-func compress(r io.Reader, w io.Writer, drop []string) (diffID, sum digest.Digest, size int64, err error) {
+// to w. With max above zero, it stops with ErrTooLarge before w gets more
+// than max bytes.
+func compress(r io.Reader, w io.Writer, drop []string, max int64) (diffID, sum digest.Digest, size int64, err error) {
 	zipped := sha256.New()
-	count := &counter{}
-	gz := gzip.NewWriter(io.MultiWriter(w, zipped, count))
+	count := &counter{max: max}
+	gz := gzip.NewWriter(io.MultiWriter(count, w, zipped))
 	plain := sha256.New()
 	if err := filterLayer(r, io.MultiWriter(gz, plain), drop); err != nil {
 		return "", "", 0, err
@@ -141,9 +146,14 @@ func compress(r io.Reader, w io.Writer, drop []string) (diffID, sum digest.Diges
 	return digest.NewDigest(digest.SHA256, plain), digest.NewDigest(digest.SHA256, zipped), count.n, nil
 }
 
-type counter struct{ n int64 }
+// counter counts what goes through it, and refuses what would take it past
+// max, when max is above zero.
+type counter struct{ n, max int64 }
 
 func (c *counter) Write(p []byte) (int, error) {
+	if c.max > 0 && c.n+int64(len(p)) > c.max {
+		return 0, fmt.Errorf("%w: more than %s compressed", ErrTooLarge, resource.NewQuantity(c.max, resource.BinarySI))
+	}
 	c.n += int64(len(p))
 	return len(p), nil
 }

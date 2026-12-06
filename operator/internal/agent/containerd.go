@@ -58,6 +58,10 @@ type Containerd struct {
 	// from, for the layers the node no longer keeps: containerd can drop a
 	// layer once it is unpacked (discard_unpacked_layers).
 	Origin remotes.Resolver
+	// MaxSize is the most bytes the new layer of a save may have,
+	// compressed; zero for no limit. It keeps a save from filling TempDir,
+	// for which the kubelet would evict the agent in each save of it.
+	MaxSize int64
 
 	// diffing holds a lock for each container in a diff: two saves of one
 	// container at once would each resume it in the other's diff.
@@ -169,7 +173,7 @@ func (c *Containerd) Save(ctx context.Context, req Request) (_ *Image, err error
 	for _, m := range spec.Mounts {
 		drop = append(drop, m.Destination)
 	}
-	diffID, sum, size, err := compress(content.NewReader(ra), file, drop)
+	diffID, sum, size, err := compress(content.NewReader(ra), file, drop, c.MaxSize)
 	if err != nil {
 		return nil, err
 	}

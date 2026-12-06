@@ -38,6 +38,9 @@ spec:
             # the policy in effect on its pod.
             - --network-policy-check
             {{- end }}
+            {{- with .Values.operator.sandboxEphemeralStorage }}
+            - --sandbox-ephemeral-storage={{ . }}
+            {{- end }}
             {{- if .Values.snapshots.enabled }}
             {{- with include "boxfork.registryPullSecret" . }}
             # The pods pull the images of snapshots with it.

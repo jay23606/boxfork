@@ -76,6 +76,11 @@ type SandboxSnapshotStatus struct {
 	// NodeName is the node whose agent saved the files.
 	// +optional
 	NodeName string `json:"nodeName,omitempty"`
+	// Attempts is how many saves the node agent started. A save that
+	// started and did not end, as when the agent was killed or evicted in
+	// it, is not tried again: the snapshot fails.
+	// +optional
+	Attempts int32 `json:"attempts,omitempty"`
 	// SourceImage is the image the Sandbox ran.
 	// +optional
 	SourceImage string `json:"sourceImage,omitempty"`

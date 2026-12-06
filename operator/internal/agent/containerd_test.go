@@ -6,8 +6,11 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
+	"os"
 	"path"
 	"strings"
 	"sync"
@@ -56,7 +59,9 @@ func newFakeNode(t *testing.T) *fakeNode {
 	return &fakeNode{t: t, store: store, images: map[string]images.Image{}, containers: map[string]*fakeContainer{}}
 }
 
-func (n *fakeNode) saver() *Containerd { return &Containerd{Client: n, TempDir: n.t.TempDir()} }
+func (n *fakeNode) saver() *Containerd {
+	return &Containerd{Client: n, TempDir: n.t.TempDir(), MaxSize: 1 << 20}
+}
 
 func (n *fakeNode) WithLease(ctx context.Context, _ ...leases.Opt) (context.Context, func(context.Context) error, error) {
 	return ctx, func(context.Context) error { return nil }, nil
@@ -609,5 +614,34 @@ func TestTwoSavesOfTheSameFilesGiveOneImage(t *testing.T) {
 	}
 	if digests[0] != digests[1] {
 		t.Fatalf("two images of the same files: %v", digests)
+	}
+}
+
+// A sandbox that wrote more than a snapshot may hold, compressed, fails its
+// save with why, leaves nothing in the agent's temporary folder, and runs on.
+func TestASaveLargerThanTheLimitFails(t *testing.T) {
+	n := newFakeNode(t)
+	base, chain := n.addImage("docker.io/library/base:1", tarOf(t, []entry{{name: "etc/os-release", body: "base 1"}}))
+	noise := make([]byte, 256<<10)
+	rand.NewChaCha8([32]byte{3}).Read(noise)
+	c := n.addContainer("c1", "docker.io/library/base:1", chain, tarOf(t, []entry{{name: "big.bin", body: string(noise)}}))
+
+	saver := n.saver()
+	saver.MaxSize = 64 << 10
+	img, err := saver.Save(context.Background(), Request{Container: "c1", ImageID: n.imageID(base)})
+	if !errors.Is(err, ErrTooLarge) {
+		if err == nil {
+			img.Release()
+		}
+		t.Fatalf("a save of %d bytes of noise with a limit of %d: %v", len(noise), saver.MaxSize, err)
+	}
+	if !strings.Contains(err.Error(), "64Ki") {
+		t.Errorf("the reason does not give the limit: %v", err)
+	}
+	if left, _ := os.ReadDir(saver.TempDir); len(left) != 0 {
+		t.Errorf("left in the temporary folder: %v", left)
+	}
+	if st, _ := c.task.state(); st != containerd.Running {
+		t.Errorf("the sandbox is %s", st)
 	}
 }

@@ -26,6 +26,10 @@ runtimeClass:
   offlineHandler: runsc-offline
 
 operator:
+  # The most disk each sandbox writes: its files and its logs. The kubelet
+  # evicts a sandbox that writes more, and the node keeps this much for
+  # each sandbox, as for its CPUs and memory. Empty: no limit.
+  sandboxEphemeralStorage: 10Gi
   resources:
     requests: {cpu: 50m, memory: 64Mi}
     limits: {cpu: 500m, memory: 256Mi}
@@ -70,6 +74,9 @@ snapshots:
   enabled: true
   # The longest wait for the agent to save a sandbox's files.
   saveTimeout: 5m
+  # The most bytes a snapshot holds: the layer of the sandbox's files,
+  # compressed. A larger one fails, with the reason in its status.
+  maxSize: 4Gi
   agent:
     # The socket of containerd on each node. The agent works only with
     # containerd.
@@ -77,7 +84,8 @@ snapshots:
     # How long the agents of other nodes wait before they delete the image
     # of a deleted SandboxSnapshot, when the agent that saved it is gone.
     grace: 2m
-    # Room for the largest layer a save writes, until it is in the registry.
+    # Room for the layers of the saves, until they are in the registry. The
+    # agent saves two at once: give at least twice maxSize.
     tempSize: 10Gi
     nodeSelector: {}
     tolerations: []

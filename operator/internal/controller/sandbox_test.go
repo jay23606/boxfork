@@ -214,7 +214,7 @@ func TestReconcileTwiceChangesNothing(t *testing.T) {
 func TestPodThatExistsAlreadyIsNotMadeAgain(t *testing.T) {
 	// A crash after the pod was made and before the status was written.
 	sb := newSandbox("box", nil)
-	pod := podFor(sb, helper, "")
+	pod := podFor(sb, helper, "", resource.Quantity{})
 	tru := true
 	pod.OwnerReferences = []metav1.OwnerReference{{APIVersion: "boxfork.dev/v1alpha1", Kind: "Sandbox", Name: "box", UID: sb.UID, Controller: &tru}}
 	b := newBed(t, sb, pod)
@@ -404,6 +404,25 @@ func TestASandboxPodRunsUnderTheDefaultSyscallFilter(t *testing.T) {
 		if sc := c.SecurityContext; sc == nil || sc.AllowPrivilegeEscalation == nil || *sc.AllowPrivilegeEscalation ||
 			(sc.SeccompProfile != nil && sc.SeccompProfile.Type != corev1.SeccompProfileTypeRuntimeDefault) {
 			t.Errorf("container %s: %+v", c.Name, sc)
+		}
+	}
+}
+
+// A sandbox pod has a limit of disk: a sandbox that writes more is evicted,
+// and not the node agent, whose save of it would fill the agent's disk. The
+// node keeps that much for it, as for its CPUs and memory.
+func TestASandboxPodHasALimitOfDisk(t *testing.T) {
+	b := newBed(t, newSandbox("with", nil), newSandbox("without", nil))
+	b.r.EphemeralStorage = resource.MustParse("10Gi")
+	b.reconcile("with")
+	b.r.EphemeralStorage = resource.Quantity{}
+	b.reconcile("without")
+	for _, p := range b.pods() {
+		res := p.Spec.Containers[0].Resources
+		lim, req := res.Limits[corev1.ResourceEphemeralStorage], res.Requests[corev1.ResourceEphemeralStorage]
+		want := map[string]string{"with": "10Gi", "without": "0"}[p.Name]
+		if lim.String() != want || req.String() != want {
+			t.Errorf("%s: limit %s, request %s, want %s", p.Name, lim.String(), req.String(), want)
 		}
 	}
 }

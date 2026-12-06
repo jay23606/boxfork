@@ -117,8 +117,17 @@ func runOperator(args []string) error {
 	policyCheck := fl.Bool("network-policy-check", false, "check that the network policy of sandboxes applies to each running pod (condition NetworkPolicy); the API service waits for it")
 	probeTimeout := fl.Duration("network-probe-timeout", 500*time.Millisecond, "how long a pod has to answer the network policy check")
 	pullSecret := fl.String("image-pull-secret", "", "the secret each sandbox pod logs in to the registry of snapshots with")
+	disk := fl.String("sandbox-ephemeral-storage", "", "the most disk each sandbox writes, its files and its logs, such as 10Gi; the kubelet evicts a sandbox that writes more (empty: no limit)")
 	if err := parse(fl, args); err != nil {
 		return err
+	}
+	var ephemeral resource.Quantity
+	if *disk != "" {
+		q, err := resource.ParseQuantity(*disk)
+		if err != nil {
+			return fmt.Errorf("--sandbox-ephemeral-storage: %w", err)
+		}
+		ephemeral = q
 	}
 	if *namespace == "" || *helperImage == "" {
 		return errors.New("--namespace and --helper-image are required")
@@ -143,7 +152,8 @@ func runOperator(args []string) error {
 		return err
 	}
 	ctx := ctrl.SetupSignalHandler()
-	r := &controller.SandboxReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Scheme: scheme, HelperImage: *helperImage, Release: *release, PullSecret: *pullSecret}
+	r := &controller.SandboxReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Scheme: scheme, HelperImage: *helperImage, Release: *release, PullSecret: *pullSecret,
+		EphemeralStorage: ephemeral}
 	if *policyCheck {
 		own := types.NamespacedName{Namespace: *namespace, Name: os.Getenv("POD_NAME")}
 		if own.Name == "" {

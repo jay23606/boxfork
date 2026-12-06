@@ -138,6 +138,12 @@ func (a *Agent) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, e
 	if snap.Status.Phase.Done() || (snap.Status.NodeName != "" && snap.Status.NodeName != a.Node) {
 		return ctrl.Result{}, nil
 	}
+	// A save that started and did not end: the agent was killed or evicted
+	// in it. A second try would likely stop the same way, again and again.
+	if snap.Status.Attempts > 0 {
+		return ctrl.Result{}, a.finish(ctx, &snap, v1alpha1.SnapshotFailed, fmt.Sprintf(
+			"the save of the files on node %s started and did not end: the node agent stopped in it, as when it is killed or evicted. Make a new snapshot", a.Node))
+	}
 	pod, save, why, err := a.podOf(ctx, &snap)
 	switch {
 	case err != nil:
@@ -161,6 +167,7 @@ func (a *Agent) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, e
 	}
 	snap.Status.Phase = snap.Status.Phase.Next(v1alpha1.SnapshotPending)
 	snap.Status.NodeName = a.Node
+	snap.Status.Attempts++
 	snap.Status.Message = "saving the files of the sandbox on node " + a.Node
 	if err := a.Client.Status().Update(ctx, &snap); err != nil {
 		return requeueOnConflict(err)

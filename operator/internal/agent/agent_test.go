@@ -143,7 +143,7 @@ func TestTheAgentOfTheSandboxsNodeSavesItsFiles(t *testing.T) {
 	s := b.snapshot("snap-a")
 	d := b.reg.manifests["boxfork/boxfork-snapshot:snap-a"]
 	if s.Status.Phase != v1alpha1.SnapshotReady || s.Status.Image != "localhost:30500/boxfork/boxfork-snapshot:snap-a@"+d ||
-		s.Status.NodeName != "node-a" || s.Status.Layers != 2 || s.Status.Size != 9 ||
+		s.Status.NodeName != "node-a" || s.Status.Attempts != 1 || s.Status.Layers != 2 || s.Status.Size != 9 ||
 		s.Status.SourceImage != "docker.io/library/ubuntu:24.04" || s.Status.Message != "" {
 		t.Fatalf("status: %+v", s.Status)
 	}
@@ -217,6 +217,24 @@ func TestASaveThatFailsSaysWhy(t *testing.T) {
 	b.saver.err = nil
 	b.reconcile(b.agent("node-a"), "snap-a")
 	if len(b.saver.saved) != 1 {
+		t.Fatalf("tried again: %v", b.saver.saved)
+	}
+}
+
+// A save that started and did not end, as when the agent was killed or
+// evicted in it, fails when the agent starts again: a second try would
+// likely stop the same way, and the agent would never get past it.
+func TestASaveThatDidNotEndIsNotTriedAgain(t *testing.T) {
+	stopped := snapshotOf("snap-a", "sbx", nil)
+	stopped.Finalizers = []string{v1alpha1.FinalizerImage}
+	stopped.Status = v1alpha1.SandboxSnapshotStatus{Phase: v1alpha1.SnapshotPending, NodeName: "node-a", Attempts: 1}
+	b := newBed(t, append(running("sbx", "node-a", "c1"), stopped)...)
+	b.reconcile(b.agent("node-a"), "snap-a")
+	s := b.snapshot("snap-a")
+	if s.Status.Phase != v1alpha1.SnapshotFailed || !strings.Contains(s.Status.Message, "did not end") {
+		t.Fatalf("%+v", s.Status)
+	}
+	if len(b.saver.saved) != 0 {
 		t.Fatalf("tried again: %v", b.saver.saved)
 	}
 }

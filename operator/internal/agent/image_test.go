@@ -6,7 +6,9 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"math/rand/v2"
 	"slices"
 	"strings"
 	"testing"
@@ -102,7 +104,7 @@ func TestTheSavedLayerLeavesOutTheMountPoints(t *testing.T) {
 func TestCompressGivesTheDigestsOfWhatItWrote(t *testing.T) {
 	layer := tarOf(t, []entry{{name: "etc/hosts"}, {name: "a.txt", body: "a"}})
 	var zipped bytes.Buffer
-	diffID, sum, size, err := compress(bytes.NewReader(layer), &zipped, []string{"/etc/hosts"})
+	diffID, sum, size, err := compress(bytes.NewReader(layer), &zipped, []string{"/etc/hosts"}, 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,6 +121,28 @@ func TestCompressGivesTheDigestsOfWhatItWrote(t *testing.T) {
 	}
 	if names := namesIn(t, plain); len(names) != 1 || names["a.txt"] != "a" {
 		t.Fatalf("the tar holds %v", names)
+	}
+}
+
+// A layer larger than the limit of a snapshot, compressed, stops the save
+// while it compresses: the file it writes to never grows past the limit
+// by much, so the agent's disk does not fill and the kubelet does not
+// evict it.
+func TestCompressStopsAtTheLimit(t *testing.T) {
+	noise := make([]byte, 256<<10)
+	rand.NewChaCha8([32]byte{1}).Read(noise)
+	layer := tarOf(t, []entry{{name: "big.bin", body: string(noise)}})
+	var out bytes.Buffer
+	_, _, _, err := compress(bytes.NewReader(layer), &out, nil, 64<<10)
+	if !errors.Is(err, ErrTooLarge) {
+		t.Fatalf("compress of %d bytes of noise with a limit of %d: %v", len(noise), 64<<10, err)
+	}
+	if out.Len() > 64<<10 {
+		t.Fatalf("wrote %d bytes, past the limit", out.Len())
+	}
+	// Under the limit it is a layer as before.
+	if _, _, size, err := compress(bytes.NewReader(layer), io.Discard, nil, 1<<20); err != nil || size < 256<<10 {
+		t.Fatalf("size %d: %v", size, err)
 	}
 }
 

@@ -30,8 +30,8 @@ const (
 // podFor is the pod a Sandbox runs as. helperImage is an image that, run with
 // HelperDir mounted, copies the boxfork helper to guest.Path. pullSecret,
 // when set, is the secret the kubelet logs in to the registry of snapshots
-// with.
-func podFor(sb *v1alpha1.Sandbox, helperImage, pullSecret string) *corev1.Pod {
+// with. disk, when not zero, is the most the sandbox writes to its disk.
+func podFor(sb *v1alpha1.Sandbox, helperImage, pullSecret string, disk resource.Quantity) *corev1.Pod {
 	spec := sb.Spec
 	command := spec.Command
 	if len(command) == 0 {
@@ -56,6 +56,9 @@ func podFor(sb *v1alpha1.Sandbox, helperImage, pullSecret string) *corev1.Pod {
 	}
 	if spec.GPUs > 0 {
 		limits[v1alpha1.GPUResource] = *resource.NewQuantity(int64(spec.GPUs), resource.DecimalSI)
+	}
+	if !disk.IsZero() {
+		limits[corev1.ResourceEphemeralStorage] = disk.DeepCopy()
 	}
 	// What the sandbox may use is also what the node keeps for it.
 	requests := limits.DeepCopy()

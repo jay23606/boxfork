@@ -10,6 +10,7 @@ import (
 	"time"
 
 	containerd "github.com/containerd/containerd/v2/client"
+	"k8s.io/apimachinery/pkg/api/resource"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
@@ -30,12 +31,17 @@ func runAgent(args []string) error {
 	pull := fl.String("registry", "", "the registry, and a path in it, as the nodes pull from it, such as localhost:30500 or registry.example.com/boxfork")
 	endpoint := fl.String("registry-endpoint", "", "the address the agent pushes to, such as http://registry.boxfork.svc:5000 (default: https:// and the host of --registry)")
 	tempDir := fl.String("temp-dir", os.TempDir(), "where each saved layer waits until it is in the registry")
+	maxSize := fl.String("max-size", "4Gi", "the most bytes a snapshot holds, its new layer compressed; a larger one fails (0: no limit)")
 	grace := fl.Duration("grace", 2*time.Minute, "how long the agent waits before it deletes the image of a SandboxSnapshot another node's agent saved, in case that agent is gone")
 	if err := parse(fl, args); err != nil {
 		return err
 	}
 	if *namespace == "" || *node == "" || *pull == "" {
 		return errors.New("--namespace, --node and --registry are required")
+	}
+	limit, err := resource.ParseQuantity(*maxSize)
+	if err != nil {
+		return fmt.Errorf("--max-size: %w", err)
 	}
 	host, _, _ := strings.Cut(*pull, "/")
 	if *endpoint == "" {
@@ -73,7 +79,7 @@ func runAgent(args []string) error {
 	if err != nil {
 		return err
 	}
-	saver := &agent.Containerd{Client: cd, TempDir: *tempDir, Origin: agent.NewOrigin()}
+	saver := &agent.Containerd{Client: cd, TempDir: *tempDir, Origin: agent.NewOrigin(), MaxSize: limit.Value()}
 	// An agent that died in a save left its sandbox paused. This one
 	// resumes it before it saves anything.
 	resumed, err := saver.ResumeSandboxes(context.Background(), *namespace)

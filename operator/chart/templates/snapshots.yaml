@@ -220,6 +220,7 @@ spec:
             - --registry={{ include "boxfork.registryPull" . }}
             - --registry-endpoint={{ include "boxfork.registryEndpoint" . }}
             - --temp-dir=/tmp
+            - --max-size={{ .Values.snapshots.maxSize }}
             - --grace={{ $agent.grace }}
           env:
             - name: POD_NAMESPACE
