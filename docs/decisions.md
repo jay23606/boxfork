@@ -26,7 +26,8 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 15 | Documentation in Simplified Technical English, in the repository | Accepted |
 | 16 | The name is boxfork | Accepted on 5 December 2026 |
 | 17 | Clusters run on Kubernetes, with boxfork resources of their own | Accepted on 5 December 2026. Step 1 is built: the operator, `Sandbox` and the API service. Decision 19 changes the pools. |
-| 19 | Snapshots on Kubernetes: a node agent and a registry. Pools stay in the API service | Accepted on 5 December 2026 |
+| 18 | The control service: connections that the daemons open, and a module of its own | Accepted on 5 December 2026 |
+| 19 | Snapshots on Kubernetes: a node agent and a registry. Pools stay in the API service | Accepted on 5 December 2026. Changed on 5 December 2026: a namespace for the agent, two logins of the registry. |
 
 ## 1. Sandboxes for agents first, open source, on your own machine
 
@@ -341,7 +342,10 @@ On Kubernetes, containerd keeps the files of a container on its node only. A pod
 - The node agent is the mode `agent` of `boxfork-operator`, in a DaemonSet. It watches `SandboxSnapshot` objects and opens no port.
 - The agent on the node of the pod saves the files through the socket of containerd. It pauses the container, gets the difference from containerd, and resumes the container.
 - The agent puts the difference on the image of the container as one more layer, and pushes the image to a registry. A pod pulls it by digest on any node.
-- The chart runs a registry, `registry:3` of the CNCF Distribution project, with a login of its own. The nodes pull from `localhost` and its node port. A user can give a registry of their own.
+- The chart runs a registry, `registry:3` of the CNCF Distribution project, with two logins. The agent pushes and deletes with the push login, at a registry in the cluster only.
+  The nodes pull with the pull login from a second, read-only registry on the same files, at `localhost` and its node port. A user can give a registry of their own.
+- The agent and the registry run in a namespace of their own. The API service has no right there.
+  The namespace of the release, where the operator makes pods, must have the Pod Security level `baseline`.
 - Pools stay in the manager of the API service, on the Kubernetes engine. There is no `SandboxPool` resource.
 
 **Reason.**
@@ -359,6 +363,10 @@ On Kubernetes, containerd keeps the files of a container on its node only. A pod
 - An agent with an HTTP port that the API service calls. Not selected: an open port on the part with the most rights.
 - A copy of the files from node to node without a registry. Not selected: each agent then needs a port, and the kubelet pulls images only from a registry.
 - `nerdctl commit` on the node, as in the spike of phase 2. Not selected: each node then needs `nerdctl`.
+- One login of the registry for the agent and the nodes. Not selected: each node, and each person who reads the pull Secret, can then change or delete the image of a snapshot.
+- A token server that gives each login its rights, or a proxy that lets only pulls through. Not selected: each is one more part to run and to keep safe.
+  Two processes of the same image on the same volume need no new code.
+- The agent and the registry in the namespace of the release. Not selected: the API service can run processes in each pod of that namespace, and the agent is root on its node.
 
 **Cost.**
 
@@ -368,3 +376,5 @@ On Kubernetes, containerd keeps the files of a container on its node only. A pod
   The agent then gets these layers again from the registry of the image. That needs an image that the agent can pull without a login.
 - The pull from `localhost` needs node ports on `localhost`. The `iptables` mode of kube-proxy gives them by default.
 - `kubectl` cannot make a pool.
+- The registry pod has two containers. The node port is open on each address of each node: keep it from outside the cluster with a firewall.
+- A cluster administrator must label the namespace of the release with the Pod Security level `baseline` before the install.

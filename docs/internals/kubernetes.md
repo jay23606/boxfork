@@ -31,6 +31,7 @@ The module uses the core packages through `replace boxfork => ../`.
 | [operator/internal/controller/sandbox.go](../../operator/internal/controller/sandbox.go) | `SandboxReconciler`: the operator. |
 | [operator/internal/controller/pod.go](../../operator/internal/controller/pod.go) | `podFor`: the pod of a Sandbox object. |
 | [operator/internal/controller/status.go](../../operator/internal/controller/status.go) | `observe` and `apply`: the status of a Sandbox object from its pod. |
+| [operator/internal/controller/podsecurity.go](../../operator/internal/controller/podsecurity.go) | `CheckPodSecurity`: the check of the namespace at the start of the operator. |
 | [operator/internal/kubeengine/engine.go](../../operator/internal/kubeengine/engine.go) | The Kubernetes engine: create, start, remove, inspect, list. |
 | [operator/internal/kubeengine/exec.go](../../operator/internal/kubeengine/exec.go) | `Exec` through the subresource `pods/exec`. |
 | [operator/internal/kubeengine/network.go](../../operator/internal/kubeengine/network.go) | The check that the network policy has an effect. |
@@ -39,7 +40,8 @@ The module uses the core packages through `replace boxfork => ../`.
 | [operator/internal/kubeengine/snapshot.go](../../operator/internal/kubeengine/snapshot.go) | `Commit`, `LocalImage` and `RemoveImage` with SandboxSnapshot objects. |
 | [operator/internal/agent/agent.go](../../operator/internal/agent/agent.go) | The node agent: the reconciler of SandboxSnapshot objects on one node. |
 | [operator/internal/agent/containerd.go](../../operator/internal/agent/containerd.go) | `Containerd.Save`: the files of a container, through the socket of containerd. |
-| [operator/internal/agent/image.go](../../operator/internal/agent/image.go) | The new layer, the image with that layer, and the push. |
+| [operator/internal/agent/image.go](../../operator/internal/agent/image.go) | The new layer, its limit of size, the image with that layer, and the push. |
+| [operator/internal/agent/origin.go](../../operator/internal/agent/origin.go) | `NewOrigin`: the fetch of a missing layer, only from public addresses. |
 | [operator/internal/registry/registry.go](../../operator/internal/registry/registry.go) | A small client of the OCI distribution API, with basic and bearer logins. |
 | [internal/sandbox/adopt.go](../../internal/sandbox/adopt.go) | `Manager.Adopt`: the manager takes in those Sandbox objects. |
 | [operator/cmd/boxfork-operator](../../operator/cmd/boxfork-operator) | The three modes and their flags. |
@@ -59,8 +61,8 @@ flowchart LR
   server --> pod["Pod: the init container copies the helper, then the sandbox container runs under gVisor"]
   agent["node agent, on each node"] -->|"watch SandboxSnapshot objects, write status"| server
   agent -->|"containerd socket: pause, diff, resume"| pod
-  agent -->|"push, delete"| registry[("registry")]
-  pod -.->|"the kubelet pulls a snapshot by digest"| registry
+  agent -->|"push, delete: push login"| registry[("registry: push and read-only pull")]
+  pod -.->|"the kubelet pulls a snapshot by digest: pull login"| registry
 ```
 
 A client calls the API service with the HTTP API of boxfork.
@@ -139,6 +141,16 @@ For each change, `SandboxReconciler.Reconcile` does these steps:
 
 A second run with no change writes nothing. The tests in [operator/internal/controller/sandbox_test.go](../../operator/internal/controller/sandbox_test.go) prove this with the fake client of controller-runtime.
 
+The operator can make pods in its namespace. A pod with a `hostPath`, privileges or the network of the node is root on that node.
+Thus the namespace must admit only pods of the Pod Security level `baseline`. The level `restricted` refuses sandboxes, because they run as root.
+At its start, with `--pod-security-check` (on in the chart), the operator does two dry runs of a pod create. A dry run makes nothing:
+
+1. The pod of a sandbox. The namespace must admit it.
+2. The same pod with a `hostPath`. The namespace must refuse it.
+
+If one of the two results is wrong, the operator stops with the reason, and does not start again until you correct the namespace.
+The check holds for each cause of the refusal: the label of the namespace, the default level of the cluster, or a different admission policy.
+
 The operator deletes nothing.
 When a client deletes a Sandbox object, the garbage collector of Kubernetes deletes the pod through the owner reference.
 The owner reference has `blockOwnerDeletion`, so a deletion in the foreground waits for the pod.
@@ -153,6 +165,7 @@ The pod of a Sandbox object has these properties:
 | Init container `boxfork-helper` | The helper image copies `/boxfork-guest` to `/.boxfork/guest` | The helper is in each sandbox, whatever its image. |
 | Volume at `/.boxfork` | An `emptyDir` | The init container and the sandbox container share it. |
 | Resources | The request is equal to the limit, for CPU, memory and `nvidia.com/gpu` | A sandbox gets what it asks for, and no more. |
+| `ephemeral-storage` | The limit and the request are `--sandbox-ephemeral-storage`, `10Gi` in the chart | The kubelet evicts a sandbox that writes more to its disk, and the node keeps that space for it. |
 | Toleration | `nvidia.com/gpu` with the effect `NoSchedule`, only when `gpus` is more than 0 | GPU nodes often have this taint. |
 | Capabilities | `NET_RAW`, `MKNOD` and `AUDIT_WRITE` dropped, no privilege escalation | The same as the containers of the daemon. |
 | Seccomp profile | `RuntimeDefault`, for the pod | The default filter of system calls, as on Docker. gVisor applies it in the sandbox too (`--oci-seccomp` of `runsc`, on by default). |
@@ -257,6 +270,7 @@ sequenceDiagram
 | `status.phase` | `Pending`, then `Ready` or `Failed`. A phase moves only forward, and `Ready` and `Failed` are ends. |
 | `status.image` | The image in the registry, by digest: `<registry>/<namespace>/boxfork-snapshot:<name>@sha256:…`. |
 | `status.nodeName` | The node whose agent saved the files. That agent also deletes the image. |
+| `status.attempts` | The number of saves that the agent started. It is 1 for each save that ended. |
 | `status.sourceImage`, `status.layers`, `status.size` | The image of the sandbox, the number of layers of the new image, and the bytes of the new layer. |
 | `status.message` | Why the save failed, or why the image is not deleted yet. |
 
@@ -278,33 +292,51 @@ The object gets the labels `boxfork.dev/created-by=api` and `boxfork.dev/release
 3. If the files can never be saved, it sets `Failed` with the reason. Examples: no Sandbox object, a sandbox that ended, a pod with a different owner.
    If the pod does not run yet, it looks again after 2 seconds.
    If the pod is on a different node, it does nothing.
-4. It adds the finalizer `boxfork.dev/image`, and it writes `Pending` with its node. It does this before it saves anything.
+4. It adds the finalizer `boxfork.dev/image`, and it writes `Pending`, its node and one attempt. It does this before it saves anything.
 5. It saves the files of the container `sandbox`. See "The save".
 6. It pushes the image, and it writes `Ready` and the image. If a step fails, it writes `Failed` and the reason.
 
 A step can stop at any point, for example when the agent restarts.
-The next run starts again from step 1, and an object in `Pending` on its own node gets a new save.
-The push of the same image again is not an error: the registry keeps one copy of each layer.
+The next run starts again from step 1. An object in `Pending` on its own node with one attempt is a save that did not end.
+The agent was killed or evicted in it, and the same save can stop the next agent too.
+Thus the agent does not save it again. It sets `Failed` with the reason, and the client can make a new snapshot.
+
+At its start, before it saves anything, the agent resumes each container `sandbox` of its namespace on its node that is paused.
+On Kubernetes nothing else pauses a sandbox: the API gives `unsupported` for a pause.
+Thus such a container is one that an agent left paused when it stopped in a save.
 
 ### The save
 
 `Containerd.Save` uses the socket of containerd, in the namespace `k8s.io`. The agent itself mounts nothing.
 
 1. It takes a lease of containerd. All that the save writes in containerd lives only as long as the lease.
-2. It reads the container, its image, the manifest and the configuration of that image.
+2. It reads the container, and the manifest and the configuration of its image.
+   It finds the image by the image ID that the kubelet gives for the container, not by its name. The tag can name a different image on the node by then.
+   The chain ID of the layers of that image must be the parent of the snapshot of the container. If it is not, the save fails with the reason.
 3. It pauses the task of the container. It asks the diff service of containerd for the difference between the files of the container and its image.
-   Then it resumes the task, also when the diff failed. A task that was paused before stays paused.
+   Then it resumes the task in all cases. It also resumes it when the diff failed or when the task was paused before.
+   Two saves of one container at the same time take turns. A lock for each container holds the second save until the first save resumed the task.
 4. It reads the difference, a tar archive. It removes each entry at or below a mount point of the container.
    Examples are `/etc/hosts`, `/etc/resolv.conf`, `/dev/shm`, `/.boxfork` and the volumes. The kubelet gives these, and they are not files of the sandbox.
 5. It compresses the rest with gzip into a file in `/tmp`, and it calculates the two digests of the layer.
+   The limit is `--max-size`, from the value `snapshots.maxSize`, 4 GiB by default.
+   If the compressed layer gets larger, the save stops and fails with the reason.
+   The file never gets larger than that limit.
 6. It puts the new layer on top of the layers of the image. The new image has a new configuration and a new manifest.
    It keeps the media types of the image, Docker or OCI.
+   The time in the new configuration is the time at which the SandboxSnapshot object was made. Thus a second save of the same files gives the same image.
 
 With `overlay2 = "none"`, gVisor writes the files of a sandbox to the snapshot of containerd, so the difference has them. See "gVisor on the nodes".
 
 The push sends only the layers that the registry does not have. It reads a layer of the image from containerd.
 If containerd deleted that layer after the unpack (`discard_unpacked_layers`, as on kind), it gets the layer again from the registry of the image.
 That registry must give the image without a login. If it does not, the save fails and the message tells why.
+
+The name of that registry comes from the image of the sandbox, and the registry gives the address of its login (the realm).
+Thus a user can point the agent to an address in the cluster. The agent connects only to public addresses for this fetch.
+It refuses loopback, private, link-local and shared addresses, and the ranges of `networkPolicy`: the blocked addresses, the pods, the services and the nodes.
+It checks the address that the name gives, before it connects, also for the realm.
+For a registry in your network, give the name of its host in `snapshots.agent.originAllow`.
 
 ### The deletion of a snapshot
 
@@ -318,14 +350,24 @@ The registry deletes the manifest. The layers stay on its disk until you run its
 
 ### The registry
 
-With `snapshots.registry.create`, the chart runs a registry in the namespace:
+With `snapshots.registry.create`, the chart runs a registry in the namespace of the agent.
+The pod of the registry has two containers of the image `registry:3` of the CNCF Distribution project, as user 65532.
+The two use the same PersistentVolumeClaim of 10 GiB:
 
-- the image `registry:3` of the CNCF Distribution project, as user 65532, with a PersistentVolumeClaim of 10 GiB
-- a login of its own: a random password, made once and kept at each upgrade, in the Secret `<release>-registry-login`
-- the same login for the kubelet, in the Secret `<release>-registry-pull` of the type `kubernetes.io/dockerconfigjson`
-- a Service with the node port 30500
+| Container | Port | Service | Login | Rights |
+|---|---|---|---|---|
+| `push` | 5000 | `<release>-registry`, in the cluster only | The push login, in the Secret `<release>-registry-login` | Push and delete. Only the agent pods can reach it. |
+| `pull` | 5001 | `<release>-registry-pull`, node port 30500 | The pull login, in the Secret `<release>-registry-pull-login` | Read only. It has no method that changes or deletes an image (`405`), and it mounts the volume read-only. |
 
-The agent pushes to the address of the Service. The nodes pull from `localhost:30500`.
+Each container knows only its own login. The kubelet has only the pull login, in the Secret `<release>-registry-pull` of the type `kubernetes.io/dockerconfigjson`.
+The chart makes the two passwords once, at random, and keeps them at each upgrade.
+The pull container reads each layer from the disk, with no cache, because the push container deletes.
+
+The agent pushes to the Service `<release>-registry`. The nodes pull from `localhost:30500`.
+The network policy of the registry lets in the agent pods at the port 5000, and the ranges of `networkPolicy.nodeCIDRs` at the port 5001.
+With no `nodeCIDRs`, it lets in all addresses but the ranges of the pods at the port 5001.
+Kubernetes always lets in the traffic from the node of the pod, so a pull from that node also works.
+
 containerd uses HTTP for `localhost` and needs no change to its configuration.
 The pull needs kube-proxy to send the traffic of a node port on `localhost` to the registry.
 The `iptables` mode of kube-proxy does this by default. With a different mode, or a network plugin that replaces kube-proxy, use a registry of your own.
@@ -336,10 +378,22 @@ For a registry of your own, set `snapshots.registry.create=false` and these valu
 |---|---|
 | `snapshots.registry.pull` | The registry and a path in it, as the nodes pull from it. Example: `registry.example.com/boxfork`. |
 | `snapshots.registry.endpoint` | The address that the agent pushes to. It is `https://` and the host of `pull` by default. |
-| `snapshots.registry.loginSecret` | A Secret with the keys `username` and `password`, for the agent. |
-| `snapshots.registry.pullSecret` | A Secret of the type `kubernetes.io/dockerconfigjson`, for the kubelet. |
+| `snapshots.registry.loginSecret` | A Secret with the keys `username` and `password`, for the agent, in the namespace of the agent. |
+| `snapshots.registry.pullSecret` | A Secret of the type `kubernetes.io/dockerconfigjson`, for the kubelet, in the namespace of the release. |
 
 The operator gives the pull Secret to each sandbox pod as `imagePullSecrets`. The Secret is not mounted in the pod.
+
+`helm template`, as GitOps tools use it, cannot see the logins in the cluster. It makes new logins each time.
+An annotation on the pods of the agent and the registry holds a sum of their logins. Thus a new login starts them again.
+To keep the logins, make the three Secrets yourself and give all three names, with `snapshots.registry.create`:
+
+| Value | Secret |
+|---|---|
+| `snapshots.registry.loginSecret` | The push login: `username`, `password` and `htpasswd`, in the namespace of the agent |
+| `snapshots.registry.pullLoginSecret` | The pull login: `htpasswd`, in the namespace of the agent |
+| `snapshots.registry.pullSecret` | The pull login for `localhost:30500`, of the type `kubernetes.io/dockerconfigjson`, in the namespace of the release |
+
+After you change these Secrets, restart the agent and the registry. The chart cannot see the change.
 
 ### Forks, pools and suspensions
 
@@ -485,11 +539,17 @@ For other network plugins, this is not proven.
 |---|---|---|
 | `<release>-operator` | `get`, `list`, `watch` Sandbox objects. `update` their status and their finalizers. `get`, `list`, `watch`, `create` pods. It also connects to port 1 of sandbox pods and of its control pod. | The namespace of the release |
 | `<release>-api` | `get`, `list`, `create`, `delete` Sandbox objects and claims. `get`, `create`, `delete` SandboxSnapshot objects. `get` pods. `get`, `create` on `pods/exec`. `get` the network policy of the sandboxes. | The namespace of the release |
-| `<release>-agent` | `get`, `list`, `watch`, `update` SandboxSnapshot objects. `update` their status. `get` Sandbox objects and pods. | The namespace of the release |
+| `<release>-agent`, in the namespace of the agent | `get`, `list`, `watch`, `update` SandboxSnapshot objects. `update` their status. `get` Sandbox objects and pods. | The namespace of the release |
 | `<release>-api` | `get` the RuntimeClasses `gvisor` and `gvisor-offline` only | The cluster |
 
 The operator cannot delete or change a pod. The API service cannot change a pod.
 It reads a pod only to check that a Sandbox object controls it, before it runs a process in it.
+
+The node agent and the registry run in a namespace of their own: `snapshots.namespace.name`, by default `<namespace>-<release>-system`.
+The chart makes it with the Pod Security level `privileged`, because the agent has a `hostPath`.
+No right of the API service is in that namespace. Thus its right on `pods/exec` does not reach the agent, which has the socket of containerd.
+
+The namespace of the release, where the sandboxes are, must have the level `baseline`. See "The operator".
 
 ### The node agent
 
@@ -505,7 +565,8 @@ What the agent has:
 | Process | No capabilities, no privilege escalation, a root file system that it cannot write, seccomp `RuntimeDefault` | The same as the other parts. |
 | Network | No `hostNetwork`, no port, no Service. The health and metrics servers are off. The policy `<release>-agent` lets nothing in. | Nothing on the network can call the agent. |
 | Kubernetes | The rights in the table above | It reads; it writes only SandboxSnapshot objects. |
-| Secrets | The login of the registry, through the environment | It pushes and deletes images. |
+| Secrets | The push login of the registry, through the environment | It pushes and deletes images. |
+| Namespace | A namespace of its own, with the registry | No right of the API service reaches the agent. |
 
 What the agent takes in, and the protection for each item:
 
@@ -514,16 +575,26 @@ What the agent takes in, and the protection for each item:
 | A SandboxSnapshot object | A person who can create one tries to save a different container, such as a pod of `kube-system`. | The agent saves only the container `sandbox` of the pod with the name of the Sandbox object, in the same namespace. The Sandbox object must control the pod. |
 | The files of the sandbox | Code in the sandbox writes files to attack the agent. | containerd makes the difference. The agent reads the names in the archive and copies the data to one compressed file. It never runs or unpacks a file of the sandbox. A bad archive makes the save fail. |
 | The mount points | The files that the kubelet puts in the pod, or the volumes, go to the registry. | The agent removes each entry at or below a mount point of the container. |
-| The pause | A save stops with the sandbox paused. | The agent resumes the task after the diff in all cases, with a context of its own. A test proves this. |
-| The registry | A different pod reads the files of a snapshot, or puts an image there. | The registry needs the login. The policy lets in only the agent and the nodes. A sandbox cannot reach the node port when the values give `nodeCIDRs`. |
+| The pause | A save stops with the sandbox paused. | The agent resumes the task after the diff in all cases, with a context of its own. If the agent is killed in the pause, the next agent resumes the container at its start. Tests prove both, and the proof of phase 2 kills an agent in a pause. |
+| The image of the sandbox | Its tag names a different image on the node at the time of the save. | The agent finds the image by the ID that the kubelet gives, and it checks the chain ID of its layers against the container. |
+| The size of the files | A save fills the temporary folder of the agent. The kubelet evicts the agent in each save, and no snapshot on the node gets done. | The limit `--max-size`, and a save that did not end is not done again. The sandbox has its own limit of disk. |
+| The registry of the image | The name of the registry, or the realm of its login, points the agent to an address in the cluster or on the node. | The fetch of a missing layer connects only to public addresses. See "The save". |
+| The registry | A different pod reads the files of a snapshot, or puts an image there. | Each registry needs its login. The node port gives only the read-only registry, with a login that only reads. The push registry lets in only the agent pods. A sandbox cannot reach the node port when the values give `nodeCIDRs`. |
+| The API service | A person who controls the API service runs a process in the agent pod. | The agent is in a namespace of its own. The right of the API service on `pods/exec` is in the namespace of the release only. |
+| The namespace of the release | The operator, or a person with its rights, makes a pod with a `hostPath` there. | The namespace has the Pod Security level `baseline`. The chart refuses a namespace without that label, and the operator checks it at its start. |
 
 What the protections do not cover:
 
 - A person who controls the agent process controls containerd, and thus the node. The protections only make the agent hard to reach.
-- Each agent has the same login. One agent can change or delete the image of any snapshot in the registry.
+- Each agent has the same push login. One agent can change or delete the image of any snapshot in the registry.
+- The two logins go over HTTP in the network of the cluster, also between nodes. A person who can read that network gets them.
+  To prevent this, use a registry of your own with TLS, or a network plugin that encrypts the traffic between nodes.
+- The node port of the pull registry is open on each address of each node. A network policy does not stop traffic from outside the cluster.
+  Keep the port from outside the cluster with a firewall.
+- A pod with the network of the node (`hostNetwork`) can reach the pull registry. It still needs the pull login, which only reads.
 - The group 0 gives the agent the rights of that group on the files that it can see. It sees only the socket and its own image.
 - A person who can create SandboxSnapshot objects can save each sandbox of the namespace. The API service has this right, and a cluster administrator can give it to others.
-- The agent can send traffic to all addresses. It needs the API server, the registry, and the registries of the images.
+- The agent can send traffic to all addresses. It needs the API server, the registry, and the registries of the images. Only the fetch of a missing layer checks the address.
 
 ### Two releases in one namespace
 
@@ -559,8 +630,14 @@ Snapshots on Kubernetes need this, as on one machine. See [snapshots-and-forks.m
   - each method of the engine, the exec and the network check
   - the blocked addresses of the chart
   - each network policy of the chart. The tests render the chart with Go `text/template`, and also with `helm template` when Helm is on the `PATH`.
-  - the rights and the security settings of the node agent, and the login of the registry
-  - the agent: which node saves, the finalizer, the deletion, the failures, and the resume after a pause
+  - the rights and the security settings of the node agent, its namespace, and the two logins of the registry with their rights
+  - the check of Pod Security at the start of the operator, and the check of the chart
+  - the agent: which node saves, the finalizer, the deletion, the failures, the attempts, and the resume after a pause
+  - the save against a fake containerd:
+    - the resume of a sandbox that a killed agent left paused
+    - the image by its ID when its tag moved, and the refusal of an image that is not under the container
+    - two saves of one sandbox at the same time, and the same image from two saves
+  - the limit of size of a save, and the fetch of a missing layer, which refuses private addresses also through the realm
   - the new layer: the mount points left out, the digests, the image with one more layer, and the push of the missing layers only
   - the registry client against a fake registry, with no login, a basic login and a bearer token
   - `Commit`, `LocalImage`, `RemoveImage` and the create from a snapshot, with a fake agent
@@ -568,7 +645,9 @@ Snapshots on Kubernetes need this, as on one machine. See [snapshots-and-forks.m
 - [scripts/proof/k8s-phase1.sh](../../scripts/proof/k8s-phase1.sh) installs the chart again on a kind cluster and does the checks of phase 1. It prints `PASS` or `FAIL` for each check.
 - [scripts/proof/k8s-phase2.sh](../../scripts/proof/k8s-phase2.sh) does the same for phase 2, on a cluster with two worker nodes.
   It checks a snapshot, a restore on the other node, a fork into 3 copies and the deletion of the image.
-  It also checks a pool, the registry and a suspension.
+  It also checks a pool, the registry and its two logins, a suspension, and the namespaces with `kubectl auth can-i`.
+  It kills an agent while a sandbox is paused for its save.
+  It also moves the tag of the image of a sandbox on its node before a save.
 
 ## Limits
 
@@ -580,7 +659,7 @@ Snapshots on Kubernetes need this, as on one machine. See [snapshots-and-forks.m
 - `pidsLimit` is kept in the spec, but the pod does not apply it. Kubernetes sets the limit of processes for each node, with `podPidsLimit` of the kubelet.
 - Pause and resume are not available. The API gives `501 unsupported`.
 - The proof of phase 2 checks one suspension and its wake on the same cluster. It does not check a suspension with volumes or with a pool.
-- The proof saved only small changes: one file written and one file deleted. A large change was not measured.
+- The proof saved only small changes: one file written and one file deleted. It started a save of 1 GiB only to kill the agent in it. The time of a large save was not measured.
 - The agent saves only with containerd. A node with CRI-O gets `Failed`.
 - The registry does not free the space of deleted layers. Run its garbage collection.
 - On a node that deletes the layers of an image after the unpack, the agent gets them from the registry of the image. A private image there makes the save fail.

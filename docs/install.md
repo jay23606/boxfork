@@ -359,25 +359,34 @@ There are no published images at this time.
    docker build -f operator/helper.Dockerfile -t boxfork-helper:dev .
    ```
 
-2. Install the chart.
+2. Make the namespace, and let it admit only pods of the Pod Security level `baseline`.
+   The operator makes pods there, and a pod with a `hostPath` is root on its node. Sandboxes run as root, so do not use `restricted`:
+
+   ```sh
+   kubectl create namespace boxfork
+   kubectl label namespace boxfork pod-security.kubernetes.io/enforce=baseline
+   ```
+
+   `helm install` refuses a namespace without this label. The operator also checks the namespace at its start, and stops if it admits a `hostPath`.
+3. Install the chart.
    Give the names of your images with `--set image.repository=...` and `--set helperImage.repository=...`.
    Give the address ranges of the cluster. These are the values for kind on Podman:
 
    ```sh
-   helm install bf operator/chart -n boxfork --create-namespace \
+   helm install bf operator/chart -n boxfork \
      --set 'networkPolicy.podCIDRs={10.244.0.0/16}' \
      --set 'networkPolicy.serviceCIDRs={10.96.0.0/16}' \
      --set 'networkPolicy.nodeCIDRs={10.89.0.0/24}'
    ```
 
-3. Wait until the API service is ready.
+4. Wait until the API service is ready.
    It starts test sandboxes to check gVisor and the network. On a new node, this can take some minutes.
 
    ```sh
    kubectl -n boxfork rollout status deploy/bf-api --timeout=5m
    ```
 
-4. Make sure that the API service saw the network keep sandboxes apart.
+5. Make sure that the API service saw the network keep sandboxes apart.
    Find the line "boxfork API service is serving" in the log of the API service:
 
    ```sh
@@ -388,6 +397,19 @@ There are no published images at this time.
 
 The chart makes an API key in the Secret `bf-api-key`, and it keeps the key at each upgrade.
 To use a key of your own, put it in a Secret and give `--set api.apiKey.existingSecret=<name>`.
+With `helm template`, as GitOps tools use it, the chart makes a new key and new logins of the registry each time.
+For GitOps, make these Secrets yourself. See "Snapshots and the registry".
+
+The node agent and the registry run in the namespace `boxfork-bf-system`, which the chart makes.
+The API service has no rights there.
+
+These values limit the disk:
+
+| Value | Default | Meaning |
+|---|---|---|
+| `operator.sandboxEphemeralStorage` | `10Gi` | The most that each sandbox writes to the disk of its node, with its logs. The kubelet evicts a sandbox that writes more. |
+| `snapshots.maxSize` | `4Gi` | The largest new layer of a snapshot, compressed. A larger snapshot fails with the reason. |
+| `snapshots.agent.tempSize` | `10Gi` | The temporary space of the agent. Give at least two times `snapshots.maxSize`, because the agent saves two snapshots at the same time. |
 The file [operator/chart/values.yaml](../operator/chart/values.yaml) gives all settings, for example the default image and the timeout.
 
 ### Give the address ranges of the cluster
@@ -503,12 +525,28 @@ other = Sandbox.create(snapshot=snap.id)   # on any node
 The node agent saves the files of a sandbox as an image in a registry. A sandbox from a snapshot pulls that image on its node.
 Each snapshot is also a `SandboxSnapshot` object: `kubectl -n boxfork get sandboxsnapshots`.
 
-By default, the chart runs a registry in the namespace, with a login of its own and a volume of 10 GiB.
-The nodes pull from it at `localhost:30500`. This needs kube-proxy in the mode `iptables`, which sends a node port on `localhost` to the registry.
-If the cluster does not have this, or you want a registry of your own, do these steps:
+By default, the chart runs a registry in the namespace of the agent, with a volume of 10 GiB and two logins.
+The agent pushes and deletes with one login, in the cluster only. The nodes pull with the other login, which only reads.
 
-1. Make a Secret with the keys `username` and `password`, for the agent to push with.
-2. Make a Secret of the type `kubernetes.io/dockerconfigjson`, for the nodes to pull with.
+The nodes pull at `localhost:30500`. This needs kube-proxy in the mode `iptables`, which sends a node port on `localhost` to the registry.
+The node port is open on each address of each node. Keep it from outside the cluster with a firewall.
+Give `networkPolicy.nodeCIDRs`, so that only the nodes reach the registry at that port.
+
+For GitOps, make the Secrets of the two logins yourself, and give their names:
+
+| Value | Secret |
+|---|---|
+| `snapshots.registry.loginSecret` | The push login: the keys `username`, `password` and `htpasswd`, in the namespace of the agent |
+| `snapshots.registry.pullLoginSecret` | The pull login: the key `htpasswd`, in the namespace of the agent |
+| `snapshots.registry.pullSecret` | The pull login for `localhost:30500`, of the type `kubernetes.io/dockerconfigjson`, in the namespace `boxfork` |
+
+The agent fetches the layers of an image that its node deleted, as on kind, from the registry of that image.
+It connects only to public addresses for this. For a registry in your network, give its name in `snapshots.agent.originAllow`.
+
+If the cluster does not have kube-proxy in the mode `iptables`, or you want a registry of your own, do these steps:
+
+1. Make a Secret with the keys `username` and `password` in the namespace of the agent. The agent pushes with it.
+2. Make a Secret of the type `kubernetes.io/dockerconfigjson`, for the nodes to pull with, in the namespace `boxfork`.
 3. Install the chart with these values:
 
    ```sh
@@ -523,7 +561,7 @@ Some nodes delete the layers of an image after they unpack them, as kind does.
 The agent then gets the layers of the image of the sandbox again from its registry, without a login. A private image there makes a snapshot fail.
 The registry does not free the space of a deleted snapshot by itself. Run the garbage collection of the registry from time to time.
 
-To install without snapshots, give `--set snapshots.enabled=false`. The chart then has no node agent and no registry.
+To install without snapshots, give `--set snapshots.enabled=false`. The chart then has no node agent, no registry and no namespace for them.
 
 ### What does not work on Kubernetes yet
 
