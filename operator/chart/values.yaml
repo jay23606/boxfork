@@ -121,6 +121,11 @@ snapshots:
     image:
       repository: docker.io/library/registry
       tag: "3"
+    # The node port of the read-only registry the nodes pull from, with a
+    # login that only reads. The agent pushes and deletes at another
+    # registry, in the cluster only, with another login. Keep this port
+    # from outside the cluster with a firewall: network policies do not
+    # hold back what comes in to a node from outside.
     nodePort: 30500
     persistence:
       size: 10Gi

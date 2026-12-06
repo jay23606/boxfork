@@ -16,30 +16,51 @@ metadata:
 ---
 {{- end }}
 {{- if $reg.create }}
-{{- /* The login of the chart's registry: made once, kept on upgrades. */}}
-{{- $login := include "boxfork.registryLoginSecret" . }}
-{{- $old := lookup "v1" "Secret" $sys $login }}
-{{- $user := "boxfork" }}
-{{- $pass := randAlphaNum 40 }}
+{{- /* Two logins, made once and kept on upgrades: the agent pushes and
+       deletes with the one; the kubelet pulls with the other. */}}
+{{- $pushSecret := include "boxfork.registryLoginSecret" . }}
+{{- $pullSecret := printf "%s-registry-pull-login" .Release.Name }}
+{{- $pushUser := "boxfork-push" }}
+{{- $pullUser := "boxfork-pull" }}
+{{- $pushPass := randAlphaNum 40 }}
+{{- $pullPass := randAlphaNum 40 }}
+{{- $old := lookup "v1" "Secret" $sys $pushSecret }}
 {{- if and $old (index $old.data "password") }}
-{{- $pass = index $old.data "password" | b64dec }}
+{{- $pushPass = index $old.data "password" | b64dec }}
+{{- end }}
+{{- $old = lookup "v1" "Secret" $sys $pullSecret }}
+{{- if and $old (index $old.data "password") }}
+{{- $pullPass = index $old.data "password" | b64dec }}
 {{- end }}
 {{- $pull := include "boxfork.registryPull" . }}
-# The login of the registry: the agent pushes with it, and the registry
-# checks it against the hash.
+# The push login: the agent pushes and deletes with it, at the push
+# registry, which checks it against the hash.
 apiVersion: v1
 kind: Secret
 metadata:
-  name: {{ $login }}
+  name: {{ $pushSecret }}
   namespace: {{ $sys }}
   labels: {{- include "boxfork.labels" . | nindent 4 }}
 type: Opaque
 data:
-  username: {{ $user | b64enc }}
-  password: {{ $pass | b64enc }}
-  htpasswd: {{ htpasswd $user $pass | b64enc }}
+  username: {{ $pushUser | b64enc }}
+  password: {{ $pushPass | b64enc }}
+  htpasswd: {{ htpasswd $pushUser $pushPass | b64enc }}
 ---
-# The same login, for the kubelet to pull the images of snapshots with.
+# The pull login: the read-only registry checks it against the hash.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $pullSecret }}
+  namespace: {{ $sys }}
+  labels: {{- include "boxfork.labels" . | nindent 4 }}
+type: Opaque
+data:
+  username: {{ $pullUser | b64enc }}
+  password: {{ $pullPass | b64enc }}
+  htpasswd: {{ htpasswd $pullUser $pullPass | b64enc }}
+---
+# The pull login, for the kubelet to pull the images of snapshots with.
 apiVersion: v1
 kind: Secret
 metadata:
@@ -47,7 +68,49 @@ metadata:
   labels: {{- include "boxfork.labels" . | nindent 4 }}
 type: kubernetes.io/dockerconfigjson
 data:
-  .dockerconfigjson: {{ printf "{\"auths\":{%q:{\"username\":%q,\"password\":%q,\"auth\":%q}}}" $pull $user $pass (printf "%s:%s" $user $pass | b64enc) | b64enc }}
+  .dockerconfigjson: {{ printf "{\"auths\":{%q:{\"username\":%q,\"password\":%q,\"auth\":%q}}}" $pull $pullUser $pullPass (printf "%s:%s" $pullUser $pullPass | b64enc) | b64enc }}
+---
+# The settings of the two registries, on the same files. The push registry
+# takes the agent's pushes and deletes. The pull registry is read-only: it
+# has no method to change or delete an image, and mounts the files
+# read-only. It reads each blob from the disk, with no cache, as the push
+# registry deletes.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-registry
+  namespace: {{ $sys }}
+  labels: {{- include "boxfork.labels" . | nindent 4 }}
+data:
+  push.yml: |
+    version: 0.1
+    log:
+      fields: {service: registry-push}
+    storage:
+      filesystem: {rootdirectory: /var/lib/registry}
+      delete: {enabled: true}
+      cache: {blobdescriptor: inmemory}
+    http:
+      addr: ":5000"
+      headers:
+        X-Content-Type-Options: [nosniff]
+    auth:
+      htpasswd: {realm: boxfork, path: /auth/push/htpasswd}
+  pull.yml: |
+    version: 0.1
+    log:
+      fields: {service: registry-pull}
+    storage:
+      filesystem: {rootdirectory: /var/lib/registry}
+      maintenance:
+        readonly: {enabled: true}
+        uploadpurging: {enabled: false}
+    http:
+      addr: ":5001"
+      headers:
+        X-Content-Type-Options: [nosniff]
+    auth:
+      htpasswd: {realm: boxfork, path: /auth/pull/htpasswd}
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -64,8 +127,9 @@ spec:
     requests:
       storage: {{ $reg.persistence.size }}
 ---
-# The registry of the images of snapshots. Only the agent pushes, with the
-# login; the nodes pull, with the same login, from its node port.
+# The registry of the images of snapshots: a push registry, which only the
+# agent reaches, and a read-only pull registry, which the nodes reach at
+# its node port. Each knows only its own login.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -95,46 +159,73 @@ spec:
         fsGroup: 65532
         seccompProfile: {type: RuntimeDefault}
       containers:
-        - name: registry
+        {{- range $role := list "push" "pull" }}
+        - name: {{ $role }}
           image: {{ $reg.image.repository }}:{{ $reg.image.tag }}
           imagePullPolicy: IfNotPresent
+          args: [/etc/distribution/config.yml]
           env:
-            - {name: REGISTRY_STORAGE_FILESYSTEM_ROOTDIRECTORY, value: /var/lib/registry}
-            # The agent deletes the image of each SandboxSnapshot deleted.
-            - {name: REGISTRY_STORAGE_DELETE_ENABLED, value: "true"}
-            - {name: REGISTRY_AUTH, value: htpasswd}
-            - {name: REGISTRY_AUTH_HTPASSWD_REALM, value: boxfork}
-            - {name: REGISTRY_AUTH_HTPASSWD_PATH, value: /auth/htpasswd}
             - {name: OTEL_TRACES_EXPORTER, value: none}
           ports:
-            - {name: registry, containerPort: 5000}
+            - {name: {{ $role }}, containerPort: {{ if eq $role "push" }}5000{{ else }}5001{{ end }}}
           readinessProbe:
-            tcpSocket: {port: registry}
+            tcpSocket: {port: {{ $role }}}
             periodSeconds: 5
           livenessProbe:
-            tcpSocket: {port: registry}
+            tcpSocket: {port: {{ $role }}}
             periodSeconds: 20
           volumeMounts:
-            - {name: data, mountPath: /var/lib/registry}
-            - {name: auth, mountPath: /auth, readOnly: true}
+            - {name: data, mountPath: /var/lib/registry{{ if eq $role "pull" }}, readOnly: true{{ end }}}
+            - {name: {{ $role }}-config, mountPath: /etc/distribution, readOnly: true}
+            - {name: {{ $role }}-auth, mountPath: /auth/{{ $role }}, readOnly: true}
             - {name: tmp, mountPath: /tmp}
           resources: {{- toYaml $reg.resources | nindent 12 }}
-          securityContext: {{- include "boxfork.securityContext" . | nindent 12 }}
+          securityContext: {{- include "boxfork.securityContext" $ | nindent 12 }}
+        {{- end }}
       volumes:
         - name: data
           persistentVolumeClaim:
             claimName: {{ .Release.Name }}-registry
-        - name: auth
+        - name: push-config
+          configMap:
+            name: {{ .Release.Name }}-registry
+            items: [{key: push.yml, path: config.yml}]
+        - name: pull-config
+          configMap:
+            name: {{ .Release.Name }}-registry
+            items: [{key: pull.yml, path: config.yml}]
+        - name: push-auth
           secret:
-            secretName: {{ $login }}
+            secretName: {{ $pushSecret }}
+            items: [{key: htpasswd, path: htpasswd}]
+        - name: pull-auth
+          secret:
+            secretName: {{ $pullSecret }}
             items: [{key: htpasswd, path: htpasswd}]
         - name: tmp
           emptyDir: {}
 ---
+# The push registry, in the cluster only: the agent pushes and deletes here.
 apiVersion: v1
 kind: Service
 metadata:
   name: {{ .Release.Name }}-registry
+  namespace: {{ $sys }}
+  labels: {{- include "boxfork.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "boxfork.selector" . | nindent 4 }}
+    app.kubernetes.io/component: registry
+  ports:
+    - {name: push, port: 5000, targetPort: push}
+---
+# The read-only pull registry, at the node port of each node: the kubelet
+# pulls here, at localhost. Keep the node port from outside the cluster
+# with a firewall: the network policy holds only inside it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-registry-pull
   namespace: {{ $sys }}
   labels: {{- include "boxfork.labels" . | nindent 4 }}
 spec:
@@ -143,7 +234,7 @@ spec:
     {{- include "boxfork.selector" . | nindent 4 }}
     app.kubernetes.io/component: registry
   ports:
-    - {name: registry, port: 5000, targetPort: registry, nodePort: {{ $reg.nodePort }}}
+    - {name: pull, port: 5001, targetPort: pull, nodePort: {{ $reg.nodePort }}}
 ---
 {{- end }}
 apiVersion: v1

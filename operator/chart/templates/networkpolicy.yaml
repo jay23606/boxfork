@@ -135,9 +135,10 @@ spec:
   policyTypes: [Ingress]
 {{- if .Values.snapshots.registry.create }}
 ---
-# The registry: the agent pushes to it, and the nodes pull from it through
-# its node port. Other pods do not reach it where the values name the pods'
-# ranges, and without the login nothing is read from it or put in it.
+# The registry: the agent alone reaches the push registry. The nodes reach
+# the read-only pull registry through its node port: from the nodes' ranges,
+# or, where the values do not name them, from outside the pods' ranges.
+# Without a login nothing is read from either.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -156,6 +157,12 @@ spec:
             matchLabels:
               {{- include "boxfork.selector" . | nindent 14 }}
               app.kubernetes.io/component: agent
+      ports:
+        - {protocol: TCP, port: 5000}
+    - from:
+        {{- range $np.nodeCIDRs }}
+        - ipBlock: {cidr: {{ . | quote }}}
+        {{- else }}
         - ipBlock:
             cidr: 0.0.0.0/0
             {{- with $pods4 }}
@@ -166,8 +173,9 @@ spec:
             {{- with $pods6 }}
             except: {{- toYaml . | nindent 14 }}
             {{- end }}
+        {{- end }}
       ports:
-        - {protocol: TCP, port: 5000}
+        - {protocol: TCP, port: 5001}
 {{- end }}
 {{- end }}
 {{- end }}

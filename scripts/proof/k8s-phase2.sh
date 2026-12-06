@@ -16,8 +16,10 @@
 #   f. deleting the snapshot deletes its image from the registry;
 #   g. a pool hands out a running sandbox at once and starts another in its
 #      place; the times of a create from the pool and a cold one;
-#   h. the registry: nothing is read from it without its login, and neither
-#      a sandbox nor another pod reaches it;
+#   h. the registry: nothing is read from it without a login; the pull
+#      login of the nodes reads and cannot change or delete an image; the
+#      push login of the agent is refused at the node port; neither a
+#      sandbox nor another pod reaches it;
 #   i. a sandbox that sits idle is suspended, and comes back with its files;
 #   j. the node agent and the registry are in a namespace of their own, out
 #      of the reach of the API service's rights, and the release's
@@ -169,8 +171,13 @@ if ks rollout status "ds/$RELEASE-agent" --timeout=3m >/dev/null 2>&1; then
 else
 	bad "the node agent is not Ready in $SYS: $(ks get pods -l app.kubernetes.io/component=agent --no-headers 2>&1)"
 fi
-REG_PORT="$(ks get service "$RELEASE-registry" -o jsonpath='{.spec.ports[0].nodePort}')"
-REG_LOGIN="$(ks get secret "$RELEASE-registry-login" -o jsonpath='{.data.username}' | base64 -d):$(ks get secret "$RELEASE-registry-login" -o jsonpath='{.data.password}' | base64 -d)"
+REG_PORT="$(ks get service "$RELEASE-registry-pull" -o jsonpath='{.spec.ports[0].nodePort}')"
+# login <secret>: user:password of a login of the registry.
+login() { echo "$(ks get secret "$1" -o jsonpath='{.data.username}' | base64 -d):$(ks get secret "$1" -o jsonpath='{.data.password}' | base64 -d)"; }
+# The nodes' login, which the checks read with; the agent's, to show that the
+# node port refuses it.
+REG_LOGIN="$(login "$RELEASE-registry-pull-login")"
+PUSH_LOGIN="$(login "$RELEASE-registry-login")"
 
 kubectl -n "$NS" port-forward "svc/$RELEASE-api" ":7070" >"$T/pf" 2>&1 &
 PF=$!
@@ -215,6 +222,18 @@ case "$phase:$image" in
 esac
 code="$(registry "$node_a" HEAD "/v2/$NS/boxfork-snapshot/manifests/$digest" "$REG_LOGIN")"
 [ "$code" = 200 ] && pass "the registry has its manifest $digest (HTTP $code)" || bad "the registry has no manifest $digest: HTTP $code"
+# The nodes' login reads the image and cannot change or delete it: the
+# registry at the node port is read-only.
+for m in DELETE PUT; do
+	code="$(registry "$node_a" "$m" "/v2/$NS/boxfork-snapshot/manifests/$digest" "$REG_LOGIN")"
+	[ "$code" = 405 ] && pass "the nodes' login cannot $m the manifest at the node port (HTTP $code)" || bad "the nodes' login: $m answers HTTP $code"
+done
+code="$(registry "$node_a" POST "/v2/$NS/boxfork-snapshot/blobs/uploads/" "$REG_LOGIN")"
+[ "$code" = 405 ] && pass "nor start an upload (HTTP $code)" || bad "the nodes' login: an upload answers HTTP $code"
+code="$(registry "$node_a" HEAD "/v2/$NS/boxfork-snapshot/manifests/$digest" "$REG_LOGIN")"
+[ "$code" = 200 ] && pass "the manifest is still there after those tries (HTTP $code)" || bad "the manifest after the tries: HTTP $code"
+code="$(registry "$node_a" GET /v2/ "$PUSH_LOGIN")"
+[ "$code" = 401 ] && pass "the agent's login is refused at the node port (HTTP $code)" || bad "the agent's login at the node port: HTTP $code"
 out="$(sdk run "$a" cat /work/a.txt 2>&1)"
 [ "$out" = from-A ] && pass "A runs on after its snapshot: /work/a.txt is \"$out\"" || bad "A after its snapshot: $out"
 note "the agent: $(ks logs -l app.kubernetes.io/component=agent --tail=-1 2>/dev/null | grep '"snapshot saved"' | grep "$obj" | sed 's/.*"layer_bytes"/"layer_bytes"/')"
@@ -345,14 +364,16 @@ kc run proof-control --image="localhost/boxfork-helper:$TAG" --restart=Never --c
 kc wait pod/proof-control --for=condition=Ready --timeout=2m >/dev/null 2>&1
 ip_reg="$(ks get pod -l app.kubernetes.io/component=registry -o jsonpath='{.items[0].status.podIP}')"
 node_ip="$(kubectl get node "$node_a" -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}')"
-out="$(kc exec proof-control -- /boxfork-guest dial "$ip_reg:5000" 2>&1 | head -n 1)"
-case "$out" in
-*"i/o timeout"*) pass "a pod that is neither the agent nor a node cannot reach the registry at $ip_reg:5000 ($out)" ;;
-*) bad "a pod reaches the registry at $ip_reg:5000: $out" ;;
-esac
+for p in 5000 5001; do
+	out="$(kc exec proof-control -- /boxfork-guest dial "$ip_reg:$p" 2>&1 | head -n 1)"
+	case "$out" in
+	*"i/o timeout"*) pass "a pod that is neither the agent nor a node cannot reach the registry at $ip_reg:$p ($out)" ;;
+	*) bad "a pod reaches the registry at $ip_reg:$p: $out" ;;
+	esac
+done
 x="$(sdk create 2>"$T/err")"
 if [ -n "$x" ]; then
-	for addr in "$ip_reg:5000" "$node_ip:$REG_PORT"; do
+	for addr in "$ip_reg:5000" "$ip_reg:5001" "$node_ip:$REG_PORT"; do
 		out="$(sdk run "$x" /.boxfork/guest dial "$addr" 2>&1)"
 		case "$out" in
 		*"i/o timeout"*) pass "a sandbox cannot reach the registry at $addr ($out)" ;;

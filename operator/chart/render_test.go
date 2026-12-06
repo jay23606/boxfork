@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -192,7 +193,15 @@ func funcs(tpl *template.Template) template.FuncMap {
 			}
 			return v
 		},
-		"randAlphaNum": func(n int) string { return strings.Repeat("x", n) },
+		// As Helm: random letters and digits, other at each call.
+		"randAlphaNum": func(n int) string {
+			const abc = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+			b := make([]byte, n)
+			for i := range b {
+				b[i] = abc[rand.IntN(len(abc))]
+			}
+			return string(b)
+		},
 		"b64enc":       func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) },
 		"b64dec": func(s string) (string, error) {
 			b, err := base64.StdEncoding.DecodeString(s)

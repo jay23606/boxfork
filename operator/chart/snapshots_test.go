@@ -3,6 +3,7 @@ package chart
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	"golang.org/x/crypto/bcrypt"
+	"sigs.k8s.io/yaml"
 )
 
 // find decodes the object of a kind and name among the rendered objects
@@ -214,7 +216,7 @@ func TestTheAgentAndTheRegistryAreOutOfTheAPIsReach(t *testing.T) {
 				in := namespaceOf(o)
 				switch {
 				case name == release+"-agent" && (kind == "Role" || kind == "RoleBinding"),
-					name == release+"-registry-pull":
+					kind == "Secret" && name == release+"-registry-pull":
 					// The agent's rights are on the SandboxSnapshots, and the
 					// kubelet pulls with a Secret of the pod's namespace.
 					if in != namespace {
@@ -293,26 +295,77 @@ func TestTheReleasesNamespaceMustRefusePrivilegedPods(t *testing.T) {
 	}
 }
 
-// The chart's registry has one login: the agent pushes with it, the nodes
-// pull with it, and the registry checks it against its hash.
-func TestTheRegistryHasOneLogin(t *testing.T) {
+// login is a login of the chart's registry, from its Secret: a user, a long
+// password, and the hash the registry checks it against.
+func login(t *testing.T, objs []map[string]any, secret string) (user, pass string) {
+	t.Helper()
+	var s corev1.Secret
+	if !find(t, objs, "Secret", secret, &s) {
+		t.Fatalf("no Secret %s", secret)
+	}
+	user, pass = string(s.Data["username"]), string(s.Data["password"])
+	if user == "" || len(pass) < 32 {
+		t.Fatalf("%s: login %q with a password of %d characters", secret, user, len(pass))
+	}
+	name, hash, _ := strings.Cut(string(s.Data["htpasswd"]), ":")
+	if name != user || bcrypt.CompareHashAndPassword([]byte(hash), []byte(pass)) != nil {
+		t.Errorf("%s: the hash is not of the login: %q", secret, s.Data["htpasswd"])
+	}
+	return user, pass
+}
+
+// mounted is what each container of a pod mounts: the Secret, ConfigMap or
+// claim of each volume, by container, with ":ro" where read-only.
+func mounted(spec corev1.PodSpec) map[string][]string {
+	src := map[string]string{}
+	for _, v := range spec.Volumes {
+		switch {
+		case v.Secret != nil:
+			src[v.Name] = "secret/" + v.Secret.SecretName
+		case v.ConfigMap != nil:
+			var keys []string
+			for _, it := range v.ConfigMap.Items {
+				keys = append(keys, it.Key)
+			}
+			src[v.Name] = "configmap/" + v.ConfigMap.Name + "/" + strings.Join(keys, ",")
+		case v.PersistentVolumeClaim != nil:
+			src[v.Name] = "claim/" + v.PersistentVolumeClaim.ClaimName
+		}
+	}
+	out := map[string][]string{}
+	for _, c := range spec.Containers {
+		for _, m := range c.VolumeMounts {
+			if s, ok := src[m.Name]; ok {
+				if m.ReadOnly {
+					s += ":ro"
+				}
+				out[c.Name] = append(out[c.Name], s)
+			}
+		}
+		slices.Sort(out[c.Name])
+	}
+	return out
+}
+
+// The chart's registry has a login for each right. The agent pushes and
+// deletes with one; the kubelet pulls with the other, which cannot write:
+// it is the login of a second registry, on the same files, that is
+// read-only and mounts them read-only. Only the read-only one is at the
+// node port. A node, or whoever reads the pull Secret, gets no right to
+// change or delete an image.
+func TestTheRegistryHasALoginForEachRight(t *testing.T) {
 	for _, r := range renderers() {
 		t.Run(r.name, func(t *testing.T) {
 			objs := r.render(t, "")
-			var login, pull corev1.Secret
-			if !find(t, objs, "Secret", release+"-registry-login", &login) || !find(t, objs, "Secret", release+"-registry-pull", &pull) {
-				t.Fatal("no Secrets of the registry")
+			pushUser, pushPass := login(t, objs, release+"-registry-login")
+			pullUser, pullPass := login(t, objs, release+"-registry-pull-login")
+			if pushUser == pullUser || pushPass == pullPass {
+				t.Errorf("the two logins share a user or a password: %s, %s", pushUser, pullUser)
 			}
-			user, pass := string(login.Data["username"]), string(login.Data["password"])
-			if user == "" || len(pass) < 32 {
-				t.Fatalf("login %q with a password of %d characters", user, len(pass))
-			}
-			name, hash, _ := strings.Cut(string(login.Data["htpasswd"]), ":")
-			if name != user || bcrypt.CompareHashAndPassword([]byte(hash), []byte(pass)) != nil {
-				t.Errorf("the hash is not of the login: %q", login.Data["htpasswd"])
-			}
-			if pull.Type != corev1.SecretTypeDockerConfigJson {
-				t.Errorf("pull secret type %q", pull.Type)
+
+			var pull corev1.Secret
+			if !find(t, objs, "Secret", release+"-registry-pull", &pull) || pull.Type != corev1.SecretTypeDockerConfigJson {
+				t.Fatalf("pull secret: %+v", pull.ObjectMeta)
 			}
 			var cfg struct {
 				Auths map[string]struct{ Username, Password, Auth string } `json:"auths"`
@@ -321,24 +374,103 @@ func TestTheRegistryHasOneLogin(t *testing.T) {
 				t.Fatal(err)
 			}
 			a := cfg.Auths["localhost:30500"]
-			if len(cfg.Auths) != 1 || a.Username != user || a.Password != pass || a.Auth != base64.StdEncoding.EncodeToString([]byte(user+":"+pass)) {
-				t.Errorf("pull login: %+v", cfg.Auths)
+			if len(cfg.Auths) != 1 || a.Username != pullUser || a.Password != pullPass || a.Auth != base64.StdEncoding.EncodeToString([]byte(pullUser+":"+pullPass)) {
+				t.Errorf("the kubelet's login is not the pull login: %+v", cfg.Auths)
+			}
+
+			// The settings of each registry.
+			var cm corev1.ConfigMap
+			if !find(t, objs, "ConfigMap", release+"-registry", &cm) {
+				t.Fatal("no ConfigMap of the registry")
+			}
+			conf := map[string]map[string]any{}
+			for _, k := range []string{"push.yml", "pull.yml"} {
+				var c map[string]any
+				if err := yaml.Unmarshal([]byte(cm.Data[k]), &c); err != nil || c == nil {
+					t.Fatalf("%s: %v %q", k, err, cm.Data[k])
+				}
+				conf[k] = c
+			}
+			at := func(c map[string]any, path ...string) any {
+				var v any = c
+				for _, p := range path {
+					m, _ := v.(map[string]any)
+					v = m[p]
+				}
+				return v
+			}
+			push, pullc := conf["push.yml"], conf["pull.yml"]
+			for _, c := range []struct {
+				what string
+				got  any
+				want any
+			}{
+				{"push addr", at(push, "http", "addr"), ":5000"},
+				{"push delete", at(push, "storage", "delete", "enabled"), true},
+				{"push read-only", at(push, "storage", "maintenance", "readonly", "enabled"), nil},
+				{"push hash", at(push, "auth", "htpasswd", "path"), "/auth/push/htpasswd"},
+				{"pull addr", at(pullc, "http", "addr"), ":5001"},
+				{"pull read-only", at(pullc, "storage", "maintenance", "readonly", "enabled"), true},
+				{"pull delete", at(pullc, "storage", "delete"), nil},
+				{"pull upload purging", at(pullc, "storage", "maintenance", "uploadpurging", "enabled"), false},
+				// The push registry deletes: a cache of what is on disk
+				// would not see that.
+				{"pull cache", at(pullc, "storage", "cache"), nil},
+				{"pull hash", at(pullc, "auth", "htpasswd", "path"), "/auth/pull/htpasswd"},
+				{"pull debug", at(pullc, "http", "debug"), nil},
+				{"push debug", at(push, "http", "debug"), nil},
+			} {
+				if c.got != c.want {
+					t.Errorf("%s: %v, want %v", c.what, c.got, c.want)
+				}
 			}
 
 			var reg appsv1.Deployment
 			if !find(t, objs, "Deployment", release+"-registry", &reg) {
 				t.Fatal("no registry")
 			}
-			env := map[string]string{}
-			for _, e := range reg.Spec.Template.Spec.Containers[0].Env {
-				env[e.Name] = e.Value
+			got := mounted(reg.Spec.Template.Spec)
+			want := map[string][]string{
+				"push": {"claim/" + release + "-registry", "configmap/" + release + "-registry/push.yml:ro", "secret/" + release + "-registry-login:ro"},
+				"pull": {"claim/" + release + "-registry:ro", "configmap/" + release + "-registry/pull.yml:ro", "secret/" + release + "-registry-pull-login:ro"},
 			}
-			if env["REGISTRY_AUTH"] != "htpasswd" || env["REGISTRY_STORAGE_DELETE_ENABLED"] != "true" {
-				t.Errorf("registry settings: %v", env)
+			if len(got) != 2 || !slices.Equal(got["push"], want["push"]) || !slices.Equal(got["pull"], want["pull"]) {
+				t.Errorf("the registry's containers mount %v, want %v", got, want)
 			}
-			var svc corev1.Service
-			if !find(t, objs, "Service", release+"-registry", &svc) || svc.Spec.Type != corev1.ServiceTypeNodePort || svc.Spec.Ports[0].NodePort != 30500 {
-				t.Errorf("registry service: %+v", svc.Spec)
+			for _, s := range reg.Spec.Template.Spec.Volumes {
+				if s.Secret != nil && (len(s.Secret.Items) != 1 || s.Secret.Items[0].Key != "htpasswd") {
+					t.Errorf("volume %s gives the registry more than the hash: %+v", s.Name, s.Secret.Items)
+				}
+			}
+
+			ports := func(name string) (corev1.ServiceType, []string) {
+				var svc corev1.Service
+				if !find(t, objs, "Service", name, &svc) {
+					t.Fatalf("no Service %s", name)
+				}
+				var out []string
+				for _, p := range svc.Spec.Ports {
+					out = append(out, fmt.Sprintf("%d>%s/%d", p.Port, p.TargetPort.String(), p.NodePort))
+				}
+				return svc.Spec.Type, out
+			}
+			if typ, p := ports(release + "-registry"); (typ != "" && typ != corev1.ServiceTypeClusterIP) || !slices.Equal(p, []string{"5000>push/0"}) {
+				t.Errorf("the push registry's Service: %s %v, want in the cluster only, 5000 to push", typ, p)
+			}
+			if typ, p := ports(release + "-registry-pull"); typ != corev1.ServiceTypeNodePort || !slices.Equal(p, []string{"5001>pull/30500"}) {
+				t.Errorf("the pull registry's Service: %s %v, want the node port 30500 to pull", typ, p)
+			}
+
+			var ds appsv1.DaemonSet
+			find(t, objs, "DaemonSet", release+"-agent", &ds)
+			var from []string
+			for _, e := range ds.Spec.Template.Spec.Containers[0].Env {
+				if e.ValueFrom != nil && e.ValueFrom.SecretKeyRef != nil {
+					from = append(from, e.ValueFrom.SecretKeyRef.Name)
+				}
+			}
+			if !slices.Equal(from, []string{release + "-registry-login", release + "-registry-login"}) {
+				t.Errorf("the agent's login is from %v, want the push login", from)
 			}
 			if a := args(objs, release+"-operator"); !slices.Contains(a, "--image-pull-secret="+release+"-registry-pull") {
 				t.Errorf("operator arguments: %v", a)
