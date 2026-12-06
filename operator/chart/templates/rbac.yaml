@@ -52,8 +52,9 @@ subjects:
     namespace: {{ .Release.Namespace }}
 ---
 # The API service makes and deletes Sandboxes and volumes, runs commands in
-# sandbox pods, and reads the network policy it reports on. It never reads
-# or changes a pod itself.
+# sandbox pods, and reads the network policy it reports on. It reads a pod
+# only to check that its Sandbox controls it before it runs a command in it,
+# and never changes one.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -63,6 +64,9 @@ rules:
   - apiGroups: [boxfork.dev]
     resources: [sandboxes]
     verbs: [get, list, create, delete]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get]
   # The exec API: get for a WebSocket, create for SPDY.
   - apiGroups: [""]
     resources: [pods/exec]

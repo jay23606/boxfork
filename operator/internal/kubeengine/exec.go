@@ -11,6 +11,8 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/httpstream"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
@@ -104,10 +106,16 @@ func (e *Engine) Exec(ctx context.Context, id string, spec engine.ExecSpec) (*en
 	if sb.Status.Phase != v1alpha1.PhaseRunning {
 		return nil, fmt.Errorf("the sandbox's pod is not running (%s): %s", sb.Status.Phase, sb.Status.Message)
 	}
-	pod := sb.Status.PodName
-	if pod == "" {
-		pod = sb.Name
+	// The pod the operator made for it has its name, and the Sandbox
+	// controls it. The status names the pod too, but others can write it.
+	var p corev1.Pod
+	if err := e.cfg.Client.Get(ctx, types.NamespacedName{Namespace: sb.Namespace, Name: sb.Name}, &p); err != nil {
+		return nil, fmt.Errorf("the sandbox's pod: %w", err)
 	}
+	if !metav1.IsControlledBy(&p, sb) {
+		return nil, fmt.Errorf("the pod %s is not the sandbox's: the Sandbox does not control it", p.Name)
+	}
+	pod := p.Name
 
 	inR, inW := io.Pipe()
 	outR, outW := io.Pipe()

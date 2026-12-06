@@ -17,6 +17,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	nodev1 "k8s.io/api/node/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -77,12 +78,13 @@ func (f execFunc) Stream(ctx context.Context, namespace, pod, container string, 
 }
 
 type bed struct {
-	t   *testing.T
-	c   client.WithWatch
-	e   *Engine
-	mu  sync.Mutex
-	op  operator
-	nmk int // Sandboxes made
+	t    *testing.T
+	c    client.WithWatch
+	e    *Engine
+	mu   sync.Mutex
+	op   operator
+	nmk  int // Sandboxes made
+	nuid int
 	// For the network check: what a sandbox gets when it dials the
 	// Kubernetes API server, and what this process gets.
 	apiSees string
@@ -101,12 +103,30 @@ func newBed(t *testing.T, ex execFunc, objs ...client.Object) *bed {
 	b := &bed{t: t, op: runs}
 	b.c = fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).WithStatusSubresource(&v1alpha1.Sandbox{}).
 		WithInterceptorFuncs(interceptor.Funcs{Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			sb, ok := obj.(*v1alpha1.Sandbox)
+			if ok && sb.UID == "" {
+				b.mu.Lock()
+				b.nuid++
+				sb.UID = types.UID(fmt.Sprintf("uid-%d", b.nuid))
+				b.mu.Unlock()
+			}
 			if err := c.Create(ctx, obj, opts...); err != nil {
 				return err
 			}
-			sb, ok := obj.(*v1alpha1.Sandbox)
 			if !ok {
 				return nil
+			}
+			// The operator's pod for it, which the Sandbox controls.
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: sb.Name, Namespace: sb.Namespace}}
+			if err := c.Delete(ctx, pod); err != nil && !apierrors.IsNotFound(err) {
+				return err
+			}
+			yes := true
+			pod.OwnerReferences = []metav1.OwnerReference{{
+				APIVersion: v1alpha1.GroupVersion.String(), Kind: "Sandbox", Name: sb.Name, UID: sb.UID, Controller: &yes,
+			}}
+			if err := c.Create(ctx, pod); err != nil {
+				return err
 			}
 			b.mu.Lock()
 			b.nmk++
@@ -890,5 +910,55 @@ func TestEachReleaseSeesOnlyWhatItMade(t *testing.T) {
 	}
 	if _, err := other.Inspect(ctx, theirs); err != nil {
 		t.Errorf("the other release's sandbox: %v", err)
+	}
+}
+
+// Exec runs a command only in the pod the Sandbox controls, by its name, as
+// the operator makes it: not in a pod its status names, which others can
+// write.
+func TestExecRunsOnlyInTheSandboxsOwnPod(t *testing.T) {
+	var gotPod string
+	b := newBed(t, func(_ context.Context, pod string, _ []string, _ io.Reader, _, _ io.Writer) error {
+		gotPod = pod
+		return nil
+	})
+	id, err := b.e.Create(ctx, spec("boxfork-sbx_abc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	victim := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "someone-elses", Namespace: ns}}
+	if err := b.c.Create(ctx, victim); err != nil {
+		t.Fatal(err)
+	}
+	sb := b.sandbox(id)
+	sb.Status.PodName = victim.Name
+	if err := b.c.Status().Update(ctx, sb); err != nil {
+		t.Fatal(err)
+	}
+	exec := func() error {
+		gotPod = ""
+		s, err := b.e.Exec(ctx, id, engine.ExecSpec{Argv: []string{"true"}})
+		if err != nil {
+			return err
+		}
+		io.ReadAll(s.Stdout)
+		return s.Close()
+	}
+	if err := exec(); err != nil || gotPod != id {
+		t.Errorf("ran in %q (%v), want the sandbox's own pod %s", gotPod, err, id)
+	}
+
+	// A pod of that name that the Sandbox does not control is not its pod.
+	if err := b.c.Delete(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: id, Namespace: ns}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := exec(); err == nil || gotPod != "" {
+		t.Errorf("without its pod: ran in %q (%v)", gotPod, err)
+	}
+	if err := b.c.Create(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: id, Namespace: ns}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := exec(); err == nil || gotPod != "" {
+		t.Errorf("in a pod the Sandbox does not control: ran in %q (%v)", gotPod, err)
 	}
 }
