@@ -184,6 +184,7 @@ The file can lose that record, for example after a power failure. Then the contr
 
 - The control service has one instance. If it stops, the requests through it stop. See "What stops when the control service stops".
 - A pool is in one cluster. A create of a sandbox with the same shape uses the pool only if the control service selects that cluster.
+- A request for a pool goes first to a cluster that has a pool with each field of the shape that the request gives. That daemon then changes the size of its pool, as one daemon does.
 - The GPUs of a cluster are as the daemon reported them when its last connection opened. The daemon of the cluster makes the last decision.
 - The tool kit and the MCP server cannot give a placement. Their `sandbox_create` goes to a cluster by the GPUs only.
 - The TypeScript SDK has `placement` only for `Sandbox.create`.

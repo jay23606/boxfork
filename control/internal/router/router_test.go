@@ -782,6 +782,33 @@ func TestVolumesAndPools(t *testing.T) {
 	}
 }
 
+// A pool asked for again changes the size of the one that exists, in its
+// cluster, as on one daemon: the control service does not make a second
+// one in a cluster that placement puts first.
+func TestAPoolAskedForAgain(t *testing.T) {
+	ctl, a, b := two(t, options{})
+	status, body := ctl.do(t, "POST", "/v1/pools", map[string]any{"size": 1, "placement": map[string]string{"cloud": "gcp"}})
+	if status != http.StatusCreated {
+		t.Fatalf("pool: %d %v", status, body)
+	}
+	pool := body["id"].(string)
+	// Without a placement, a is first for a pool without a GPU.
+	status, body = ctl.do(t, "POST", "/v1/pools", map[string]any{"size": 2})
+	if status != http.StatusOK || body["id"] != pool || body["size"] != 2.0 {
+		t.Fatalf("the pool again: %d %v", status, body)
+	}
+	if pools := a.Manager.ListPools(); len(pools) != 0 {
+		t.Fatalf("a second pool in a: %+v", pools)
+	}
+	if pools := b.Manager.ListPools(); len(pools) != 1 || pools[0].Size != 2 {
+		t.Fatalf("pools of b: %+v", pools)
+	}
+	// Another shape is another pool, placed as any create.
+	if status, body := ctl.do(t, "POST", "/v1/pools", map[string]any{"size": 1, "cpus": 1}); status != http.StatusCreated || len(a.Manager.ListPools()) != 1 {
+		t.Fatalf("a pool of another shape: %d %v", status, body)
+	}
+}
+
 func TestTools(t *testing.T) {
 	ctl, a, b := two(t, options{})
 	call := func(name string, args map[string]any) tools.Result {

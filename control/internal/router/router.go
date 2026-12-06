@@ -709,6 +709,14 @@ func (s *Server) createPool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body, _ := json.Marshal(fields)
+	// Asked for again, a pool changes its size in the daemon that has it.
+	// The control service must send it there, not make a second one.
+	pools, _, err := s.gather(r.Context(), store.Pool)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	order = poolFirst(order, body, pools)
 	cluster, a, err := s.tryEach(r.Context(), order, "/v1/pools", body, func(answer) bool { return false })
 	if err != nil {
 		s.fail(w, r, err)
@@ -722,6 +730,35 @@ func (s *Server) createPool(w http.ResponseWriter, r *http.Request) {
 		s.put(store.Pool, p.ID, cluster)
 	}
 	relay(w, a)
+}
+
+// poolFirst moves to the front of order the first cluster in it that has a
+// pool of the start and shape that body asks for. A field body leaves out
+// is the default of the daemon, which the control service does not know:
+// a pool with any value of it matches.
+func poolFirst(order []string, body []byte, pools []item) []string {
+	var want struct {
+		Image    string  `json:"image"`
+		Snapshot string  `json:"snapshot"`
+		CPUs     float64 `json:"cpus"`
+		MemoryMB int     `json:"memory_mb"`
+		Network  *bool   `json:"network"`
+	}
+	json.Unmarshal(body, &want)
+	same := func(p sandbox.Pool) bool {
+		start := p.Snapshot == want.Snapshot && (want.Snapshot != "" || want.Image == "" || p.Image == want.Image)
+		return start && (want.CPUs == 0 || p.CPUs == want.CPUs) && (want.MemoryMB == 0 || p.MemoryMB == want.MemoryMB) &&
+			p.Network == (want.Network == nil || *want.Network)
+	}
+	for _, c := range order {
+		for _, it := range pools {
+			var p sandbox.Pool
+			if it.cluster == c && json.Unmarshal(it.raw, &p) == nil && same(p) {
+				return append([]string{c}, slices.DeleteFunc(slices.Clone(order), func(o string) bool { return o == c })...)
+			}
+		}
+	}
+	return order
 }
 
 func (s *Server) createVolume(w http.ResponseWriter, r *http.Request) {

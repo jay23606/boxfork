@@ -191,6 +191,9 @@ If the client closed its connection before step 6, `unheard` kills the new sandb
 
 A fork and a snapshot go to the cluster of the sandbox (`onSandbox`). The router records the new sandboxes and the snapshot in that cluster.
 
+A daemon changes the size of a pool that exists for the same start and shape, and makes no second pool. Thus `createPool` asks each cluster for its pools first.
+`poolFirst` puts first the cluster that has a pool with each field of the shape that the request gives. A field that the request does not give is the default of the daemon. The control service does not know that default, so all values agree with it.
+
 ### A request for an object that exists
 
 `owner` reads the cluster of the object from the file.
