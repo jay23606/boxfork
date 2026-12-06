@@ -177,6 +177,8 @@ None of these has a date. Some are a stage of their own. Each of the others wait
 | A command that creates the machine in the user's own cloud account ([#70](https://github.com/mvplab-ai/boxfork/issues/70)) | The guides and Terraform templates come first. |
 | A gate on what leaves a persistent desktop ([#72](https://github.com/mvplab-ai/boxfork/issues/72)) | It comes with the persistent desktop ([#23](https://github.com/mvplab-ai/boxfork/issues/23)) and the microVM backend. |
 | Adapters for agent frameworks ([#73](https://github.com/mvplab-ai/boxfork/issues/73)) | The tool kit already works with any framework through plain tool definitions. |
+| An engine for clouds that rent only containers, such as Runpod Pods: one sandbox is one container of the cloud ([#78](https://github.com/mvplab-ai/boxfork/issues/78)) | On such clouds boxfork cannot make namespaces, so gVisor cannot start ([test in #1](https://github.com/mvplab-ai/boxfork/issues/1#issuecomment-7452394546)). The design stays: a VM or bare metal with gVisor. |
+| A trusted mode: sandboxes as plain processes with Landlock and seccomp ([#79](https://github.com/mvplab-ai/boxfork/issues/79)) | Only for code that you trust. It is never the default. |
 
 ## Limits of the current build
 
