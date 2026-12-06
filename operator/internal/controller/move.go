@@ -23,15 +23,27 @@ import (
 	"boxfork/operator/api/v1alpha1"
 )
 
-// maxMoveAttempts is how many saves a move tries before it fails.
-const maxMoveAttempts = 3
+const (
+	// maxMoveAttempts is how many saves a move tries before it fails.
+	maxMoveAttempts = 3
+	// The longest a move waits for the node agent to save the files, and
+	// for the next pod to run, where the reconciler sets no other.
+	defaultSaveTimeout  = 5 * time.Minute
+	defaultStartTimeout = 5 * time.Minute
+	// agentGrace is how long a save waits for a node agent on the node
+	// before the move fails: an agent that is replaced, as in an upgrade
+	// of the DaemonSet, is back sooner.
+	agentGrace = 30 * time.Second
+)
 
 // leavingTaints are the taints that mark a node to be emptied. kubectl
-// cordon and drain set Unschedulable, and with it the first one.
+// cordon and drain set Unschedulable, and with it the first one. Karpenter
+// before v1 uses karpenter.sh/disruption.
 var leavingTaints = map[string]bool{
 	corev1.TaintNodeUnschedulable:    true,
 	"ToBeDeletedByClusterAutoscaler": true,
 	"karpenter.sh/disrupted":         true,
+	"karpenter.sh/disruption":        true,
 }
 
 // leaving reports whether a node is to be emptied: the sandboxes on it move
@@ -61,7 +73,8 @@ func (r *SandboxReconciler) nodeLeaving(ctx context.Context, name string) bool {
 }
 
 // sandboxesOn is the Sandboxes to look at again when a node changes: those
-// whose pod is on it, and those whose move from it failed.
+// whose pod is on it. A move keeps the node of the pod that leaves in the
+// status until it ends.
 func (r *SandboxReconciler) sandboxesOn(ctx context.Context, n *corev1.Node) []reconcile.Request {
 	var list v1alpha1.SandboxList
 	if err := r.Client.List(ctx, &list); err != nil {
@@ -70,23 +83,39 @@ func (r *SandboxReconciler) sandboxesOn(ctx context.Context, n *corev1.Node) []r
 	}
 	var out []reconcile.Request
 	for _, sb := range list.Items {
-		if sb.Status.NodeName == n.Name || (sb.Status.Move != nil && sb.Status.Move.From == n.Name) {
+		if sb.Status.NodeName == n.Name {
 			out = append(out, reconcile.Request{NamespacedName: types.NamespacedName{Namespace: sb.Namespace, Name: sb.Name}})
 		}
 	}
 	return out
 }
 
-// ensureBudget gives the Sandbox a PodDisruptionBudget that refuses each
-// eviction of its pod. kubectl drain and the autoscalers evict through the
-// eviction API, which then waits while the operator moves the sandbox. A
-// pod that does not run yet, or has ended, is evicted all the same: it has
-// no files to lose.
-func (r *SandboxReconciler) ensureBudget(ctx context.Context, sb *v1alpha1.Sandbox) error {
+// syncBudget gives a Sandbox that may still run, with moves on, a
+// PodDisruptionBudget that refuses each eviction of its pod. kubectl drain
+// and the autoscalers evict through the eviction API, which then waits
+// while the operator moves the sandbox. A pod that does not run yet is
+// evicted all the same: it has no files to lose. With moves off, or once
+// the sandbox has ended, the operator deletes the budget it made: a budget
+// that nothing moves past holds up each drain for ever.
+func (r *SandboxReconciler) syncBudget(ctx context.Context, sb *v1alpha1.Sandbox) error {
 	var pdb policyv1.PodDisruptionBudget
 	err := r.Client.Get(ctx, types.NamespacedName{Namespace: sb.Namespace, Name: sb.Name}, &pdb)
-	if !apierrors.IsNotFound(err) {
+	if err != nil && !apierrors.IsNotFound(err) {
 		return err
+	}
+	want := r.Moves && !sb.Status.Phase.Terminal()
+	switch {
+	case err == nil && !want:
+		if !isOwner(sb, &pdb) {
+			return nil
+		}
+		uid := pdb.UID
+		if err := r.Client.Delete(ctx, &pdb, client.Preconditions{UID: &uid}); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+			return fmt.Errorf("deleting the PodDisruptionBudget of Sandbox %s: %w", sb.Name, err)
+		}
+		return nil
+	case err == nil || !want:
+		return nil
 	}
 	// minAvailable, and not maxUnavailable: Kubernetes takes it for pods
 	// of any owner, a Sandbox too.
@@ -105,6 +134,28 @@ func (r *SandboxReconciler) ensureBudget(ctx context.Context, sb *v1alpha1.Sandb
 		return fmt.Errorf("making the PodDisruptionBudget of Sandbox %s: %w", sb.Name, err)
 	}
 	return nil
+}
+
+// AgentOn tells whether a node agent of the release runs on a node: a pod
+// of its DaemonSet there that is not being deleted. It reads the pods of
+// the agent's namespace on that node from the API server.
+func AgentOn(c client.Reader, namespace, release string) func(context.Context, string) (bool, error) {
+	sel := client.MatchingLabels{"app.kubernetes.io/name": "boxfork", "app.kubernetes.io/component": "agent"}
+	if release != "" {
+		sel["app.kubernetes.io/instance"] = release
+	}
+	return func(ctx context.Context, node string) (bool, error) {
+		var pods corev1.PodList
+		if err := c.List(ctx, &pods, client.InNamespace(namespace), sel, client.MatchingFields{"spec.nodeName": node}); err != nil {
+			return false, err
+		}
+		for _, p := range pods.Items {
+			if p.DeletionTimestamp.IsZero() && (p.Status.Phase == corev1.PodRunning || p.Status.Phase == corev1.PodPending) {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
 }
 
 // nextSave counts one more save of the Sandbox and names its
@@ -128,107 +179,294 @@ func runs(pod *corev1.Pod) bool {
 	return pod != nil && pod.DeletionTimestamp.IsZero() && observe(pod).phase == v1alpha1.PhaseRunning
 }
 
+func (r *SandboxReconciler) now() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
+}
+
+func orDefault(d, def time.Duration) time.Duration {
+	if d > 0 {
+		return d
+	}
+	return def
+}
+
+// wake is how long until t, at least a moment: when to look again.
+func wake(now, t time.Time) time.Duration {
+	return max(t.Sub(now), 100*time.Millisecond)
+}
+
 // move moves a running sandbox off a node that is to be emptied, one step
 // each run, from what exists: the status, the SandboxSnapshot and the pods.
-// pod is the Sandbox's pod now, nil if it has none. It reports whether it
-// changed the status.
+// old is the Sandbox's pod, nil if it has none: in a move, the pod that
+// leaves. It reports whether it changed the status, and when to look again.
 //
 //	no move  -> Saving:   the pod runs on a node that is to be emptied
-//	Saving   -> Starting: the agent saved the files; the next pod gets them
-//	Saving   -> Failed:   maxMoveAttempts saves failed
-//	Starting -> no move:  the next pod runs, under the network policy
-//	Failed   -> no move:  the node takes sandboxes again
-func (r *SandboxReconciler) move(ctx context.Context, sb *v1alpha1.Sandbox, pod *corev1.Pod) (bool, error) {
+//	Saving   -> Starting: the agent saved the files, and keeps the pod frozen
+//	Saving   -> Failed:   the saves failed, took too long, or no agent runs
+//	Starting -> no move:  the next pod runs, under the network policy; the
+//	                      pod that leaves is deleted
+//	Starting -> Failed:   the next pod did not run in time; it is deleted,
+//	                      and the agent lets the pod that was to leave run on
+//	any      -> no move:  the node takes sandboxes again, or moves are off:
+//	                      the pod that was to leave runs on
+//
+// A move never leaves the sandbox without a pod: the pod that leaves is
+// deleted only once the next pod runs. If it is gone before that, the saved
+// files are all the sandbox has, and the move goes on to the next pod.
+func (r *SandboxReconciler) move(ctx context.Context, sb *v1alpha1.Sandbox, old *corev1.Pod) (bool, time.Duration, error) {
 	mv := sb.Status.Move
 	if sb.Status.Phase.Terminal() {
 		// It ended, by itself or as its pod was lost: nothing to move.
 		sb.Status.Move = nil
-		return mv != nil, nil
+		return mv != nil, 0, nil
 	}
+	now := r.now()
 	if mv == nil {
-		if sb.Status.Phase != v1alpha1.PhaseRunning || !runs(pod) || !r.nodeLeaving(ctx, pod.Spec.NodeName) {
-			return false, nil
+		if !r.Moves || sb.Status.Phase != v1alpha1.PhaseRunning || !runs(old) || !r.nodeLeaving(ctx, old.Spec.NodeName) {
+			return false, 0, nil
 		}
+		at := metav1.NewTime(now)
 		sb.Status.Move = &v1alpha1.SandboxMove{
-			Step: v1alpha1.MoveSaving, From: pod.Spec.NodeName, Pod: pod.Name, PodUID: pod.UID,
-			Snapshot: nextSave(sb), Attempts: 1, Started: metav1.Now(),
+			Step: v1alpha1.MoveSaving, From: old.Spec.NodeName, Pod: old.Name, PodUID: old.UID,
+			Snapshot: nextSave(sb), Attempts: 1, Started: at, Since: at,
 			Message: "the node agent saves the files of the sandbox",
 		}
-		return true, r.save(ctx, sb)
+		// The SandboxSnapshot comes in the next run, once the status holds
+		// the move: the node agent reads it there, and keeps the sandbox
+		// paused after the save.
+		return true, time.Second, nil
+	}
+
+	// stays: the pod that leaves is there to go back to.
+	stays := old != nil && old.UID == mv.PodUID && old.DeletionTimestamp.IsZero()
+	if !r.Moves || !r.nodeLeaving(ctx, mv.From) {
+		// Nothing needs to move now. The sandbox stays where it is, if its
+		// pod is still there; else the move goes on to the saved files.
+		switch {
+		case mv.Step == v1alpha1.MoveFailed:
+			sb.Status.Move = nil
+			return true, 0, nil
+		case stays, !r.Moves && mv.Step == v1alpha1.MoveSaving:
+			return true, 0, r.back(ctx, sb, stays, "")
+		}
 	}
 
 	switch mv.Step {
 	case v1alpha1.MoveSaving:
-		var snap v1alpha1.SandboxSnapshot
-		err := r.Client.Get(ctx, types.NamespacedName{Namespace: sb.Namespace, Name: mv.Snapshot}, &snap)
-		if apierrors.IsNotFound(err) {
-			return false, r.save(ctx, sb)
-		}
-		if err != nil {
-			return false, err
-		}
-		phase, why := snap.Status.Phase, snap.Status.Message
-		if snap.Spec.Sandbox != sb.Name || !isOwner(sb, &snap) {
-			phase, why = v1alpha1.SnapshotFailed, "a SandboxSnapshot named "+snap.Name+" is in the way and is not this move's"
-		}
-		switch phase {
-		case v1alpha1.SnapshotReady:
-			sb.Status.Moves++
-			sb.Status.Image = snap.Status.Image
-			mv.Step, mv.Message = v1alpha1.MoveStarting, "the next pod starts from the files on another node"
-			// The condition was about the pod that leaves.
-			meta.RemoveStatusCondition(&sb.Status.Conditions, v1alpha1.ConditionNetworkPolicy)
-			return true, nil
-		case v1alpha1.SnapshotFailed:
-			switch {
-			case !r.nodeLeaving(ctx, mv.From):
-				sb.Status.Move = nil
-			case mv.Attempts < maxMoveAttempts:
-				mv.Attempts++
-				mv.Snapshot = nextSave(sb)
-				mv.Message = "the save failed and is tried again: " + why
-				return true, r.save(ctx, sb)
-			default:
-				mv.Step = v1alpha1.MoveFailed
-				mv.Message = fmt.Sprintf("the files could not be saved in %d tries: %s. The sandbox runs on node %s, and a drain of the node waits. "+
-					"Uncordon the node to keep the sandbox there, or delete the Sandbox", mv.Attempts, why, mv.From)
-			}
-			return true, nil
-		}
-		return false, nil
-
+		return r.saving(ctx, sb, stays, now)
 	case v1alpha1.MoveStarting:
-		// Its files are saved: the pod that leaves goes, and only that pod.
-		old := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: mv.Pod, Namespace: sb.Namespace}}
-		err := r.Client.Delete(ctx, old, client.Preconditions{UID: &mv.PodUID})
-		if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
-			return false, fmt.Errorf("deleting the pod %s that leaves node %s: %w", mv.Pod, mv.From, err)
-		}
-		if runs(pod) && (r.ProbeNetwork == nil || meta.IsStatusConditionTrue(sb.Status.Conditions, v1alpha1.ConditionNetworkPolicy)) {
-			sb.Status.Move = nil
-			return true, nil
-		}
-		msg := mv.Message
-		switch {
-		case pod == nil:
-		case runs(pod):
-			msg = "the next pod runs; the network policy does not apply to it yet"
-		default:
-			msg = "the next pod: " + observe(pod).message
-		}
-		if msg != mv.Message {
-			mv.Message = msg
-			return true, nil
-		}
-		return false, nil
+		return r.starting(ctx, sb, old, stays, now)
+	}
+	return false, 0, nil
+}
 
-	case v1alpha1.MoveFailed:
-		if !r.nodeLeaving(ctx, mv.From) {
-			sb.Status.Move = nil
-			return true, nil
+func (r *SandboxReconciler) saveTimeout() time.Duration {
+	return orDefault(r.SaveTimeout, defaultSaveTimeout)
+}
+
+// saving waits for the node agent to save the files of the pod that leaves.
+func (r *SandboxReconciler) saving(ctx context.Context, sb *v1alpha1.Sandbox, stays bool, now time.Time) (bool, time.Duration, error) {
+	mv := sb.Status.Move
+	deadline := mv.Since.Add(r.saveTimeout())
+	var snap v1alpha1.SandboxSnapshot
+	err := r.Client.Get(ctx, types.NamespacedName{Namespace: sb.Namespace, Name: mv.Snapshot}, &snap)
+	if apierrors.IsNotFound(err) {
+		// Not made yet, as the status that names it is written first, or
+		// deleted meanwhile: it is made, under the name in the status.
+		return false, wake(now, deadline), r.save(ctx, sb)
+	}
+	if err != nil {
+		return false, 0, err
+	}
+	phase, why := snap.Status.Phase, snap.Status.Message
+	if snap.Spec.Sandbox != sb.Name || !isOwner(sb, &snap) {
+		phase, why = v1alpha1.SnapshotFailed, "a SandboxSnapshot named "+snap.Name+" is in the way and is not this move's"
+	}
+	switch phase {
+	case v1alpha1.SnapshotReady:
+		mv.Step, mv.Since, mv.Image = v1alpha1.MoveStarting, metav1.NewTime(now), snap.Status.Image
+		mv.Message = "the next pod starts from the saved files on another node"
+		return true, 0, nil
+	case v1alpha1.SnapshotFailed:
+		if stays && mv.Attempts < maxMoveAttempts && now.Before(deadline) {
+			mv.Attempts++
+			mv.Snapshot = nextSave(sb)
+			mv.Message = "the save failed and is tried again: " + why
+			return true, time.Second, nil
+		}
+		return true, 0, r.back(ctx, sb, stays, fmt.Sprintf("the files could not be saved in %d tries: %s", mv.Attempts, why))
+	}
+	if !now.Before(deadline) {
+		msg := "the node agent did not start the save"
+		if snap.Status.NodeName != "" {
+			msg = "the node agent did not end the save: " + snap.Status.Message
+		}
+		return true, 0, r.back(ctx, sb, stays, fmt.Sprintf("the files were not saved in %s: %s", r.saveTimeout(), msg))
+	}
+	if snap.Status.NodeName == "" && r.AgentOn != nil {
+		if since := now.Sub(mv.Since.Time); since < agentGrace {
+			return false, wake(now, mv.Since.Add(agentGrace)), nil
+		}
+		ok, err := r.AgentOn(ctx, mv.From)
+		if err != nil {
+			// The save may still end: the limit decides.
+			log.FromContext(ctx).Error(err, "could not see whether a node agent runs on a node", "node", mv.From)
+		} else if !ok {
+			return true, 0, r.back(ctx, sb, stays, fmt.Sprintf("no node agent runs on node %s to save the files. "+
+				"The agent must run on each node where sandboxes run: see snapshots.agent.nodeSelector and tolerations", mv.From))
+		}
+		return false, min(wake(now, deadline), agentGrace), nil
+	}
+	return false, wake(now, deadline), nil
+}
+
+func (r *SandboxReconciler) startTimeout() time.Duration {
+	return orDefault(r.StartTimeout, defaultStartTimeout)
+}
+
+// starting makes the next pod from the saved files, and ends the move once
+// it runs: the pod that leaves is deleted only then.
+func (r *SandboxReconciler) starting(ctx context.Context, sb *v1alpha1.Sandbox, old *corev1.Pod, stays bool, now time.Time) (bool, time.Duration, error) {
+	mv := sb.Status.Move
+	deadline := mv.Since.Add(r.startTimeout())
+	var next corev1.Pod
+	err := r.Client.Get(ctx, types.NamespacedName{Namespace: sb.Namespace, Name: sb.Next()}, &next)
+	switch {
+	case apierrors.IsNotFound(err):
+		made, err := r.makeNext(ctx, sb)
+		if err != nil {
+			if stays {
+				return true, 0, r.back(ctx, sb, stays, "the next pod could not be made: "+err.Error())
+			}
+			return false, 0, err
+		}
+		if made == nil {
+			// The cache is behind the status: look again.
+			return false, time.Second, nil
+		}
+		next = *made
+	case err != nil:
+		return false, 0, err
+	}
+	if !metav1.IsControlledBy(&next, sb) {
+		return true, 0, r.back(ctx, sb, stays, fmt.Sprintf("a pod named %s is in the way and is not this Sandbox's: delete it, and drain the node again", next.Name))
+	}
+
+	policy := r.ProbeNetwork == nil || (next.Status.PodIP != "" && runs(&next) && r.ProbeNetwork(ctx, next.Status.PodIP))
+	if runs(&next) && policy {
+		return true, 0, r.commit(ctx, sb, old, &next, r.ProbeNetwork != nil)
+	}
+	s := observe(&next)
+	ended := next.Status.Phase == corev1.PodFailed || next.Status.Phase == corev1.PodSucceeded || !next.DeletionTimestamp.IsZero()
+	if ended || !now.Before(deadline) {
+		why := fmt.Sprintf("the next pod %s did not run in %s: %s", next.Name, r.startTimeout(), s.message)
+		if ended {
+			why = fmt.Sprintf("the next pod %s ended: %s", next.Name, s.message)
+		}
+		if stays {
+			return true, 0, r.back(ctx, sb, stays, why)
+		}
+		// The pod that leaves is gone: the next pod has all the sandbox
+		// has, whatever becomes of it.
+		return true, 0, r.commit(ctx, sb, old, &next, false)
+	}
+	msg := "the next pod: " + s.message
+	after := wake(now, deadline)
+	if runs(&next) {
+		msg = "the next pod runs; the network policy does not apply to it yet"
+		after = min(after, policyRetry)
+	}
+	if msg != mv.Message {
+		mv.Message = msg
+		return true, after, nil
+	}
+	return false, after, nil
+}
+
+// makeNext makes the next pod of a move, from the saved files. It reads the
+// Sandbox again from the API server first: a cache behind the operator's
+// own write of a move that went back would make a pod nobody wants. It
+// returns no pod when the cache is behind.
+func (r *SandboxReconciler) makeNext(ctx context.Context, sb *v1alpha1.Sandbox) (*corev1.Pod, error) {
+	if r.APIReader != nil {
+		var fresh v1alpha1.Sandbox
+		if err := r.APIReader.Get(ctx, client.ObjectKeyFromObject(sb), &fresh); err != nil {
+			return nil, client.IgnoreNotFound(err)
+		}
+		if fresh.Status.Move == nil || fresh.Status.Move.Step != v1alpha1.MoveStarting || fresh.Status.Move.Snapshot != sb.Status.Move.Snapshot ||
+			fresh.Status.Moves != sb.Status.Moves {
+			return nil, nil
 		}
 	}
-	return false, nil
+	at := sb.DeepCopy()
+	at.Status.Moves++
+	at.Status.Image = sb.Status.Move.Image
+	want := podFor(at, r.HelperImage, r.PullSecret, r.EphemeralStorage)
+	if err := controllerutil.SetControllerReference(sb, want, r.Scheme); err != nil {
+		return nil, err
+	}
+	if err := r.Client.Create(ctx, want); err != nil {
+		if apierrors.IsAlreadyExists(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return want, nil
+}
+
+// commit ends a move in the next pod: the pod that leaves is deleted, and
+// the next pod is the sandbox's. The deletion comes first: a run after a
+// crash between the two sees the pod that leaves going, and commits again.
+func (r *SandboxReconciler) commit(ctx context.Context, sb *v1alpha1.Sandbox, old, next *corev1.Pod, policy bool) error {
+	mv := sb.Status.Move
+	if old != nil && old.UID == mv.PodUID {
+		// Only that pod: a pod made since under its name is not deleted.
+		if err := r.Client.Delete(ctx, old, client.Preconditions{UID: &mv.PodUID}); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+			return fmt.Errorf("deleting the pod %s that leaves node %s: %w", mv.Pod, mv.From, err)
+		}
+	}
+	sb.Status.Moves++
+	sb.Status.Image = mv.Image
+	sb.Status.Move = nil
+	apply(sb, observe(next), next)
+	// The condition was about the pod that left.
+	meta.RemoveStatusCondition(&sb.Status.Conditions, v1alpha1.ConditionNetworkPolicy)
+	if policy {
+		meta.SetStatusCondition(&sb.Status.Conditions, cond(v1alpha1.ConditionNetworkPolicy, true, "Enforced",
+			"the pod does not answer the operator: the network policy applies to it"))
+	}
+	return nil
+}
+
+// back ends a move where it started: the next pod, if any, is deleted, and
+// the node agent lets the pod that was to leave run on, as no move holds it
+// now. With why the move is Failed, and the drain of the node waits; else it
+// is let go. If the pod that was to leave is gone, nothing is left to go
+// back to: the move is let go, and the sandbox has failed with its pod.
+func (r *SandboxReconciler) back(ctx context.Context, sb *v1alpha1.Sandbox, stays bool, why string) error {
+	mv := sb.Status.Move
+	var next corev1.Pod
+	err := r.Client.Get(ctx, types.NamespacedName{Namespace: sb.Namespace, Name: sb.Next()}, &next)
+	switch {
+	case err == nil && metav1.IsControlledBy(&next, sb):
+		uid := next.UID
+		if err := r.Client.Delete(ctx, &next, client.Preconditions{UID: &uid}); err != nil && !apierrors.IsNotFound(err) && !apierrors.IsConflict(err) {
+			return fmt.Errorf("deleting the next pod %s of a move that went back: %w", next.Name, err)
+		}
+	case err != nil && !apierrors.IsNotFound(err):
+		return err
+	}
+	if why == "" || !stays {
+		sb.Status.Move = nil
+		return nil
+	}
+	mv.Step, mv.Since = v1alpha1.MoveFailed, metav1.NewTime(r.now())
+	mv.Message = fmt.Sprintf("%s. The sandbox runs on node %s, and a drain of the node waits. "+
+		"Uncordon the node to keep the sandbox there, or delete the Sandbox", why, mv.From)
+	return nil
 }
 
 // save makes the SandboxSnapshot of the move, if it is not there.
@@ -265,7 +503,7 @@ func isOwner(sb *v1alpha1.Sandbox, obj metav1.Object) bool {
 // logMove says in the log what changed in a move, from before, once the
 // status that holds the change is written: a run whose write loses to a
 // change made meanwhile is done again, and says nothing.
-func logMove(ctx context.Context, before *v1alpha1.SandboxMove, sb *v1alpha1.Sandbox) {
+func logMove(ctx context.Context, before *v1alpha1.SandboxMove, moves int32, sb *v1alpha1.Sandbox) {
 	after := sb.Status.Move
 	l := log.FromContext(ctx)
 	switch {
@@ -273,8 +511,10 @@ func logMove(ctx context.Context, before *v1alpha1.SandboxMove, sb *v1alpha1.San
 		l.Info("moving a sandbox off a node that is to be emptied", "sandbox", sb.Name, "node", after.From)
 	case before != nil && after != nil && before.Step != v1alpha1.MoveFailed && after.Step == v1alpha1.MoveFailed:
 		l.Info("a sandbox could not move", "sandbox", sb.Name, "node", after.From, "why", after.Message)
-	case before != nil && after == nil && before.Step == v1alpha1.MoveStarting && !sb.Status.Phase.Terminal():
+	case before != nil && after == nil && sb.Status.Moves > moves:
 		l.Info("a sandbox moved", "sandbox", sb.Name, "from", before.From, "to", sb.Status.NodeName,
 			"pod", sb.Status.PodName, "seconds", time.Since(before.Started.Time).Round(100*time.Millisecond).Seconds())
+	case before != nil && after == nil && !sb.Status.Phase.Terminal():
+		l.Info("a sandbox stays where it is: the move was let go", "sandbox", sb.Name, "node", before.From)
 	}
 }

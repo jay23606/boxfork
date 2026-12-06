@@ -16,9 +16,10 @@ automountServiceAccountToken: true
 ---
 {{- $moves := and .Values.snapshots.enabled .Values.snapshots.moveOnDrain }}
 # The operator reads Sandboxes, writes their status, and makes their pods.
-# A pod goes with its Sandbox, by the garbage collector. With moves, the
-# operator also deletes the pod that a moved sandbox left, after the node
-# agent saved its files.
+# A pod goes with its Sandbox, by the garbage collector. The operator also
+# deletes the pod that a moved sandbox left, once its next pod runs, and the
+# next pod of a move that fails. It deletes the budgets it made when moves
+# are off: a budget left behind holds up each drain.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -36,23 +37,23 @@ rules:
   - apiGroups: [boxfork.dev]
     resources: [sandboxes/finalizers]
     verbs: [update]
-  {{- if $moves }}
   - apiGroups: [""]
     resources: [pods]
     verbs: [get, list, watch, create, delete]
+  {{- if $moves }}
   # Each Sandbox's budget refuses the eviction of its pod while the
   # operator moves it.
   - apiGroups: [policy]
     resources: [poddisruptionbudgets]
-    verbs: [get, list, watch, create]
+    verbs: [get, list, watch, create, delete]
   # The node agent saves the files of a sandbox that moves.
   - apiGroups: [boxfork.dev]
     resources: [sandboxsnapshots]
     verbs: [get, list, watch, create]
   {{- else }}
-  - apiGroups: [""]
-    resources: [pods]
-    verbs: [get, list, watch, create]
+  - apiGroups: [policy]
+    resources: [poddisruptionbudgets]
+    verbs: [get, list, watch, delete]
   {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -120,6 +121,34 @@ subjects:
     namespace: {{ .Release.Namespace }}
 ---
 {{- if $moves }}
+# A move off a node where no node agent runs fails at once: the operator
+# lists the pods of the agent's namespace to see that. Nothing more there.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Release.Name }}-operator-agents
+  namespace: {{ include "boxfork.systemNamespace" . }}
+  labels: {{- include "boxfork.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Release.Name }}-operator-agents
+  namespace: {{ include "boxfork.systemNamespace" . }}
+  labels: {{- include "boxfork.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .Release.Name }}-operator-agents
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}-operator
+    namespace: {{ .Release.Namespace }}
+---
 # The operator moves the sandboxes off a node that is cordoned, or that an
 # autoscaler marks to be removed: it reads the nodes.
 apiVersion: rbac.authorization.k8s.io/v1

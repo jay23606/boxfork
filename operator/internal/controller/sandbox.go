@@ -54,8 +54,18 @@ type SandboxReconciler struct {
 	// emptied, such as one that kubectl drain cordoned: the node agent saves
 	// its files, and its next pod starts from them on another node, under
 	// the same Sandbox. Each Sandbox gets a PodDisruptionBudget that refuses
-	// the eviction of its pod meanwhile. It needs the node agent.
+	// the eviction of its pod meanwhile. It needs the node agent. Unset, the
+	// operator deletes the budgets it made, and ends each move under way.
 	Moves bool
+	// SaveTimeout and StartTimeout are the longest a move waits for the
+	// node agent to save the files, and for the next pod to run (zero: 5
+	// minutes each). Past them the move fails and the sandbox stays.
+	SaveTimeout, StartTimeout time.Duration
+	// AgentOn, when set, tells whether a node agent runs on a node. A move
+	// off a node with none fails soon, and says so.
+	AgentOn func(ctx context.Context, node string) (bool, error)
+	// Now is the clock; nil is time.Now.
+	Now func() time.Time
 }
 
 // Before a Sandbox's NetworkPolicy condition is true, its pod is probed again
@@ -108,10 +118,8 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return ctrl.Result{}, nil
 	}
 
-	if r.Moves && !sb.Status.Phase.Terminal() {
-		if err := r.ensureBudget(ctx, &sb); err != nil {
-			return ctrl.Result{}, err
-		}
+	if err := r.syncBudget(ctx, &sb); err != nil {
+		return ctrl.Result{}, err
 	}
 
 	var pod corev1.Pod
@@ -119,11 +127,10 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		return r.Client.Get(ctx, types.NamespacedName{Namespace: sb.Namespace, Name: sb.Pod()}, &pod)
 	}
 	err := getPod()
-	// A pod is made only for a Sandbox that has not run yet, or for one that
-	// moves and whose files are saved.
+	// A pod is made here only for a Sandbox that has not run yet. The next
+	// pod of a move is the move's to make.
 	makesPod := func(sb *v1alpha1.Sandbox) bool {
-		return sb.Status.Phase == "" || sb.Status.Phase == v1alpha1.PhasePending ||
-			(sb.Status.Move != nil && sb.Status.Move.Step == v1alpha1.MoveStarting)
+		return sb.Status.Phase == "" || sb.Status.Phase == v1alpha1.PhasePending
 	}
 	if apierrors.IsNotFound(err) && r.APIReader != nil {
 		// No pod. The cache can lag behind what the operator wrote: a pod
@@ -145,7 +152,17 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	}
 	var s seen
 	var owned *corev1.Pod
+	// In a move the pod that leaves is frozen, or going: what becomes of it
+	// is the move's to decide, and the saved files win over its end.
+	mv := sb.Status.Move
+	moving := mv != nil && (mv.Step == v1alpha1.MoveSaving || mv.Step == v1alpha1.MoveStarting)
+	leaves := moving && (apierrors.IsNotFound(err) ||
+		(err == nil && metav1.IsControlledBy(&pod, &sb) && (mv.Step == v1alpha1.MoveStarting || !pod.DeletionTimestamp.IsZero())))
 	switch {
+	case leaves:
+		if err == nil {
+			owned = &pod
+		}
 	case apierrors.IsNotFound(err) && makesPod(&sb):
 		want := podFor(&sb, r.HelperImage, r.PullSecret, r.EphemeralStorage)
 		if err := controllerutil.SetControllerReference(&sb, want, r.Scheme); err != nil {
@@ -177,9 +194,9 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		s = observe(&pod)
 	}
 
-	changed := apply(&sb, s, owned)
+	changed := !leaves && apply(&sb, s, owned)
 	var result ctrl.Result
-	if r.ProbeNetwork != nil && sb.Status.Phase == v1alpha1.PhaseRunning && sb.Status.PodIP != "" &&
+	if !leaves && r.ProbeNetwork != nil && sb.Status.Phase == v1alpha1.PhaseRunning && sb.Status.PodIP != "" &&
 		!meta.IsStatusConditionTrue(sb.Status.Conditions, v1alpha1.ConditionNetworkPolicy) {
 		c, again := r.probe(ctx, &sb)
 		if meta.SetStatusCondition(&sb.Status.Conditions, c) {
@@ -187,13 +204,16 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		}
 		result.RequeueAfter = again
 	}
-	before := sb.Status.Move.DeepCopy()
-	if r.Moves {
-		moved, err := r.move(ctx, &sb, owned)
+	before, moves := sb.Status.Move.DeepCopy(), sb.Status.Moves
+	if r.Moves || sb.Status.Move != nil {
+		moved, after, err := r.move(ctx, &sb, owned)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
 		changed = changed || moved
+		if after > 0 && (result.RequeueAfter == 0 || after < result.RequeueAfter) {
+			result.RequeueAfter = after
+		}
 	}
 	if !changed {
 		return result, nil
@@ -205,9 +225,7 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 		}
 		return ctrl.Result{}, err
 	}
-	if r.Moves {
-		logMove(ctx, before, &sb)
-	}
+	logMove(ctx, before, moves, &sb)
 	return result, nil
 }
 

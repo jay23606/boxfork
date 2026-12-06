@@ -229,3 +229,19 @@ func TestWhatBecomesOfAFrozenSandbox(t *testing.T) {
 
 // errPaused is what runsc says to a signal for a paused container.
 var errPaused = fmt.Errorf("cannot signal container in state paused: %w", errdefs.ErrFailedPrecondition)
+
+// The snapshot of a move is saved only while the move holds the sandbox:
+// a save that resumed the sandbox after the diff would lose what it writes
+// before the next pod starts. A move that ended, or that the status does
+// not show, fails its snapshot, and nothing is saved.
+func TestTheSnapshotOfAMoveIsSavedOnlyWhileTheMoveHoldsTheSandbox(t *testing.T) {
+	for _, step := range []v1alpha1.MoveStep{"", v1alpha1.MoveFailed} {
+		snap := snapshotOf("sbx-move1", "sbx", nil)
+		snap.Labels = map[string]string{v1alpha1.LabelCreatedBy: v1alpha1.CreatedByOperator, v1alpha1.LabelSandbox: "sbx"}
+		b := newBed(t, append(movingSandbox(step), snap)...)
+		b.reconcile(b.agent("node-a"), "sbx-move1")
+		if got := b.snapshot("sbx-move1"); len(b.saver.requests) != 0 || got.Status.Phase != v1alpha1.SnapshotFailed {
+			t.Errorf("move %q: requests %+v, snapshot %s %q", step, b.saver.requests, got.Status.Phase, got.Status.Message)
+		}
+	}
+}

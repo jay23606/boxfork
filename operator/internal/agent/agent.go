@@ -351,7 +351,14 @@ func (a *Agent) podOf(ctx context.Context, snap *v1alpha1.SandboxSnapshot) (*cor
 		if runtime != "containerd" {
 			return nil, Request{}, "the node runs containers with " + runtime + "; the node agent saves them only with containerd", nil
 		}
-		return &pod, Request{Container: id, ImageID: cs.ImageID, Hold: sb.Status.Move.Holds(pod.UID)}, "", nil
+		hold := sb.Status.Move.Holds(pod.UID)
+		if snap.Labels[v1alpha1.LabelCreatedBy] == v1alpha1.CreatedByOperator && (!hold || sb.Status.Move.Snapshot != snap.Name) {
+			// The operator writes the move in the status before it makes the
+			// snapshot. A save that resumed the sandbox would lose what it
+			// writes before the next pod starts.
+			return nil, Request{}, "no move of the Sandbox " + key.Name + " is under way for this snapshot: the move ended", nil
+		}
+		return &pod, Request{Container: id, ImageID: cs.ImageID, Hold: hold}, "", nil
 	}
 	return nil, Request{}, "", nil
 }

@@ -306,9 +306,13 @@ spec:
       {{- with $agent.nodeSelector }}
       nodeSelector: {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with $agent.tolerations }}
-      tolerations: {{- toYaml . | nindent 8 }}
-      {{- end }}
+      # It runs where sandboxes run: GPU nodes are often tainted so that
+      # only pods that ask for GPUs go there.
+      tolerations:
+        - {key: nvidia.com/gpu, operator: Exists, effect: NoSchedule}
+        {{- with $agent.tolerations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
       # Not root: the socket of containerd lets its group in, and the
       # agent is in that group.
       securityContext:

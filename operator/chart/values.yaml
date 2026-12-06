@@ -113,9 +113,17 @@ snapshots:
   # node agent saves its files, and its next pod starts from them on another
   # node, under the same ID. Its processes do not move. Each sandbox has a
   # PodDisruptionBudget that refuses the eviction of its pod meanwhile.
+  # false: the operator deletes the budgets it made, and ends each move
+  # under way. The sandbox stays on its node, or, if its pod is gone,
+  # starts from the files saved.
   moveOnDrain: true
-  # The longest wait for the agent to save a sandbox's files.
+  # The longest wait for the agent to save a sandbox's files, for a snapshot
+  # and for a move. A move that waits longer fails, and the sandbox stays
+  # on its node.
   saveTimeout: 5m
+  # The longest a move waits for the next pod of a sandbox to run. The next
+  # pod is then deleted, the move fails, and the sandbox stays on its node.
+  moveStartTimeout: 5m
   # The namespace of the node agent and the registry. The agent has the
   # socket of containerd, which is root on the node, and the API service may
   # run commands in each pod of the release's namespace: the agent is not
@@ -147,6 +155,10 @@ snapshots:
     # networkPolicy (blocked, pods, services, nodes). Name here the hosts of
     # registries inside your network, as the images name them.
     originAllow: []
+    # The agent must run on each node where sandboxes run: a move off a
+    # node without an agent fails. The agent always tolerates the taint
+    # nvidia.com/gpu, as sandboxes with GPUs do. Add here the other taints
+    # of nodes where sandboxes run.
     nodeSelector: {}
     tolerations: []
     resources:

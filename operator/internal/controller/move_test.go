@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -11,12 +12,15 @@ import (
 	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	"boxfork/operator/api/v1alpha1"
@@ -32,9 +36,40 @@ func newMoveBed(t *testing.T, objs ...client.Object) *bed {
 	objs = append(objs,
 		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-1"}},
 		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-2"}})
-	c := fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).
-		WithStatusSubresource(&v1alpha1.Sandbox{}, &v1alpha1.SandboxSnapshot{}).Build()
+	c := withUIDs(fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).
+		WithStatusSubresource(&v1alpha1.Sandbox{}, &v1alpha1.SandboxSnapshot{}).Build())
 	return &bed{t: t, c: c, r: &SandboxReconciler{Client: c, Scheme: s, HelperImage: helper, Moves: true}}
+}
+
+// withUIDs gives each object made through the client a UID of its own, and
+// refuses a delete whose UID precondition does not match, as the API server
+// does. The fake client does neither.
+func withUIDs(c client.WithWatch) client.WithWatch {
+	n := 0
+	return interceptor.NewClient(c, interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if obj.GetUID() == "" {
+				n++
+				obj.SetUID(types.UID(fmt.Sprintf("uid-%s-%d", obj.GetName(), n)))
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+		Delete: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+			o := &client.DeleteOptions{}
+			o.ApplyOptions(opts)
+			if o.Preconditions != nil && o.Preconditions.UID != nil {
+				now := obj.DeepCopyObject().(client.Object)
+				if err := c.Get(ctx, client.ObjectKeyFromObject(obj), now); err != nil {
+					return err
+				}
+				if now.GetUID() != *o.Preconditions.UID {
+					return apierrors.NewConflict(schema.GroupResource{Resource: "pods"}, obj.GetName(),
+						fmt.Errorf("the UID in the precondition (%s) does not match the UID in record (%s)", *o.Preconditions.UID, now.GetUID()))
+				}
+			}
+			return c.Delete(ctx, obj, opts...)
+		},
+	})
 }
 
 func (b *bed) node(name string, f func(*corev1.Node)) {
@@ -133,7 +168,8 @@ func TestASandboxOnACordonedNodeMovesWithItsFilesUnderItsName(t *testing.T) {
 	}
 
 	b.node("node-1", cordon)
-	b.reconcile("box")
+	b.reconcile("box") // the move, in the status
+	b.reconcile("box") // its SandboxSnapshot
 	b.reconcile("box")
 	sb := b.sandbox("box")
 	mv := sb.Status.Move
@@ -157,16 +193,19 @@ func TestASandboxOnACordonedNodeMovesWithItsFilesUnderItsName(t *testing.T) {
 	b.saved(mv.Snapshot, v1alpha1.SnapshotReady, snapImage, "")
 	b.reconcile("box")
 	sb = b.sandbox("box")
-	if mv := sb.Status.Move; mv == nil || mv.Step != v1alpha1.MoveStarting || sb.Status.Moves != 1 || sb.Status.Image != snapImage {
+	// The sandbox is that of the pod that leaves until the next pod runs.
+	if mv := sb.Status.Move; mv == nil || mv.Step != v1alpha1.MoveStarting || mv.Image != snapImage || sb.Status.Moves != 0 || sb.Status.Image != "" {
 		t.Fatalf("after the save: moves %d, image %q, move %+v", sb.Status.Moves, sb.Status.Image, sb.Status.Move)
 	}
 	b.reconcile("box")
 	b.reconcile("box")
-	pods := b.pods()
-	if len(pods) != 1 || pods[0].Name != "box-m1" {
-		t.Fatalf("pods: %v, want the pod that left deleted and box-m1 made", b.podNames())
+	if got := b.podNames(); len(got) != 2 || got[0] != "box" || got[1] != "box-m1" {
+		t.Fatalf("pods: %v, want the pod that leaves, frozen, and box-m1 made", got)
 	}
-	p := pods[0]
+	var p corev1.Pod
+	if err := b.c.Get(context.Background(), types.NamespacedName{Namespace: ns, Name: "box-m1"}, &p); err != nil {
+		t.Fatal(err)
+	}
 	if p.Spec.Containers[0].Image != snapImage || p.Labels[v1alpha1.LabelSandbox] != "box" || !metav1.IsControlledBy(&p, sb) {
 		t.Errorf("the new pod: image %s, labels %v, owners %+v", p.Spec.Containers[0].Image, p.Labels, p.OwnerReferences)
 	}
@@ -177,8 +216,11 @@ func TestASandboxOnACordonedNodeMovesWithItsFilesUnderItsName(t *testing.T) {
 	b.setPod("box-m1", func(p *corev1.Pod) { running(p); p.Spec.NodeName = "node-2" })
 	b.reconcile("box")
 	st := b.sandbox("box").Status
-	if st.Move != nil || st.Phase != v1alpha1.PhaseRunning || st.NodeName != "node-2" || st.PodName != "box-m1" || st.Moves != 1 {
+	if st.Move != nil || st.Phase != v1alpha1.PhaseRunning || st.NodeName != "node-2" || st.PodName != "box-m1" || st.Moves != 1 || st.Image != snapImage {
 		t.Fatalf("after the move: %+v", st)
+	}
+	if got := b.podNames(); len(got) != 1 || got[0] != "box-m1" {
+		t.Fatalf("pods after the move: %v, want the pod that left deleted", got)
 	}
 	before := b.sandbox("box").ResourceVersion
 	b.reconcile("box")
@@ -207,12 +249,10 @@ func TestAMoveEndsWhenTheNetworkPolicyAppliesToTheNewPod(t *testing.T) {
 		t.Fatal("the first pod: no policy")
 	}
 	b.node("node-1", cordon)
-	b.reconcile("box")
+	b.reconcile("box") // the move, in the status
+	b.reconcile("box") // its SandboxSnapshot
 	b.saved(b.sandbox("box").Status.Move.Snapshot, v1alpha1.SnapshotReady, snapImage, "")
 	b.reconcile("box")
-	if c := meta.FindStatusCondition(b.sandbox("box").Status.Conditions, v1alpha1.ConditionNetworkPolicy); c != nil {
-		t.Fatalf("the condition of the pod that left stays: %+v", c)
-	}
 	b.reconcile("box")
 	enforced = false
 	b.setPod("box-m1", func(p *corev1.Pod) { running(p); p.Spec.NodeName = "node-2"; p.Status.PodIP = "10.244.1.9" })
@@ -226,6 +266,9 @@ func TestAMoveEndsWhenTheNetworkPolicyAppliesToTheNewPod(t *testing.T) {
 	if sb.Moving() || !meta.IsStatusConditionTrue(sb.Status.Conditions, v1alpha1.ConditionNetworkPolicy) {
 		t.Fatalf("with the policy: move %+v, conditions %+v", sb.Status.Move, sb.Status.Conditions)
 	}
+	if c := meta.FindStatusCondition(sb.Status.Conditions, v1alpha1.ConditionNetworkPolicy); c.LastTransitionTime.Time.Before(sb.Status.Conditions[0].LastTransitionTime.Time) {
+		t.Errorf("the condition is that of the pod that left: %+v", c)
+	}
 	if probed[len(probed)-1] != "10.244.1.9" {
 		t.Errorf("probed %v, want the new pod's address last", probed)
 	}
@@ -234,7 +277,8 @@ func TestAMoveEndsWhenTheNetworkPolicyAppliesToTheNewPod(t *testing.T) {
 func TestASaveThatFailsIsTriedAgainThenTheMoveFailsAndTheSandboxStays(t *testing.T) {
 	b := runningBox(t)
 	b.node("node-1", cordon)
-	b.reconcile("box")
+	b.reconcile("box") // the move, in the status
+	b.reconcile("box") // its SandboxSnapshot
 	names := map[string]bool{}
 	for i := 1; i <= maxMoveAttempts; i++ {
 		mv := b.sandbox("box").Status.Move
@@ -267,21 +311,25 @@ func TestASaveThatFailsIsTriedAgainThenTheMoveFailsAndTheSandboxStays(t *testing
 		t.Fatalf("after the uncordon: %+v", mv)
 	}
 	b.node("node-1", cordon)
-	b.reconcile("box")
+	b.reconcile("box") // the move, in the status
+	b.reconcile("box") // its SandboxSnapshot
 	if mv := b.sandbox("box").Status.Move; mv == nil || mv.Step != v1alpha1.MoveSaving || names[mv.Snapshot] {
 		t.Errorf("a new cordon: %+v", mv)
 	}
 }
 
+// A node back in use lets go of the move at once: the node agent lets the
+// sandbox run on, and a save that ends later changes nothing.
 func TestASaveThatFailsOnANodeBackInUseEndsTheMove(t *testing.T) {
 	b := runningBox(t)
 	b.node("node-1", cordon)
-	b.reconcile("box")
+	b.reconcile("box") // the move, in the status
+	b.reconcile("box") // its SandboxSnapshot
 	snap := b.sandbox("box").Status.Move.Snapshot
 	b.node("node-1", uncordon)
 	b.reconcile("box")
-	if mv := b.sandbox("box").Status.Move; mv == nil || mv.Step != v1alpha1.MoveSaving {
-		t.Fatalf("a save under way goes on after the uncordon: %+v", mv)
+	if mv := b.sandbox("box").Status.Move; mv != nil {
+		t.Fatalf("a save under way after the uncordon: %+v, want the move let go", mv)
 	}
 	b.saved(snap, v1alpha1.SnapshotFailed, "", "no space")
 	b.reconcile("box")
@@ -293,7 +341,8 @@ func TestASaveThatFailsOnANodeBackInUseEndsTheMove(t *testing.T) {
 func TestASandboxThatEndsWhileItsFilesAreSavedIsNotMoved(t *testing.T) {
 	b := runningBox(t)
 	b.node("node-1", cordon)
-	b.reconcile("box")
+	b.reconcile("box") // the move, in the status
+	b.reconcile("box") // its SandboxSnapshot
 	snap := b.sandbox("box").Status.Move.Snapshot
 	b.setPod("box", func(p *corev1.Pod) {
 		p.Status.Phase = corev1.PodSucceeded
@@ -320,7 +369,8 @@ func TestASandboxThatDidNotRunIsNotMoved(t *testing.T) {
 	b.reconcile("box")
 	b.setPod("box", func(p *corev1.Pod) { p.Spec.NodeName = "node-1" })
 	b.node("node-1", cordon)
-	b.reconcile("box")
+	b.reconcile("box") // the move, in the status
+	b.reconcile("box") // its SandboxSnapshot
 	if mv := b.sandbox("box").Status.Move; mv != nil || len(b.snapshots()) != 0 {
 		t.Errorf("move %+v, %d snapshots", mv, len(b.snapshots()))
 	}
@@ -332,7 +382,8 @@ func TestWithoutMovesACordonChangesNothing(t *testing.T) {
 	b.reconcile("box")
 	b.setPod("box", running)
 	b.node("node-1", cordon)
-	b.reconcile("box")
+	b.reconcile("box") // the move, in the status
+	b.reconcile("box") // its SandboxSnapshot
 	b.reconcile("box")
 	if mv := b.sandbox("box").Status.Move; mv != nil || len(b.snapshots()) != 0 {
 		t.Errorf("move %+v, %d snapshots", mv, len(b.snapshots()))
@@ -379,40 +430,41 @@ func TestACordonWakesTheSandboxesOfTheNode(t *testing.T) {
 }
 
 // The operator reads Sandboxes from its cache, which can lag behind its own
-// write of a move whose files are saved. The pod that left is gone by then:
-// the sandbox has not failed, and its next pod is made.
+// write of the end of a move: the cache still shows the move, and the pod
+// that left, which is gone. The sandbox has not failed, and no other next
+// pod is made.
 func TestAMoveGoesOnWhileTheCacheLags(t *testing.T) {
 	sb := newSandbox("box", nil)
-	sb.Status = v1alpha1.SandboxStatus{Phase: v1alpha1.PhaseRunning, PodName: "box", NodeName: "node-1", Moves: 1, Saves: 1, Image: snapImage,
-		Move: &v1alpha1.SandboxMove{Step: v1alpha1.MoveStarting, From: "node-1", Pod: "box", PodUID: "uid-pod", Snapshot: "box-move1", Attempts: 1}}
+	sb.Status = v1alpha1.SandboxStatus{Phase: v1alpha1.PhaseRunning, PodName: "box-m1", NodeName: "node-2", Moves: 1, Saves: 1, Image: snapImage}
 	s := newScheme(t)
-	server := fake.NewClientBuilder().WithScheme(s).WithObjects(sb,
-		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-1"}, Spec: corev1.NodeSpec{Unschedulable: true}}).
+	next := podFor(sb, helper, "", resource.Quantity{})
+	if err := controllerutil.SetControllerReference(sb, next, s); err != nil {
+		t.Fatal(err)
+	}
+	running(next)
+	next.Spec.NodeName = "node-2"
+	server := fake.NewClientBuilder().WithScheme(s).WithObjects(sb, next,
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-1"}, Spec: corev1.NodeSpec{Unschedulable: true}},
+		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-2"}}).
 		WithStatusSubresource(&v1alpha1.Sandbox{}).Build()
 	cache := interceptor.NewClient(server, interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 		if err := c.Get(ctx, key, obj, opts...); err != nil {
 			return err
 		}
 		if sb, ok := obj.(*v1alpha1.Sandbox); ok {
-			// What the cache held before the write of the saved files.
-			sb.Status.Moves, sb.Status.Image = 0, ""
-			sb.Status.Move = &v1alpha1.SandboxMove{Step: v1alpha1.MoveSaving, From: "node-1", Pod: "box", PodUID: "uid-pod", Snapshot: "box-move1", Attempts: 1}
+			// What the cache held before the write of the end of the move.
+			sb.Status.Moves, sb.Status.Image, sb.Status.PodName, sb.Status.NodeName = 0, "", "box", "node-1"
+			sb.Status.Move = &v1alpha1.SandboxMove{Step: v1alpha1.MoveStarting, From: "node-1", Pod: "box", PodUID: "uid-pod", Snapshot: "box-move1", Attempts: 1, Image: snapImage}
 		}
 		return nil
 	}})
 	b := &bed{t: t, c: server, r: &SandboxReconciler{Client: cache, APIReader: server, Scheme: s, HelperImage: helper, Moves: true}}
 	b.reconcile("box")
 	if got := b.podNames(); len(got) != 1 || got[0] != "box-m1" {
-		t.Fatalf("pods: %v, want the next pod box-m1", got)
+		t.Fatalf("pods: %v, want only the next pod box-m1", got)
 	}
-	if st := b.sandbox("box").Status; st.Phase != v1alpha1.PhaseRunning || st.Move == nil || st.Move.Step != v1alpha1.MoveStarting {
+	if st := b.sandbox("box").Status; st.Phase != v1alpha1.PhaseRunning || st.Move != nil || st.NodeName != "node-2" || st.Moves != 1 {
 		t.Errorf("status: %+v", st)
-	}
-	// The pod it reads is the next pod, which runs: the move ends.
-	b.setPod("box-m1", func(p *corev1.Pod) { running(p); p.Spec.NodeName = "node-2" })
-	b.reconcile("box")
-	if st := b.sandbox("box").Status; st.Move != nil || st.NodeName != "node-2" {
-		t.Errorf("with the next pod running: %+v", st)
 	}
 }
 
@@ -461,6 +513,7 @@ func TestTheLogSaysEachStepOfAMoveOnceWhenAWriteConflicts(t *testing.T) {
 
 	b.node("node-1", cordon)
 	conflicts = 1
+	reconcile()
 	reconcile()
 	reconcile()
 	b.saved(b.sandbox("box").Status.Move.Snapshot, v1alpha1.SnapshotReady, snapImage, "")

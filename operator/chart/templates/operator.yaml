@@ -51,6 +51,10 @@ spec:
             # A sandbox on a node that is drained moves to another node,
             # with its files.
             - --move-on-drain
+            - --move-save-timeout={{ .Values.snapshots.saveTimeout }}
+            - --move-start-timeout={{ .Values.snapshots.moveStartTimeout }}
+            # A move off a node with no agent fails at once.
+            - --agent-namespace={{ include "boxfork.systemNamespace" . }}
             {{- end }}
             {{- end }}
           env:
