@@ -446,7 +446,8 @@ func middle(s string, limit int) (string, bool) {
 	for len(tail) > 0 && !utf8.ValidString(tail) {
 		tail = tail[1:]
 	}
-	return fmt.Sprintf("%s\n[... %d characters left out here ...]\n%s", head, len(s)-len(head)-len(tail), tail), true
+	omitted := utf8.RuneCountInString(s[len(head) : len(s)-len(tail)])
+	return fmt.Sprintf("%s\n[... %d characters left out here ...]\n%s", head, omitted, tail), true
 }
 
 func token() string {
