@@ -53,8 +53,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           sudo docker info --format '{{json .Runtimes}}' | tee "$LOGS/gvisor.log"
-          sudo docker run --rm --runtime=runsc ubuntu:24.04 dmesg 2>&1 | tee -a "$LOGS/gvisor.log"
-          grep -q gVisor "$LOGS/gvisor.log"
+          # The kernel log of gVisor says "Starting gVisor". Reading it needs
+          # CAP_SYSLOG, which Docker does not give by default.
+          sudo docker run --rm --runtime=runsc --cap-add SYSLOG ubuntu:24.04 dmesg 2>&1 | tee -a "$LOGS/gvisor.log"
+          grep -q "Starting gVisor" "$LOGS/gvisor.log"
 
       - name: "journey: the CLI and the Python SDK (scripts/proof/journey.sh)"
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}

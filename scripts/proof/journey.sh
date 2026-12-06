@@ -60,7 +60,9 @@ same "the shell runs one argument" "$(bx exec "$sb" 'echo a && echo b | tr b c')
 c"
 if [ "$ISOLATION" = gvisor ]; then
 	same "the engine runs the container with gVisor" "$(docker inspect -f '{{.HostConfig.Runtime}}' "$(cid "$sb")")" runsc
-	has "the kernel in the sandbox is gVisor" "$(bx exec "$sb" dmesg 2>&1)" "gVisor"
+	# gVisor gives the sandbox a kernel of its own; the host's is not seen.
+	inner="$(bx exec "$sb" uname -r)"
+	check "the sandbox sees a kernel that is not the host's ($inner, the host runs $(uname -r))" test -n "$inner" -a "$inner" != "$(uname -r)"
 fi
 
 echo "== 2. streamed output (CLI)"
@@ -150,7 +152,7 @@ check "rmvolume removes it" bx rmvolume journeyvol
 check "volumes no longer lists it" sh -c "! '$BOXFORK' volumes | grep -q journeyvol"
 
 echo "== 8. suspend and wake (SDK)"
-idle="$(sdk create --suspend-after 3)"
+idle="$(sdk create --suspend-after 10)"
 sdk write "$idle" /work/kept.txt "before the suspend"
 check "an idle sandbox is suspended" until_true 600 is_state "$idle" suspended
 same "the SDK says suspended" "$(sdk state "$idle")" suspended

@@ -108,7 +108,7 @@ Each page says what is not proven for its topic. These are the general limits no
 - Nothing ran on x86_64.
 - Nobody ran the cloud guides on a real account.
 - The runs on a real engine were on Docker with gVisor on arm64 in a nested virtual machine, and on Podman on macOS.
-- The project has no CI.
+- CI has no GPU and no Kubernetes cluster. See [testing.md](testing.md#what-ci-runs).
 
 [../ROADMAP.md](../ROADMAP.md) has one item for each of these limits.
 
