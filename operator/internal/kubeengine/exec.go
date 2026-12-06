@@ -83,6 +83,27 @@ func (b *stderrBuf) String() string {
 	return strings.TrimSpace(b.buf.String())
 }
 
+// placed reads the Sandbox once it is on one node: while the operator moves
+// it to another node, a command waits, as long as a start may take.
+func (e *Engine) placed(ctx context.Context, id string) (*v1alpha1.Sandbox, error) {
+	ctx, cancel := context.WithTimeout(ctx, e.cfg.StartTimeout)
+	defer cancel()
+	tick := time.NewTicker(e.cfg.Poll)
+	defer tick.Stop()
+	for {
+		sb, err := e.get(ctx, id)
+		if err != nil || !sb.Moving() {
+			return sb, err
+		}
+		select {
+		case <-ctx.Done():
+			mv := sb.Status.Move
+			return nil, fmt.Errorf("the sandbox moves from node %s to another node and is not there yet: %s", mv.From, mv.Message)
+		case <-tick.C:
+		}
+	}
+}
+
 type closer func() error
 
 func (c closer) Close() error { return c() }
@@ -99,17 +120,18 @@ func (e *Engine) Exec(ctx context.Context, id string, spec engine.ExecSpec) (*en
 	if spec.User != "" && spec.User != "0" && spec.User != "root" {
 		return nil, unsupported("an exec as user " + spec.User)
 	}
-	sb, err := e.get(ctx, id)
+	sb, err := e.placed(ctx, id)
 	if err != nil {
 		return nil, err
 	}
 	if sb.Status.Phase != v1alpha1.PhaseRunning {
 		return nil, fmt.Errorf("the sandbox's pod is not running (%s): %s", sb.Status.Phase, sb.Status.Message)
 	}
-	// The pod the operator made for it has its name, and the Sandbox
-	// controls it. The status names the pod too, but others can write it.
+	// The pod the operator made for it has the name of the Sandbox, with the
+	// number of its moves, and the Sandbox controls it. The status names the
+	// pod too, but others can write it.
 	var p corev1.Pod
-	if err := e.cfg.Client.Get(ctx, types.NamespacedName{Namespace: sb.Namespace, Name: sb.Name}, &p); err != nil {
+	if err := e.cfg.Client.Get(ctx, types.NamespacedName{Namespace: sb.Namespace, Name: sb.Pod()}, &p); err != nil {
 		return nil, fmt.Errorf("the sandbox's pod: %w", err)
 	}
 	if !metav1.IsControlledBy(&p, sb) {

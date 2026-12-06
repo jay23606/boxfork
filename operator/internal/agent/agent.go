@@ -173,6 +173,11 @@ func (a *Agent) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, e
 		return requeueOnConflict(err)
 	}
 
+	// A save that started ends, also when the agent is told to stop, as in
+	// a rolling update of its DaemonSet: the manager waits for it, and the
+	// snapshot is not left for the next agent to fail. A move to another
+	// node waits for this save.
+	ctx = context.WithoutCancel(ctx)
 	start := a.now()
 	save.Created = snap.CreationTimestamp.Time
 	img, err := a.Saver.Save(ctx, save)
@@ -213,9 +218,14 @@ func (a *Agent) podOf(ctx context.Context, snap *v1alpha1.SandboxSnapshot) (*cor
 	if sb.Status.Phase != v1alpha1.PhaseRunning {
 		return nil, Request{}, "", nil
 	}
+	// Its pod has its name, with the number of its moves to other nodes.
 	var pod corev1.Pod
-	if err := a.APIReader.Get(ctx, key, &pod); err != nil {
+	if err := a.APIReader.Get(ctx, types.NamespacedName{Namespace: snap.Namespace, Name: sb.Pod()}, &pod); err != nil {
 		if apierrors.IsNotFound(err) {
+			if sb.Moving() {
+				// Its next pod is not made yet.
+				return nil, Request{}, "", nil
+			}
 			return nil, Request{}, "the pod of the Sandbox " + key.Name + " is gone", nil
 		}
 		return nil, Request{}, "", err
