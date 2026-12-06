@@ -52,7 +52,9 @@ It also stops if the commit of the tag is not on `main`.
    ```
 
 3. Read the release notes in the summary of the dry run, under the job `version and release notes`.
-4. Make the tag on the last commit of `main`, and push it:
+4. Set `appVersion` in [operator/chart/Chart.yaml](../operator/chart/Chart.yaml) to the new version, in a pull request, and merge it.
+   The chart uses `appVersion` as the tag of its default images. The workflow stops for a tag with a different `appVersion`.
+5. Make the tag on the last commit of `main`, and push it:
 
    ```sh
    git fetch origin
@@ -60,10 +62,10 @@ It also stops if the commit of the tag is not on `main`.
    git push origin v0.1.0
    ```
 
-5. Watch the run that the tag started: `gh run watch`.
+6. Watch the run that the tag started: `gh run watch`.
    For the first release only: GHCR makes a new package private.
    When the run passed, open the settings of the four packages on GHCR. Make each package public.
-6. Make sure that the job `install and verify the release as a user does` passed.
+7. Make sure that the job `install and verify the release as a user does` passed.
    It runs the install command of the release notes on a new runner, and it runs one sandbox.
    It also does the steps of [Verify a release](install.md#verify-a-release) on the archive for amd64 and on the image `boxfork`.
 

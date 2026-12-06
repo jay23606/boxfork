@@ -69,6 +69,10 @@ jobs:
             git merge-base --is-ancestor "$GITHUB_SHA" origin/main ||
               { echo "::error::the commit of $tag is not on main"; exit 1; }
             version="${tag#v}"
+            # The chart's default images have the appVersion as their tag.
+            chart="$(sed -n 's/^appVersion: *"\{0,1\}\([^"]*\)"\{0,1\} *$/\1/p' operator/chart/Chart.yaml)"
+            [ "$chart" = "$version" ] ||
+              { echo "::error::operator/chart/Chart.yaml has the appVersion \"$chart\", but the tag is $tag; set appVersion to $version on main before the tag"; exit 1; }
           else
             version="0.0.0-dryrun.${GITHUB_SHA::12}"
             tag="v$version"

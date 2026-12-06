@@ -27,7 +27,9 @@
 # Make the cluster first with scripts/kind-gvisor.sh. The chart is given the
 # cluster's address ranges as kind has them. Settings: CLUSTER (kind
 # cluster, default boxfork), NS (namespace, default boxfork), RELEASE (default
-# bf), TAG (image tag, default dev), BUILD (no: use the images in the nodes),
+# bf), TAG (image tag, default dev), BUILD (no: use the images in the nodes;
+# released: use the images of the release from GHCR, which are the defaults
+# of the chart),
 # PORT (local port of the API; default: a free one).
 set -u
 cd "$(dirname "$0")/../.." || exit 2
@@ -92,7 +94,19 @@ NODE_CIDR="$($ENGINE network inspect kind | sed -n 's/.*"[Ss]ubnet": *"\([0-9.]*
 [ -n "$POD_CIDR" ] && [ -n "$SERVICE_CIDR" ] && [ -n "$NODE_CIDR" ] || { echo "could not read the cluster's address ranges: pods \"$POD_CIDR\", services \"$SERVICE_CIDR\", nodes \"$NODE_CIDR\""; exit 2; }
 echo "== the cluster's ranges: pods $POD_CIDR, services $SERVICE_CIDR, nodes $NODE_CIDR"
 
-# The images, built from this checkout and loaded into every node.
+# The images. With BUILD=released the chart gets no image values: its
+# defaults are the images of the release, and the nodes pull them from GHCR.
+if [ "$BUILD" = released ]; then
+	APP_VERSION="$(sed -n 's/^appVersion: *"\{0,1\}\([^"]*\)"\{0,1\} *$/\1/p' operator/chart/Chart.yaml)"
+	[ -n "$APP_VERSION" ] || { echo "could not read appVersion from operator/chart/Chart.yaml"; exit 2; }
+	HELPER_IMAGE="ghcr.io/mvplab-ai/boxfork-helper:$APP_VERSION"
+	IMAGE_SETS=""
+	echo "== the images of the release $APP_VERSION, from GHCR"
+else
+	HELPER_IMAGE="localhost/boxfork-helper:$TAG"
+	IMAGE_SETS="--set image.repository=localhost/boxfork-operator --set image.tag=$TAG --set helperImage.repository=localhost/boxfork-helper --set helperImage.tag=$TAG"
+fi
+# Built from this checkout and loaded into every node.
 if [ "$BUILD" = yes ]; then
 	echo "== building and loading the images, tag $TAG"
 	for img in operator helper; do
@@ -112,9 +126,8 @@ kubectl apply --server-side --force-conflicts -f operator/chart/crds/ >/dev/null
 # baseline: the chart and the operator refuse one that admits a hostPath.
 kubectl create namespace "$NS" >/dev/null
 kubectl label namespace "$NS" pod-security.kubernetes.io/enforce=baseline >/dev/null
-if helm install "$RELEASE" operator/chart -n "$NS" \
-	--set image.repository=localhost/boxfork-operator --set image.tag="$TAG" \
-	--set helperImage.repository=localhost/boxfork-helper --set helperImage.tag="$TAG" \
+# shellcheck disable=SC2086 # IMAGE_SETS is a list of arguments.
+if helm install "$RELEASE" operator/chart -n "$NS" $IMAGE_SETS \
 	--set "networkPolicy.podCIDRs={$POD_CIDR}" --set "networkPolicy.serviceCIDRs={$SERVICE_CIDR}" \
 	--set "networkPolicy.nodeCIDRs={$NODE_CIDR}" \
 	--wait --timeout 6m >"$T/helm" 2>&1; then
@@ -245,7 +258,7 @@ svc_k8s="$(kubectl -n default get service kubernetes -o jsonpath='{.spec.cluster
 kubelet="$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}'):10250"
 # A pod that is not a sandbox, for the controls: what it reaches, a sandbox
 # is kept from by the policy, not by chance.
-kc run proof-control --image="localhost/boxfork-helper:$TAG" --restart=Never --command -- sleep 900 >/dev/null
+kc run proof-control --image="$HELPER_IMAGE" --restart=Never --command -- sleep 900 >/dev/null
 kc wait pod/proof-control --for=condition=Ready --timeout=2m >/dev/null 2>&1
 a="$(sdk create 2>"$T/err")"
 b="$(sdk create 2>>"$T/err")"

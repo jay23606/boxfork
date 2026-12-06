@@ -309,16 +309,15 @@ Because gVisor is a part of the machine and not of the image, set up gVisor firs
 
 ```sh
 sudo sh install.sh --engine-only
-sudo docker build -t boxfork .        # in the source tree
 sudo docker run -d --name boxfork --restart unless-stopped \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -v /var/lib/boxfork:/var/lib/boxfork \
-  -p 127.0.0.1:7070:7070 boxfork
+  -p 127.0.0.1:7070:7070 ghcr.io/mvplab-ai/boxfork:0.1.0
 sudo cat /var/lib/boxfork/api-key
 ```
 
-There is no published image at this time, so `docker build` needs the source of this repository on the machine.
-As an alternative, build the image on a different computer and move it with `docker save boxfork | ssh <machine> sudo docker load`.
+Each release publishes the image `ghcr.io/mvplab-ai/boxfork:<version>` for x86_64 and arm64.
+To use your own build, run `sudo docker build -t boxfork .` in the source tree, and use the name `boxfork` in the command.
 
 - A program that can reach the Docker socket controls the machine, so this container has the same trust as root on the machine.
 - If the machine does not have gVisor, the daemon tells you that the sandboxes are plain containers.
@@ -408,9 +407,11 @@ For a few Linux machines without Kubernetes, see [k3s.md](k3s.md). It makes a cl
 
 ### Install the chart
 
-There are no published images at this time.
+Each release publishes the two images of the chart on GHCR, for x86_64 and arm64: `ghcr.io/mvplab-ai/boxfork-operator` and `ghcr.io/mvplab-ai/boxfork-helper`.
+The chart uses them by default, with the version of the release as the tag.
 
-1. Build the two images in the source tree, and push them to a registry that the cluster can use:
+1. This step is optional. To use your own images, build them in the source tree.
+   Then push them to a registry that the cluster can use:
 
    ```sh
    docker build -f operator/Dockerfile -t boxfork-operator:dev .
@@ -428,7 +429,7 @@ There are no published images at this time.
    `helm install` refuses a namespace without this label.
    The operator also checks the namespace at its start, and stops if it admits a `hostPath`.
 3. Install the chart.
-   Give the names of your images with `--set image.repository=...` and `--set helperImage.repository=...`.
+   If you built your own images, give their names and tags: `--set image.repository=...`, `--set image.tag=...`, `--set helperImage.repository=...` and `--set helperImage.tag=...`.
    Give the address ranges of the cluster. These are the values for kind on Podman:
 
    ```sh

@@ -1083,5 +1083,6 @@ Snapshots on Kubernetes need this, as on one machine. See [snapshots-and-forks.m
 - The moves ran only with `kubectl drain` and `kubectl cordon`. The taints of the cluster autoscaler and of Karpenter are checked only in the unit tests.
 - While no node agent runs on a node, a sandbox that an agent paused there stays paused. The move fails after `--move-save-timeout`, and the sandbox continues when an agent starts again.
 - The proof of phase 4 moved 4 sandboxes with 20 MB of files each. A move of a large sandbox, or of many sandboxes at one time, was not measured.
-- There are no published images. Build the two images from this repository.
+- Each release publishes the images of the operator and of the helper on GHCR, and the chart uses them by default.
+  The appVersion of the chart is the version of these images, so set it to the new version before each tag.
   The chart's registry uses the public image `registry:3`.
