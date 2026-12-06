@@ -861,6 +861,8 @@ func TestAResetThatCannotBeRecordedLeavesTheSandboxAsItWas(t *testing.T) {
 	if s := state(t, e.m, sb.ID); s.Snapshot != "" {
 		t.Fatalf("after it: %+v", s)
 	}
+	// Nothing of it is left for a pass that removes waste to take.
+	e.m.Reconcile(ctx)
 	if say(t, e.m, sb.ID, "echo still") != "still" {
 		t.Fatal("the sandbox does not run commands")
 	}
@@ -1012,5 +1014,384 @@ func TestASnapshotAskedForDuringAResetSaysWhatTheNewContainerIs(t *testing.T) {
 	}
 	if !slices.Contains(s.ExcludedPaths, "/cache") || !slices.Contains(s.ExcludedPaths, "/data") {
 		t.Fatalf("the snapshot of the reset sandbox leaves out %v", s.ExcludedPaths)
+	}
+}
+
+// refuseRemoveOf makes the engine refuse to remove one container until the
+// returned function is called.
+func refuseRemoveOf(e *env, id string) (allow func()) {
+	var refused atomic.Bool
+	refused.Store(true)
+	e.eng.RefuseRemove = func(target string) error {
+		if target == id && refused.Load() {
+			return errors.New("device or resource busy")
+		}
+		return nil
+	}
+	return func() { refused.Store(false) }
+}
+
+// An old container that the engine does not remove has its processes
+// stopped before the reset answers. None of them goes on in the sandbox's
+// volumes or GPUs after the reset.
+func TestAnOldContainerThatIsNotRemovedIsStoppedBeforeTheResetAnswers(t *testing.T) {
+	e := setup(t, 0, nil)
+	ctx := context.Background()
+	sb := mustCreate(t, e.m, CreateRequest{})
+	snap := mustSnapshot(t, e.m, sb.ID)
+	old := containerIDOf(e, sb.ID)
+	allow := refuseRemoveOf(e, old)
+	mustReset(t, e.m, sb.ID, ResetRequest{Snapshot: snap.ID})
+	c, ok := containerByID(e, old)
+	if !ok {
+		t.Fatal("the old container is gone although the engine did not remove it")
+	}
+	if c.Running {
+		t.Fatal("the old container still runs after the reset answered")
+	}
+	allow()
+	e.m.Reconcile(ctx)
+	if _, ok := containerByID(e, old); ok {
+		t.Fatal("the old container is still there after the waste was removed")
+	}
+	if say(t, e.m, sb.ID, "echo still") != "still" {
+		t.Fatal("the sandbox does not run commands")
+	}
+}
+
+// When the engine neither removes nor stops the old container, the reset
+// says so: its processes may still run. The sandbox is in the new container
+// all the same, and a command that had its turn in the old one, but whose
+// process the engine starts there only after the reset, does not succeed.
+func TestAResetSaysSoWhenTheOldContainerMayStillRun(t *testing.T) {
+	e := setup(t, 0, func(c *Config) { c.ConnectionIdle = -1 })
+	e.m.stopWait = 200 * time.Millisecond
+	ctx := context.Background()
+	sb := mustCreate(t, e.m, CreateRequest{})
+	snap := mustSnapshot(t, e.m, sb.ID)
+	old := containerIDOf(e, sb.ID)
+	in, out := make(chan struct{}), make(chan struct{})
+	var armed atomic.Bool
+	armed.Store(true)
+	e.eng.BeforeExec = func(_ context.Context, spec engine.ExecSpec) error {
+		if armed.CompareAndSwap(true, false) {
+			close(in)
+			<-out
+		}
+		return nil
+	}
+	dir := t.TempDir()
+	errs := make(chan error, 1)
+	go func() {
+		_, err := e.m.Run(ctx, sb.ID, guest.RunSpec{Cmd: "touch " + dir + "/ran; echo late"}, nil, 1<<20)
+		errs <- err
+	}()
+	<-in
+
+	allow := refuseRemoveOf(e, old)
+	e.eng.SetFail("Kill", errors.New("the engine is busy"))
+	_, err := e.m.Reset(ctx, sb.ID, ResetRequest{Snapshot: snap.ID})
+	if err == nil || errors.Is(err, ErrReset) || !strings.Contains(err.Error(), "may still run") {
+		t.Fatalf("a reset whose old container still runs: %v", err)
+	}
+	if c, ok := containerByID(e, old); !ok || !c.Running {
+		t.Fatal("the test needs the old container to run on")
+	}
+	if s := state(t, e.m, sb.ID); s.Snapshot != snap.ID || containerIDOf(e, sb.ID) == old {
+		t.Fatalf("after the reset: %+v in %s", s, containerIDOf(e, sb.ID))
+	}
+
+	close(out)
+	if err := <-errs; !errors.Is(err, ErrReset) {
+		t.Fatalf("the command that started in the old container got %v, want ErrReset", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "ran")); err == nil {
+		t.Fatal("the command ran in the old container after the reset")
+	}
+
+	e.eng.SetFail("Kill", nil)
+	allow()
+	e.m.Reconcile(ctx)
+	if _, ok := containerByID(e, old); ok {
+		t.Fatal("the old container is still there after the waste was removed")
+	}
+	if say(t, e.m, sb.ID, "echo still") != "still" {
+		t.Fatal("the sandbox does not run commands")
+	}
+}
+
+// A daemon that stops after a reset is recorded, but before the old
+// container of a GPU sandbox is gone, finds that container at its next
+// start. When the engine does not remove it then, the GPU stays held while
+// it is there, also after the sandbox is killed.
+func TestAGPUStaysHeldWhileAContainerAResetReplacedIsLeftAtAStart(t *testing.T) {
+	e := setup(t, 1, nil)
+	ctx := context.Background()
+	sb := mustCreate(t, e.m, CreateRequest{GPU: &gpu.Request{Count: 1}})
+	snap := mustSnapshot(t, e.m, sb.ID)
+	old := containerIDOf(e, sb.ID)
+	in, out := make(chan struct{}), make(chan struct{})
+	var once atomic.Bool
+	e.eng.OnRemove = func(id string) {
+		if id == old && once.CompareAndSwap(false, true) {
+			close(in)
+			<-out
+		}
+	}
+	go e.m.Reset(ctx, sb.ID, ResetRequest{Snapshot: snap.ID})
+	<-in
+	t.Cleanup(func() { close(out) })
+	// The daemon stops here. The next one counts the GPUs afresh, and the
+	// engine does not remove the old container.
+	allow := refuseRemoveOf(e, old)
+	cfg := e.cfg
+	alloc, err := gpu.NewAllocator(ctx, prober{{Index: 0, UUID: "GPU-a", Name: "NVIDIA A100", MemoryMB: 40960}}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.GPUs = alloc
+	m2, err := New(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m2.Kill(ctx, sb.ID); err != nil {
+		t.Fatal(err)
+	}
+	var noGPU *gpu.ErrUnavailable
+	if _, err := m2.Create(ctx, CreateRequest{GPU: &gpu.Request{Count: 1}}); !errors.As(err, &noGPU) {
+		t.Fatalf("a new sandbox while the old container is still there: %v", err)
+	}
+	allow()
+	m2.Reconcile(ctx)
+	if _, ok := containerByID(e, old); ok {
+		t.Fatal("the old container is still there")
+	}
+	if _, err := m2.Create(ctx, CreateRequest{GPU: &gpu.Request{Count: 1}}); err != nil {
+		t.Fatalf("a new sandbox once the old container is gone: %v", err)
+	}
+}
+
+// While a container of a sandbox may still run on its GPU, the GPU is no one
+// else's: not after a kill during a reset, and not when an older container
+// goes while the reset still runs.
+func TestAGPUStaysHeldWhileAnyContainerOfAKilledSandboxIsThere(t *testing.T) {
+	for _, first := range []string{"the reset ends", "the older container goes"} {
+		t.Run(first, func(t *testing.T) {
+			e := setup(t, 1, nil)
+			ctx := context.Background()
+			sb := mustCreate(t, e.m, CreateRequest{GPU: &gpu.Request{Count: 1}})
+			snap := mustSnapshot(t, e.m, sb.ID)
+			older := containerIDOf(e, sb.ID)
+			allow := refuseRemoveOf(e, older)
+			mustReset(t, e.m, sb.ID, ResetRequest{Snapshot: snap.ID})
+			started, release := holdBoot(e)
+			defer release()
+			resets := make(chan error, 1)
+			go func() {
+				_, err := e.m.Reset(ctx, sb.ID, ResetRequest{Snapshot: snap.ID})
+				resets <- err
+			}()
+			<-started
+			if err := e.m.Kill(ctx, sb.ID); err != nil {
+				t.Fatal(err)
+			}
+			gpuHeld := func(when string) {
+				t.Helper()
+				if held(e)["GPU-a"] == "" {
+					t.Fatalf("the GPU is free %s", when)
+				}
+			}
+			gpuHeld("after the kill")
+			if first == "the reset ends" {
+				release()
+				if err := <-resets; !errors.Is(err, ErrNotFound) {
+					t.Fatalf("the reset of a killed sandbox: %v", err)
+				}
+				gpuHeld("while the older container is still there")
+				allow()
+				e.m.Reconcile(ctx)
+			} else {
+				allow()
+				e.m.Reconcile(ctx)
+				if _, ok := containerByID(e, older); ok {
+					t.Fatal("the older container is still there")
+				}
+				gpuHeld("while the container of the reset starts")
+				release()
+				if err := <-resets; !errors.Is(err, ErrNotFound) {
+					t.Fatalf("the reset of a killed sandbox: %v", err)
+				}
+			}
+			if n := len(e.eng.Containers()); n != 0 {
+				t.Fatalf("%d containers are left", n)
+			}
+			if h := held(e); len(h) != 0 {
+				t.Fatalf("the GPU is held with no container on it: %v", h)
+			}
+		})
+	}
+}
+
+// A kill that is removing the sandbox's container when the reset's new
+// container runs wins: the reset does not move the sandbox into the new
+// container, and leaves neither a container nor a held GPU.
+func TestAKillUnderWayWhenTheNewContainerRunsWins(t *testing.T) {
+	e := setup(t, 1, nil)
+	ctx := context.Background()
+	sb := mustCreate(t, e.m, CreateRequest{GPU: &gpu.Request{Count: 1}})
+	snap := mustSnapshot(t, e.m, sb.ID)
+	old := containerIDOf(e, sb.ID)
+	started, release := holdBoot(e)
+	defer release()
+	resets := make(chan error, 1)
+	go func() {
+		_, err := e.m.Reset(ctx, sb.ID, ResetRequest{Snapshot: snap.ID})
+		resets <- err
+	}()
+	<-started
+	in, out := make(chan struct{}), make(chan struct{})
+	var once atomic.Bool
+	e.eng.OnRemove = func(id string) {
+		if id == old && once.CompareAndSwap(false, true) {
+			close(in)
+			<-out
+		}
+	}
+	kills := make(chan error, 1)
+	go func() { kills <- e.m.Kill(ctx, sb.ID) }()
+	<-in
+	release()
+	err := <-resets
+	close(out)
+	if kerr := <-kills; kerr != nil {
+		t.Fatal(kerr)
+	}
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a reset of a sandbox that is being killed: %v", err)
+	}
+	if n := len(e.eng.Containers()); n != 0 {
+		t.Fatalf("%d containers after the kill", n)
+	}
+	if h := held(e); len(h) != 0 {
+		t.Fatalf("GPUs still held: %v", h)
+	}
+}
+
+// A reset of a running GPU sandbox whose new container cannot have the
+// GPUs says that the sandbox stays as it was. It was not suspended.
+func TestARunningGPUSandboxThatCannotBeResetStaysAsItWas(t *testing.T) {
+	e := setup(t, 1, nil)
+	ctx := context.Background()
+	sb := mustCreate(t, e.m, CreateRequest{GPU: &gpu.Request{Count: 1}})
+	snap := mustSnapshot(t, e.m, sb.ID)
+	// The next daemon finds no GPU on this host; the sandbox runs on.
+	cfg := e.cfg
+	cfg.GPUs = nil
+	m2, err := New(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = m2.Reset(ctx, sb.ID, ResetRequest{Snapshot: snap.ID})
+	var noGPU *gpu.ErrUnavailable
+	if !errors.As(err, &noGPU) || strings.Contains(err.Error(), "suspended") || !strings.Contains(err.Error(), "stays as it was") {
+		t.Fatalf("a reset of a running GPU sandbox without its GPU: %v", err)
+	}
+	if got, err := m2.Get(sb.ID); err != nil || got.State != StateRunning || got.Snapshot != "" {
+		t.Fatalf("after it: %+v %v", got, err)
+	}
+	if say(t, m2, sb.ID, "echo on") != "on" {
+		t.Fatal("the sandbox does not run commands")
+	}
+}
+
+// A reset of a suspended GPU sandbox gives it a GPU again, as a wake does.
+func TestAResetOfASuspendedGPUSandboxGivesItAGPU(t *testing.T) {
+	e := setup(t, 1, nil)
+	sb := mustCreate(t, e.m, CreateRequest{GPU: &gpu.Request{Count: 1}, SuspendAfter: dur(time.Minute)})
+	snap := mustSnapshot(t, e.m, sb.ID)
+	suspendOne(t, e, sb.ID)
+	if h := held(e); len(h) != 0 {
+		t.Fatalf("a suspended sandbox holds %v", h)
+	}
+	got := mustReset(t, e.m, sb.ID, ResetRequest{Snapshot: snap.ID})
+	if len(got.GPUs) != 1 || !got.GPUVerified {
+		t.Fatalf("after the reset: GPUs %+v, verified %v", got.GPUs, got.GPUVerified)
+	}
+	c, _ := containerByID(e, containerIDOf(e, sb.ID))
+	if c.Spec.GPU == nil || len(c.Spec.GPU.DeviceIDs) != 1 || c.Spec.GPU.DeviceIDs[0] != got.GPUs[0].UUID {
+		t.Fatalf("the new container's GPUs: %+v", c.Spec.GPU)
+	}
+	if h := held(e); h[got.GPUs[0].UUID] != sb.ID {
+		t.Fatalf("held after the reset: %v", h)
+	}
+}
+
+// A suspended sandbox whose earlier container is still being removed is not
+// reset yet: that container may still run on the GPU the sandbox had, and
+// a second GPU for the sandbox would be one too many.
+func TestASuspendedSandboxWhoseOldContainerStaysIsNotResetYet(t *testing.T) {
+	ctx := context.Background()
+	e, eng := faulty(t, 2)
+	sb := mustCreate(t, e.m, CreateRequest{GPU: &gpu.Request{Count: 1}, SuspendAfter: dur(time.Minute)})
+	snap := mustSnapshot(t, e.m, sb.ID)
+	eng.kills.Store(true)
+	suspendOne(t, e, sb.ID)
+	if _, err := e.m.Reset(ctx, sb.ID, ResetRequest{Snapshot: snap.ID}); err == nil || !strings.Contains(err.Error(), "still being removed") {
+		t.Fatalf("a reset while the old container is there: %v", err)
+	}
+	if h := held(e); len(h) != 1 || h[sb.GPUs[0].UUID] != sb.ID {
+		t.Fatalf("held: %v", h)
+	}
+	eng.kills.Store(false)
+	e.m.Reconcile(ctx)
+	got := mustReset(t, e.m, sb.ID, ResetRequest{Snapshot: snap.ID})
+	if h := held(e); len(got.GPUs) != 1 || len(h) != 1 {
+		t.Fatalf("after the reset: GPUs %+v, held %v", got.GPUs, h)
+	}
+}
+
+// A container that waited in a pool and has stopped is not given to a reset.
+func TestAResetTakesNoStoppedContainerFromAPool(t *testing.T) {
+	e := setup(t, 0, nil)
+	base := mustCreate(t, e.m, CreateRequest{})
+	snap := mustSnapshot(t, e.m, base.ID)
+	sb := mustCreate(t, e.m, CreateRequest{Snapshot: snap.ID})
+	pool := mustPool(t, e, PoolRequest{Snapshot: snap.ID, Size: 1})
+	waiting := waitingIDs(e, pool.ID)
+	if len(waiting) != 1 {
+		t.Fatalf("waiting: %v", waiting)
+	}
+	warm := containerIDOf(e, waiting[0])
+	e.eng.Stop(warm)
+	mustReset(t, e.m, sb.ID, ResetRequest{Snapshot: snap.ID})
+	if containerIDOf(e, sb.ID) == warm {
+		t.Fatal("the reset took a container that has stopped")
+	}
+	if say(t, e.m, sb.ID, "echo up") != "up" {
+		t.Fatal("no command after the reset")
+	}
+}
+
+// What a client sends to a command that a reset cut is refused with
+// ErrReset, as the command's own end is.
+func TestInputToACommandAResetCutIsToldSo(t *testing.T) {
+	e := setup(t, 0, nil)
+	ctx := context.Background()
+	sb := mustCreate(t, e.m, CreateRequest{})
+	snap := mustSnapshot(t, e.m, sb.ID)
+	p, err := e.m.Exec(ctx, sb.ID, guest.RunSpec{Cmd: "cat", Stdin: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	if ev, err := p.Next(); err != nil || ev.Type != "started" {
+		t.Fatalf("before the reset: %+v %v", ev, err)
+	}
+	mustReset(t, e.m, sb.ID, ResetRequest{Snapshot: snap.ID})
+	if err := p.Write([]byte("after\n")); !errors.Is(err, ErrReset) {
+		t.Fatalf("input after the reset: %v", err)
+	}
+	if err := p.Signal("TERM"); !errors.Is(err, ErrReset) {
+		t.Fatalf("a signal after the reset: %v", err)
 	}
 }

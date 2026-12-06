@@ -112,6 +112,7 @@ func (m *Manager) Reset(ctx context.Context, id string, req ResetRequest) (Sandb
 	}
 	// From here a command waits, and a kill leaves the GPUs to this.
 	rec.resetDone = make(chan struct{})
+	m.resetting[rec.ID] = true
 	b := bootSpec{
 		source: snapshotRef(snap.ID), saved: true, env: req.Env,
 		name: "boxfork-" + rec.ID + "-" + randID("")[:6],
@@ -126,6 +127,7 @@ func (m *Manager) Reset(ctx context.Context, id string, req ResetRequest) (Sandb
 		m.mu.Lock()
 		close(rec.resetDone)
 		rec.resetDone = nil
+		delete(m.resetting, rec.ID)
 		// Killed meanwhile: the kill left the GPUs alone, as a container of
 		// this reset could have run on them.
 		cur, ok := m.boxes[id]
@@ -147,8 +149,10 @@ func (m *Manager) Reset(ctx context.Context, id string, req ResetRequest) (Sandb
 		case errors.Is(err, errFilesGone):
 			m.forgetLostSnapshot(snap.ID)
 			return Sandbox{}, fmt.Errorf("%w: the files of %s are no longer on this machine", ErrSnapshotNotFound, snap.ID)
-		case errors.As(err, &noGPU):
+		case errors.As(err, &noGPU) && suspended:
 			return Sandbox{}, &gpu.ErrUnavailable{Reason: fmt.Sprintf("sandbox %s was suspended and gets its GPU again only when one is free; it stays suspended, with its files (%s)", rec.ID, noGPU.Reason)}
+		case errors.As(err, &noGPU):
+			return Sandbox{}, &gpu.ErrUnavailable{Reason: fmt.Sprintf("sandbox %s cannot be reset: its new container cannot have its GPUs (%s). It stays as it was, in its container, on its GPUs", rec.ID, noGPU.Reason)}
 		case errors.Is(err, ErrVolumeNotFound):
 			return Sandbox{}, &StuckError{fmt.Sprintf("sandbox %s cannot be reset, because a volume it mounts is gone (%v). It stays as it was. Make a volume of that name again, which will be empty, or kill the sandbox", rec.ID, err)}
 		}
@@ -177,8 +181,9 @@ func (m *Manager) moveInto(ctx context.Context, rec *record, snap *snapRecord, l
 	rec.State = StateRunning
 	rec.lastUsed = m.cfg.Now()
 	if wasContainer != "" {
-		// Known as waste from the moment the record no longer has it: a
-		// daemon that stops before it is gone removes it at the next start.
+		// Known as waste from the moment the record no longer has it. The
+		// state file does not keep orphans: a daemon that stops before it is
+		// gone finds it at the next start as a container no record has.
 		m.orphans[wasContainer] = rec.ID
 	}
 	if err := m.save(); err != nil {
@@ -211,14 +216,48 @@ func (m *Manager) moveInto(ctx context.Context, rec *record, snap *snapRecord, l
 	// Removed before the client is answered: nothing of the old container
 	// runs on in the sandbox's volumes or GPUs once the reset is over.
 	if wasContainer != "" {
-		if err := m.cfg.Engine.Remove(ctx, wasContainer); err != nil {
-			m.cfg.Log.Error("could not remove the container a reset replaced; will retry", "id", rec.ID, "container", wasContainer, "error", err)
-		} else {
+		if err := m.cfg.Engine.Remove(ctx, wasContainer); err == nil {
 			m.orphanGone(wasContainer)
+		} else if serr := m.stopReplaced(ctx, wasContainer); serr != nil {
+			m.cfg.Log.Error("could not remove or stop the container a reset replaced; will retry", "id", rec.ID, "container", wasContainer, "error", err, "stop", serr)
+			return Sandbox{}, fmt.Errorf("sandbox %s is reset to snapshot %s and runs in a new container, but its old container could not be removed (%v) or stopped (%v). Processes of the old container may still run on the sandbox's volumes and GPUs until the daemon removes it", rec.ID, snap.ID, err, serr)
+		} else {
+			m.cfg.Log.Warn("could not remove the container a reset replaced; its processes are stopped, and it is removed later", "id", rec.ID, "container", wasContainer, "error", err)
 		}
 	}
 	m.cfg.Log.Info("sandbox reset", "id", rec.ID, "snapshot", snap.ID, "gpus", len(l.gpus))
 	return out, nil
+}
+
+// stopReplaced stops every process of a container that a reset replaced and
+// that the engine did not remove. It returns an error when it cannot say
+// that no process of the container runs.
+func (m *Manager) stopReplaced(ctx context.Context, containerID string) error {
+	if k, ok := m.cfg.Engine.(engine.Killer); ok {
+		if err := k.Kill(ctx, containerID); err != nil {
+			// The engine may have stopped it before the removal failed.
+			m.cfg.Log.Debug("could not kill a container", "container", containerID, "error", err)
+		}
+	}
+	// The engine says when the processes have stopped, not the kill.
+	wait, cancel := context.WithTimeout(ctx, m.stopWait)
+	defer cancel()
+	for {
+		c, err := m.cfg.Engine.Inspect(wait, containerID)
+		switch {
+		case errors.Is(err, engine.ErrNotFound):
+			return nil
+		case err == nil && !c.Running:
+			return nil
+		case err == nil:
+			err = errors.New("it still runs")
+		}
+		select {
+		case <-wait.Done():
+			return err
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 }
 
 // resetFromPool takes, for a reset, a sandbox that waits in a pool of the

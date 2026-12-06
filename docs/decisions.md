@@ -460,6 +460,7 @@ Issue [#13](https://github.com/mvplab-ai/boxfork/issues/13) asks for a reset tha
   A reset that fails leaves the sandbox in its old container.
 - The reset keeps the ID, the timeout, the settings, the metadata, the volumes, the network setting and the GPUs. It drops the files outside the volumes, the processes and the kept connection.
 - A command or a file operation in progress fails with the code `sandbox_reset`. A command that arrives during the reset waits, and then runs in the new container.
+  A download whose data started to arrive cannot get a code: its status 200 came first. It ends before `Content-Length` bytes arrive.
 - The snapshot can be a snapshot of a different sandbox. The reset uses the settings of the sandbox and only the files of the snapshot.
 - A reset of a suspended sandbox makes it run on the snapshot. A paused sandbox is refused: its frozen processes are the state of a client.
 - A pool of the snapshot gives its container when the shape is the same and the sandbox has no GPU.
@@ -472,6 +473,7 @@ Issue [#13](https://github.com/mvplab-ai/boxfork/issues/13) asks for a reset tha
 - A copy of the files into the old container does not remove the changes in directories that the snapshot does not have. It also does not stop the processes.
 - Make before break keeps the old container until the new one runs. Thus a failed start, a failed GPU check or a full disk does not leave the sandbox without a container.
 - The daemon removes the old container before it answers. Thus no process of the old container writes to the volumes or uses the GPUs after the reset.
+  If the engine does not remove the old container, the daemon stops its processes and waits until the engine says that it does not run. If the engine does not stop it, the reset gives an error that says so.
 - Each operation in progress gets a clear error. Thus a client never gets a success from a container that the sandbox no longer has.
 - A snapshot of a different sandbox costs nothing more, and an RL trainer often prepares one sandbox and resets many sandboxes to its snapshot.
 
@@ -489,3 +491,4 @@ Issue [#13](https://github.com/mvplab-ai/boxfork/issues/13) asks for a reset tha
   A process of the old container can use the GPU in that time, also during the GPU check of the new container.
 - A container of a pool has no GPU and no environment variables. A reset with a GPU or with `env` does not use a pool.
 - The leases of commands are more code than the count of uses that they replace.
+- An old container that the engine does not remove or stop makes the reset fail with 500. The sandbox is in the new container all the same. The daemon removes the old container later.

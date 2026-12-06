@@ -889,6 +889,7 @@ The daemon starts a new container from the snapshot. When it runs, the sandbox m
 - These go: the files outside the volumes, all processes, and the kept connection.
 - `image` and `snapshot` change to those of the snapshot. `state` is `running`, also for a sandbox that was suspended.
 - A command or a file operation in progress fails with `sandbox_reset`. A streamed command ends with an `error` event with that code.
+- A download of a file sent its status 200 before the reset. If its data started to arrive, the daemon closes the connection before `Content-Length` bytes arrive. Thus the client sees an incomplete download, not `sandbox_reset`.
 - A command that arrives during the reset waits, and then runs in the new container.
 - The daemon removes the old container before it answers.
 - If the reset fails, the sandbox stays as it was, with its old container and its GPUs.

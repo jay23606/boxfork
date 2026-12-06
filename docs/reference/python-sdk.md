@@ -210,6 +210,8 @@ The parameters of `reset`:
 After `reset`, the files outside the volumes are those of the snapshot, and all processes are stopped.
 The ID, the timeout, the settings, the metadata, the volumes and the GPUs stay.
 A command or a file operation that runs at that moment raises `SandboxReset`.
+
+A download is different when its data started to arrive before the reset. The status of the download came before the reset, so the download raises `BoxforkError` with the message "cut short".
 If the reset fails, the sandbox stays as it was. A paused sandbox raises `APIError` with the code `sandbox_paused`.
 [internals/reset.md](../internals/reset.md) gives the full list of what stays and what goes.
 

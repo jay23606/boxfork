@@ -461,6 +461,9 @@ type Manager struct {
 	mu      sync.Mutex
 	boxes   map[string]*record
 	pending int // creates in flight, counted against MaxSandboxes
+	// resetting are the sandboxes a reset runs for. The reset may have a
+	// container on their GPUs, also once a kill has forgotten the sandbox.
+	resetting map[string]bool
 	// orphans are containers that should be gone but could not be removed,
 	// by id or name, with the owner their GPUs are held under. The GPUs stay
 	// held until the container is really gone.
@@ -496,6 +499,10 @@ type Manager struct {
 	// untaken what is sent down it, and openRetry how long after a failed
 	// open the sandbox's commands each get a connection of their own.
 	helloWait, stall, openRetry time.Duration
+	// stopWait is how long a reset waits for the engine to say that the
+	// processes of the old container have stopped, when the engine did not
+	// remove that container.
+	stopWait time.Duration
 
 	// pools are the pools of sandboxes kept ready, and poolKick asks the
 	// loop that fills them for a pass.
@@ -516,11 +523,11 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 		return nil, errors.New("sandbox: an engine and a helper source are required")
 	}
 	m := &Manager{
-		cfg: cfg, boxes: map[string]*record{}, orphans: map[string]string{}, snaps: map[string]*snapRecord{},
+		cfg: cfg, boxes: map[string]*record{}, orphans: map[string]string{}, resetting: map[string]bool{}, snaps: map[string]*snapRecord{},
 		trash: map[string]time.Time{}, committing: map[string]bool{}, forks: map[string]bool{},
 		volPending: map[string]int{}, volDeleting: map[string]bool{},
 		pools: map[string]*poolRecord{}, poolKick: make(chan struct{}, 1),
-		helloWait: keptHello, stall: keptStall, openRetry: keptRetry,
+		helloWait: keptHello, stall: keptStall, openRetry: keptRetry, stopWait: 10 * time.Second,
 	}
 	m.setup = m.setupOf()
 	if err := m.ensureDefaultVolumes(ctx); err != nil {
@@ -667,7 +674,13 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 			// until it is gone.
 			owner := "leftover-" + id
 			if uuids := c.Labels[LabelGPUs]; uuids != "" && cfg.GPUs != nil {
-				if _, err := cfg.GPUs.Restore(owner, strings.Split(uuids, ",")); err != nil {
+				gpus := strings.Split(uuids, ",")
+				if rec, ok := m.boxes[c.Labels[LabelID]]; ok && runsOn(rec, gpus) {
+					// A reset replaced it, and the sandbox runs on the same
+					// GPUs: they are held under the sandbox until both its
+					// containers are gone, a kill included.
+					owner = rec.ID
+				} else if _, err := cfg.GPUs.Restore(owner, gpus); err != nil {
 					cfg.Log.Error("could not hold a leftover container's GPUs", "container", id, "error", err)
 				}
 			}
@@ -680,6 +693,16 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 	// Temporary snapshots whose last sandbox went while the daemon was down.
 	m.sweepSnapshots(ctx)
 	return m, nil
+}
+
+// runsOn reports whether a sandbox holds each of the GPUs.
+func runsOn(rec *record, uuids []string) bool {
+	for _, uuid := range uuids {
+		if !slices.ContainsFunc(rec.GPUs, func(d gpu.Device) bool { return d.UUID == uuid }) {
+			return false
+		}
+	}
+	return true
 }
 
 // CheckNetwork sets up the sandbox network and reports whether the engine
@@ -1918,9 +1941,9 @@ func (m *Manager) orphanGone(target string) {
 	delete(m.orphans, target)
 	// Another container held under the same owner may still run on them,
 	// and so may the owner itself: a sandbox that has come back since, or
-	// one that a reset gives a container now.
+	// one that a reset gives a container now, killed or not.
 	rec, live := m.boxes[owner]
-	keep := !ok || m.hasOrphan(owner) || (live && (rec.ContainerID != "" || rec.resetDone != nil))
+	keep := !ok || m.hasOrphan(owner) || m.resetting[owner] || (live && rec.ContainerID != "")
 	m.mu.Unlock()
 	if m.cfg.GPUs != nil && !keep {
 		m.cfg.GPUs.Release(owner)

@@ -628,8 +628,10 @@ export class Sandbox {
    * Puts the sandbox back to the files of a snapshot. It keeps its id.
    *
    * Everything written since is lost, and every process stops: a command or
-   * file operation that runs at that moment throws {@link SandboxReset}. The
-   * id, timeout, metadata, network setting, volumes and GPUs stay. `env` sets
+   * file operation that runs at that moment throws {@link SandboxReset}. A
+   * download whose data had begun to arrive throws {@link BoxforkError}
+   * instead, saying it was cut short: its status was sent before the reset.
+   * The id, timeout, metadata, network setting, volumes and GPUs stay. `env` sets
    * environment variables of the new container; left out, those saved in
    * the snapshot apply. A paused sandbox is not reset: resume it first.
    */

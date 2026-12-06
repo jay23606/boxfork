@@ -163,6 +163,9 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case p == "/containers/c1/start", p == "/containers/c1/pause", p == "/containers/c1/unpause":
 		w.WriteHeader(204)
 
+	case p == "/containers/c1/kill" && r.Method == "POST" && r.URL.Query().Get("signal") == "KILL":
+		w.WriteHeader(204)
+
 	case p == "/containers/c1/json":
 		io.WriteString(w, `{"Id":"c1","Name":"/boxfork-s1","Config":{"Labels":{"boxfork.id":"s1"}},"HostConfig":{"Runtime":"runsc"},"State":{"Running":true,"Paused":true,"OOMKilled":false,"ExitCode":0}}`)
 
@@ -611,6 +614,9 @@ func TestListInspectCommitAndNetwork(t *testing.T) {
 		func() error { return d.Start(ctx, "c1") },
 		func() error { return d.Pause(ctx, "c1") },
 		func() error { return d.Unpause(ctx, "c1") },
+		// SIGKILL: a reset stops every process of a container it could
+		// not remove.
+		func() error { return d.Kill(ctx, "c1") },
 	} {
 		if err := call(); err != nil {
 			t.Fatal(err)

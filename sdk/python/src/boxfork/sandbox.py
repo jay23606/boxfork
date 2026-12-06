@@ -747,11 +747,13 @@ class Sandbox:
 
         Everything written since is lost, and every process stops: a command
         or file operation that runs at that moment raises
-        :class:`SandboxReset`. The id, timeout, metadata, network setting,
-        volumes and GPUs stay. ``env`` sets environment variables of the new
-        container; left out, those saved in the snapshot apply. The snapshot
-        can be one of another sandbox. A paused sandbox is not reset: resume
-        it first.
+        :class:`SandboxReset`. A download whose data had begun to arrive
+        raises :class:`BoxforkError` instead, saying it was cut short: its
+        status was sent before the reset. The id, timeout, metadata, network
+        setting, volumes and GPUs stay. ``env`` sets environment variables of
+        the new container; left out, those saved in the snapshot apply. The
+        snapshot can be one of another sandbox. A paused sandbox is not reset:
+        resume it first.
         """
         body: Dict[str, Any] = {"snapshot": snapshot.id if isinstance(snapshot, Snapshot) else snapshot}
         if env:

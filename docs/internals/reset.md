@@ -59,7 +59,11 @@ The snapshot can be a snapshot of a different sandbox. The reset uses the files 
    - It writes the state file. This is the point of commit.
    - It cuts each lease on the old container, and closes the kept connection.
 9. It removes the reference to the earlier snapshot of the sandbox, and to the saved files of a suspension (`Disk`).
-10. It removes the old container before it answers the client. If the engine fails, the old container stays in `orphans`, and `retryOrphans` removes it later.
+10. It removes the old container before it answers the client. If the engine does not remove it, `stopReplaced` stops its processes:
+    - It sends `Kill` to the engine, if the engine has that method (`engine.Killer`). Docker gets `POST /containers/{id}/kill` with `SIGKILL`.
+    - It asks the engine (`Inspect`) until the engine says that the container does not run. It waits for a maximum of 10 seconds.
+    - The old container stays in `orphans`, and `retryOrphans` removes it later.
+    - If the engine still says that the container runs, the reset gives an error. The sandbox is in the new container, but the message says that processes of the old container can still run.
 11. It clears `resetDone`. The commands that waited now run in the new container.
 
 ## What fails and what the client sees
@@ -72,7 +76,10 @@ The snapshot can be a snapshot of a different sandbox. The reset uses the files 
 | A command or file operation that arrives during the reset | It waits, and then runs in the new container. |
 | The snapshot does not exist, or its files are gone | 404 with `snapshot_not_found`. The sandbox stays as it was. |
 | The new container does not start, or the GPU check fails | The reset fails. The daemon removes the new container. The sandbox keeps its old container and its GPUs. |
-| The state file cannot be written | The reset fails. The record goes back to the old container. The daemon removes the new container. |
+| The state file cannot be written | The reset fails. The record goes back to the old container, and the old container is not in `orphans`. The daemon removes the new container. |
+| The engine does not remove the old container | The reset stops the processes of the old container before it answers 200. The old container stays until `retryOrphans` removes it. |
+| The engine does not remove the old container and does not stop it | 500 with `internal`. The sandbox is in the new container. The message says that processes of the old container can still run until the daemon removes it. |
+| A download whose data started to arrive | The status 200 came before the reset. The daemon closes the connection before `Content-Length` bytes arrive. The SDKs raise `BoxforkError` with "cut short". |
 | The sandbox is paused | 409 with `sandbox_paused`. Resume it first. |
 | The engine has no reset (Kubernetes) | 501 with `unsupported`. |
 
@@ -80,13 +87,21 @@ A cut lease never gives success. `lease.attach` wraps the output and the input o
 `leaseErr` gives `ErrReset` when the engine cannot start a process because the reset removed the container.
 `runKept` gives `ErrReset` when the kept connection closes because of the cut.
 
+A command of the old container does not touch the new container:
+
+- `runKept` examines the cut before it asks `keptFor` for the kept connection, and again when `keptFor` gives no connection.
+- `keptFor` gives no connection to a lease on a container that the sandbox no longer has. It does not close the connection of the new container.
+- Thus a command of the old container never runs in the new container. A command on the connection of the new container continues.
+
 ## Operations at the same time
 
 | With | Result |
 |---|---|
-| A kill | The kill does not wait for the reset. `forget` sees `resetDone`, and it does not release the GPUs. When the reset ends, it finds no record. It removes the new container and releases the GPUs. |
+| A kill | The kill does not wait for the reset. `forget` sees `resetDone`, and it does not release the GPUs. When the reset ends, it finds no record. It removes the new container and releases the GPUs, if no container of the sandbox is in `orphans`. |
+| A kill that removes the old container when the new container runs | The kill sets `dying` first. `moveInto` sees `dying`: it does not move the sandbox, and it removes the new container. |
+| An old container in `orphans` that goes during the reset | `orphanGone` does not release the GPUs while `resetting` has the sandbox. This is also true after a kill, when the record is gone. |
 | A suspension | The suspension and the reset both hold `opMu`. One waits for the other. `Reclaim` does not suspend a sandbox during a reset, because the reset holds `opMu`. |
-| A fork or a snapshot | Both lock `opMu`, so they come before or after the reset. A fork after the reset copies the files of the new container. |
+| A fork or a snapshot | Both lock `opMu`, so they come before or after the reset. A fork after the reset copies the files of the new container. A snapshot reads `image` and the paths to exclude under `opMu`, so they are those of the new container. |
 | The delete of the snapshot | The reset holds a reference from step 5. `DeleteSnapshot` refuses with `in_use`. After the reset, the sandbox holds the reference, as a sandbox from that snapshot does. |
 | A different reset | `opMu` puts the two resets one after the other. |
 
@@ -112,9 +127,12 @@ The point of commit is the write of the state file in step 8.
 | The daemon stops | At the next start |
 |---|---|
 | Before the write | The state file has the old container. The new container has the label `boxfork.managed`, but no record has it. The start removes it. |
-| After the write, before the old container is gone | The state file has the new container, and has the old container in `orphans`. The start removes the old container. |
+| After the write, before the old container is gone | The state file has the new container. The state file does not keep `orphans`. The old container has the label `boxfork.managed`, but no record has it, so the start removes it. |
 
 Thus the sandbox has one container after each restart. The test `TestADaemonThatStopsInTheMiddleOfAResetComesBackWithOneContainer` stops the daemon at both points.
+
+The start can fail to remove the old container. Then the start puts it in `orphans`. If the old container has the GPUs of the sandbox, the start holds them under the ID of the sandbox, not under `leftover-<container>`.
+Thus a kill of the sandbox does not release the GPUs while the old container is there. `retryOrphans` releases them when the old container is gone.
 
 ## On Kubernetes
 
@@ -151,9 +169,22 @@ The tests are in [internal/sandbox/reset_test.go](../../internal/sandbox/reset_t
 | `TestAResetTakesNoContainerOfAnotherShapeFromAPool` | A different memory, network, `env` or volume makes a new container. |
 | `TestAResetOfAGPUSandboxTakesNothingFromAPool` | A sandbox with a GPU does not use a pool. |
 | `TestADaemonThatStopsInTheMiddleOfAResetComesBackWithOneContainer` | A restart before and after the point of commit leaves one container. |
-| `TestAResetThatCannotBeRecordedLeavesTheSandboxAsItWas` | A state file that cannot be written leaves the old container. |
+| `TestAResetThatCannotBeRecordedLeavesTheSandboxAsItWas` | A state file that cannot be written leaves the old container, and `Reconcile` does not remove it after that. |
 | `TestAnOldContainerThatStaysAfterAResetIsRemovedLater` | An old container that the engine did not remove stays in `orphans`, and `Reconcile` removes it. |
 | `TestACommandThatStartsTooLateInTheOldContainerIsToldOfTheReset` | A command whose process starts after the old container is gone gets `ErrReset`, not `ErrNotFound`. |
+| `TestALateCommandOfTheOldContainerLeavesTheNewConnectionAlone` | A lease on the old container gets no kept connection, and a command on the connection of the new container continues. |
+| `TestACommandThatWaitedForTheConnectionDuringAResetDoesNotRunAfterIt` | A command that waits for the kept connection during the reset gets `ErrReset`, and it does not run in the new container. |
+| `TestASnapshotAskedForDuringAResetSaysWhatTheNewContainerIs` | A snapshot during a reset has the image and the excluded paths of the new container. |
+| `TestAnOldContainerThatIsNotRemovedIsStoppedBeforeTheResetAnswers` | When the engine does not remove the old container, the old container does not run when the reset answers. |
+| `TestAResetSaysSoWhenTheOldContainerMayStillRun` | When the engine also does not stop it, the reset gives an error. A process that starts in the old container after the cut gets `ErrReset`. |
+| `TestAGPUStaysHeldWhileAContainerAResetReplacedIsLeftAtAStart` | An old container that the start cannot remove keeps the GPU held, also after a kill of the sandbox. |
+| `TestAGPUStaysHeldWhileAnyContainerOfAKilledSandboxIsThere` | A kill during a reset does not release the GPU while an older container or the container of the reset is there. |
+| `TestAKillUnderWayWhenTheNewContainerRunsWins` | A kill that removes the old container when the new one runs leaves no container and no held GPU. |
+| `TestARunningGPUSandboxThatCannotBeResetStaysAsItWas` | The GPU error of a sandbox that runs says that it stays as it was, not that it is suspended. |
+| `TestAResetOfASuspendedGPUSandboxGivesItAGPU` | A suspended GPU sandbox gets a GPU, and the GPU check runs. |
+| `TestASuspendedSandboxWhoseOldContainerStaysIsNotResetYet` | A suspended sandbox whose old container is in `orphans` is not reset until that container is gone. |
+| `TestAResetTakesNoStoppedContainerFromAPool` | A container of a pool that stopped is not given to the sandbox. |
+| `TestInputToACommandAResetCutIsToldSo` | Input and a signal to a command after the cut give `ErrReset`. |
 
 The tests of the layers above are in [internal/api/reset_test.go](../../internal/api/reset_test.go), [internal/client/reset_test.go](../../internal/client/reset_test.go), [cmd/boxfork/reset_test.go](../../cmd/boxfork/reset_test.go), [internal/tools/reset_test.go](../../internal/tools/reset_test.go), [operator/internal/kubeengine/reset_test.go](../../operator/internal/kubeengine/reset_test.go) and [control/internal/router/reset_test.go](../../control/internal/router/reset_test.go).
 The proof on a real engine with gVisor is [scripts/proof/reset.sh](../../scripts/proof/reset.sh).
