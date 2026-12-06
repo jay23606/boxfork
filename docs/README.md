@@ -11,6 +11,7 @@ All pages follow the writing rules in [STYLE.md](STYLE.md).
 | Learn boxfork step by step | [tutorial.md](tutorial.md) |
 | Install boxfork and use it | [../README.md](../README.md), [install.md](install.md), [guide.md](guide.md), [reference/cli.md](reference/cli.md) |
 | Install it on a cloud machine | [aws.md](aws.md) or [gcp.md](gcp.md), then [install.md](install.md) |
+| Put many hosts behind one address | [clusters.md](clusters.md) |
 | Use it from Python | [reference/python-sdk.md](reference/python-sdk.md) |
 | Give a sandbox to a model or to an agent | [reference/mcp-and-tools.md](reference/mcp-and-tools.md) |
 | Call the HTTP API from a different language | [reference/http-api.md](reference/http-api.md) |
@@ -29,6 +30,7 @@ All pages follow the writing rules in [STYLE.md](STYLE.md).
 | [tutorial.md](tutorial.md) | A tutorial, step by step, from the first sandbox to a sandbox for an LLM |
 | [guide.md](guide.md) | How to use pools, the kept connection, volumes, GPUs, agents and the network of a sandbox |
 | [install.md](install.md) | The installer: install, upgrade, HTTPS, the container image, removal |
+| [clusters.md](clusters.md) | The control service: many daemons behind one address, placement, what stops when it stops |
 | [aws.md](aws.md) | A guide for a machine on AWS |
 | [gcp.md](gcp.md) | A guide for a machine on Google Cloud |
 | [troubleshooting.md](troubleshooting.md) | Problems and their solutions |
@@ -79,6 +81,7 @@ Read [architecture.md](architecture.md) first.
 | [internals/engine.md](internals/engine.md) | `internal/engine` | The engine interface, the Docker driver, the test engine, a new backend |
 | [internals/network.md](internals/network.md) | `internal/hostfw`, `cmd/boxfork/metadata.go` | What a sandbox can reach, and how the daemon enforces it |
 | [internals/gpu.md](internals/gpu.md) | `internal/gpu` | GPU discovery, the GPU allocator, the checks |
+| [internals/control.md](internals/control.md) | `internal/join`, `control/` | The connections of a daemon that joins, the SQLite file and the router of the control service |
 
 ## On GitHub
 

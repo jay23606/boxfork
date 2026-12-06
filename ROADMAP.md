@@ -155,7 +155,7 @@ The mode with one machine stays as it is: one binary, no database, no Kubernetes
 | 1 | The operator and the `Sandbox` resource: each sandbox is a gVisor pod with CPU and GPUs ([#71](https://github.com/mvplab-ai/boxfork/issues/71)) | Open. Next after the work in progress. |
 | 2 | Snapshots, forks and pools on Kubernetes: `SandboxSnapshot`, `SandboxPool` and a node agent ([#74](https://github.com/mvplab-ai/boxfork/issues/74)) | Open |
 | 3 | A guide for a few plain machines with k3s ([#75](https://github.com/mvplab-ai/boxfork/issues/75)) | Open. Needs machines. |
-| 4 | More than one cluster or cloud under one control service, with one SQLite file ([#38](https://github.com/mvplab-ai/boxfork/issues/38)) | Open |
+| 4 | More than one cluster or cloud under one control service, with one SQLite file ([#38](https://github.com/mvplab-ai/boxfork/issues/38)) | Built for daemons: `boxfork-control`, the join, `placement` ([docs/clusters.md](docs/clusters.md)). Proven only with test servers on one computer. Open: the API service of a Kubernetes cluster must join. |
 | 5 | The operator keeps sandboxes safe through node drains, upgrades and changes to GPU node pools ([#76](https://github.com/mvplab-ai/boxfork/issues/76)) | Open |
 
 ## Later

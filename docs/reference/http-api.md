@@ -5,6 +5,9 @@ The page is for a person who writes a client or who reads the code of a client.
 
 The CLI, the Python SDK and the MCP server use this API. No other interface to the daemon exists.
 
+A control service, `boxfork-control`, serves the same API for many daemons at one address.
+The section [Through a control service](#through-a-control-service) gives the differences.
+
 Source:
 
 - [internal/api/server.go](../../internal/api/server.go) has the routes.
@@ -143,6 +146,8 @@ An error answer has a status code of 400 or more and this body:
 | `invalid_argument` | 400 | The helper refused a file operation. For example, the path is not a regular file. |
 | `io_error` | 500 | A file operation failed in the sandbox for a different reason. |
 | `internal` | 500 | The daemon or the engine failed. The message has the cause. |
+| `no_cluster` | 409 | Only from a control service: no cluster has the labels of `placement`, or no cluster can hold the snapshot and the volumes of the request. |
+| `cluster_unavailable` | 503 or 502 | Only from a control service: the cluster of the request has no open connection to the control service. Send the request again later. |
 
 Notes:
 
@@ -241,6 +246,7 @@ This route creates a sandbox and starts it. All fields are optional.
 | `network` | boolean | `true` | `false` gives a sandbox without networking. |
 | `suspend_after_seconds` | number | The `--gpu-idle-suspend` value for a sandbox with a GPU; never for other sandboxes | The idle time before the daemon suspends the sandbox. 0 means never. A value other than 0 must be 10 or more. The daemon rounds the value up to a full second. |
 | `volumes` | array of objects | none | The volumes to mount. See the table below. |
+| `placement` | object of strings | none | For a control service: the labels that the cluster of the sandbox must have. A daemon accepts the field and ignores it. See [Through a control service](#through-a-control-service). |
 
 The `gpu` field has these forms:
 
@@ -964,6 +970,7 @@ If a pool for the same image or snapshot, `cpus`, `memory_mb` and `network` exis
 | `cpus` | number | 2 | CPU cores of each sandbox. |
 | `memory_mb` | integer | 1024 | Memory of each sandbox in MiB. |
 | `network` | boolean | `true` | `false` gives sandboxes without networking. |
+| `placement` | object of strings | none | For a control service: the labels of the cluster of the pool. A daemon ignores it. |
 
 Status codes:
 
@@ -1104,6 +1111,7 @@ This route creates an empty volume.
 | Field | Type | Default | Meaning and limits |
 |---|---|---|---|
 | `name` | string | necessary | 1 to 63 characters: lower-case letters, digits, `.`, `_` and `-`. The first character is a letter or a digit. |
+| `placement` | object of strings | none | For a control service: the labels of the cluster of the volume. A daemon ignores it. |
 
 Status codes:
 
@@ -1303,6 +1311,45 @@ curl -X POST http://127.0.0.1:7070/v1/tools/sandbox_exec \
 
 If the client closes the connection before the answer, the daemon kills the sandboxes that the call created.
 
+## Through a control service
+
+A control service, `boxfork-control`, serves this API for many daemons.
+Each daemon is in one cluster. Each cluster has a name and labels.
+[../clusters.md](../clusters.md) tells you how to set it up.
+This section gives the differences for a client.
+
+The control service has its own API key. A client sends that key, not the key of a daemon.
+
+A create puts the new object in one cluster:
+
+- `POST /v1/sandboxes`, `POST /v1/pools` and `POST /v1/volumes` take the field `placement`. The cluster must have each label of `placement` with the same value.
+- A sandbox with a GPU goes only to a cluster that reported that number of GPUs of the model.
+- A sandbox from a snapshot goes to the cluster of the snapshot. A sandbox goes to the cluster of each volume that it mounts.
+- A fork stays in the cluster of the sandbox.
+- If two or more clusters match, the control service tries the connected clusters first. For a GPU, it tries first the cluster with the most free GPUs. Without a GPU, it tries first the cluster with the fewest GPUs, then the cluster with the fewest sandboxes.
+
+A request for an object that exists goes to the cluster of that object. The answer comes back as the daemon sends it, also a streamed command.
+
+These routes are different:
+
+| Route | Through a control service |
+|---|---|
+| `GET /v1/health` | The control service answers. It does not ask the clusters. |
+| `GET /v1/info` | The control service asks each cluster. `gpus` and `sandboxes` are the sums. A guarantee such as `network_isolated` is `true` only if each cluster that answered has it. `engine` is `boxfork-control`. |
+| `GET /v1/sandboxes`, `GET /v1/snapshots`, `GET /v1/pools`, `GET /v1/volumes`, `GET /v1/gpus` | The control service asks each cluster and merges the lists. If a cluster did not answer in 3 seconds, the answer has the field `unreachable`: the names of those clusters. |
+| `GET /v1/volumes` | A volume name that is in two or more clusters is one item. Its `sandboxes` are from all of them. |
+| `POST /v1/volumes` | A name that exists in a cluster gets `already_exists`. |
+| `DELETE /v1/volumes/{name}` | The control service deletes the volume in each cluster that has it. |
+| `POST /v1/pools` | A pool with the same shape in a different cluster is a different pool. Use `PATCH /v1/pools/{id}` to change the size of a pool. |
+| `GET /v1/tools` | The control service answers with its own list. |
+| `POST /v1/tools/{name}` | The call goes to the cluster of its `sandbox_id`. `sandbox_create` goes to a cluster as a create does, without `placement`. `sandbox_list` and `gpu_list` ask each cluster. |
+| `GET /v1/clusters` | Only on a control service: the clusters, their labels, their connections and the GPUs that each reported. |
+| `GET /v1/join` | Only on a control service: a daemon opens its connections here. It sends a join token, not the API key. See [../internals/control.md](../internals/control.md). |
+
+A request waits for a cluster without an open connection. The wait is 30 seconds, or the `--wait` value of `boxfork-control serve`.
+Then the answer is `cluster_unavailable`.
+The wait starts when the cluster lost its last connection. Thus a request for a cluster that is away for a long time gets the answer at once.
+
 ## Limits
 
 | Limit | Value |
@@ -1324,3 +1371,4 @@ The API has no flag to change the first five limits.
 
 - The GPU fields and the `gpu_unavailable` error ran only against stand-ins, not against a real GPU.
 - The examples on this page show the correct field names. A person wrote the values in them by hand.
+- The control service ran only with daemons on the test engine on one machine. See [../internals/control.md](../internals/control.md).

@@ -60,9 +60,23 @@ Write a duration with a number and a unit, for example `30s`, `15m` or `2h`.
 | `--gpu-idle-suspend <duration>` | `0` | Suspend a sandbox with a GPU after this idle time, for example `15m`. `0` means never. A value other than `0` must be `10s` or more. A sandbox can set its own time. |
 | `--gpu-check <mode>` | `auto` | The check of a new sandbox with a GPU: `auto`, `require` or `off`. See [GPUs](#gpus-1). |
 
+### Join a control service
+
+With these flags, the daemon also joins a control service: it opens connections to it and serves the requests that come through them.
+The daemon needs no open port for this. See [../clusters.md](../clusters.md).
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--join <url>` | none | The address of the control service, `https://...` or `http://...`. Without this flag, the daemon joins nothing. |
+| `--join-token <token>` | `BOXFORK_JOIN_TOKEN` | The join token that `boxfork-control token <name>` printed for this cluster. The environment variable keeps the token out of the process list. |
+| `--cluster-name <name>` | none | The name of the cluster: 1 to 63 lower-case letters, digits and `-`. It must be the name of the join token. |
+| `--cluster-label <key=value>` | none | A label of the cluster, for example `region=eu-west-1`. A create with a `placement` uses the labels. You can give this flag more than one time. |
+| `--join-ca <file>` | The certificates of the system | A PEM file of certificate authorities for an `https` control service with a certificate of its own. |
+
 ### Rules for the flags
 
 - `--tls-cert` and `--tls-key` go together. Give the two flags, or none of them.
+- `--join` needs a join token and `--cluster-name`. The other join flags need `--join`.
 - If `--max-timeout` is set, the daemon refuses a sandbox without a timeout.
 - If `--default-timeout` is larger than `--max-timeout`, the daemon uses the `--max-timeout` value as the default.
 - A negative `--max-timeout` is an error.

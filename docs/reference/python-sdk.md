@@ -105,7 +105,8 @@ A `Sandbox` is a context manager. At the end of a `with` block, it kills the san
 ```python
 Sandbox.create(image=None, *, snapshot=None, gpu=0, cpus=None, memory_mb=None,
                timeout=None, env=None, metadata=None, network=True,
-               suspend_after=None, volumes=None, url=None, api_key=None) -> Sandbox
+               suspend_after=None, volumes=None, placement=None,
+               url=None, api_key=None) -> Sandbox
 ```
 
 This class method creates a sandbox and returns when the sandbox runs.
@@ -123,6 +124,7 @@ This class method creates a sandbox and returns when the sandbox runs.
 | `network` | `bool` | `True` | `False` gives a sandbox without networking. |
 | `suspend_after` | `Optional[float]` | The default of the daemon | The idle time in seconds before the daemon suspends the sandbox. `0` means never. A value other than `0` must be 10 or more. |
 | `volumes` | `Mount`, `str`, or an iterable of them | `None` | The volumes to mount. A string has the form `"name:/path"` or `"name:/path:ro"`. Each volume must exist. |
+| `placement` | `Optional[Mapping[str, str]]` | `None` | For a control service: the labels that the cluster of the sandbox must have, for example `{"region": "eu-west-1"}`. A daemon ignores it. See [../clusters.md](../clusters.md). |
 
 Exceptions:
 
@@ -132,7 +134,8 @@ Exceptions:
 | `NotFound` | The snapshot or a volume does not exist. |
 | `APIError` | The daemon refused the request. `code` is, for example, `invalid_request`, `limit_reached` or `unsupported`. |
 | `ValueError` | A string in `volumes` does not have the correct form. |
-| `TypeError` | An item of `volumes` is not a `Mount` or a string. |
+| `TypeError` | An item of `volumes` is not a `Mount` or a string. Or `placement` is not a mapping of strings to strings. |
+| `APIError` with the code `no_cluster` | Only from a control service: no cluster has the labels of `placement`. |
 
 ```python
 from boxfork import Sandbox
@@ -401,7 +404,7 @@ A volume is storage that stays when a sandbox goes. Sandboxes that mount the sam
 
 | Method | Returns | Meaning |
 |---|---|---|
-| `Volume.create(name, *, url=None, api_key=None)` | `Volume` | A class method. Create an empty volume. |
+| `Volume.create(name, *, placement=None, url=None, api_key=None)` | `Volume` | A class method. Create an empty volume. `placement` is as for `Sandbox.create`. |
 | `Volume.list(*, url=None, api_key=None)` | `List[Volume]` | A class method. List the volumes in the sequence of their names. |
 | `at(path, *, read_only=False)` | `Mount` | This volume at a path, for the `volumes` parameter of `Sandbox.create`. |
 | `delete()` | `None` | Delete the volume and all its contents. |
@@ -453,7 +456,7 @@ A call with `gpu`, `env` or `volumes` does not get a waiting sandbox. The daemon
 
 ```python
 Pool.create(image=None, *, size, snapshot=None, cpus=None, memory_mb=None,
-            network=True, url=None, api_key=None) -> Pool
+            network=True, placement=None, url=None, api_key=None) -> Pool
 ```
 
 This class method creates a pool. It returns immediately, and the daemon starts the sandboxes after that.
@@ -467,6 +470,7 @@ If a pool for the same image or snapshot, `cpus`, `memory_mb` and `network` exis
 | `cpus` | `Optional[float]` | The default of the daemon | CPU cores of each sandbox. |
 | `memory_mb` | `Optional[int]` | The default of the daemon | Memory of each sandbox in MiB. |
 | `network` | `bool` | `True` | `False` gives sandboxes without networking. |
+| `placement` | `Optional[Mapping[str, str]]` | `None` | As for `Sandbox.create`. Through a control service, a pool with the same shape in a different cluster is a different pool. |
 
 The call raises `APIError` with the code `limit_reached` if the pools go above the limit of the host.
 

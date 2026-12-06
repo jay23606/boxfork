@@ -297,3 +297,33 @@ Custom resources let a team use `kubectl`, its access rules and GitOps for sandb
 - boxfork competes with kubernetes-sigs/agent-sandbox, which had 4,833 stars on 5 December 2026.
 - The control service has one instance. If it stops, the sandboxes continue to run, but calls through it wait.
 
+
+## 18. The control service: connections that the daemons open, and a module of its own
+
+**Context.** Decision 17 gives one control service for many clusters. A cluster often has no address that the control service can reach, and an open port on a GPU machine is a risk.
+The control service must keep its records in one SQLite file. The core binary has no dependencies outside the standard library of Go.
+
+**Decision.**
+
+- The control service is the binary `boxfork-control` in the Go module `boxfork/control`, in the directory `control/`. Only that module uses the SQLite driver `modernc.org/sqlite`, which is pure Go.
+- A daemon joins with `boxfork serve --join <address>`. It opens connections to the control service and keeps 4 of them idle. It has no open port for the control service.
+- Each connection carries one request and its answer. The daemon serves the request with its normal API handler. Then the two ends close the connection, and the daemon opens a new one.
+- A join token for each cluster authenticates the connections. A request on such a connection needs no API key of the daemon.
+- A create can give `placement`, the labels of a cluster. A daemon accepts the field and ignores it.
+
+**Reason.** One request on one connection gives each request a full TCP connection. Thus a streamed command, a large file and an upgraded connection work as on a direct connection, with only the standard library.
+A request does not wait for a different request on the same connection.
+SQLite in a module of its own keeps the core binary without dependencies and without cgo.
+
+**Other choices.**
+
+- One connection with many requests in it, with HTTP/2 or a multiplexer such as yamux. Not selected: it needs a library or much code of our own, and a slow request can slow the others.
+- The control service connects to each daemon. Not selected: each daemon then needs an address and an open port that the control service can reach.
+- `boxfork control`, a command of the core binary. Not selected: the SQLite driver then goes into the core binary.
+
+**Cost.**
+
+- Each request needs a new TCP connection, and a TLS handshake with `https`. A burst of more than 4 requests at one time waits for new connections.
+- The control service writes the report of a cluster for each new connection: one small write for each request.
+- A program with a join token can take the place of its cluster and get the requests for that cluster.
+- The control service has one instance and one file.

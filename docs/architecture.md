@@ -164,15 +164,16 @@ flowchart LR
 
 ## Map of the repository
 
-The Go module is `boxfork`.
-All Go packages are below `cmd/` and `internal/`.
+The main Go module is `boxfork`. Its packages are below `cmd/` and `internal/`. It uses only the standard library of Go.
+The control service is a second module, `boxfork/control`, in [control/](../control). It has its own module because its SQLite driver is not in the standard library.
 
 | Path | What it does | What it uses |
 |---|---|---|
-| [cmd/boxfork](../cmd/boxfork) | The binary. `main.go` has `serve`, which starts the daemon. `cli.go` has the CLI commands and `runMCP`. `metadata.go` has `metadataGuard`, which sets the firewall rules again and again. | `api`, `client`, `engine`, `gpu`, `guestbin`, `hostfw`, `mcp`, `sandbox` |
+| [cmd/boxfork](../cmd/boxfork) | The binary. `main.go` has `serve`, which starts the daemon. `cli.go` has the CLI commands and `runMCP`. `metadata.go` has `metadataGuard`, which sets the firewall rules again and again. | `api`, `apikey`, `client`, `engine`, `gpu`, `guestbin`, `hostfw`, `join`, `mcp`, `sandbox` |
 | [cmd/boxfork-guest](../cmd/boxfork-guest) | The `main` function of the helper. It calls `guest.Main`. | `guest` |
-| [cmd/boxfork-testserver](../cmd/boxfork-testserver) | Serves the real API on the test engine, for the tests of the SDKs. Its sandboxes are not isolated. | `apitest` |
+| [cmd/boxfork-testserver](../cmd/boxfork-testserver) | Serves the real API on the test engine, for the tests of the SDKs. Its sandboxes are not isolated. With `--join`, it also joins a control service. | `apitest`, `join` |
 | [internal/api](../internal/api) | The HTTP API: routes, API key, JSON bodies, error codes. It changes each request to a call of the `Manager`. | `gpu`, `guest`, `sandbox`, `tools` |
+| [internal/apikey](../internal/apikey) | `Load` reads the API key from its file, or makes the key and the file. The daemon and the control service use it. | Standard library only |
 | [internal/apitest](../internal/apitest) | Builds a daemon on the test engine, with a clock that a test can move and GPUs that are not real. | `api`, `engine`, `enginetest`, `gpu`, `sandbox`, `tools` |
 | [internal/client](../internal/client) | The Go client of the HTTP API. The CLI and the MCP server use it. It finds the address and the API key. | `api`, `gpu`, `sandbox`, `tools` |
 | [internal/engine](../internal/engine) | `engine.go` has the `Engine` interface: all that the daemon needs from an engine. `docker.go` has `Docker`, which speaks the Docker Engine API. | Standard library only |
@@ -180,17 +181,21 @@ All Go packages are below `cmd/` and `internal/`.
 | [internal/gpu](../internal/gpu) | `NvidiaSMI` reads the GPUs. `Allocator` is the GPU allocator. | Standard library only |
 | [internal/guest](../internal/guest) | The helper: all its modes and the frame protocol. The daemon imports this package for the frame types. | Standard library only |
 | [internal/guestbin](../internal/guestbin) | Embeds the two helper binaries in the daemon binary. `For` returns the binary for an architecture. | Standard library only |
+| [internal/join](../internal/join) | The connections between a daemon and a control service. `Serve` is the half of the daemon. `Hub` is the half of the control service. See [internals/control.md](internals/control.md). | `gpu` |
 | [internal/hostfw](../internal/hostfw) | `Block` writes the firewall rules that keep sandboxes away from the metadata service of a cloud. `Unblock` removes them. | Standard library only |
 | [internal/mcp](../internal/mcp) | `Server` speaks MCP. `Session` has the rules for one agent. | `sandbox`, `tools` |
 | [internal/sandbox](../internal/sandbox) | The core. `Manager` owns the records, the pools, the snapshots and the kept connections. See the table of files below. | `engine`, `gpu`, `guest` |
 | [internal/tools](../internal/tools) | The nine tools for a model: names, JSON Schema and the code that does each call (`Kit`). | `gpu`, `guest`, `sandbox` |
+| [control/cmd/boxfork-control](../control/cmd/boxfork-control) | The binary of the control service: `serve`, `token`, `forget`. | `router`, `store`, `apikey`, `join` |
+| [control/internal/router](../control/internal/router) | The HTTP API of the control service. It puts each new object in a cluster and sends each request to its cluster. | `store`, `api`, `join`, `sandbox`, `tools` |
+| [control/internal/store](../control/internal/store) | The SQLite file of the control service: the clusters and the cluster of each object. | `modernc.org/sqlite`, `join` |
 | [sdk/python](../sdk/python) | The Python SDK: `Sandbox`, `Snapshot`, `Volume`, `Pool`, `Toolkit`. It has no dependencies. New features come here first. | The HTTP API |
 | [sdk/typescript](../sdk/typescript) | The TypeScript SDK. It does not have the pool calls. | The HTTP API |
 | [scripts/install.sh](../scripts/install.sh) | The installer for a Linux machine. [scripts/install_test.sh](../scripts/install_test.sh) does tests on it with stand-ins. | A POSIX shell |
 | [scripts/cloud-startup.sh](../scripts/cloud-startup.sh) | Installs boxfork at the first start of a new cloud machine. | `install.sh` |
-| [scripts/proof](../scripts/proof) | The proof scripts `pool.sh` and `conn.sh`. They do checks and time measurements through the HTTP API on a real engine. | `curl`, a daemon that runs |
+| [scripts/proof](../scripts/proof) | The proof scripts `pool.sh` and `conn.sh`. They do checks and time measurements through the HTTP API on a real engine. `control-phase3.sh` does checks of the control service with two test servers. | `curl`, a daemon that runs; Python for `control-phase3.sh` |
 | [scripts/ste_check.py](../scripts/ste_check.py) | The checker for the rules of [STYLE.md](STYLE.md). | Python |
-| [Makefile](../Makefile) | `make guest` builds the two helper binaries. `make build` builds the daemon. `make test` runs all tests. `make dist` makes a release. | Go 1.26 |
+| [Makefile](../Makefile) | `make guest` builds the two helper binaries. `make build` builds the daemon. `make control` builds the control service. `make test` runs all tests. `make dist` makes a release. | Go 1.26 |
 | [Dockerfile](../Dockerfile) | Builds the daemon as a container image. | Go 1.26 |
 
 The package `internal/sandbox` has one file for each part:

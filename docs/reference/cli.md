@@ -133,6 +133,7 @@ This command creates a sandbox and prints its identifier. It accepts no argument
 | `--suspend-after <duration>` | The default of the daemon | Suspend the sandbox after this idle time, for example `10m`. `0` means never. |
 | `--env NAME=value` | none | An environment variable. You can give this flag more than one time. |
 | `--volume name:/path[:ro]` | none | A volume to mount. `:ro` mounts it read-only. `:rw` is the default. You can give this flag more than one time. |
+| `--placement key=value` | none | For a control service: a label that the cluster of the sandbox must have, for example `region=eu-west-1`. A daemon ignores it. You can give this flag more than one time. See [../clusters.md](../clusters.md). |
 
 The program sends `--timeout` and `--suspend-after` only if you give them.
 The program examines `--env` and `--volume` before it calls the daemon. A wrong value gives status 2.
@@ -447,6 +448,7 @@ If a pool with the same image or snapshot, CPU cores, memory and network exists,
 | `--cpus <n>` | The default of the daemon | CPU cores of each sandbox. |
 | `--memory-mb <n>` | The default of the daemon | Memory of each sandbox in MiB. |
 | `--no-network` | off | Keep sandboxes without networking. |
+| `--placement key=value` | none | For a control service: a label that the cluster of the pool must have. A daemon ignores it. You can give this flag more than one time. |
 
 ```sh
 $ boxfork pool --image python:3.12 --size 8
