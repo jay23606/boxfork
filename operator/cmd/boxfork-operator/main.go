@@ -117,6 +117,7 @@ func runOperator(args []string) error {
 	policyCheck := fl.Bool("network-policy-check", false, "check that the network policy of sandboxes applies to each running pod (condition NetworkPolicy); the API service waits for it")
 	probeTimeout := fl.Duration("network-probe-timeout", 500*time.Millisecond, "how long a pod has to answer the network policy check")
 	pullSecret := fl.String("image-pull-secret", "", "the secret each sandbox pod logs in to the registry of snapshots with")
+	podSecurity := fl.Bool("pod-security-check", true, "at the start, show that the namespace admits the pod of a sandbox and refuses the same pod with a hostPath (dry runs); do not start if it admits a hostPath")
 	disk := fl.String("sandbox-ephemeral-storage", "", "the most disk each sandbox writes, its files and its logs, such as 10Gi; the kubelet evicts a sandbox that writes more (empty: no limit)")
 	if err := parse(fl, args); err != nil {
 		return err
@@ -154,6 +155,12 @@ func runOperator(args []string) error {
 	ctx := ctrl.SetupSignalHandler()
 	r := &controller.SandboxReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Scheme: scheme, HelperImage: *helperImage, Release: *release, PullSecret: *pullSecret,
 		EphemeralStorage: ephemeral}
+	if *podSecurity {
+		// A write goes to the API server: the cache is not needed yet.
+		if err := r.CheckPodSecurity(ctx, *namespace); err != nil {
+			return err
+		}
+	}
 	if *policyCheck {
 		own := types.NamespacedName{Namespace: *namespace, Name: os.Getenv("POD_NAME")}
 		if own.Name == "" {
@@ -184,7 +191,7 @@ func runOperator(args []string) error {
 		return err
 	}
 	log.Info("boxfork-operator is reconciling Sandboxes", "namespace", *namespace, "helper_image", *helperImage,
-		"network_policy_check", *policyCheck, "version", version)
+		"network_policy_check", *policyCheck, "pod_security_check", *podSecurity, "version", version)
 	return mgr.Start(ctx)
 }
 

@@ -106,9 +106,13 @@ fi
 
 echo "== a. a fresh install of the chart"
 helm uninstall "$RELEASE" -n "$NS" --wait >/dev/null 2>&1
-kubectl delete namespace "$NS" --ignore-not-found --wait=true --timeout=3m >/dev/null
+kubectl delete namespace "$NS" "$NS-$RELEASE-system" --ignore-not-found --wait=true --timeout=3m >/dev/null
 kubectl apply --server-side --force-conflicts -f operator/chart/crds/ >/dev/null
-if helm install "$RELEASE" operator/chart -n "$NS" --create-namespace \
+# The namespace of the sandboxes admits only pods of the Pod Security level
+# baseline: the chart and the operator refuse one that admits a hostPath.
+kubectl create namespace "$NS" >/dev/null
+kubectl label namespace "$NS" pod-security.kubernetes.io/enforce=baseline >/dev/null
+if helm install "$RELEASE" operator/chart -n "$NS" \
 	--set image.repository=localhost/boxfork-operator --set image.tag="$TAG" \
 	--set helperImage.repository=localhost/boxfork-helper --set helperImage.tag="$TAG" \
 	--set "networkPolicy.podCIDRs={$POD_CIDR}" --set "networkPolicy.serviceCIDRs={$SERVICE_CIDR}" \

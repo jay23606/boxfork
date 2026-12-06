@@ -125,6 +125,7 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: {{ .Release.Name }}-agent
+  namespace: {{ include "boxfork.systemNamespace" . }}
   labels: {{- include "boxfork.labels" . | nindent 4 }}
 spec:
   podSelector:
@@ -141,6 +142,7 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: {{ .Release.Name }}-registry
+  namespace: {{ include "boxfork.systemNamespace" . }}
   labels: {{- include "boxfork.labels" . | nindent 4 }}
 spec:
   podSelector:

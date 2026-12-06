@@ -1,10 +1,24 @@
 {{- if .Values.snapshots.enabled }}
 {{- $reg := .Values.snapshots.registry }}
 {{- $agent := .Values.snapshots.agent }}
+{{- $sys := include "boxfork.systemNamespace" . }}
+{{- if .Values.snapshots.namespace.create }}
+# The node agent and the registry run here, out of the reach of the API
+# service's rights. The agent's socket of containerd is a hostPath, which
+# only the Pod Security level privileged admits.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $sys }}
+  labels:
+    {{- include "boxfork.labels" . | nindent 4 }}
+    pod-security.kubernetes.io/enforce: privileged
+---
+{{- end }}
 {{- if $reg.create }}
 {{- /* The login of the chart's registry: made once, kept on upgrades. */}}
 {{- $login := include "boxfork.registryLoginSecret" . }}
-{{- $old := lookup "v1" "Secret" .Release.Namespace $login }}
+{{- $old := lookup "v1" "Secret" $sys $login }}
 {{- $user := "boxfork" }}
 {{- $pass := randAlphaNum 40 }}
 {{- if and $old (index $old.data "password") }}
@@ -17,6 +31,7 @@ apiVersion: v1
 kind: Secret
 metadata:
   name: {{ $login }}
+  namespace: {{ $sys }}
   labels: {{- include "boxfork.labels" . | nindent 4 }}
 type: Opaque
 data:
@@ -38,6 +53,7 @@ apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: {{ .Release.Name }}-registry
+  namespace: {{ $sys }}
   labels: {{- include "boxfork.labels" . | nindent 4 }}
 spec:
   accessModes: [ReadWriteOnce]
@@ -54,6 +70,7 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ .Release.Name }}-registry
+  namespace: {{ $sys }}
   labels:
     {{- include "boxfork.labels" . | nindent 4 }}
     app.kubernetes.io/component: registry
@@ -118,6 +135,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: {{ .Release.Name }}-registry
+  namespace: {{ $sys }}
   labels: {{- include "boxfork.labels" . | nindent 4 }}
 spec:
   type: NodePort
@@ -132,12 +150,14 @@ apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: {{ .Release.Name }}-agent
+  namespace: {{ $sys }}
   labels: {{- include "boxfork.labels" . | nindent 4 }}
 automountServiceAccountToken: true
 ---
 # The node agent reads SandboxSnapshots and writes their status and
 # finalizer. It reads a Sandbox and its pod, one at a time, to find the
-# container to save. It makes and deletes nothing in Kubernetes.
+# container to save. It makes and deletes nothing in Kubernetes. These
+# rights are in the release's namespace, where the SandboxSnapshots are.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -169,7 +189,7 @@ roleRef:
 subjects:
   - kind: ServiceAccount
     name: {{ .Release.Name }}-agent
-    namespace: {{ .Release.Namespace }}
+    namespace: {{ $sys }}
 ---
 # The node agent, on each node: the one part of boxfork with the socket of
 # the node's containerd, which is as much as root on the node. It opens no
@@ -178,6 +198,7 @@ apiVersion: apps/v1
 kind: DaemonSet
 metadata:
   name: {{ .Release.Name }}-agent
+  namespace: {{ $sys }}
   labels:
     {{- include "boxfork.labels" . | nindent 4 }}
     app.kubernetes.io/component: agent
@@ -213,7 +234,7 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
             - agent
-            - --namespace=$(POD_NAMESPACE)
+            - --namespace={{ .Release.Namespace }}
             - --release={{ .Release.Name }}
             - --node=$(NODE_NAME)
             - --containerd=/run/containerd/containerd.sock
@@ -228,8 +249,6 @@ spec:
             - --origin-allow={{ join "," . }}
             {{- end }}
           env:
-            - name: POD_NAMESPACE
-              valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
             - name: NODE_NAME
               valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
             {{- with include "boxfork.registryLoginSecret" . }}

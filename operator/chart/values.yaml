@@ -26,6 +26,11 @@ runtimeClass:
   offlineHandler: runsc-offline
 
 operator:
+  # At its start the operator shows that the release's namespace admits the
+  # pod of a sandbox and refuses the same pod with a hostPath, with dry
+  # runs. It does not start in a namespace that admits a hostPath: label
+  # the namespace pod-security.kubernetes.io/enforce=baseline.
+  podSecurityCheck: true
   # The most disk each sandbox writes: its files and its logs. The kubelet
   # evicts a sandbox that writes more, and the node keeps this much for
   # each sandbox, as for its CPUs and memory. Empty: no limit.
@@ -74,6 +79,15 @@ snapshots:
   enabled: true
   # The longest wait for the agent to save a sandbox's files.
   saveTimeout: 5m
+  # The namespace of the node agent and the registry. The agent has the
+  # socket of containerd, which is root on the node, and the API service may
+  # run commands in each pod of the release's namespace: the agent is not
+  # there. Empty: <release namespace>-<release>-system. With create, the
+  # chart makes it, with the Pod Security level privileged that the agent's
+  # hostPath needs.
+  namespace:
+    name: ""
+    create: true
   # The most bytes a snapshot holds: the layer of the sandbox's files,
   # compressed. A larger one fails, with the reason in its status.
   maxSize: 4Gi
@@ -99,8 +113,8 @@ snapshots:
       requests: {cpu: 50m, memory: 64Mi}
       limits: {cpu: "1", memory: 512Mi}
   registry:
-    # true: the chart runs a registry in the namespace, with a login of its
-    # own. The nodes pull from it at localhost and its node port. That needs
+    # true: the chart runs a registry in the namespace of the agent
+    # (snapshots.namespace), with a login of its own. The nodes pull from it at localhost and its node port. That needs
     # kube-proxy to route node ports on localhost, as its iptables mode does
     # by default; containerd pulls from localhost without TLS.
     create: true
@@ -118,8 +132,10 @@ snapshots:
     # a path in it, as the nodes pull from it, such as
     # registry.example.com/boxfork. endpoint is the address the agent pushes
     # to; empty, it is https:// and the host of pull. loginSecret names a
-    # Secret with the keys username and password for the agent. pullSecret
-    # names a Secret of type kubernetes.io/dockerconfigjson for the nodes.
+    # Secret with the keys username and password for the agent, in the
+    # namespace of the agent. pullSecret names a Secret of type
+    # kubernetes.io/dockerconfigjson for the nodes, in the release's
+    # namespace, where the sandboxes are.
     pull: ""
     endpoint: ""
     loginSecret: ""

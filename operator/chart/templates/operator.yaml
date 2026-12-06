@@ -38,6 +38,7 @@ spec:
             # the policy in effect on its pod.
             - --network-policy-check
             {{- end }}
+            - --pod-security-check={{ .Values.operator.podSecurityCheck }}
             {{- with .Values.operator.sandboxEphemeralStorage }}
             - --sandbox-ephemeral-storage={{ . }}
             {{- end }}

@@ -107,7 +107,7 @@ func TestTheNodeAgentHasTheLeastRights(t *testing.T) {
 			}
 			a := args(objs, release+"-agent")
 			for _, w := range []string{"agent", "--release=" + release, "--node=$(NODE_NAME)", "--registry=localhost:30500",
-				"--registry-endpoint=http://" + release + "-registry." + namespace + ".svc:5000"} {
+				"--registry-endpoint=http://" + release + "-registry." + systemNamespace + ".svc:5000"} {
 				if !slices.Contains(a, w) {
 					t.Errorf("agent arguments %v lack %s", a, w)
 				}
@@ -178,6 +178,118 @@ snapshots:
 				t.Errorf("--origin-allow=%s", allow)
 			}
 		})
+	}
+}
+
+// systemNamespace is where the chart runs the node agent and the registry.
+const systemNamespace = namespace + "-" + release + "-system"
+
+// namespaceOf is the namespace an object goes to: its own, or the release's.
+func namespaceOf(o map[string]any) string {
+	if ns, ok := o["metadata"].(map[string]any)["namespace"].(string); ok && ns != "" {
+		return ns
+	}
+	return namespace
+}
+
+// The node agent has the socket of containerd, which is root on the node.
+// The API service may run commands in each pod of its namespace, so the
+// agent, and the registry with it, run in a namespace of their own, where
+// no right of the API service reaches. That namespace lets in pods with a
+// hostPath: the agent's.
+func TestTheAgentAndTheRegistryAreOutOfTheAPIsReach(t *testing.T) {
+	for _, r := range renderers() {
+		t.Run(r.name, func(t *testing.T) {
+			objs := r.render(t, "")
+			var ns corev1.Namespace
+			if !find(t, objs, "Namespace", systemNamespace, &ns) || ns.Labels["pod-security.kubernetes.io/enforce"] != "privileged" {
+				t.Fatalf("no namespace %s for the agent, labelled privileged: %+v", systemNamespace, ns.ObjectMeta)
+			}
+			system := map[string]bool{}
+			for _, o := range objs {
+				kind, name := o["kind"].(string), o["metadata"].(map[string]any)["name"].(string)
+				if kind == "Namespace" {
+					continue
+				}
+				in := namespaceOf(o)
+				switch {
+				case name == release+"-agent" && (kind == "Role" || kind == "RoleBinding"),
+					name == release+"-registry-pull":
+					// The agent's rights are on the SandboxSnapshots, and the
+					// kubelet pulls with a Secret of the pod's namespace.
+					if in != namespace {
+						t.Errorf("%s %s is in %s, want %s", kind, name, in, namespace)
+					}
+				case strings.HasPrefix(name, release+"-agent"), strings.HasPrefix(name, release+"-registry"):
+					if in != systemNamespace {
+						t.Errorf("%s %s is in %s, want %s", kind, name, in, systemNamespace)
+					}
+				}
+				system[in] = system[in] || (kind == "DaemonSet" && in == systemNamespace)
+			}
+			var bind rbacv1.RoleBinding
+			find(t, objs, "RoleBinding", release+"-agent", &bind)
+			if len(bind.Subjects) != 1 || bind.Subjects[0].Name != release+"-agent" || bind.Subjects[0].Namespace != systemNamespace {
+				t.Errorf("the agent's rights go to %+v", bind.Subjects)
+			}
+			// Each right of the API service is in the release's namespace.
+			for _, o := range objs {
+				if o["kind"] != "RoleBinding" {
+					continue
+				}
+				var b rbacv1.RoleBinding
+				find(t, objs, "RoleBinding", o["metadata"].(map[string]any)["name"].(string), &b)
+				for _, s := range b.Subjects {
+					if s.Name == release+"-api" && namespaceOf(o) != namespace {
+						t.Errorf("the API service has rights in %s", namespaceOf(o))
+					}
+				}
+			}
+			a := args(objs, release+"-agent")
+			for _, w := range []string{"--namespace=" + namespace, "--registry-endpoint=http://" + release + "-registry." + systemNamespace + ".svc:5000"} {
+				if !slices.Contains(a, w) {
+					t.Errorf("agent arguments %v lack %s", a, w)
+				}
+			}
+		})
+	}
+}
+
+// The release's namespace holds the sandboxes, and the operator, which may
+// make pods there. Pod Security admits only pods of the baseline level
+// there, so no pod of it has a hostPath, privileges or the node's network.
+// The chart refuses a namespace without that label, when it can see it, and
+// the operator checks it at its start, also where the chart could not see
+// the namespace: helm template, or helm install --create-namespace.
+func TestTheReleasesNamespaceMustRefusePrivilegedPods(t *testing.T) {
+	for _, r := range renderers() {
+		for values, want := range map[string]string{"": "--pod-security-check=true", "operator: {podSecurityCheck: false}": "--pod-security-check=false"} {
+			if a := args(r.render(t, values), release+"-operator"); !slices.Contains(a, want) {
+				t.Errorf("%s, values %q: operator arguments %v lack %s", r.name, values, a, want)
+			}
+		}
+	}
+	nsWith := func(labels map[string]any) map[string]map[string]any {
+		return map[string]map[string]any{"Namespace/" + namespace: {"metadata": map[string]any{"name": namespace, "labels": labels}}}
+	}
+	for name, c := range map[string]struct {
+		cluster map[string]map[string]any
+		ok      bool
+	}{
+		"not seen, as by helm template": {nil, true},
+		"baseline":                      {nsWith(map[string]any{"pod-security.kubernetes.io/enforce": "baseline"}), true},
+		"no label":                      {nsWith(nil), false},
+		"privileged":                    {nsWith(map[string]any{"pod-security.kubernetes.io/enforce": "privileged"}), false},
+		// Sandboxes run as root, which restricted refuses.
+		"restricted": {nsWith(map[string]any{"pod-security.kubernetes.io/enforce": "restricted"}), false},
+	} {
+		_, err := renderGoIn(t, "", c.cluster)
+		if c.ok != (err == nil) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if err != nil && !strings.Contains(err.Error(), "pod-security.kubernetes.io/enforce=baseline") {
+			t.Errorf("%s: the error does not say what to do: %v", name, err)
+		}
 	}
 }
 

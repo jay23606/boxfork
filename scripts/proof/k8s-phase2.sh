@@ -18,7 +18,10 @@
 #      place; the times of a create from the pool and a cold one;
 #   h. the registry: nothing is read from it without its login, and neither
 #      a sandbox nor another pod reaches it;
-#   i. a sandbox that sits idle is suspended, and comes back with its files.
+#   i. a sandbox that sits idle is suspended, and comes back with its files;
+#   j. the node agent and the registry are in a namespace of their own, out
+#      of the reach of the API service's rights, and the release's
+#      namespace refuses a pod with a hostPath, also from the operator.
 #
 # Run scripts/proof/k8s-phase1.sh against the same cluster for the checks of
 # phase 1: no network, the isolation of sandboxes, gVisor, the release.
@@ -31,15 +34,17 @@
 # With Podman, also KIND_EXPERIMENTAL_PROVIDER=podman and CONTAINER_CONNECTION.
 # Make the cluster with WORKERS=2 scripts/kind-gvisor.sh. Settings: CLUSTER
 # (kind cluster, default boxfork), NS (default boxfork), RELEASE (default
-# bf), TAG (image tag, default dev), BUILD (no: use the images in the
-# nodes), INSTALL (no: use the chart installed), RUNS (creates timed of each
-# kind, default 5).
+# bf), SYS (the namespace of the agent and the registry, default
+# NS-RELEASE-system), TAG (image tag, default dev), BUILD (no: use the
+# images in the nodes), INSTALL (no: use the chart installed), RUNS
+# (creates timed of each kind, default 5).
 set -u
 cd "$(dirname "$0")/../.." || exit 2
 
 CLUSTER="${CLUSTER:-boxfork}"
 NS="${NS:-boxfork}"
 RELEASE="${RELEASE:-bf}"
+SYS="${SYS:-$NS-$RELEASE-system}"
 TAG="${TAG:-dev}"
 BUILD="${BUILD:-yes}"
 INSTALL="${INSTALL:-yes}"
@@ -55,6 +60,7 @@ pass() { echo "PASS  $*"; }
 bad() { echo "FAIL  $*"; FAILS=$((FAILS + 1)); }
 note() { echo "      $*"; }
 kc() { kubectl -n "$NS" "$@"; }
+ks() { kubectl -n "$SYS" "$@"; }
 sdk() { python3 -I scripts/proof/sdk_cli.py "$@"; }
 # name_of <id>: the Sandbox of a sandbox the API made.
 name_of() {
@@ -132,9 +138,14 @@ fi
 echo "== a. a fresh install of the chart, with the node agent and the registry"
 if [ "$INSTALL" = yes ]; then
 	helm uninstall "$RELEASE" -n "$NS" --wait >/dev/null 2>&1
-	kubectl delete namespace "$NS" --ignore-not-found --wait=true --timeout=3m >/dev/null
+	kubectl delete namespace "$NS" "$SYS" --ignore-not-found --wait=true --timeout=3m >/dev/null
 	kubectl apply --server-side --force-conflicts -f operator/chart/crds/ >/dev/null
-	if helm install "$RELEASE" operator/chart -n "$NS" --create-namespace \
+	# The namespace of the sandboxes admits only pods of the Pod Security
+	# level baseline: the chart and the operator refuse one that admits a
+	# hostPath.
+	kubectl create namespace "$NS" >/dev/null
+	kubectl label namespace "$NS" pod-security.kubernetes.io/enforce=baseline >/dev/null
+	if helm install "$RELEASE" operator/chart -n "$NS" \
 		--set image.repository=localhost/boxfork-operator --set image.tag="$TAG" \
 		--set helperImage.repository=localhost/boxfork-helper --set helperImage.tag="$TAG" \
 		--set "networkPolicy.podCIDRs={$POD_CIDR}" --set "networkPolicy.serviceCIDRs={$SERVICE_CIDR}" \
@@ -145,20 +156,21 @@ if [ "$INSTALL" = yes ]; then
 		bad "helm install: $(tail -n 3 "$T/helm")"
 	fi
 fi
-for d in operator api registry; do
-	if kc rollout status "deploy/$RELEASE-$d" --timeout=5m >/dev/null 2>&1; then
-		pass "the $d Deployment is Ready"
+for d in "$NS operator" "$NS api" "$SYS registry"; do
+	set -- $d
+	if kubectl -n "$1" rollout status "deploy/$RELEASE-$2" --timeout=5m >/dev/null 2>&1; then
+		pass "the $2 Deployment is Ready in $1"
 	else
-		bad "the $d Deployment is not Ready: $(kc get pods -l app.kubernetes.io/component="$d" --no-headers 2>&1)"
+		bad "the $2 Deployment is not Ready in $1: $(kubectl -n "$1" get pods -l app.kubernetes.io/component="$2" --no-headers 2>&1)"
 	fi
 done
-if kc rollout status "ds/$RELEASE-agent" --timeout=3m >/dev/null 2>&1; then
-	pass "the node agent runs on $(kc get ds "$RELEASE-agent" -o jsonpath='{.status.numberReady}') nodes: $(kc get pods -l app.kubernetes.io/component=agent -o jsonpath='{range .items[*]}{.spec.nodeName}{" "}{end}')"
+if ks rollout status "ds/$RELEASE-agent" --timeout=3m >/dev/null 2>&1; then
+	pass "the node agent runs in $SYS on $(ks get ds "$RELEASE-agent" -o jsonpath='{.status.numberReady}') nodes: $(ks get pods -l app.kubernetes.io/component=agent -o jsonpath='{range .items[*]}{.spec.nodeName}{" "}{end}')"
 else
-	bad "the node agent is not Ready: $(kc get pods -l app.kubernetes.io/component=agent --no-headers 2>&1)"
+	bad "the node agent is not Ready in $SYS: $(ks get pods -l app.kubernetes.io/component=agent --no-headers 2>&1)"
 fi
-REG_PORT="$(kc get service "$RELEASE-registry" -o jsonpath='{.spec.ports[0].nodePort}')"
-REG_LOGIN="$(kc get secret "$RELEASE-registry-login" -o jsonpath='{.data.username}' | base64 -d):$(kc get secret "$RELEASE-registry-login" -o jsonpath='{.data.password}' | base64 -d)"
+REG_PORT="$(ks get service "$RELEASE-registry" -o jsonpath='{.spec.ports[0].nodePort}')"
+REG_LOGIN="$(ks get secret "$RELEASE-registry-login" -o jsonpath='{.data.username}' | base64 -d):$(ks get secret "$RELEASE-registry-login" -o jsonpath='{.data.password}' | base64 -d)"
 
 kubectl -n "$NS" port-forward "svc/$RELEASE-api" ":7070" >"$T/pf" 2>&1 &
 PF=$!
@@ -205,7 +217,7 @@ code="$(registry "$node_a" HEAD "/v2/$NS/boxfork-snapshot/manifests/$digest" "$R
 [ "$code" = 200 ] && pass "the registry has its manifest $digest (HTTP $code)" || bad "the registry has no manifest $digest: HTTP $code"
 out="$(sdk run "$a" cat /work/a.txt 2>&1)"
 [ "$out" = from-A ] && pass "A runs on after its snapshot: /work/a.txt is \"$out\"" || bad "A after its snapshot: $out"
-note "the agent: $(kc logs -l app.kubernetes.io/component=agent --tail=-1 2>/dev/null | grep '"snapshot saved"' | grep "$obj" | sed 's/.*"layer_bytes"/"layer_bytes"/')"
+note "the agent: $(ks logs -l app.kubernetes.io/component=agent --tail=-1 2>/dev/null | grep '"snapshot saved"' | grep "$obj" | sed 's/.*"layer_bytes"/"layer_bytes"/')"
 
 echo "== c. a sandbox from the snapshot, on the other node"
 kubectl cordon "$node_a" >/dev/null && CORDONED="$node_a"
@@ -331,7 +343,7 @@ code="$(registry "$node_a" GET /v2/_catalog)"
 [ "$code" = 401 ] && pass "without the login the registry refuses (HTTP $code)" || bad "without the login the registry answers HTTP $code"
 kc run proof-control --image="localhost/boxfork-helper:$TAG" --restart=Never --command -- sleep 900 >/dev/null
 kc wait pod/proof-control --for=condition=Ready --timeout=2m >/dev/null 2>&1
-ip_reg="$(kc get pod -l app.kubernetes.io/component=registry -o jsonpath='{.items[0].status.podIP}')"
+ip_reg="$(ks get pod -l app.kubernetes.io/component=registry -o jsonpath='{.items[0].status.podIP}')"
 node_ip="$(kubectl get node "$node_a" -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}')"
 out="$(kc exec proof-control -- /boxfork-guest dial "$ip_reg:5000" 2>&1 | head -n 1)"
 case "$out" in
@@ -376,6 +388,39 @@ if [ -n "$y" ]; then
 else
 	bad "could not make a sandbox that suspends: $(cat "$T/err")"
 fi
+
+echo "== j. the node agent and the registry, out of the API service's reach"
+api_sa="system:serviceaccount:$NS:$RELEASE-api"
+for verb in create get; do
+	out="$(kubectl auth can-i "$verb" pods/exec -n "$SYS" --as="$api_sa" 2>&1)"
+	[ "$out" = no ] && pass "the API service cannot $verb pods/exec in $SYS, where the agent runs (can-i: $out)" ||
+		bad "the API service can $verb pods/exec in $SYS: $out"
+done
+out="$(kubectl auth can-i create pods/exec -n "$NS" --as="$api_sa" 2>&1)"
+[ "$out" = yes ] && pass "it still can in $NS, where the sandboxes run (can-i: $out)" || bad "the API service cannot exec in $NS: $out"
+agent_ns="$(kubectl get pods -A -l app.kubernetes.io/component=agent -o jsonpath='{range .items[*]}{.metadata.namespace}{"\n"}{end}' | sort -u | tr '\n' ' ')"
+[ "$agent_ns" = "$SYS " ] && pass "the agent pods are in $SYS only" || bad "the agent pods are in: $agent_ns"
+level="$(kubectl get namespace "$NS" -o jsonpath='{.metadata.labels.pod-security\.kubernetes\.io/enforce}')"
+printf '%s\n' "apiVersion: v1" "kind: Pod" "metadata: {name: proof-hostpath}" "spec:" \
+	"  containers: [{name: c, image: \"localhost/boxfork-helper:$TAG\", command: [sleep, \"60\"]}]" \
+	"  volumes: [{name: host, hostPath: {path: /run/containerd/containerd.sock}}]" >"$T/hostpath.yaml"
+out="$(kc create --as="system:serviceaccount:$NS:$RELEASE-operator" -f "$T/hostpath.yaml" 2>&1)"
+case "$out" in
+*"violates PodSecurity"*hostPath*) pass "the operator, which may make pods in $NS (level $level), is refused one with a hostPath: $(echo "$out" | head -n 1 | cut -c 1-170)" ;;
+*) bad "a pod with a hostPath in $NS: $out"; kc delete pod proof-hostpath --ignore-not-found >/dev/null 2>&1 ;;
+esac
+if kc logs "deploy/$RELEASE-operator" 2>&1 | grep -q '"pod_security_check":true'; then
+	pass "the operator started after its own check: its namespace admits a sandbox's pod and refuses one with a hostPath"
+else
+	bad "the operator did not check the Pod Security of $NS: $(kc logs "deploy/$RELEASE-operator" 2>&1 | grep -m 1 'reconciling')"
+fi
+kubectl create namespace "$NS-unlabelled" >/dev/null 2>&1
+out="$(helm install proof-unlabelled operator/chart -n "$NS-unlabelled" --dry-run=server 2>&1 | tail -n 1)"
+case "$out" in
+*"pod-security.kubernetes.io/enforce=baseline"*) pass "helm refuses to install into a namespace without the label: $(echo "$out" | cut -c 1-170)" ;;
+*) bad "helm install into a namespace without the label: $out" ;;
+esac
+kubectl delete namespace "$NS-unlabelled" --ignore-not-found --wait=false >/dev/null 2>&1
 
 echo
 if [ "$FAILS" -eq 0 ]; then

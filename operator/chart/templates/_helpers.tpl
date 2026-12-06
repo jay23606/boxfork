@@ -36,9 +36,15 @@ localhost:{{ .Values.snapshots.registry.nodePort }}
 {{- end -}}
 {{- end -}}
 
+{{- /* The namespace of the node agent and the registry: out of the reach
+       of the API service's rights, which are in the release's namespace. */}}
+{{- define "boxfork.systemNamespace" -}}
+{{ .Values.snapshots.namespace.name | default (printf "%s-%s-system" .Release.Namespace .Release.Name) }}
+{{- end -}}
+
 {{- define "boxfork.registryEndpoint" -}}
 {{- if .Values.snapshots.registry.create -}}
-http://{{ .Release.Name }}-registry.{{ .Release.Namespace }}.svc:5000
+http://{{ .Release.Name }}-registry.{{ include "boxfork.systemNamespace" . }}.svc:5000
 {{- else -}}
 {{ .Values.snapshots.registry.endpoint }}
 {{- end -}}
