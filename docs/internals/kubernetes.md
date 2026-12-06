@@ -49,6 +49,7 @@ The module uses the core packages through `replace boxfork => ../`.
 | [operator/Dockerfile](../../operator/Dockerfile), [operator/helper.Dockerfile](../../operator/helper.Dockerfile) | The image of `boxfork-operator` and the helper image. |
 | [scripts/kind-gvisor.sh](../../scripts/kind-gvisor.sh) | A kind cluster with gVisor on each node. `WORKERS=2` gives two worker nodes. |
 | [scripts/proof/k8s-phase1.sh](../../scripts/proof/k8s-phase1.sh), [scripts/proof/k8s-phase2.sh](../../scripts/proof/k8s-phase2.sh) | The proof scripts of the two phases. |
+| [scripts/proof/control-k8s.sh](../../scripts/proof/control-k8s.sh) | The proof script of the join of two clusters to one control service. |
 
 ## How the parts connect
 
@@ -238,6 +239,72 @@ The operator, the API service and the node agent are three modes of one binary, 
 The reason is one build, one image to release, and one copy of the types.
 Each mode has its own service account, so the rights of each mode are separate. See "Rights".
 The cost is a larger image for the operator and the agent, which contain the code of the manager.
+
+## Join a control service
+
+The API service can join a control service, `boxfork-control`, as one cluster. It joins in the same way as a daemon on one machine.
+Then one address serves the sandboxes of this cluster, of other clusters and of daemons.
+The page [clusters.md](../clusters.md) tells a user how to set it up. The page [control.md](control.md) tells how the join works.
+
+`boxfork-operator api` takes the join flags of `boxfork serve`:
+
+- `--join`, the address of the control service
+- `--join-token`, or the variable `BOXFORK_JOIN_TOKEN`
+- `--cluster-name` and `--cluster-label`
+- `--join-ca` and `--join-insecure`
+
+The API service reads these flags before it does anything else.
+Thus a wrong value stops the start at once, with the reason in the log.
+An example is an `http://` address of a different machine without `--join-insecure`.
+The API service joins after the checks at its start, when it starts to serve. Thus the control service sends requests only to an API service that is ready.
+
+`serve` in [operator/cmd/boxfork-operator/main.go](../../operator/cmd/boxfork-operator/main.go) serves the API on port 7070, and also through the connections to the control service.
+The connections get `api.Server.TrustedHandler`: the routes without the check of the API key. The join token made the connections trusted.
+`serve` makes the two handlers before either of them serves, because the first handler fills in the defaults of the server.
+
+The chart gives the flags from these values:
+
+| Value | Flag | Meaning |
+|---|---|---|
+| `join.control` | `--join` | The address of the control service, for example `https://control.example.com:7443`. Empty: the API service joins nothing. |
+| `join.clusterName` | `--cluster-name` | The name of the join token. It is required with `join.control`. |
+| `join.labels` | `--cluster-label` | The labels of the cluster, for example `{cloud: aws, region: eu-west-1}`. If the token fixed the labels, give exactly those labels. |
+| `join.tokenSecret.name`, `join.tokenSecret.key` | `BOXFORK_JOIN_TOKEN` | The Secret with the join token, and its key, `token` by default. The Secret is required with `join.control`. |
+| `join.caSecret.name`, `join.caSecret.key` | `--join-ca` | A Secret with the PEM certificates of a certificate authority, and its key, `ca.crt` by default. The pod mounts it read-only in `/etc/boxfork/join-ca`. Empty: the authorities of the system. |
+| `join.insecure` | `--join-insecure` | Permit an `http://` address of a different machine. |
+
+No value of the chart holds the join token. Thus `helm template` and the history of the release do not contain it.
+The chart does not see a change to a Secret. After you change the token or the certificate authority, restart the API service.
+The tests in [operator/chart/join_test.go](../../operator/chart/join_test.go) check the flags, the Secrets, the mount, and the refusal of a join without a name or a token.
+
+### The GPUs that the API service reports
+
+The API service reports no GPUs to the control service, also on a cluster with GPU nodes.
+The control service uses the GPUs of a cluster for one decision: whether a sandbox with a GPU can go there.
+The API service has no GPU allocator in this version, so it refuses each sandbox with a GPU through the HTTP API.
+A report of the GPUs that the cluster can schedule thus sends GPU work to a cluster that refuses it.
+The report must give what the HTTP API of the cluster can give, and that is no GPU.
+
+The other choice was the allocatable `nvidia.com/gpu` of the nodes, less the GPUs that the pods of Sandbox objects ask for. It was not selected for the reason above.
+The cost: `GET /v1/clusters` of the control service shows no GPUs for a cluster with GPU nodes.
+Also, the rule that keeps the clusters with GPUs for GPU work does not keep such a cluster.
+When the API service gets a GPU allocator, the report will come from that allocator, as on a daemon.
+
+### The network of the join
+
+The API service opens the connections to the control service. A network policy lets in the packets of a connection that the pod opened.
+The policy `<release>-api` limits only what comes in. Thus the API service reaches the control service at each address.
+The join changes no network policy, and lets nothing more in.
+
+A test in [operator/chart/join_test.go](../../operator/chart/join_test.go) renders the policies with and without a join, and finds them the same.
+The cost is the cost of the policy before the join: the API service can send traffic to all addresses.
+If a different policy blocks the traffic out of the namespace, permit the traffic of the API service to the control service.
+
+### When the control service stops
+
+The API service and its sandboxes continue. Clients of port 7070 can use the API service with its own API key.
+The API service tries to connect again, first after 250 ms, then each 5 seconds at the most. It logs the same error only one time.
+When the API service stops, its connections close, and the control service waits for it. See [control.md](control.md#the-wait-for-a-connection).
 
 ## Snapshots and forks
 
@@ -641,6 +708,8 @@ Snapshots on Kubernetes need this, as on one machine. See [snapshots-and-forks.m
   - the new layer: the mount points left out, the digests, the image with one more layer, and the push of the missing layers only
   - the registry client against a fake registry, with no login, a basic login and a bearer token
   - `Commit`, `LocalImage`, `RemoveImage` and the create from a snapshot, with a fake agent
+  - the join: the API service serves its API through the connections of a control service, without the API key, and reports no GPUs. Its start refuses a join over plain HTTP to a different machine.
+  - the join values of the chart: the flags, the token and the certificate authority from Secrets, and network policies that do not change
 - The CRD test fails when `go generate` was not run after a change to the types.
 - [scripts/proof/k8s-phase1.sh](../../scripts/proof/k8s-phase1.sh) installs the chart again on a kind cluster and does the checks of phase 1. It prints `PASS` or `FAIL` for each check.
 - [scripts/proof/k8s-phase2.sh](../../scripts/proof/k8s-phase2.sh) does the same for phase 2, on a cluster with two worker nodes.
@@ -648,6 +717,10 @@ Snapshots on Kubernetes need this, as on one machine. See [snapshots-and-forks.m
   It also checks a pool, the registry and its two logins, a suspension, and the namespaces with `kubectl auth can-i`.
   It kills an agent while a sandbox is paused for its save.
   It also moves the tag of the image of a sandbox on its node before a save.
+- [scripts/proof/control-k8s.sh](../../scripts/proof/control-k8s.sh) installs the chart with the join values on two kind clusters, and starts one control service and one test server on the computer.
+  Through the control service, the SDK puts a sandbox on each cluster by its labels, and `kubectl` finds it there.
+  It checks commands, files, a snapshot and a fork on a cluster, the merged list, and a kill of the control service.
+  It also checks that the image of the API service refuses a join over `http://` to a different machine.
 
 ## Limits
 
@@ -668,6 +741,8 @@ Snapshots on Kubernetes need this, as on one machine. See [snapshots-and-forks.m
 - An exec as root runs as the user of the container. Some images do not run as root.
   For these images, the manager cannot give new volumes to the user of the commands, and it logs a warning.
 - The API service has one replica. While it restarts, calls fail, but the sandboxes continue to run.
+- The join to a control service ran only with two kind clusters and the control service on one computer, through the network of Podman. It used a certificate authority of the proof, not a public one.
+- The API service reports no GPUs to a control service. See "The GPUs that the API service reports".
 - A volume is a claim with the access mode `ReadWriteOnce` by default. Two sandboxes on different nodes cannot mount it at the same time.
 - There are no published images. Build the two images from this repository.
   The chart's registry uses the public image `registry:3`.

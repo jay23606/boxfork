@@ -11,3 +11,10 @@ Reach it from this machine and read its key:
   export BOXFORK_API_KEY=$(kubectl -n {{ .Release.Namespace }} get secret {{ include "boxfork.apiKeySecret" . }} -o jsonpath='{.data.{{ .Values.api.apiKey.key }}}' | base64 -d)
 
 A Sandbox made with kubectl in this namespace can be used through the API too.
+{{- if .Values.join.control }}
+
+The API service joins the control service at {{ .Values.join.control }} as the
+cluster {{ .Values.join.clusterName }}, when it starts to serve. See that it did:
+
+  kubectl -n {{ .Release.Namespace }} logs deploy/{{ .Release.Name }}-api | grep 'joined the control service'
+{{- end }}

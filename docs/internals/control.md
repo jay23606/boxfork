@@ -248,27 +248,30 @@ The router records the `created` and `removed` sandboxes of each result, and the
 | A cluster says that it has the object of a different cluster | The cluster in the file keeps the object. If the file has no cluster for the object, the request gets `cluster_conflict` with status 409. |
 | A cluster did not answer when `owner` looks for an object that the file does not have | The request gets `cluster_unavailable` with status 503, also if a different cluster has the object. Send the request again later. |
 
-## What the API service of a Kubernetes cluster must call
+## The API service of a Kubernetes cluster
 
-The API service of a cluster joins as one daemon does. It calls `join.Serve` from `boxfork/internal/join`:
+The API service of a Kubernetes cluster, `boxfork-operator api`, joins as one daemon does.
+It takes the same join flags. `join.AddFlags` and `Flags.Config` read them, and `serve` in [operator/cmd/boxfork-operator/main.go](../../operator/cmd/boxfork-operator/main.go) calls `join.Serve`:
 
 ```go
-err := join.Serve(ctx, join.Config{
-	Control: controlURL,          // *url.URL, https://... in production
-	Insecure: false,              // true permits http:// to a different machine
-	Token:   joinToken,           // from boxfork-control token <cluster>
-	Cluster: "gpu-eu",            // the name of the token
-	Labels:  map[string]string{"cloud": "gcp", "region": "europe-west4"},
+join.Serve(ctx, join.Config{
+	Control: controlURL,  // --join
+	Insecure: false,      // --join-insecure: true permits http:// to a different machine
+	Token:   joinToken,   // BOXFORK_JOIN_TOKEN, from a Secret
+	Cluster: "k8s-eu",    // --cluster-name: the name of the token
+	Labels:  map[string]string{"cloud": "gcp", "region": "europe-west4"}, // --cluster-label
 	Version: version,
-	GPUs:    func(ctx context.Context) []join.GPU { /* one item for each GPU of the cluster */ },
-	TLS:     nil,                 // or a *tls.Config with the CA of the control service
+	GPUs:    nil,         // no GPUs: see below
+	TLS:     caConfig,    // --join-ca, from a Secret; nil: the authorities of the system
 	Log:     logger,
-}, apiHandler)                    // the HTTP API of boxfork, without a check of the API key
+}, srv.TrustedHandler()) // the HTTP API of boxfork, without a check of the API key
 ```
 
-- `apiHandler` must serve the routes of [../reference/http-api.md](../reference/http-api.md). The join token is the authentication. Thus the handler must not ask for an API key.
-- `GPUs` gives the GPUs that the cluster can give to a sandbox. `Free` is true if no sandbox holds the GPU. The control service selects a cluster for a GPU sandbox by this list.
+- The handler serves the routes of [../reference/http-api.md](../reference/http-api.md). The join token is the authentication. Thus the handler does not ask for an API key.
+- The API service reports no GPUs, because it has no GPU allocator and makes no GPU sandbox. Thus the control service sends it no sandbox with a GPU. [kubernetes.md](kubernetes.md#the-gpus-that-the-api-service-reports) gives the reason.
 - `Serve` returns when `ctx` ends. It returns an error only for a wrong `Config`.
+
+The values of the Helm chart and the network policies are in [kubernetes.md](kubernetes.md#join-a-control-service).
 
 ## Tests
 
@@ -279,14 +282,16 @@ err := join.Serve(ctx, join.Config{
 | [control/internal/router/place_test.go](../../control/internal/router/place_test.go) | The rules and the sequence of `place`. |
 | [control/internal/router/router_test.go](../../control/internal/router/router_test.go) | Two daemons from `apitest` that join through real connections: placement, requests on objects, lists, forks, an object made directly on a daemon, a restart from the same file, a lost cluster, keys and tokens, volumes, pools and tool calls. |
 | [scripts/proof/control-phase3.sh](../../scripts/proof/control-phase3.sh) | Two `boxfork-testserver` processes join one `boxfork-control` process. The Python SDK does each check. The control service stops with `SIGKILL` and starts again from its file. The script reads the log to make sure that the restarted service did not ask the clusters for the objects. |
+| [operator/cmd/boxfork-operator/main_test.go](../../operator/cmd/boxfork-operator/main_test.go) | The API service of Kubernetes serves its API through the connections without a key, and on its port only with the key. Its `Hello` has the labels and no GPUs. Its start refuses `http://` to a different machine before it looks for the cluster. |
+| [scripts/proof/control-k8s.sh](../../scripts/proof/control-k8s.sh) | The API services of two kind clusters and one test server join one `boxfork-control` over HTTPS. The SDK puts sandboxes by labels, and `kubectl` finds each on its cluster. Commands, files, a snapshot and a fork go through the control service to a cluster. The control service stops with `SIGKILL`, and the sandboxes continue. |
 
 A break-it check: a store that finds no record still routes each request, because `owner` asks each cluster. Only the check of the log in the proof script failed. Thus that check is necessary.
 
 ## Not proven
 
-- All runs were on one computer, with daemons on the test engine. No run used two machines, a real network or a real engine.
+- All runs were on one computer. No run used two machines or a real network.
+- The Kubernetes clusters were kind clusters in the virtual machine of Podman. Their pods reached the control service through the network of Podman. No run used a cloud cluster.
 - No run used a real GPU. The GPUs of the test servers are stand-ins.
-- No run used Kubernetes. The API service of a cluster does not exist yet.
 - No test stopped the control service while a command ran through it. A test closed the client side of a streamed command.
 - Each new connection writes the `Hello` to the file: one small write for each request. Nobody measured the control service under load.
 - The control service has one instance. The code does not support two instances on the same file.

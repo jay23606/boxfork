@@ -15,13 +15,14 @@ The control service sends the requests for that daemon through those connections
 Thus the machine of a daemon needs no open port, and the control service needs no address of a daemon.
 
 Each daemon is in one cluster. A cluster has a name and labels, for example `region=eu-west-1` and `cloud=aws`.
-In this version, one cluster is one daemon. A later version lets the API service of a Kubernetes cluster join as one cluster.
+A cluster is one daemon, or the API service of one Kubernetes cluster. The two join in the same way.
 
 ```mermaid
 flowchart LR
     C1["CLI, SDK, MCP server"] -->|"API key of the control service"| CS["boxfork-control<br/>control.db (SQLite)"]
     D1["daemon: cluster cpu-aws<br/>cloud=aws"] -->|"opens connections<br/>join token"| CS
     D2["daemon: cluster gpu-gcp<br/>cloud=gcp, 2 GPUs"] -->|"opens connections<br/>join token"| CS
+    K1["Kubernetes cluster k8s-eu<br/>API service of the chart"] -->|"opens connections<br/>join token"| CS
 ```
 
 The control service keeps its data in one SQLite file, `control.db`, in its data directory:
@@ -80,7 +81,42 @@ boxfork serve --join https://control.example.com:7443 --cluster-name cpu-aws \
 The daemon serves its own API on `--listen` as before. The join adds the connections to the control service.
 [reference/configuration.md](reference/configuration.md) gives each join flag.
 
-Make sure that the cluster joined:
+## Join a Kubernetes cluster
+
+The API service of the Helm chart joins as one cluster. It takes the same join flags as `boxfork serve`, and the chart gives them from the values `join.*`.
+The join token and the certificate authority come from Secrets. No value of the chart holds the token.
+
+1. Make the join token on the machine of the control service, for example `boxfork-control token --label cloud=gcp k8s-eu`.
+2. Put the token in a Secret in the namespace of the release:
+
+   ```sh
+   kubectl -n boxfork create secret generic bf-join --from-file=token=k8s-eu.token
+   ```
+
+3. If the system does not trust the certificate of the control service, put its certificate authority in a Secret:
+
+   ```sh
+   kubectl -n boxfork create secret generic bf-join-ca --from-file=ca.crt=ca.pem
+   ```
+
+4. Install the chart, or upgrade it, with the join values:
+
+   ```sh
+   helm upgrade --install bf operator/chart -n boxfork --reuse-values \
+     --set join.control=https://control.example.com:7443 \
+     --set join.clusterName=k8s-eu --set join.labels.cloud=gcp \
+     --set join.tokenSecret.name=bf-join --set join.caSecret.name=bf-join-ca
+   ```
+
+5. Find the line "joined the control service" in the log of the API service: `kubectl -n boxfork logs deploy/bf-api | grep joined`.
+
+[install.md](install.md#on-kubernetes) tells how to install the chart. [internals/kubernetes.md](internals/kubernetes.md#join-a-control-service) gives each value.
+The cluster needs no open port and no Ingress for the control service. The API service opens the connections, and its network policy does not limit what goes out.
+The API service reports no GPUs. Thus the control service sends a sandbox with a GPU only to a daemon. [internals/kubernetes.md](internals/kubernetes.md#the-gpus-that-the-api-service-reports) gives the reason.
+
+## Make sure that a cluster joined
+
+Ask the control service for its clusters:
 
 ```sh
 curl -H "Authorization: Bearer $CONTROL_KEY" https://control.example.com:7443/v1/clusters
@@ -178,6 +214,7 @@ The file can lose that record, for example after a power failure. Then the contr
 - A cluster cannot get the requests for a sandbox, a snapshot or a pool of a different cluster. The first cluster that has an id keeps it, also if a different cluster lists the id. If two clusters say that they have an unknown object, the answer is `cluster_conflict`. The request goes to neither.
 - A new join token for a cluster, or `forget`, ends the connections that the old token opened. The control service does not send a request through them. It closes the idle connections in a maximum of 5 minutes.
 - With an `https` address, the daemon checks the certificate of the control service. `--join-ca` gives a certificate authority of your own.
+- On Kubernetes, the join token and the certificate authority come from Secrets. A person who can read the Secret of the token in the namespace of the release can join in the place of the cluster.
 - The daemon refuses an `http://` address of `--join` on a different machine, because the join token goes across the network as plain text. Only `--join-insecure` permits it.
 
 ## Limits
@@ -186,13 +223,14 @@ The file can lose that record, for example after a power failure. Then the contr
 - A pool is in one cluster. A create of a sandbox with the same shape uses the pool only if the control service selects that cluster.
 - A request for a pool goes first to a cluster that has a pool with each field of the shape that the request gives. That daemon then changes the size of its pool, as one daemon does.
 - The GPUs of a cluster are as the daemon reported them when its last connection opened. The daemon of the cluster makes the last decision.
+- The API service of a Kubernetes cluster reports no GPUs, because it cannot make a sandbox with a GPU yet. A sandbox with a GPU thus goes only to a daemon.
 - The tool kit and the MCP server cannot give a placement. Their `sandbox_create` goes to a cluster by the GPUs only.
 - The TypeScript SDK has `placement` only for `Sandbox.create`.
 
 ## Not proven
 
-- The control service ran only with daemons on the test engine on one computer. See [internals/control.md](internals/control.md) for the checks.
+- The control service ran with daemons on the test engine, and with the API services of two kind clusters, all on one computer. See [internals/control.md](internals/control.md) for the checks.
 - No run used a real GPU. The GPUs were stand-ins.
-- No run used two machines, a real network, or Kubernetes.
+- No run used two machines, a real network or a cloud cluster.
 - No run used the MCP server or the CLI through the control service. The tests used the Python SDK, the Go client and the HTTP API through it.
 - A test stopped a streamed command when its client closed the connection. No test stopped the control service while a command ran.

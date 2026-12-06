@@ -302,6 +302,7 @@ A team can also create sandboxes with `kubectl` and GitOps.
 
 **What we tried.** We ran each step of this section on kind clusters with gVisor: arm64, Kubernetes 1.37.0, on Podman.
 One cluster had one node. One cluster had a control plane and two workers, for the snapshots across nodes.
+The two clusters also joined one control service on the same computer.
 Nothing ran on a cloud cluster or on a node with a GPU.
 
 ### What the cluster needs
@@ -563,11 +564,29 @@ The registry does not free the space of a deleted snapshot by itself. Run the ga
 
 To install without snapshots, give `--set snapshots.enabled=false`. The chart then has no node agent, no registry and no namespace for them.
 
+### Join a control service
+
+The API service can join a control service, `boxfork-control`, as one cluster. Then one address serves the sandboxes of this cluster, of other clusters and of daemons.
+The API service opens the connections to the control service. Thus the cluster needs no open port, no Ingress and no change to its network policies.
+Give the address, the name and the labels of the cluster in the values `join.*`. Give the join token in a Secret, never as a value:
+
+```sh
+kubectl -n boxfork create secret generic bf-join --from-file=token=k8s-eu.token
+helm upgrade bf operator/chart -n boxfork --reuse-values \
+  --set join.control=https://control.example.com:7443 \
+  --set join.clusterName=k8s-eu --set join.labels.cloud=gcp \
+  --set join.tokenSecret.name=bf-join
+```
+
+The page [clusters.md](clusters.md#join-a-kubernetes-cluster) gives all the steps, also for a certificate authority of your own.
+The script [scripts/proof/control-k8s.sh](../scripts/proof/control-k8s.sh) joins two kind clusters to one control service and checks the result.
+
 ### What does not work on Kubernetes yet
 
 - Pause and resume. The API gives the error `unsupported`.
 - Snapshots on nodes without containerd, for example with CRI-O.
 - GPUs through the HTTP API. A `Sandbox` object can ask for GPUs with `gpus: 1`, but nothing ran on a node with a GPU.
+  For the same reason, the API service reports no GPUs to a control service.
 - More than one replica of the API service.
 
 ## Remove it

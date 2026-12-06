@@ -64,6 +64,8 @@ Write a duration with a number and a unit, for example `30s`, `15m` or `2h`.
 
 With these flags, the daemon also joins a control service: it opens connections to it and serves the requests that come through them.
 The daemon needs no open port for this. See [../clusters.md](../clusters.md).
+The API service of a Kubernetes cluster, `boxfork-operator api`, takes the same flags. The Helm chart gives them from the values `join.*`.
+See [../internals/kubernetes.md](../internals/kubernetes.md#join-a-control-service).
 
 | Flag | Default | Meaning |
 |---|---|---|
