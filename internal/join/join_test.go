@@ -4,8 +4,11 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -437,5 +440,73 @@ func TestFlags(t *testing.T) {
 		if c, err := parse(args...); err == nil {
 			t.Errorf("%v was accepted: %+v", args, c)
 		}
+	}
+}
+
+// Over https the tunnels are TLS connections: the upgrade, the idle wait
+// that a deadline interrupts, and the request after it all go through TLS.
+// A daemon that does not trust the certificate does not join.
+func TestTheTunnelsWorkOverTLS(t *testing.T) {
+	hub := join.NewHub(nil)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET "+join.Path, func(w http.ResponseWriter, r *http.Request) {
+		hub.Accept(w, r, func(h join.Hello, token string) error {
+			if token != "tok-"+h.Cluster {
+				return errors.New("wrong join token")
+			}
+			return nil
+		})
+	})
+	srv := httptest.NewUnstartedServer(mux)
+	// The daemon that refuses the certificate makes the server log.
+	srv.Config.ErrorLog = slog.NewLogLogger(slog.DiscardHandler, slog.LevelError)
+	srv.StartTLS()
+	t.Cleanup(func() { hub.Close(); srv.Close() })
+	addr, _ := url.Parse(srv.URL)
+	roots := x509.NewCertPool()
+	roots.AddCert(srv.Certificate())
+
+	serve := func(cluster string, conf *tls.Config, logs io.Writer) {
+		d, err := apitest.New(t.TempDir(), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(bg)
+		done := make(chan error, 1)
+		go func() {
+			done <- join.Serve(ctx, join.Config{Control: addr, Token: "tok-" + cluster, Cluster: cluster, TLS: conf,
+				Log: slog.New(slog.NewTextHandler(logs, nil))}, d.Server.TrustedHandler())
+		}()
+		t.Cleanup(func() { cancel(); <-done })
+	}
+	serve("a", &tls.Config{RootCAs: roots}, io.Discard)
+	ctl := &control{hub: hub}
+	ctl.waitIdle(t, "a", join.DefaultIdle)
+	c := ctl.client("a")
+	sb, err := c.Create(bg, client.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The idle tunnels sat in a read that the take interrupts with a
+	// deadline; on a TLS connection that read must leave it usable.
+	time.Sleep(100 * time.Millisecond)
+	for i := range 2 * join.DefaultIdle {
+		res, err := c.Exec(bg, sb.ID, client.ExecOptions{Cmd: fmt.Sprintf("echo %d", i)})
+		if err != nil || res.Stdout != fmt.Sprintf("%d\n", i) {
+			t.Fatalf("exec %d over TLS: %+v %v", i, res, err)
+		}
+	}
+
+	logs := &logBuffer{}
+	serve("b", nil, logs)
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(logs.String(), "certificate") {
+		if time.Now().After(deadline) {
+			t.Fatalf("a daemon that does not trust the certificate: %s", logs.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if s := hub.State("b"); s.Open != 0 {
+		t.Fatalf("a daemon that does not trust the certificate joined: %+v", s)
 	}
 }
