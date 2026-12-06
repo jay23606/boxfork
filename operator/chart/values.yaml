@@ -1,0 +1,75 @@
+# The image of boxfork-operator. One image runs the operator and the API
+# service.
+image:
+  repository: boxfork-operator
+  tag: dev
+  pullPolicy: IfNotPresent
+
+# The image that puts the boxfork helper in each sandbox pod.
+helperImage:
+  repository: boxfork-helper
+  tag: dev
+
+# The RuntimeClass of gVisor. Each node that runs sandboxes needs gVisor's
+# runsc and a containerd runtime for it, named by the handler. Set create to
+# true to have the chart make the RuntimeClass.
+runtimeClass:
+  name: gvisor
+  create: false
+  handler: runsc
+
+operator:
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {cpu: 500m, memory: 256Mi}
+
+api:
+  # gvisor: refuse to start without gVisor. auto: use it where it works.
+  # container: never (the node's runtime; for trusted code only).
+  isolation: gvisor
+  defaultImage: ubuntu:24.04
+  defaultTimeout: 5m
+  maxTimeout: 0s
+  maxSandboxes: 0
+  defaultCPUs: 1
+  defaultMemoryMB: 1024
+  # The longest wait for a sandbox's pod to run, with its image pulled.
+  startTimeout: 3m
+  # The API key. Left empty, the chart makes a Secret with a new key and
+  # keeps it on upgrades. Name a Secret of your own to use its key instead.
+  apiKey:
+    existingSecret: ""
+    key: api-key
+  # Where the API service keeps the state of its sandboxes.
+  persistence:
+    size: 1Gi
+    storageClass: ""
+  service:
+    type: ClusterIP
+    port: 7070
+  # The volumes that sandboxes mount, one PersistentVolumeClaim each.
+  volumes:
+    size: 1Gi
+    storageClass: ""
+    accessMode: ReadWriteOnce
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {cpu: "1", memory: 512Mi}
+
+# Network policies that keep sandboxes from each other and from the cloud's
+# metadata service. They work only with a network plugin that enforces
+# network policies; the API service checks that it does when it starts.
+networkPolicy:
+  enabled: true
+  # The addresses of the clouds' metadata services, which sandboxes never
+  # reach but for DNS on port 53. They are the daemon's (internal/hostfw), and
+  # a test keeps the two lists the same.
+  blockedIPv4:
+    - 169.254.0.0/16
+    - 168.63.129.16/32
+    - 100.100.100.200/32
+    - 192.0.0.192/32
+  blockedIPv6:
+    - fd00:ec2::254/128
+    - fd20:ce::254/128
+    - fd00:42::42/128

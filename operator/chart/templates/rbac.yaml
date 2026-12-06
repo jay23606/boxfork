@@ -1,0 +1,117 @@
+# Each of the two has only the rights it uses, in this namespace alone,
+# except the API service's right to read the one RuntimeClass of gVisor.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Release.Name }}-operator
+  labels: {{- include "boxfork.labels" . | nindent 4 }}
+automountServiceAccountToken: true
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Release.Name }}-api
+  labels: {{- include "boxfork.labels" . | nindent 4 }}
+automountServiceAccountToken: true
+---
+# The operator reads Sandboxes, writes their status, and makes their pods.
+# It deletes nothing: a pod goes with its Sandbox, by the garbage collector.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Release.Name }}-operator
+  labels: {{- include "boxfork.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [boxfork.dev]
+    resources: [sandboxes]
+    verbs: [get, list, watch]
+  - apiGroups: [boxfork.dev]
+    resources: [sandboxes/status]
+    verbs: [get, update, patch]
+  # To make a Sandbox the owner of its pod with blockOwnerDeletion, so that a
+  # deletion in the foreground waits for the pod.
+  - apiGroups: [boxfork.dev]
+    resources: [sandboxes/finalizers]
+    verbs: [update]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch, create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Release.Name }}-operator
+  labels: {{- include "boxfork.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .Release.Name }}-operator
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}-operator
+    namespace: {{ .Release.Namespace }}
+---
+# The API service makes and deletes Sandboxes and volumes, runs commands in
+# sandbox pods, and reads the network policy it reports on. It never reads
+# or changes a pod itself.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Release.Name }}-api
+  labels: {{- include "boxfork.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [boxfork.dev]
+    resources: [sandboxes]
+    verbs: [get, list, create, delete]
+  # The exec API: get for a WebSocket, create for SPDY.
+  - apiGroups: [""]
+    resources: [pods/exec]
+    verbs: [get, create]
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [get, list, create, delete]
+  {{- if .Values.networkPolicy.enabled }}
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    resourceNames: [{{ .Release.Name }}-sandboxes]
+    verbs: [get]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Release.Name }}-api
+  labels: {{- include "boxfork.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .Release.Name }}-api
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}-api
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Namespace }}-{{ .Release.Name }}-runtimeclass
+  labels: {{- include "boxfork.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [node.k8s.io]
+    resources: [runtimeclasses]
+    resourceNames: [{{ .Values.runtimeClass.name }}]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Namespace }}-{{ .Release.Name }}-runtimeclass
+  labels: {{- include "boxfork.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Namespace }}-{{ .Release.Name }}-runtimeclass
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}-api
+    namespace: {{ .Release.Namespace }}

@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/util/httpstream"
@@ -130,9 +131,12 @@ func (e *Engine) Exec(ctx context.Context, id string, spec engine.ExecSpec) (*en
 		Stdin:  inW,
 		Stdout: outR,
 		Stderr: errs.String,
+		// Close ends stdin first: most processes then end by themselves, and
+		// their stream with them. Cutting a stream that is still open makes
+		// client-go log errors, so it is cut only if the process lingers.
 		Closer: closer(func() error {
 			inW.Close()
-			cancel()
+			time.AfterFunc(e.cfg.CloseGrace, cancel)
 			return nil
 		}),
 	}, nil

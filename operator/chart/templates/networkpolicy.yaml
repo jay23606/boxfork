@@ -1,0 +1,52 @@
+{{- if .Values.networkPolicy.enabled }}
+# Sandboxes with a network: nothing reaches them but the API service (for
+# its network check), and they reach anything but the clouds' metadata
+# services. Another sandbox's pod is in reach of their egress, but its
+# ingress is closed to them.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-sandboxes
+  labels: {{- include "boxfork.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchExpressions:
+      - {key: boxfork.dev/sandbox, operator: Exists}
+      - {key: boxfork.dev/network, operator: NotIn, values: [none]}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "boxfork.selector" . | nindent 14 }}
+              app.kubernetes.io/component: api
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: {{- toYaml .Values.networkPolicy.blockedIPv4 | nindent 14 }}
+        - ipBlock:
+            cidr: ::/0
+            except: {{- toYaml .Values.networkPolicy.blockedIPv6 | nindent 14 }}
+    # DNS stays open at those addresses, as on one machine: some clusters
+    # keep their DNS cache at a link-local address.
+    - to:
+        {{- range concat .Values.networkPolicy.blockedIPv4 .Values.networkPolicy.blockedIPv6 }}
+        - ipBlock: {cidr: {{ . | quote }}}
+        {{- end }}
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+---
+# Sandboxes without a network: nothing in, nothing out.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-sandboxes-offline
+  labels: {{- include "boxfork.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      boxfork.dev/network: none
+  policyTypes: [Ingress, Egress]
+{{- end }}

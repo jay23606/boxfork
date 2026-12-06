@@ -71,7 +71,10 @@ type Config struct {
 	VolumeAccess string
 	// Poll is how often a wait looks again.
 	Poll time.Duration
-	Log  *slog.Logger
+	// CloseGrace is how long a closed exec has to end by itself, its stdin
+	// at an end, before its stream is cut.
+	CloseGrace time.Duration
+	Log        *slog.Logger
 }
 
 // Engine is an engine.Engine on Kubernetes.
@@ -112,6 +115,9 @@ func New(cfg Config) (*Engine, error) {
 	}
 	if cfg.Poll == 0 {
 		cfg.Poll = 250 * time.Millisecond
+	}
+	if cfg.CloseGrace == 0 {
+		cfg.CloseGrace = 2 * time.Second
 	}
 	return &Engine{cfg: cfg}, nil
 }

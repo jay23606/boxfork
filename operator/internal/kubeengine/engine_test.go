@@ -99,7 +99,7 @@ func newBed(t *testing.T, ex execFunc, objs ...client.Object) *bed {
 	if ex == nil {
 		ex = func(context.Context, string, []string, io.Reader, io.Writer, io.Writer) error { return nil }
 	}
-	e, err := New(Config{Client: b.c, Namespace: ns, Exec: ex, ProbeImage: "ubuntu:24.04", NetworkPolicy: "boxfork-sandboxes", Poll: 5 * time.Millisecond, StartTimeout: 2 * time.Second, RemoveTimeout: 2 * time.Second})
+	e, err := New(Config{Client: b.c, Namespace: ns, Exec: ex, ProbeImage: "ubuntu:24.04", NetworkPolicy: "boxfork-sandboxes", Poll: 5 * time.Millisecond, StartTimeout: 2 * time.Second, RemoveTimeout: 2 * time.Second, CloseGrace: 100 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -458,6 +458,38 @@ func TestClosingAnExecEndsIt(t *testing.T) {
 	case <-ended:
 	case <-time.After(time.Second):
 		t.Fatal("Close did not end the process")
+	}
+}
+
+func TestClosingAnExecEndsItsStdinBeforeItsStream(t *testing.T) {
+	cut := make(chan error, 1)
+	b := newBed(t, func(ctx context.Context, _ string, _ []string, stdin io.Reader, _, _ io.Writer) error {
+		io.Copy(io.Discard, stdin)
+		// Like a real process, it takes a moment to end once its stdin has.
+		select {
+		case <-ctx.Done():
+			cut <- ctx.Err()
+		case <-time.After(20 * time.Millisecond):
+			cut <- nil
+		}
+		return nil
+	})
+	id, _ := b.e.Create(ctx, spec("boxfork-sbx_abc"))
+	s, err := b.e.Exec(ctx, id, engine.ExecSpec{Argv: []string{"cat"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	select {
+	case err := <-cut:
+		if err != nil {
+			t.Fatalf("the stream was cut (%v) before the process could end by itself", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Close did not end the process's stdin")
+	}
+	if _, err := io.ReadAll(s.Stdout); err != nil {
+		t.Fatalf("a process that ended by itself broke its stream: %v", err)
 	}
 }
 

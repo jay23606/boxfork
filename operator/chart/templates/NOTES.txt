@@ -1,0 +1,13 @@
+boxfork is installed in the namespace {{ .Release.Namespace }}.
+
+The API service checks gVisor and the network before it serves. Wait for it:
+
+  kubectl -n {{ .Release.Namespace }} rollout status deploy/{{ .Release.Name }}-api --timeout=5m
+
+Reach it from this machine and read its key:
+
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ .Release.Name }}-api 7070:{{ .Values.api.service.port }}
+  export BOXFORK_URL=http://127.0.0.1:7070
+  export BOXFORK_API_KEY=$(kubectl -n {{ .Release.Namespace }} get secret {{ include "boxfork.apiKeySecret" . }} -o jsonpath='{.data.{{ .Values.api.apiKey.key }}}' | base64 -d)
+
+A Sandbox made with kubectl in this namespace can be used through the API too.
