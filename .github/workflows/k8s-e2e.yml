@@ -1,0 +1,169 @@
+# Tier 3: boxfork on Kubernetes. kind clusters on the runner, gVisor in each
+# node as scripts/kind-gvisor.sh puts it there, and the proof scripts of the
+# chart, the operator, the node agent and the control service. Each script
+# prints PASS or FAIL for each check and exits 1 if one failed.
+# docs/testing.md, "What CI runs", tells what each job proves.
+name: k8s-e2e
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+  pull_request:
+    # The operator and the control service build on the core module, so a
+    # change to it runs the Kubernetes proofs too.
+    paths:
+      - "internal/**"
+      - "cmd/**"
+      - "go.mod"
+      - "go.sum"
+      - "operator/**"
+      - "control/**"
+      - "scripts/kind-gvisor.sh"
+      - "scripts/proof/k8s-*.sh"
+      - "scripts/proof/control-k8s.sh"
+      - "scripts/proof/sdk_cli.py"
+      - ".github/workflows/k8s-e2e.yml"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  # kind 0.33.0 makes nodes of Kubernetes 1.37.0, the version of the runs by
+  # hand (docs/install.md, "What we tested on Kubernetes").
+  KIND_VERSION: v0.33.0
+  KIND_SHA256: aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
+  KUBECTL_VERSION: v1.37.3
+  KUBECTL_SHA256: 9a1b55af2795b25dd288dbef62387db9b5530087ab918d28c6ad067f2e3cb07c
+  HELM_VERSION: v4.3.2
+  HELM_SHA256: d1c0278d46beab79582d7e50f5b3dc206944ba8e577cde618513fd07daa53983
+
+jobs:
+  # One cluster with a control plane and two workers. The three scripts run
+  # one after the other on it, as the scripts tell; each installs the chart
+  # again. k8s-phase1.sh builds the images, the other two use them.
+  phases:
+    name: chart, snapshots and drains on one cluster
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      LOGS: ${{ github.workspace }}/proof-logs
+      KUBECONFIG: /home/runner/.kube/kind-boxfork
+      CLUSTER: boxfork
+    steps:
+      # All the history: check e of k8s-phase2.sh compares sdk/python with
+      # origin/main.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - &tools
+        name: install kind, kubectl and Helm
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o kind "https://github.com/kubernetes-sigs/kind/releases/download/$KIND_VERSION/kind-linux-amd64"
+          echo "$KIND_SHA256  kind" | sha256sum -c -
+          curl -fsSL -o kubectl "https://dl.k8s.io/release/$KUBECTL_VERSION/bin/linux/amd64/kubectl"
+          echo "$KUBECTL_SHA256  kubectl" | sha256sum -c -
+          curl -fsSL -o helm.tgz "https://get.helm.sh/helm-$HELM_VERSION-linux-amd64.tar.gz"
+          echo "$HELM_SHA256  helm.tgz" | sha256sum -c -
+          tar -xzf helm.tgz
+          sudo install kind kubectl linux-amd64/helm /usr/local/bin/
+          kind version && kubectl version --client && helm version
+          docker version --format 'Docker {{.Server.Version}}'
+          df -h / | tail -n 1
+      - name: "a kind cluster with gVisor (scripts/kind-gvisor.sh)"
+        run: |
+          mkdir -p "$LOGS"
+          WORKERS=2 KUBECONFIG_OUT="$KUBECONFIG" sh scripts/kind-gvisor.sh 2>&1 | tee "$LOGS/kind-gvisor.log"
+      - name: "phase 1: the chart, gVisor and the network (scripts/proof/k8s-phase1.sh)"
+        id: phase1
+        run: sh scripts/proof/k8s-phase1.sh 2>&1 | tee "$LOGS/k8s-phase1.log"
+      - name: "phase 2: snapshots, forks, pools and the registry (scripts/proof/k8s-phase2.sh)"
+        if: ${{ !cancelled() && steps.phase1.outcome != 'skipped' }}
+        run: BUILD=no sh scripts/proof/k8s-phase2.sh 2>&1 | tee "$LOGS/k8s-phase2.log"
+      - name: "phase 4: cordons, budgets and drains (scripts/proof/k8s-phase4.sh)"
+        if: ${{ !cancelled() && steps.phase1.outcome != 'skipped' }}
+        # Each node of kind has the 4 CPUs of the runner. Check h moves a
+        # sandbox to the worker with the four sandboxes of check d, and with
+        # 1 CPU for each sandbox no node had room for it.
+        run: |
+          kubectl get nodes -o custom-columns=NODE:.metadata.name,CPUS:.status.allocatable.cpu,MEMORY:.status.allocatable.memory
+          CPUS=0.5 BUILD=no sh scripts/proof/k8s-phase4.sh 2>&1 | tee "$LOGS/k8s-phase4.log"
+      - name: collect the state of the cluster
+        if: ${{ failure() }}
+        run: |
+          for node in $(kind get nodes --name "$CLUSTER"); do
+            docker exec "$node" journalctl -u containerd --no-pager >"$LOGS/$node-containerd.log" 2>&1 || true
+          done
+          kubectl get all,sandboxes,sandboxsnapshots,events -A -o wide >"$LOGS/cluster.txt" 2>&1 || true
+          kubectl describe nodes >"$LOGS/nodes.txt" 2>&1 || true
+          kubectl -n boxfork logs deploy/bf-operator --tail=-1 >"$LOGS/operator.log" 2>&1 || true
+          kubectl -n boxfork logs deploy/bf-api --tail=-1 >"$LOGS/api.log" 2>&1 || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ failure() }}
+        with:
+          name: k8s-phases-logs
+          path: proof-logs/
+
+  # Two clusters join one boxfork-control on the runner. The control service
+  # listens on 127.0.0.1 of the runner, as the script tells. Docker Desktop
+  # and Podman send a pod's traffic for the host's address to 127.0.0.1;
+  # Docker on Linux does not, so the job does the same with one NAT rule.
+  control:
+    name: two clusters join a control service
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      LOGS: ${{ github.workspace }}/proof-logs
+      KUBECONFIG_A: /home/runner/.kube/kind-boxfork
+      KUBECONFIG_B: /home/runner/.kube/kind-boxfork2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            control/go.sum
+      - *tools
+      - name: "two kind clusters with gVisor (scripts/kind-gvisor.sh)"
+        run: |
+          mkdir -p "$LOGS"
+          CLUSTER=boxfork KUBECONFIG_OUT="$KUBECONFIG_A" sh scripts/kind-gvisor.sh 2>&1 | tee "$LOGS/kind-gvisor-a.log"
+          CLUSTER=boxfork2 WORKERS=1 KUBECONFIG_OUT="$KUBECONFIG_B" sh scripts/kind-gvisor.sh 2>&1 | tee "$LOGS/kind-gvisor-b.log"
+      - name: pods reach 127.0.0.1 of the runner at the gateway of the network kind
+        run: |
+          # The gateway is the IPv4 address of the network's bridge on the runner.
+          bridge="br-$(docker network inspect kind -f '{{.Id}}' | cut -c 1-12)"
+          gw="$(ip -4 -o addr show "$bridge" | awk '{ split($4, a, "/"); print a[1]; exit }')"
+          if [ -z "$gw" ]; then
+            ip addr show "$bridge" || true
+            echo "the bridge $bridge of the network kind has no IPv4 address"
+            exit 1
+          fi
+          sudo sysctl -w net.ipv4.conf.all.route_localnet=1 "net.ipv4.conf.$bridge.route_localnet=1"
+          sudo iptables -t nat -I PREROUTING -i "$bridge" -d "$gw" -p tcp --dport 1024:65535 -j DNAT --to-destination 127.0.0.1
+          echo "HOST=$gw" >>"$GITHUB_ENV"
+          echo "a pod reaches 127.0.0.1 of the runner at $gw, through $bridge"
+      - name: "the API services of two clusters join boxfork-control (scripts/proof/control-k8s.sh)"
+        run: |
+          mkdir -p "$RUNNER_TEMP/control-k8s"
+          STATE="$RUNNER_TEMP/control-k8s" sh scripts/proof/control-k8s.sh 2>&1 | tee "$LOGS/control-k8s.log"
+      - name: collect the state of the clusters
+        if: ${{ failure() }}
+        run: |
+          for c in boxfork boxfork2; do
+            k="$HOME/.kube/kind-$c"
+            KUBECONFIG="$k" kubectl get all,sandboxes,sandboxsnapshots,events -A -o wide >"$LOGS/$c-cluster.txt" 2>&1 || true
+            KUBECONFIG="$k" kubectl -n boxfork logs deploy/bf-api --tail=-1 >"$LOGS/$c-api.log" 2>&1 || true
+          done
+          cp "$RUNNER_TEMP"/control-k8s/*.log "$LOGS/" 2>/dev/null || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ failure() }}
+        with:
+          name: k8s-control-logs
+          path: proof-logs/

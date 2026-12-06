@@ -11,3 +11,5 @@ src/content/docs/*
 .cloudflare/
 # Made by scripts/sync-docs.mjs from src/mermaid/.
 public/diagrams/
+# Written by the deploy workflow: the commit the site was built from.
+public/version.txt

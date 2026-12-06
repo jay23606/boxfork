@@ -1,0 +1,157 @@
+# Deploys boxfork.dev, the Worker boxfork-site, from main when the
+# documentation or the site changes. docs/testing.md, "What CI runs", tells
+# what each step proves.
+#
+# Only a push to main of this repository deploys, or a run by hand on main
+# with dry_run off. A pull request that changes this file, and a dry run,
+# build the site and check it, and deploy nothing. The deploy runs in the
+# GitHub environment "site", which only main can deploy to, and only the
+# step "cf deploy" gets the token. docs/releasing.md tells how to set it up.
+name: deploy-site
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - docs/**
+      - site/**
+      - ROADMAP.md
+      - .github/workflows/deploy-site.yml
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and check the site only. Deploy nothing.
+        type: boolean
+        default: true
+  pull_request:
+    paths: [.github/workflows/deploy-site.yml]
+
+permissions:
+  contents: read
+
+# One run at a time for each ref, in the order of the pushes. A run that
+# waits is replaced by a newer one, and a run under way is not stopped. A
+# run that comes late, such as a run again of an old run, does not deploy
+# over a newer site: see the step "the site of main is this commit".
+concurrency:
+  group: deploy-site-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: build the site
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Astro in site/package-lock.json needs Node 22.23.4 or later.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      # The live site then tells which commit it was built from.
+      - name: write the commit into version.txt
+        run: echo "$GITHUB_SHA" >site/public/version.txt
+      # No package runs a script at install. The build needs none.
+      - name: install the packages of the site
+        working-directory: site
+        run: npm ci --ignore-scripts
+      - name: build the site and check its links and diagrams
+        working-directory: site
+        env:
+          BOXFORK_MERMAID_CACHE_ONLY: "1"
+        run: |
+          npm run build
+          [ "$(cat dist/version.txt)" = "$GITHUB_SHA" ]
+      # The settings of the Worker are read and checked, and nothing is
+      # uploaded. No credentials are given here.
+      - name: cf deploy --dry-run
+        working-directory: site
+        run: npx cf deploy ./dist --dry-run
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site
+          path: site/dist/
+          if-no-files-found: error
+          retention-days: 5
+
+  deploy:
+    name: deploy to boxfork.dev
+    needs: build
+    if: >-
+      ${{ github.repository == 'mvplab-ai/boxfork' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run)) }}
+    environment: site
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      # The site of a newer commit of main is never replaced by an older one.
+      # If main changed the site after this commit, the run of that newer
+      # commit deploys it, and this run deploys nothing. If main changed
+      # other files only, this commit has the site of main, and it deploys.
+      - name: the site of main is this commit
+        id: current
+        run: |
+          git fetch --quiet origin main
+          tip="$(git rev-parse FETCH_HEAD)"
+          if [ "$tip" = "$GITHUB_SHA" ]; then
+            deploy=true
+          elif ! git merge-base --is-ancestor "$GITHUB_SHA" "$tip"; then
+            echo "::warning::$GITHUB_SHA is not on main. Nothing is deployed."
+            deploy=false
+          elif git diff --quiet "$GITHUB_SHA" "$tip" -- docs site ROADMAP.md .github/workflows/deploy-site.yml; then
+            echo "main is at $tip, which changes no file of the site after $GITHUB_SHA"
+            deploy=true
+          else
+            echo "::notice::main is at $tip, which changes the site after $GITHUB_SHA. The run of that commit deploys it."
+            deploy=false
+          fi
+          echo "deploy=$deploy" >>"$GITHUB_OUTPUT"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: ${{ steps.current.outputs.deploy == 'true' }}
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ steps.current.outputs.deploy == 'true' }}
+        with:
+          name: site
+          path: site/dist
+      # The cf CLI of site/package-lock.json. No package runs a script, and
+      # no step but "cf deploy" has the token.
+      - name: install the cf CLI
+        if: ${{ steps.current.outputs.deploy == 'true' }}
+        working-directory: site
+        run: npm ci --ignore-scripts
+      # The settings are in site/cloudflare.config.ts.
+      - name: cf deploy
+        if: ${{ steps.current.outputs.deploy == 'true' }}
+        working-directory: site
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+        run: ./node_modules/.bin/cf deploy ./dist --message "$GITHUB_SHA"
+      - name: the live site is this commit
+        if: ${{ steps.current.outputs.deploy == 'true' }}
+        run: |
+          for _ in $(seq 1 30); do
+            got="$(curl -fsS -H 'Cache-Control: no-cache' "https://boxfork.dev/version.txt?run=$GITHUB_RUN_ID" || true)"
+            [ "$got" = "$GITHUB_SHA" ] && break
+            sleep 5
+          done
+          echo "https://boxfork.dev/version.txt says $got"
+          [ "$got" = "$GITHUB_SHA" ] || { echo "the live site is not $GITHUB_SHA"; exit 1; }
+          for page in / /start/quickstart/ /install/ /releasing/ /roadmap/; do
+            code="$(curl -sS -o /dev/null -w '%{http_code}' "https://boxfork.dev$page")"
+            echo "$code https://boxfork.dev$page"
+            [ "$code" = 200 ] || exit 1
+          done

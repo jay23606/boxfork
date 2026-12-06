@@ -16,8 +16,13 @@
 # a container the daemon cannot set the machine's firewall, so it does not
 # keep sandboxes from a cloud's metadata service: on a GPU machine or a cloud
 # machine use scripts/install.sh instead, or see docs/install.md.
-FROM golang:1.26 AS build
+# The build runs on the builder's own chip type and makes the binary for the
+# image's: docker buildx build --platform linux/amd64,linux/arm64 .
+# golang:1.26, pinned by digest. To move to a newer image, look up the digest
+# of the tag: docker buildx imagetools inspect golang:1.26
+FROM --platform=$BUILDPLATFORM golang:1.26@sha256:dd1390438221f8eeb6ac8d2c298a22a55a7212a09d2e66bee100f6103e036d62 AS build
 ARG VERSION=dev
+ARG TARGETARCH
 WORKDIR /src
 COPY go.mod ./
 COPY cmd ./cmd
@@ -26,7 +31,7 @@ COPY internal ./internal
 # types, because the daemon carries it inside itself.
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o internal/guestbin/bin/boxfork-guest-linux-amd64 ./cmd/boxfork-guest \
  && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "-s -w" -o internal/guestbin/bin/boxfork-guest-linux-arm64 ./cmd/boxfork-guest \
- && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /boxfork ./cmd/boxfork
+ && CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH go build -trimpath -ldflags "-s -w -X main.version=${VERSION}" -o /boxfork ./cmd/boxfork
 
 FROM scratch
 COPY --from=build /boxfork /usr/local/bin/boxfork

@@ -80,6 +80,7 @@ export default defineConfig({
 						{ label: 'Design decisions', link: '/decisions/' },
 						{ label: 'Development', link: '/development/' },
 						{ label: 'Tests', link: '/testing/' },
+						{ label: 'Releasing', link: '/releasing/' },
 						{ label: 'Writing style', link: '/style/' },
 						{ label: 'Internals', collapsed: true, items: [{ autogenerate: { directory: 'internals' } }] },
 					],

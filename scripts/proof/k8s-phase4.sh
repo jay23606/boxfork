@@ -51,7 +51,10 @@
 # images in the nodes), SAVE_MB (the size of the file of the save that the
 # agent ends when it is told to stop, default 512), WRITE_MB (the size of
 # the files of the sandbox of check h, default 256), START_LIMIT (seconds,
-# snapshots.moveStartTimeout of the install, default 60).
+# snapshots.moveStartTimeout of the install, default 60), CPUS
+# (api.defaultCPUs of the install; default the chart's, 1). Check h moves a
+# sandbox to the worker that has the four sandboxes of check d: on nodes
+# with 4 CPUs, such as a CI runner, give CPUS=0.5.
 set -u
 cd "$(dirname "$0")/../.." || exit 2
 
@@ -64,6 +67,7 @@ BUILD="${BUILD:-yes}"
 SAVE_MB="${SAVE_MB:-512}"
 WRITE_MB="${WRITE_MB:-256}"
 START_LIMIT="${START_LIMIT:-60}"
+CPUS="${CPUS:-}"
 [ -n "${KUBECONFIG:-}" ] || { echo "set KUBECONFIG to the kubeconfig of the kind cluster"; exit 2; }
 if [ "${KIND_EXPERIMENTAL_PROVIDER:-}" = podman ]; then ENGINE=podman; else ENGINE=docker; fi
 
@@ -164,6 +168,7 @@ if helm install "$RELEASE" operator/chart -n "$NS" \
 	--set "networkPolicy.podCIDRs={$POD_CIDR}" --set "networkPolicy.serviceCIDRs={$SERVICE_CIDR}" \
 	--set "networkPolicy.nodeCIDRs={$NODE_CIDR}" \
 	--set "snapshots.moveStartTimeout=${START_LIMIT}s" \
+	${CPUS:+--set "api.defaultCPUs=$CPUS"} \
 	--wait --timeout 8m >"$T/helm" 2>&1; then
 	pass "helm install $RELEASE in the namespace $NS"
 else
