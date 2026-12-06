@@ -101,7 +101,7 @@ func newBed(t *testing.T, ex execFunc, objs ...client.Object) *bed {
 		t.Fatal(err)
 	}
 	b := &bed{t: t, op: runs}
-	b.c = fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).WithStatusSubresource(&v1alpha1.Sandbox{}).
+	b.c = fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).WithStatusSubresource(&v1alpha1.Sandbox{}, &v1alpha1.SandboxSnapshot{}).
 		WithInterceptorFuncs(interceptor.Funcs{Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 			sb, ok := obj.(*v1alpha1.Sandbox)
 			if ok && sb.UID == "" {

@@ -909,6 +909,44 @@ func scriptedHelper(t *testing.T, e *env, seen *[]string) func(string, engine.Ex
 	}
 }
 
+// On Kubernetes the helper's directory is a volume of the pod, so a saved
+// copy of a container does not hold what was written there. The check must
+// still see the files a sandbox writes to its own filesystem.
+func TestCheckSnapshotsWhereTheHelperIsOnAVolume(t *testing.T) {
+	e := setup(t, 0, nil)
+	helperDir := guest.Path[:strings.LastIndex(guest.Path, "/")+1]
+	written := map[string]bool{}
+	e.eng.ExecIn = func(id string, spec engine.ExecSpec) *engine.ExecStream {
+		if len(spec.Argv) != 3 || spec.Argv[1] != "fs" {
+			return nil
+		}
+		raw, err := base64.RawURLEncoding.DecodeString(spec.Argv[2])
+		if err != nil {
+			t.Error(err)
+			return nil
+		}
+		var req guest.FSSpec
+		json.Unmarshal(raw, &req)
+		fromSaved := false
+		for _, c := range e.eng.Containers() {
+			if c.ID == id {
+				fromSaved = strings.HasPrefix(c.Spec.Image, snapshotRepo+":")
+			}
+		}
+		answer := `{"ok":true}`
+		switch {
+		case req.Op == "mkdir" && !fromSaved:
+			written[req.Path] = true
+		case req.Op == "stat" && fromSaved && (!written[req.Path] || strings.HasPrefix(req.Path, helperDir)):
+			answer = `{"ok":false,"code":"not_found","message":"no such file or directory"}`
+		}
+		return &engine.ExecStream{Stdin: io.Discard, Stdout: strings.NewReader(answer + "\n"), Stderr: func() string { return "" }, Closer: io.NopCloser(nil)}
+	}
+	if why := e.m.CheckSnapshots(context.Background()); why != "" {
+		t.Fatalf("check: %s", why)
+	}
+}
+
 func TestCheckSnapshots(t *testing.T) {
 	ctx := context.Background()
 	old := snapshotCheckDir

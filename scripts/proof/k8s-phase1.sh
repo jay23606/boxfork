@@ -106,9 +106,13 @@ fi
 
 echo "== a. a fresh install of the chart"
 helm uninstall "$RELEASE" -n "$NS" --wait >/dev/null 2>&1
-kubectl delete namespace "$NS" --ignore-not-found --wait=true --timeout=3m >/dev/null
+kubectl delete namespace "$NS" "$NS-$RELEASE-system" --ignore-not-found --wait=true --timeout=3m >/dev/null
 kubectl apply --server-side --force-conflicts -f operator/chart/crds/ >/dev/null
-if helm install "$RELEASE" operator/chart -n "$NS" --create-namespace \
+# The namespace of the sandboxes admits only pods of the Pod Security level
+# baseline: the chart and the operator refuse one that admits a hostPath.
+kubectl create namespace "$NS" >/dev/null
+kubectl label namespace "$NS" pod-security.kubernetes.io/enforce=baseline >/dev/null
+if helm install "$RELEASE" operator/chart -n "$NS" \
 	--set image.repository=localhost/boxfork-operator --set image.tag="$TAG" \
 	--set helperImage.repository=localhost/boxfork-helper --set helperImage.tag="$TAG" \
 	--set "networkPolicy.podCIDRs={$POD_CIDR}" --set "networkPolicy.serviceCIDRs={$SERVICE_CIDR}" \
@@ -287,10 +291,12 @@ if [ -n "$a" ] && [ -n "$b" ]; then
 	cut_off "the API service" "$svc_api"
 	cut_off "the Kubernetes API server" "$svc_k8s"
 	cut_off "a kubelet" "$kubelet"
-	# No pod reaches the operator; its node does.
-	node="$(nodes | head -n 1)"
+	# No pod reaches the operator; its own node does. A network policy
+	# always lets in the pod's own node, and the operator's lets in nothing
+	# else, so another node does not reach it either.
+	node="$(kc get pod -l app.kubernetes.io/component=operator -o jsonpath='{.items[0].spec.nodeName}')"
 	code="$($ENGINE exec "$node" curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://$ip_op:8081/healthz" 2>&1)"
-	[ "$code" = 200 ] && pass "control: the node reaches the operator at $ip_op:8081 (HTTP $code)" || bad "control: the node does not reach the operator: $code"
+	[ "$code" = 200 ] && pass "control: its node $node reaches the operator at $ip_op:8081 (HTTP $code)" || bad "control: its node $node does not reach the operator: $code"
 	out="$(sdk run "$a" /.boxfork/guest dial "$ip_op:8081" 2>&1)"
 	case "$out" in
 	*"i/o timeout"*) pass "A cannot reach the operator at $ip_op:8081 ($out)" ;;

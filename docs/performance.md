@@ -80,6 +80,68 @@ An earlier run on the same machine gave these first numbers. The machine was bus
 
 A fork is now the slowest common operation. The roadmap has an item to measure it again and to decrease it.
 
+## On Kubernetes
+
+These numbers come from a different machine: a kind cluster on Podman, on a laptop with an arm64 chip.
+The cluster has a control plane and two worker nodes, Kubernetes 1.37.0, containerd 2.3.4, gVisor, and kindnet.
+The client is the Python SDK on the laptop. It reaches the API service through `kubectl port-forward`.
+Do not compare these numbers with the numbers of one machine above.
+
+### Create a sandbox
+
+| Operation | Median | 90th percentile | Rounds |
+|---|---|---|---|
+| Create, no pool (cold) | 1.558 s | 1.564 s | 10 |
+| Create, from a pool of the image | 10 ms | 10 ms | 10 |
+| Create from a snapshot on the other node, with the pull of its image | 2.307 s | | 1 |
+
+A pool of 2 was full 1.5 s after it was made, and full again 1.9 s after a hand-out.
+
+### Where the time of a cold create goes
+
+We made Sandbox objects with `kubectl` and stamped each watch event of the object and its pod.
+These are the times of 3 runs, from the create:
+
+| Step | Time from the create |
+|---|---|
+| The pod exists, and the scheduler put it on a node | 0.06 s to 0.07 s |
+| The init container runs: the kubelet and `runsc` made the pod sandbox | 0.44 s to 0.45 s |
+| The init container stopped: it copied the helper | 0.71 s to 0.83 s |
+| The sandbox container runs | 0.76 s to 0.88 s |
+| The operator saw the network policy in effect: the condition `NetworkPolicy` | 1.26 s to 1.38 s |
+
+What limits a cold create:
+
+- The network check of the operator waits for a timeout of 500 ms (`--network-probe-timeout`). It is the largest single part.
+  It is the cost of the guarantee that the policy applies before a client gets the sandbox. See [internals/kubernetes.md](internals/kubernetes.md).
+- The pod sandbox of gVisor and the init container take about 0.8 s together.
+- The engine reads the Sandbox object each 250 ms, and the manager checks the helper through `pods/exec`. These give the rest, about 0.2 s.
+
+A create from a pool does none of these steps. It takes the time of one HTTP request through `kubectl port-forward`.
+The pool then starts a new sandbox in the background, in the time of a cold create.
+
+### Snapshot and fork
+
+| Operation | Time | Rounds |
+|---|---|---|
+| A snapshot of a sandbox, through the SDK | 0.507 s | 1 |
+| The part of the node agent: pause, diff, resume, the filter and the gzip | 101 ms | 1 |
+| The part of the node agent: the push of the new layer, the configuration and the manifest | 387 ms | 1 |
+| A fork into 3 copies on two nodes, through the SDK | 2.807 s | 1 |
+
+The sandbox wrote one small file and deleted one file, so the new layer had 181 bytes.
+A large change makes the diff, the gzip and the push longer. We did not measure a large change.
+The registry already had the layer of `ubuntu:24.04` from the check at the start of the API service, so the push did not send it.
+The rest of the time of a snapshot is the wait of the engine, which reads the `SandboxSnapshot` object each 250 ms.
+
+What limits the push: the registry of the chart checks the login of each request against a bcrypt hash.
+From a node, we sent 6 requests with the login and 6 requests without it.
+A request with the login took 46 ms to 50 ms. A request without the login took less than 1 ms.
+
+For one new layer, the code of the push sends 8 requests with the login: 8 times 48 ms is 384 ms.
+Thus the check of the login is almost all of the push time.
+We think that each request of the pull on the other node has the same cost. We did not measure the parts of the pull.
+
 ## How to measure again
 
 The two proof scripts do the checks and print the times.
@@ -107,6 +169,17 @@ They need a Linux machine on which the installer put the daemon, and they need r
 
 Each script prints `PASS` or `FAIL` for each check, and then a table of times.
 A check that fails is more important than a time: correct the cause before you compare numbers.
+
+For the numbers on Kubernetes, do these steps:
+
+1. Make a kind cluster with two worker nodes: `WORKERS=2 sh scripts/kind-gvisor.sh`.
+2. Run the proof of phase 2 with the number of rounds:
+
+   ```sh
+   RUNS=10 CLUSTER=boxfork sh scripts/proof/k8s-phase2.sh
+   ```
+
+3. Read the times in the lines of the checks b, c, d and g. The line of the agent in check b gives its parts.
 
 ## Rules for work on speed
 

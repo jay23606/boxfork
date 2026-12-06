@@ -83,6 +83,10 @@ spec:
             {{- if .Values.networkPolicy.enabled }}
             - --network-policy={{ .Release.Name }}-sandboxes
             {{- end }}
+            {{- if .Values.snapshots.enabled }}
+            - --snapshots
+            - --save-timeout={{ .Values.snapshots.saveTimeout }}
+            {{- end }}
           env:
             - name: POD_NAMESPACE
               valueFrom: {fieldRef: {fieldPath: metadata.namespace}}

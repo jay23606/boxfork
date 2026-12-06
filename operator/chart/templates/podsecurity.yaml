@@ -1,0 +1,13 @@
+{{- /* The release's namespace holds the sandboxes, and the operator, which
+       may make pods there: a pod with a hostPath, privileges or the node's
+       network there would be root on a node. Pod Security admits only pods
+       of the level baseline there; sandboxes run as root, which restricted
+       refuses. Where the chart sees the namespace (helm install and upgrade,
+       not helm template), it refuses one without that label. */}}
+{{- $ns := lookup "v1" "Namespace" "" .Release.Namespace }}
+{{- if $ns }}
+{{- $level := dig "metadata" "labels" "pod-security.kubernetes.io/enforce" "" $ns }}
+{{- if ne $level "baseline" }}
+{{- fail (printf "the namespace %s must admit only pods of the Pod Security level baseline, as the operator makes pods there; it is %q. Run: kubectl label namespace %s pod-security.kubernetes.io/enforce=baseline --overwrite" .Release.Namespace $level .Release.Namespace) }}
+{{- end }}
+{{- end }}

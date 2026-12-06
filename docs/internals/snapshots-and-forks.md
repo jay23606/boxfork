@@ -19,6 +19,10 @@ After the commit the sandbox continues, with its processes.
 The name of the image is `boxfork-snapshot:<id>`, where `<id>` is the snapshot id without the prefix `snap_`.
 The function `snapshotRef` makes this name. The constant `snapshotRepo` is the first part.
 
+On Kubernetes, the same code runs on the Kubernetes engine. That engine keeps each snapshot as a `SandboxSnapshot` object.
+The node agent saves its files as an image in a registry, so a sandbox from it can start on any node.
+See "Snapshots and forks" in [kubernetes.md](kubernetes.md).
+
 The daemon keeps one `snapRecord` for each snapshot, in `Manager.snaps` and in the state file.
 
 | Field | JSON name | Meaning |
@@ -127,7 +131,8 @@ The engine then saves a snapshot without those changes and reports success.
 `Manager.CheckSnapshots` finds this at startup. [cmd/boxfork/main.go](../../cmd/boxfork/main.go) calls it one time.
 
 1. It starts a trial container from the default image, with the helper as its first process.
-2. It makes a directory in the container with the `fs` mode of the helper.
+2. It makes a directory in `/.boxfork-check` in the container with the `fs` mode of the helper.
+   It is not in `/.boxfork`. On Kubernetes, `/.boxfork` is a volume of the pod, and a commit does not save it.
 3. It commits the container and starts a second container from that image.
 4. It does a `stat` of the directory in the second container.
 

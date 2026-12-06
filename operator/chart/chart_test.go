@@ -78,10 +78,10 @@ func ipBlocks(peers []networkingv1.NetworkPolicyPeer) map[string][]string {
 	return out
 }
 
-// args are the arguments of the container of a Deployment.
-func args(objs []map[string]any, deployment string) []string {
+// args are the arguments of the container of a Deployment or a DaemonSet.
+func args(objs []map[string]any, workload string) []string {
 	for _, o := range objs {
-		if o["kind"] != "Deployment" || o["metadata"].(map[string]any)["name"] != deployment {
+		if (o["kind"] != "Deployment" && o["kind"] != "DaemonSet") || o["metadata"].(map[string]any)["name"] != workload {
 			continue
 		}
 		c := o["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)
@@ -109,22 +109,26 @@ func TestEveryNetworkPolicyOfTheChart(t *testing.T) {
 		cluster4     []string
 		cluster6     []string
 		pods4, pods6 []string
+		nodes        []string
 	}{
-		{"defaults", "", nil, nil, nil, nil},
+		{"defaults", "", nil, nil, nil, nil, nil},
 		{"the cluster's ranges", cluster, []string{"10.244.0.0/16", "10.96.0.0/16", "10.89.0.0/24"},
-			[]string{"fd00:10:244::/56", "fc00:f853:ccd:e793::/64"}, []string{"10.244.0.0/16"}, []string{"fd00:10:244::/56"}},
+			[]string{"fd00:10:244::/56", "fc00:f853:ccd:e793::/64"}, []string{"10.244.0.0/16"}, []string{"fd00:10:244::/56"},
+			[]string{"10.89.0.0/24", "fc00:f853:ccd:e793::/64"}},
 	} {
 		for _, r := range renderers() {
 			t.Run(v.name+"/"+r.name, func(t *testing.T) {
 				objs := r.render(t, v.values)
 				nps := policies(t, objs)
-				if len(nps) != 4 {
+				if len(nps) != 6 {
 					t.Fatalf("network policies: %v", slices.Collect(maps.Keys(nps)))
 				}
 				checkSandboxes(t, nps[release+"-sandboxes"], append(slices.Clone(hostfw.Blocked), v.cluster4...), append(slices.Clone(hostfw.Blocked6), v.cluster6...))
 				checkOffline(t, nps[release+"-sandboxes-offline"])
 				checkAPI(t, nps[release+"-api"], v.pods4, v.pods6)
 				checkOperator(t, nps[release+"-operator"])
+				checkAgent(t, nps[release+"-agent"])
+				checkRegistry(t, nps[release+"-registry"], v.pods4, v.pods6, v.nodes)
 				if a := args(objs, release+"-api"); !slices.Contains(a, "--network-policy="+release+"-sandboxes") {
 					t.Errorf("the API service does not check the policy: %v", a)
 				}
@@ -233,6 +237,56 @@ func checkOperator(t *testing.T, op networkingv1.NetworkPolicy) {
 	t.Helper()
 	if !maps.Equal(op.Spec.PodSelector.MatchLabels, component("operator")) || !slices.Equal(op.Spec.PolicyTypes, ingressOnly) || len(op.Spec.Ingress) != 0 {
 		t.Errorf("operator: %+v", op.Spec)
+	}
+}
+
+// Nothing comes in to the node agent: it opens no port.
+func checkAgent(t *testing.T, ag networkingv1.NetworkPolicy) {
+	t.Helper()
+	if !maps.Equal(ag.Spec.PodSelector.MatchLabels, component("agent")) || !slices.Equal(ag.Spec.PolicyTypes, ingressOnly) || len(ag.Spec.Ingress) != 0 {
+		t.Errorf("agent: %+v", ag.Spec)
+	}
+}
+
+// The registry takes pushes and deletes from the agent alone, at the port of
+// the push registry. It takes pulls at the port of the read-only registry,
+// from the nodes through its node port: from the nodes' ranges, or, where
+// the values do not name them, from outside the pods' ranges.
+func checkRegistry(t *testing.T, reg networkingv1.NetworkPolicy, pods4, pods6, nodes []string) {
+	t.Helper()
+	if !maps.Equal(reg.Spec.PodSelector.MatchLabels, component("registry")) || !slices.Equal(reg.Spec.PolicyTypes, ingressOnly) {
+		t.Errorf("registry: selects %+v, types %v", reg.Spec.PodSelector, reg.Spec.PolicyTypes)
+	}
+	in := reg.Spec.Ingress
+	port := func(r networkingv1.NetworkPolicyIngressRule) int {
+		if len(r.Ports) != 1 || *r.Ports[0].Protocol != "TCP" {
+			return 0
+		}
+		return r.Ports[0].Port.IntValue()
+	}
+	if len(in) != 2 || port(in[0]) != 5000 || port(in[1]) != 5001 {
+		t.Fatalf("registry: let in %+v, want the push port 5000 and the pull port 5001", in)
+	}
+	push := in[0].From
+	if len(push) != 1 || push[0].PodSelector == nil || push[0].NamespaceSelector != nil || push[0].IPBlock != nil ||
+		!maps.Equal(push[0].PodSelector.MatchLabels, component("agent")) {
+		t.Errorf("registry: the push port lets in %+v, want the agent only", push)
+	}
+	want := map[string][]string{"0.0.0.0/0": pods4, "::/0": pods6}
+	if len(nodes) > 0 {
+		want = map[string][]string{}
+		for _, n := range nodes {
+			want[n] = nil
+		}
+	}
+	pull := in[1].From
+	for _, p := range pull {
+		if p.IPBlock == nil {
+			t.Errorf("registry: the pull port lets in %+v", p)
+		}
+	}
+	if got := ipBlocks(pull); !maps.EqualFunc(got, want, func(a, b []string) bool { return len(a)+len(b) == 0 || slices.Equal(a, b) }) {
+		t.Errorf("registry: the pull port lets in %v, want %v", got, want)
 	}
 }
 

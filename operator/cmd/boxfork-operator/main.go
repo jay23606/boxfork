@@ -3,6 +3,7 @@
 //
 //	boxfork-operator operator   reconciles each Sandbox into a pod
 //	boxfork-operator api        serves boxfork's HTTP API on Sandboxes
+//	boxfork-operator agent      saves the files of the sandboxes of its node
 //
 // Each mode has a service account of its own, with only the rights it needs.
 package main
@@ -51,6 +52,7 @@ const usage = `usage: boxfork-operator <mode> [flags]
 modes:
   operator   reconcile each Sandbox into a pod
   api        serve boxfork's HTTP API on Sandboxes
+  agent      save the files of the sandboxes of this node (SandboxSnapshot)
   version    print the version`
 
 func main() {
@@ -64,6 +66,8 @@ func main() {
 		err = runOperator(os.Args[2:])
 	case "api":
 		err = runAPI(os.Args[2:])
+	case "agent":
+		err = runAgent(os.Args[2:])
 	case "version":
 		fmt.Println(version)
 	default:
@@ -112,8 +116,19 @@ func runOperator(args []string) error {
 	health := fl.String("health-address", ":8081", "address of the /healthz and /readyz endpoints")
 	policyCheck := fl.Bool("network-policy-check", false, "check that the network policy of sandboxes applies to each running pod (condition NetworkPolicy); the API service waits for it")
 	probeTimeout := fl.Duration("network-probe-timeout", 500*time.Millisecond, "how long a pod has to answer the network policy check")
+	pullSecret := fl.String("image-pull-secret", "", "the secret each sandbox pod logs in to the registry of snapshots with")
+	podSecurity := fl.Bool("pod-security-check", true, "at the start, show that the namespace admits the pod of a sandbox and refuses the same pod with a hostPath (dry runs); do not start if it admits a hostPath")
+	disk := fl.String("sandbox-ephemeral-storage", "", "the most disk each sandbox writes, its files and its logs, such as 10Gi; the kubelet evicts a sandbox that writes more (empty: no limit)")
 	if err := parse(fl, args); err != nil {
 		return err
+	}
+	var ephemeral resource.Quantity
+	if *disk != "" {
+		q, err := resource.ParseQuantity(*disk)
+		if err != nil {
+			return fmt.Errorf("--sandbox-ephemeral-storage: %w", err)
+		}
+		ephemeral = q
 	}
 	if *namespace == "" || *helperImage == "" {
 		return errors.New("--namespace and --helper-image are required")
@@ -138,7 +153,14 @@ func runOperator(args []string) error {
 		return err
 	}
 	ctx := ctrl.SetupSignalHandler()
-	r := &controller.SandboxReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Scheme: scheme, HelperImage: *helperImage, Release: *release}
+	r := &controller.SandboxReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Scheme: scheme, HelperImage: *helperImage, Release: *release, PullSecret: *pullSecret,
+		EphemeralStorage: ephemeral}
+	if *podSecurity {
+		// A write goes to the API server: the cache is not needed yet.
+		if err := r.CheckPodSecurity(ctx, *namespace); err != nil {
+			return err
+		}
+	}
 	if *policyCheck {
 		own := types.NamespacedName{Namespace: *namespace, Name: os.Getenv("POD_NAME")}
 		if own.Name == "" {
@@ -169,7 +191,7 @@ func runOperator(args []string) error {
 		return err
 	}
 	log.Info("boxfork-operator is reconciling Sandboxes", "namespace", *namespace, "helper_image", *helperImage,
-		"network_policy_check", *policyCheck, "version", version)
+		"network_policy_check", *policyCheck, "pod_security_check", *podSecurity, "version", version)
 	return mgr.Start(ctx)
 }
 
@@ -214,6 +236,8 @@ func runAPI(args []string) error {
 	storageClass := fl.String("storage-class", "", "storage class of volumes (empty: the cluster's default)")
 	volumeAccess := fl.String("volume-access-mode", "ReadWriteOnce", "access mode of volumes: ReadWriteOnce, or ReadWriteMany where sandboxes on many nodes share one")
 	adoptEvery := fl.Duration("adopt-every", 5*time.Second, "how often Sandboxes made with kubectl are looked for")
+	snapshots := fl.Bool("snapshots", false, "save sandboxes' files as SandboxSnapshots, which the node agent puts in a registry (snapshot, fork and suspend)")
+	saveTimeout := fl.Duration("save-timeout", 10*time.Minute, "longest wait for the node agent to save a sandbox's files")
 	if err := parse(fl, args); err != nil {
 		return err
 	}
@@ -266,6 +290,7 @@ func runAPI(args []string) error {
 		GVisorClass: *runtimeClass, OfflineClass: *offlineClass, NetworkPolicy: *policy, ProbeImage: *image, APIServer: apiServer,
 		ServerVersion: kubeVersion, StartTimeout: *startTimeout,
 		VolumeSize: size, StorageClass: *storageClass, VolumeAccess: *volumeAccess,
+		Snapshots: *snapshots, SaveTimeout: *saveTimeout,
 		Log: log,
 	})
 	if err != nil {

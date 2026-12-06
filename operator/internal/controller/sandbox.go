@@ -8,6 +8,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -34,6 +35,13 @@ type SandboxReconciler struct {
 	// of. It runs the Sandboxes labelled LabelRelease for it, and those
 	// without that label, and leaves those of other releases alone.
 	Release string
+	// PullSecret, when set, is the secret the pods log in to the registry of
+	// snapshots with.
+	PullSecret string
+	// EphemeralStorage, when not zero, is the most disk each sandbox
+	// writes, its files and its logs. The kubelet evicts a sandbox that
+	// writes more.
+	EphemeralStorage resource.Quantity
 	// ProbeNetwork, when set, tells whether the network policy is in effect
 	// on the pod at an address (see PolicyProbe). The result goes to the
 	// condition NetworkPolicy of each running Sandbox. Unset: no network
@@ -100,7 +108,7 @@ func (r *SandboxReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	var owned *corev1.Pod
 	switch {
 	case apierrors.IsNotFound(err) && notRun(&sb):
-		want := podFor(&sb, r.HelperImage)
+		want := podFor(&sb, r.HelperImage, r.PullSecret, r.EphemeralStorage)
 		if err := controllerutil.SetControllerReference(&sb, want, r.Scheme); err != nil {
 			return ctrl.Result{}, err
 		}

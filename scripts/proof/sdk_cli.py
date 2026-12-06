@@ -3,17 +3,38 @@
 Each command does one thing through the SDK in sdk/python, as it is, and
 prints the result. BOXFORK_URL and BOXFORK_API_KEY name the API.
 
-    python3 -I scripts/proof/sdk_cli.py create [--no-network]   prints the id
+    python3 -I scripts/proof/sdk_cli.py create [--no-network] [--snapshot SNAP] [--cpus N] [--suspend-after S] [--time]
+                                                             prints the id; with --time, also the seconds it took
+    python3 -I scripts/proof/sdk_cli.py state ID                 prints its state, such as running or suspended
     python3 -I scripts/proof/sdk_cli.py run ID ARG...            prints stdout; exits with the command's code
     python3 -I scripts/proof/sdk_cli.py write ID PATH TEXT
     python3 -I scripts/proof/sdk_cli.py read ID PATH             prints the file
     python3 -I scripts/proof/sdk_cli.py kill ID
     python3 -I scripts/proof/sdk_cli.py info                     prints the host's info as JSON
+    python3 -I scripts/proof/sdk_cli.py snapshot ID              prints the snapshot's id and the seconds it took
+    python3 -I scripts/proof/sdk_cli.py fork ID COUNT            prints the copies' ids, one a line, then the seconds
+    python3 -I scripts/proof/sdk_cli.py snapshots                prints the ids of the snapshots
+    python3 -I scripts/proof/sdk_cli.py delete-snapshot SNAP
+    python3 -I scripts/proof/sdk_cli.py pool-create SIZE [--snapshot SNAP] [--cpus N]
+                                                             prints the pool's id
+    python3 -I scripts/proof/sdk_cli.py pool-wait POOL SECONDS   waits until it is full; prints the seconds
+    python3 -I scripts/proof/sdk_cli.py pool POOL                prints the pool's ready, size and last error as JSON
+    python3 -I scripts/proof/sdk_cli.py pool-delete POOL
 """
 
 import json
 import os
 import sys
+import time
+
+
+def option(args, name, default=None):
+    """The value after --name in args, or default."""
+    if name in args:
+        i = args.index(name)
+        if i + 1 < len(args):
+            return args[i + 1]
+    return default
 
 
 def main(argv):
@@ -22,12 +43,18 @@ def main(argv):
         return 2
     # The SDK of this checkout, not one that is installed.
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "sdk", "python", "src"))
-    from boxfork import Sandbox, host_info
+    from boxfork import Pool, Sandbox, Snapshot, host_info
 
     cmd, args = argv[0], argv[1:]
     if cmd == "create":
-        sbx = Sandbox.create(network="--no-network" not in args, timeout=600)
-        print(sbx.id)
+        cpus = option(args, "--cpus")
+        suspend = option(args, "--suspend-after")
+        start = time.monotonic()
+        sbx = Sandbox.create(network="--no-network" not in args, snapshot=option(args, "--snapshot"),
+                             cpus=float(cpus) if cpus else None, timeout=600,
+                             suspend_after=float(suspend) if suspend else None)
+        took = time.monotonic() - start
+        print(sbx.id + (" %.3f" % took if "--time" in args else ""))
         return 0
     if cmd == "run" and len(args) >= 2:
         result = Sandbox.connect(args[0]).run(args[1:], timeout=60)
@@ -45,6 +72,56 @@ def main(argv):
         return 0
     if cmd == "info" and not args:
         print(json.dumps(host_info(), sort_keys=True))
+        return 0
+    if cmd == "state" and len(args) == 1:
+        print(Sandbox.connect(args[0]).info.state)
+        return 0
+    if cmd == "snapshot" and len(args) == 1:
+        sbx = Sandbox.connect(args[0])
+        start = time.monotonic()
+        snap = sbx.snapshot()
+        print("%s %.3f" % (snap.id, time.monotonic() - start))
+        return 0
+    if cmd == "fork" and len(args) == 2:
+        sbx = Sandbox.connect(args[0])
+        start = time.monotonic()
+        copies = sbx.fork(int(args[1]), timeout=600)
+        took = time.monotonic() - start
+        for c in copies:
+            print(c.id)
+        print("%.3f" % took)
+        return 0
+    if cmd == "snapshots" and not args:
+        for s in Snapshot.list():
+            print(s.id)
+        return 0
+    if cmd == "delete-snapshot" and len(args) == 1:
+        for s in Snapshot.list():
+            if s.id == args[0]:
+                s.delete()
+                return 0
+        print("no snapshot " + args[0], file=sys.stderr)
+        return 1
+    if cmd == "pool-create" and len(args) >= 1:
+        cpus = option(args, "--cpus")
+        pool = Pool.create(size=int(args[0]), snapshot=option(args, "--snapshot"), cpus=float(cpus) if cpus else None)
+        print(pool.id)
+        return 0
+    if cmd in ("pool", "pool-wait", "pool-delete") and len(args) >= 1:
+        pools = [p for p in Pool.list() if p.id == args[0]]
+        if not pools:
+            print("no pool " + args[0], file=sys.stderr)
+            return 1
+        pool = pools[0]
+        if cmd == "pool-delete":
+            pool.delete()
+            return 0
+        if cmd == "pool-wait":
+            start = time.monotonic()
+            pool.wait(timeout=float(args[1]) if len(args) > 1 else 300)
+            print("%.3f" % (time.monotonic() - start))
+            return 0
+        print(json.dumps({"ready": pool.ready, "size": pool.size, "last_error": pool.last_error}, sort_keys=True))
         return 0
     print(__doc__, file=sys.stderr)
     return 2
