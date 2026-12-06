@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	containerd "github.com/containerd/containerd/v2/client"
@@ -58,6 +59,45 @@ type Containerd struct {
 	// layer once it is unpacked (discard_unpacked_layers).
 	Origin remotes.Resolver
 	Now    func() time.Time
+
+	// diffing holds a lock for each container in a diff: two saves of one
+	// container at once would each resume it in the other's diff.
+	diffing locks
+}
+
+// locks holds one lock for each key in use.
+type locks struct {
+	mu   sync.Mutex
+	held map[string]*keyLock
+}
+
+type keyLock struct {
+	sync.Mutex
+	users int
+}
+
+// lock waits for the lock of key, and returns what lets it go.
+func (l *locks) lock(key string) (unlock func()) {
+	l.mu.Lock()
+	if l.held == nil {
+		l.held = map[string]*keyLock{}
+	}
+	k := l.held[key]
+	if k == nil {
+		k = &keyLock{}
+		l.held[key] = k
+	}
+	k.users++
+	l.mu.Unlock()
+	k.Lock()
+	return func() {
+		k.Unlock()
+		l.mu.Lock()
+		if k.users--; k.users == 0 {
+			delete(l.held, key)
+		}
+		l.mu.Unlock()
+	}
 }
 
 // NewOrigin is a resolver of public registries, without a login.
@@ -112,7 +152,9 @@ func (c *Containerd) Save(ctx context.Context, req Request) (_ *Image, err error
 	}
 	cs := c.Client.ContentStore()
 
+	unlock := c.diffing.lock(req.Container)
 	diffDesc, err := c.diff(ctx, cont, info.Snapshotter, info.SnapshotKey)
+	unlock()
 	if err != nil {
 		return nil, err
 	}

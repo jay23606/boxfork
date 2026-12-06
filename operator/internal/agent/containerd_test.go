@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	containerd "github.com/containerd/containerd/v2/client"
 	"github.com/containerd/containerd/v2/core/containers"
@@ -505,5 +506,70 @@ func TestASaveOnAnImageThatIsNotTheContainersFails(t *testing.T) {
 	}
 	if st, _ := c.task.state(); st != containerd.Running {
 		t.Errorf("the sandbox is %s", st)
+	}
+}
+
+// Two SandboxSnapshots of one sandbox at once: each diff reads the
+// container paused for all its length, and the container runs after both.
+func TestTwoSavesOfOneSandboxAtOnceEachReadItPaused(t *testing.T) {
+	n := newFakeNode(t)
+	base, chain := n.addImage("docker.io/library/base:1", tarOf(t, []entry{{name: "etc/os-release", body: "base 1"}}))
+	c := n.addContainer("c1", "docker.io/library/base:1", chain, tarOf(t, []entry{{name: "work/a.txt", body: "from-A"}}))
+	req := Request{Container: "c1", ImageID: n.imageID(base)}
+
+	// The first diff waits for the second to start, or for a while where the
+	// second waits for it; each notes what it saw of the task.
+	var mu sync.Mutex
+	var diffs int
+	var seen []string
+	firstIn, secondIn := make(chan struct{}), make(chan struct{})
+	n.during = func(c *fakeContainer) {
+		mu.Lock()
+		diffs++
+		i := diffs
+		mu.Unlock()
+		at := func(when string) {
+			st, _ := c.task.state()
+			mu.Lock()
+			seen = append(seen, fmt.Sprintf("diff %d %s: %s", i, when, st))
+			mu.Unlock()
+		}
+		at("start")
+		if i == 1 {
+			close(firstIn)
+			select {
+			case <-secondIn:
+			case <-time.After(300 * time.Millisecond):
+			}
+		} else {
+			close(secondIn)
+		}
+		at("end")
+	}
+	saver := n.saver()
+	errs := make(chan error, 2)
+	save := func() {
+		img, err := saver.Save(context.Background(), req)
+		if err == nil {
+			img.Release()
+		}
+		errs <- err
+	}
+	go save()
+	<-firstIn
+	go save()
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Errorf("a save failed: %v", err)
+		}
+	}
+	for _, s := range seen {
+		if !strings.HasSuffix(s, string(containerd.Paused)) {
+			t.Errorf("the container ran in a diff: %v", seen)
+			break
+		}
+	}
+	if st, calls := c.task.state(); st != containerd.Running {
+		t.Errorf("the sandbox is %s after both saves (%v)", st, calls)
 	}
 }
