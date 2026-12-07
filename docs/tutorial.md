@@ -198,10 +198,10 @@ The daemon removes the snapshot of a fork when it kills the last copy.
 
 Your own programs and agents use the SDK, not the CLI, so this part does the same steps from Python.
 
-1. Install the Python SDK from the repository:
+1. Install the Python SDK from PyPI:
 
    ```sh
-   pip install ./sdk/python
+   pip install boxfork
    ```
 
 2. Write this program. It creates a sandbox, runs a file, installs a package, and forks the sandbox three times:

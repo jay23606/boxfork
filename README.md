@@ -206,6 +206,10 @@ boxfork kill <id>
 
 ### Use it from Python
 
+```sh
+pip install boxfork
+```
+
 ```python
 from boxfork import Sandbox
 
@@ -214,7 +218,7 @@ with Sandbox.create("python:3.12") as sbx:
     print(sbx.run("python3 /work/hello.py").stdout)
 ```
 
-The Python SDK is in [sdk/python](sdk/python).
+The Python SDK is on [PyPI](https://pypi.org/project/boxfork/), and its source is in [sdk/python](sdk/python).
 New features come to the Python SDK first.
 The [TypeScript SDK](sdk/typescript) has all calls except the pool calls, and issue [#55](https://github.com/mvplab-ai/boxfork/issues/55) brings it level.
 
