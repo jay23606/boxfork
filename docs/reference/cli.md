@@ -302,6 +302,9 @@ If your standard input is a pipe or a file, the command does these things:
 - It changes no settings of any terminal.
 - It sends each byte to the terminal of the sandbox.
 - At the end of the input it sends the end-of-file character, which ends a shell.
+  It sends that character again each half second, up to ten times, while the session is open.
+  A shell that is still starting misses the first one.
+  Its terminal is in its line mode, where that character is the end of a read and not a byte.
 
 ```sh
 $ boxfork shell sbx_k3v7q2mzj5xw4n6a
