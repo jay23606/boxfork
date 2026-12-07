@@ -996,3 +996,25 @@ func TestExecPipesKeepsTheTwoOutputsApart(t *testing.T) {
 		t.Fatalf("the exec ended with %d, %v; want 7", code, err)
 	}
 }
+
+// A program that ended before the engine was asked for the size of its
+// terminal is no failure: a short command is over before the exec runs. The
+// session opens, and its exit status is the program's own.
+func TestExecTTYWhoseProgramEndedBeforeTheSizeIsNoFailure(t *testing.T) {
+	f, d := startFakeAPI(t)
+	f.mu.Lock()
+	// The engine refuses the resize, as it does for an exec that is not
+	// running, and it reports the process as ended.
+	f.execResizeFails = true
+	f.execRunning = 0
+	f.mu.Unlock()
+	s, err := d.ExecTTY(context.Background(), "c1", ExecSpec{Argv: []string{"/bin/true"}}, 100, 40)
+	if err != nil {
+		t.Fatalf("a session whose program ended before the size: %v", err)
+	}
+	defer s.Close()
+	code, err := s.Wait(context.Background())
+	if err != nil || code != 7 {
+		t.Fatalf("the exec ended with %d, %v; want 7", code, err)
+	}
+}
