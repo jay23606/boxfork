@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -428,7 +429,10 @@ func (s *Server) readShell(r *http.Request, id string, sh *sandbox.Shell, buf io
 	for {
 		typ, payload, err := ReadShellFrame(buf)
 		if err != nil {
-			if !errors.Is(err, io.EOF) {
+			// A client that closed, and a client that sent nothing more
+			// before the linger of endStream ran out, are ordinary ends of
+			// a session. The log says what is wrong, and not that.
+			if !errors.Is(err, io.EOF) && !errors.Is(err, os.ErrDeadlineExceeded) && !errors.Is(err, net.ErrClosed) {
 				s.Log.Info("the connection of a terminal session ended", "id", id, "error", err)
 			}
 			return

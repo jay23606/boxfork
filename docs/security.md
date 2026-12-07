@@ -276,7 +276,7 @@ This list is as important as the lists above: each item is a gap that boxfork do
 - **Images.** The daemon does not verify a signature of an image. It pulls the reference that the client gives.
 - **The helper as a witness.** The answers of the helper about GPUs and processes come from the sandbox, and code there can change them.
   The effect stays in that sandbox: for example, a sandbox can stop its own suspend.
-- **The terminal of the person.** In a terminal session the bytes of the sandbox go to the terminal of the person as they are.
+- **The terminal of the person.** In a session with a terminal the bytes of the sandbox go to the terminal of the person as they are.
   A program in the sandbox can thus write the escape sequences of a terminal, and no code here filters them.
   It can change the title of the window, move the cursor, or draw a line that looks like a line of your own shell.
   A terminal that answers a sequence with text sends that text back into the sandbox.
@@ -285,8 +285,15 @@ This list is as important as the lists above: each item is a gap that boxfork do
   A program in the sandbox can remove that variable from the environment of a process it starts, and a program can ignore `SIGHUP`.
   Either way the process stays until the sandbox goes, and it keeps the sandbox from a suspension while it runs.
   Give each sandbox a timeout; `--max-timeout` makes the daemon refuse a sandbox without one.
+
+  The mark is the environment and not a terminal, so the hangup reaches more than the hangup of a real terminal does.
+  A process that the session started under `setsid`, or in a pane of `tmux`, carries the mark and gets the signal.
 - **Records of use.** The daemon keeps no audit record of which client did which request. The log has one line for a create and one for a removal.
-  The log has one line for each terminal session that opens, with the size of the terminal, and one line when its connection ends.
+  The log has one line for each terminal session that opens, with the size of the terminal.
+  A session that ends in the usual way adds no line.
+
+  The log has a line about the end of a session only where something is wrong.
+  These are such lines: a connection that broke, a sandbox that ended the session, and a hangup that the daemon cannot send.
 
 ## Not proven
 

@@ -409,9 +409,14 @@ func (s *Server) forward(kind store.Kind) http.HandlerFunc {
 // upgraded connection that lasts as long as the person types, and nothing
 // proves that the tunnel of a cluster keeps one open that long. So the
 // refusal is plain, and it says where a session can be opened.
+//
+// It does not say at which address: GET /v1/clusters gives the name of a
+// cluster and its state, and the service knows no address of a daemon. A
+// cluster opens the tunnel to the service, and not the other way round.
 func (s *Server) noShell(w http.ResponseWriter, _ *http.Request) {
 	api.WriteError(w, http.StatusNotImplemented, "unsupported",
-		"a terminal session is not available through a control service; open it on the daemon of the sandbox's own cluster, which GET /v1/clusters lists")
+		"a terminal session is not available through a control service; open it on the daemon of the sandbox's own cluster. "+
+			"GET /v1/clusters gives the name of that cluster; the address of its daemon is not known here, because a cluster opens the connection to this service")
 }
 
 // forgetGone forgets an object its cluster says it does not have.

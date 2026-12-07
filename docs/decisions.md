@@ -597,15 +597,21 @@ The first question was thus whether a session goes that way.
 
 **Decision.**
 
-- The daemon asks the engine for an exec on a terminal: `Engine.ExecTTY` in [internal/engine/engine.go](../internal/engine/engine.go).
-  The program in the sandbox is the user's own, and the helper is not in the path.
+- The daemon asks the engine for an exec: `Engine.ExecTTY` on a terminal, and `Engine.ExecPipes` without one.
+  Both are in [internal/engine/engine.go](../internal/engine/engine.go). The program in the sandbox is the user's own, and the helper is not in the path.
+- A session runs with a terminal in the sandbox or without one, as `ssh` does with and without `-t`.
+  The field `tty` of the request says which; absent it is a terminal.
+  The CLI asks for a terminal exactly when its own input is one, and `--tty` or `--no-tty` says it outright.
 - The route is `POST /v1/sandboxes/{id}/shell`. It answers `101 Switching Protocols` with `Upgrade: boxfork-shell`, and the connection becomes a stream of frames in both directions.
-  One frame is a type byte, the length of the payload as four bytes with the biggest byte first, and the payload. The types are data, resize and exit.
+  One frame is a type byte, the length of the payload as four bytes with the biggest byte first, and the payload.
+  The types are data, resize, exit, error output and end of input. The last two are for a session without a terminal.
+- A request without the headers of the upgrade gets 400 with the code `upgrade_required`, and the daemon starts nothing.
 - A session takes a lease on the sandbox, as a command does ([internal/sandbox/suspend.go](../internal/sandbox/suspend.go)).
   Thus it wakes a suspended sandbox, and it keeps the sandbox from a suspension while it is open.
   The idle time starts again when it ends.
   The timeout of the sandbox still ends it, and a kill or a reset ends it.
 - A control service and a cluster on Kubernetes refuse a session with the code `unsupported`.
+  An engine says beforehand that it holds no session (`engine.NoSessions`), so a suspended sandbox is not woken only to be refused.
 
 **Reason.**
 
@@ -614,6 +620,17 @@ The first question was thus whether a session goes that way.
   The cost of the exec, about 10 ms, is nothing for a session that a person keeps open.
 - **Frames, not raw bytes.** The connection carries more than the terminal. The size of the terminal goes up it, and the exit code of the program comes down it.
   A terminal gives no exit status of its own, so the daemon reads it from the engine and sends it as the last frame.
+- **Two kinds of session, not one.** A terminal joins the two outputs, makes a signal from a key, and has a size.
+  A person at a terminal needs all three. None of them fits a client whose own input is a pipe.
+  The end of a pipe is the end of an input. A terminal has no input to close: the end of one there is a character.
+
+  A first build pushed that character into the terminal, again and again, for a shell that was still starting.
+  A command that ran longer than those tries never saw the end of its input.
+  A character that arrived after the end of the session made a reset of the connection.
+  So a session without a terminal carries the end of the input as a frame.
+  The daemon then closes the write half of its connection to the exec, and the program reads a real end of file.
+- **The two outputs apart, without a terminal.** The engine puts them on one stream with a header on each chunk, and the daemon splits them again.
+  A program has two outputs. `boxfork shell sbx -- make 2> errors.txt` must work as it does over `ssh`.
 - **One connection, not two.** Two connections need an identifier for the session, and rules for the one that breaks first.
   One connection ends in one way: the person goes, and the program in the sandbox goes with the terminal.
 - **The lease.** The rules of a command are already in the lease. A session that holds one needs no new rule for suspend, for a kill or for a reset.
@@ -632,6 +649,25 @@ The first question was thus whether a session goes that way.
   Thus the daemon gives each session a name in the variable `BOXFORK_SESSION` and sends `SIGHUP` to the processes that carry it.
   That command goes through the helper, which is what the helper is for: a command that runs and ends.
   It is best effort: a program that ignores `SIGHUP` stays until the sandbox goes.
+- The helper does the hangup itself, with the command `guest hangup <NAME>=<value>`.
+  A line of shell needs `tr` and `grep`, which an image does not have to have.
+  The first build reported a hangup in such an image that it did not do.
+  A sandbox with a helper of an earlier build still gets the line of shell.
+- The hangup finds a process by the environment and not by a terminal, so it reaches more than the hangup of a real terminal does.
+  A process that the session started under `setsid`, or in a pane of `tmux`, carries the mark and gets the signal.
+- Each way out of a session must send the hangup, and not only the one where the client closes.
+  These also do: a connection that cannot be handed over, an upgrade that cannot be sent, and the stop of the daemon.
+  So does an engine that started the program and gave back no stream for it.
+  A daemon that starts ends every session that it finds in a sandbox that still runs.
+  Such a session lost its client with the daemon before it.
+  A paused sandbox takes no command, so its hangup waits for the resume.
+- The daemon ends the connection of a session in an order that is not a reset.
+  It closes its write half first, and then reads away what the client still sends.
+  A connection that is closed while input on it is unread is a reset on the other side.
+  A reset drops the end of the output and the exit frame.
+- A session that the sandbox ended gets no exit frame, and the daemon asks the engine for no status.
+  A kill, a reset and the timeout of a sandbox end a session that way.
+  The exec went with its container, and a status the engine still answers with is the status of the kill.
 - The engine must give the terminal its size after the exec starts, not only in the exec.
   Docker with gVisor gave the terminal no size from the exec alone: `stty size` in the sandbox said `0 0`.
   So [internal/engine/docker.go](../internal/engine/docker.go) asks `POST /exec/{id}/resize` once the exec runs, as the engine's own client does.

@@ -270,7 +270,7 @@ The exit status of `boxfork exec`:
 boxfork shell [flags] <sandbox> [-- command...]
 ```
 
-This command opens a terminal in a sandbox and starts a program on it.
+This command opens a session in a sandbox and starts a program in it.
 Use it for a program that you type to, such as a shell or an editor.
 Use [`boxfork exec`](#boxfork-exec) for a command that runs and ends.
 
@@ -278,6 +278,8 @@ Without a command, the sandbox starts its own shell: `/bin/bash` where the image
 
 | Flag | Default | Meaning |
 |---|---|---|
+| `--tty` | A terminal when your own standard input is one | Give the program a terminal. |
+| `--no-tty` | | Give the program no terminal. |
 | `--cols <n>` | The columns of your terminal, else 80 | The columns of the terminal in the sandbox. |
 | `--rows <n>` | The rows of your terminal, else 24 | The rows of the terminal in the sandbox. |
 | `--cwd <dir>` | The default of the sandbox | The directory in which the program starts. |
@@ -288,23 +290,40 @@ Rules:
 - Put all flags before the sandbox identifier. This includes `--url` and `--key`.
 - All text after the sandbox identifier is the command. The program does not read flags there.
 - The command is a program with its arguments. No shell reads it.
-- The program in the sandbox always gets a terminal, also when your own input is a pipe.
+- `--tty` and `--no-tty` are two answers to one question. Give one of them, or neither.
+- `--cols` and `--rows` are the size of a terminal. A session without a terminal refuses them.
 
-If your standard input is a terminal, the command does these things:
+#### The two kinds of session
+
+The command opens a session with a terminal in the sandbox, or one without, as `ssh` does with and without `-t`.
+Your own standard input decides, and `--tty` or `--no-tty` decides in its place:
+
+| Your standard input | The program in the sandbox |
+|---|---|
+| A terminal | Gets a terminal |
+| A pipe or a file | Gets no terminal |
+
+With a terminal in the sandbox:
+
+- The program gets a terminal of its own. Thus a shell prompt, `vim` and `top` work.
+- The terminal joins the two outputs of the program. Both go to your standard output.
+- The size of the terminal goes to the sandbox at the start, and again at each change of it.
+- `Ctrl-C` goes to the program in the sandbox, not to `boxfork`. The terminal of the sandbox makes the signal from it.
+- The end of your input goes as the end-of-file character, which is what a person presses to end a shell.
+
+Without a terminal in the sandbox:
+
+- Each byte of your input reaches the program as it is. Nothing translates a byte, and the end-of-file character is a byte too.
+- The end of your input is the end of the input of the program. A program that reads its input then reads an end of file and ends.
+- The two outputs of the program stay apart. Its output goes to your standard output and its error output to your standard error output.
+- The program has no terminal, so it has no size, and no key becomes a signal.
+
+If your own standard input is a terminal, the command also does these things, for both kinds of session:
 
 - It puts your terminal in raw mode, so that each key goes to the sandbox as it is.
-- It sends the size of your terminal at the start, and again each time your terminal changes size.
-- It puts the settings of your terminal back on each way out: the end of the program, a signal, or a lost connection.
-- `Ctrl-C` goes to the program in the sandbox, not to `boxfork`. The terminal of the sandbox makes the signal.
-
-If your standard input is a pipe or a file, the command does these things:
-
-- It changes no settings of any terminal.
-- It sends each byte to the terminal of the sandbox.
-- At the end of the input it sends the end-of-file character, which ends a shell.
-  It sends that character again each half second, up to ten times, while the session is open.
-  A shell that is still starting misses the first one.
-  Its terminal is in its line mode, where that character is the end of a read and not a byte.
+- It puts the settings of your terminal back on each way out.
+  These are the ways out: the end of the program, an error, a lost connection, and a standard output whose reader went away.
+  A signal that the command can catch is also one: `SIGINT`, `SIGTERM`, `SIGHUP` and `SIGQUIT`.
 
 ```sh
 $ boxfork shell sbx_k3v7q2mzj5xw4n6a
@@ -314,7 +333,9 @@ $ boxfork shell --cols 120 --rows 40 --cwd /work sbx_k3v7q2mzj5xw4n6a
 
 $ boxfork shell sbx_k3v7q2mzj5xw4n6a -- python3
 
-$ printf 'ls /etc | wc -l\nexit 0\n' | boxfork shell sbx_k3v7q2mzj5xw4n6a
+$ printf 'ls /etc | wc -l\n' | boxfork shell sbx_k3v7q2mzj5xw4n6a
+
+$ boxfork shell sbx_k3v7q2mzj5xw4n6a -- make 2> errors.txt
 ```
 
 The exit status of `boxfork shell`:
@@ -327,7 +348,8 @@ The exit status of `boxfork shell`:
 | The daemon refused the request | 1 | `boxfork:` and the error |
 
 A session ends before the program when the sandbox goes while the session is open: a kill, a reset, or a timeout.
-On some engines a kill gives the exit status 137, which is the status of a program that `SIGKILL` ended.
+The daemon then gives no exit status at all.
+The program went with the container of the sandbox, and the engine keeps no status of a program it ended that way.
 
 A control service, and a cluster on Kubernetes, refuse a session.
 `boxfork shell` then prints the reason and gives status 1.

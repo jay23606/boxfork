@@ -589,8 +589,25 @@ The request body is JSON:
 | `argv` | array of strings | The shell of the sandbox | The program and its arguments. The daemon runs it directly, with no shell in front of it. |
 | `env` | object | None | Environment variables, on top of those of the sandbox. |
 | `cwd` | string | The directory of the image | The directory to start in. |
-| `cols` | integer | 80 | The columns of the terminal, from 1 to 65535. |
-| `rows` | integer | 24 | The rows of the terminal, from 1 to 65535. |
+| `tty` | boolean | `true` | Give the program a terminal. With `false` the session has none. |
+| `cols` | integer | 80 | The columns of the terminal, from 1 to 65535. A session with `tty` false refuses it. |
+| `rows` | integer | 24 | The rows of the terminal, from 1 to 65535. A session with `tty` false refuses it. |
+
+#### The two kinds of session
+
+A session runs with a terminal in the sandbox or without one, as `ssh` does with and without `-t`.
+An old daemon does not know the field `tty` and refuses a request that has it.
+
+| | With a terminal | Without a terminal |
+|---|---|---|
+| The two outputs of the program | The terminal joins them into data frames | Apart: data frames and error frames |
+| The end of the input | The end-of-file character, in a data frame | An end-of-input frame |
+| The size | `cols` and `rows`, and resize frames | None; the daemon refuses both |
+| A key such as `Ctrl-C` | The terminal in the sandbox makes the signal | A byte of the input, and nothing more |
+
+A client whose own input is a terminal asks for a terminal.
+A client whose own input is a pipe or a file asks for a session without one.
+The end of its input is then the end of the input of the program.
 
 Without `argv` the daemon starts the shell of the sandbox: `/bin/bash` where the image has it, else `/bin/sh`.
 The sandbox answers that question itself, so the daemon needs no second call to find out.
@@ -610,24 +627,45 @@ One frame is three parts, one after the other:
 
 | Type | Name | Direction | Payload |
 |---|---|---|---|
-| 0 | Data | Both | From the client, what the person typed. From the daemon, what the terminal shows. |
+| 0 | Data | Both | From the client, what the person typed. From the daemon, what the program wrote to its output. |
 | 1 | Resize | To the daemon | Four bytes: the columns and then the rows, each as two bytes with the biggest byte first. |
 | 2 | Exit | From the daemon | Four bytes: the exit code of the program, with the biggest byte first. This is the last frame. |
+| 3 | Error output | From the daemon | What the program wrote to its error output. Only in a session without a terminal. |
+| 4 | End of input | To the daemon | Empty. It says that nothing more comes. Only in a session without a terminal. |
 
 Rules for the frames:
 
 - A payload has a maximum of 1 MiB. The daemon closes the connection on a larger frame.
 - The daemon closes the connection on a frame of a type that it does not know.
 - A client must ignore a frame of a type that it does not know. A later version can add one.
-- The terminal joins the two outputs of the program. Thus a data frame holds no mark of standard output or standard error.
+- In a session with a terminal, the terminal joins the two outputs of the program.
+  A data frame then holds no mark of standard output or standard error, and the daemon sends no error frame.
+- In a session without a terminal the two outputs are apart: the output in data frames and the error output in error frames.
+  The order between the two is the order in which the program wrote them, as far as the engine keeps it.
+- A data frame and an end-of-input frame reach the program in the order in which the client sent them.
+  Thus a program reads every byte of its input before the end of it.
+- An end-of-input frame in a session with a terminal changes nothing. A terminal has no second stream to close.
+- A resize frame in a session without a terminal changes nothing. Such a program has no size.
 - The data is not base64. A frame carries the bytes as they are.
 
 #### The end of a session
 
-The daemon sends the exit frame and then closes the connection.
+The program ends, and then the daemon does these things, in this order:
+
+1. It sends the last of what the program wrote, in data frames and error frames.
+2. It asks the engine for the exit code and sends the exit frame.
+3. It closes its half of the connection, so the client reads the end of the stream after that frame.
+4. It reads away what the client still sends, until the client closes too or ten seconds pass.
+
+Step 3 and step 4 are in that order for a reason.
+A connection that is closed while input on it is unread is a reset of the connection on the other side.
+A reset drops what the client did not read yet, which is the end of the output and the exit frame.
+
 A session can also end with no exit frame. The client then does not know how the program ended.
 This happens when the sandbox goes while the session is open: a kill, a reset, or the timeout of the sandbox.
-On some engines a kill gives an exit frame with the code 137, which is the code of a program that `SIGKILL` ended.
+The daemon asks the engine for no exit status then.
+The program went with the container of the sandbox.
+A status that the engine still answers with is the status of the kill, and not the status of the program.
 
 If the client closes the connection, the daemon ends the program in the sandbox.
 
@@ -638,9 +676,32 @@ The daemon gives the program of each session the variable `BOXFORK_SESSION`, wit
 When a client goes away, the daemon runs one command in the sandbox that sends `SIGHUP` to each process that carries that name.
 A process that the session started carries it too, because it is in the environment.
 
-This is best effort. A program that ignores `SIGHUP` stays, as it stays on a real terminal that is closed.
-The timeout of the sandbox is what ends it then.
+The helper does this work with the command `guest hangup <NAME>=<value>`, which walks `/proc` and reads the environment of each process.
+It needs no program of the image. A sandbox with a helper of an earlier build gets a line of shell instead, which needs `tr` and `grep`.
+
+This is best effort about the program. A program that ignores `SIGHUP` stays, and the timeout of the sandbox is what ends it then.
+It is not best effort about the sending. A hangup that the daemon cannot send is never reported as done.
+A paused sandbox takes no command, so its hangup waits for the resume of the sandbox.
+
+The mark is the environment and not a terminal, so the hangup reaches more than a real hangup does.
+A process that a session started under `setsid`, or in a pane of `tmux`, carries the mark and gets the signal.
+A real terminal that closes does not reach such a process.
+
 A client cannot set `BOXFORK_SESSION` itself: the daemon answers `invalid_request`.
+
+The daemon also sends the hangup on these ways out, so that no session leaves a program behind:
+
+| Way out | What the daemon does |
+|---|---|
+| The client closes the connection, or it breaks | One hangup for that session |
+| The connection cannot be handed over, or the upgrade cannot be sent on it | One hangup for that session |
+| The engine started the program and could not hand back its stream | One hangup for that session |
+| The daemon stops | One hangup for each session that is open |
+| The daemon starts | One hangup for every session in each sandbox that still runs |
+
+A daemon that starts takes each session that it finds for a leftover of the daemon before it.
+Such a session has no client: its connection went with that daemon.
+The daemon does this before it answers the first request, so no hangup of it reaches a session of its own.
 
 #### Rules of the sandbox
 
@@ -1504,7 +1565,7 @@ These routes are different:
 | `POST /v1/volumes` | A name that exists in a cluster gets `already_exists`. |
 | `DELETE /v1/volumes/{name}` | The control service deletes the volume in each cluster that has it. |
 | `POST /v1/pools` | A pool with the same shape in a different cluster is a different pool. Use `PATCH /v1/pools/{id}` to change the size of a pool. |
-| `POST /v1/sandboxes/{id}/shell` | 501 with `unsupported`. Each other call is one request and one answer, which the control service forwards or reads whole. A session is a connection that lasts as long as the person types, and nothing proves that the connection of a cluster stays open that long. Open the session on the daemon of the cluster of the sandbox, which `GET /v1/clusters` lists. |
+| `POST /v1/sandboxes/{id}/shell` | 501 with `unsupported`. Each other call is one request and one answer, which the control service forwards or reads whole. A session is a connection that lasts as long as the person types, and nothing proves that the connection of a cluster stays open that long. Open the session on the daemon of the cluster of the sandbox. `GET /v1/clusters` gives the name of that cluster; it gives no address, and the control service knows none. |
 | `GET /v1/tools` | The control service answers with its own list. |
 | `POST /v1/tools/{name}` | The call goes to the cluster of its `sandbox_id`. `sandbox_create` goes to a cluster as a create does, without `placement`. `sandbox_list` and `gpu_list` ask each cluster. |
 | `GET /v1/clusters` | Only on a control service: the clusters, their labels, their connections and the GPUs that each reported. |

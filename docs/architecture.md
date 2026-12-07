@@ -479,29 +479,43 @@ The command stops at its end, at its own timeout (`RunSpec.TimeoutMS`) or when t
 
 ### Open a terminal in a sandbox
 
-A terminal session is the one path that does not use the helper. The engine gives the program a terminal, and the daemon carries bytes both ways.
+A terminal session is the one path that does not use the helper for the program. The engine starts the program, and the daemon carries bytes both ways.
+A session runs with a terminal in the sandbox or without one; the field `tty` of the request says which.
 
-Source: [internal/sandbox/shell.go](../internal/sandbox/shell.go), [internal/api/shell.go](../internal/api/shell.go), `Docker.ExecTTY` in [internal/engine/docker.go](../internal/engine/docker.go).
+Source: [internal/sandbox/shell.go](../internal/sandbox/shell.go), [internal/api/shell.go](../internal/api/shell.go), `Docker.ExecTTY` and `Docker.ExecPipes` in [internal/engine/docker.go](../internal/engine/docker.go).
 [decisions.md](decisions.md) record 24 gives the reasons.
 
 1. The client sends `POST /v1/sandboxes/{id}/shell` with the headers `Connection: Upgrade` and `Upgrade: boxfork-shell`.
-2. `Server.shell` reads the body and refuses a size that is not a size of a terminal.
-3. `Server.shell` calls `Manager.Shell`, which calls `use`. A suspended sandbox wakes here.
-4. `Shell` calls `Engine.ExecTTY` with the program, the environment and the size. Without a program it uses `shellArgv`, which hands the terminal to `bash` where the image has it.
-5. `Docker.ExecTTY` creates the exec with `Tty` and `ConsoleSize`, starts it on a hijacked connection, and then calls `POST /exec/{id}/resize`.
+2. `Server.shell` reads the headers. Without them it answers 400 with `upgrade_required` and starts nothing.
+3. `Server.shell` reads the body and refuses a size that is not a size of a terminal.
+4. `Server.shell` calls `Manager.Shell`. That asks the engine whether it holds sessions at all (`engine.NoSessions`) and then calls `use`.
+   A suspended sandbox wakes here. An engine without sessions refuses before that.
+5. `Shell` calls `Engine.ExecTTY` with the size, or `Engine.ExecPipes` for a session without a terminal.
+   Without a program it uses `shellArgv`, which hands the terminal to `bash` where the image has it.
+6. `Docker.ExecTTY` creates the exec with `Tty` and `ConsoleSize`, starts it on a hijacked connection, and then calls `POST /exec/{id}/resize`.
    The resize is necessary: Docker with gVisor gave the terminal no size from the exec alone.
-6. `lease.attach` ties the stream to the lease. A reset then cuts the session, and the close of the stream ends the lease.
-7. `Server.shell` takes the connection with `http.Hijacker` and writes `101 Switching Protocols`.
-8. One goroutine reads the frames of the client. A data frame goes to the terminal; a resize frame calls `Shell.Resize`.
-9. The handler reads what the terminal shows and sends it as data frames.
-10. At the end of the stream, `Shell.Wait` asks the engine for the exit code.
-11. The handler sends the exit frame and closes the connection.
+   A resize that fails after the process started gives `engine.ErrSessionStarted`, and `Manager.Shell` then sends the hangup.
+7. `Docker.ExecPipes` creates the exec without `Tty`. The engine then puts the two outputs on one stream, and `splitStream` reads them apart.
+8. `lease.attach` ties the stream to the lease. A reset then cuts the session, and the close of the stream ends the lease.
+9. `Server.shell` takes the connection with `http.Hijacker` and writes `101 Switching Protocols`.
+   A failure of either sends the hangup: the client cannot learn that the session started.
+10. One goroutine reads the frames of the client. A resize frame calls `Shell.Resize`.
+    A data frame and an end-of-input frame go to a second goroutine.
+    That one writes them to the program, in the order they came.
+11. The handler reads what the program writes and sends it as data frames. A session without a terminal reads its error output as well, in a goroutine, and sends error frames.
+12. At the end of both, `Shell.Ended` says whether the sandbox is what ended the session. If it is, the client gets no exit frame.
+13. Else `Shell.Wait` asks the engine for the exit code, and the handler sends the exit frame.
+14. `endStream` closes the write half of the connection. It then reads away what the client still sends, so that the close is not a reset.
 
 A terminal has one stream in each direction, so the engine sends the bytes with no header: `Docker.ExecTTY` does not use `demux`.
 If the client goes away, the handler calls `Shell.HangUp`.
 The engine keeps the terminal of the exec open after the daemon closes its connection to it, so nothing in the sandbox sees a hangup.
 `HangUp` thus runs one command in the sandbox, through the helper, that sends `SIGHUP` to each process with the session's `BOXFORK_SESSION`.
-If the sandbox goes while the session is open, the engine has no exit status to give, and the client gets no exit frame.
+The helper does that work itself (`guest hangup`), so the image needs no program for it.
+
+
+`Manager.EndSessions` does the same for each open session when the daemon stops.
+`Manager.New` does it for every session that a daemon before it left in a sandbox.
 
 ### Read a file
 

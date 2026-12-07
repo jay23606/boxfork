@@ -159,11 +159,24 @@ A terminal is not a command. These are the differences from `boxfork exec`:
 - The size of your terminal goes to the sandbox, also each time you change the size of your window.
 - The exit status of `boxfork shell` is the exit status of the program.
 
-A session also works with a pipe. Then boxfork changes no settings of your terminal:
+### A session with a pipe
+
+A session also works with a pipe or a file for its input:
 
 ```sh
-$ printf 'echo hello\nexit 0\n' | boxfork shell "$sb"
+$ printf 'ls /etc | wc -l\n' | boxfork shell "$sb"
+94
+$ boxfork shell "$sb" -- make 2> errors.txt
 ```
+
+The program then gets no terminal, as with `ssh` without `-t`. Thus:
+
+- The end of your input is the end of the input of the program. A shell reads an end of file there and ends.
+- Each byte reaches the program as it is, so a file of any kind goes through a session.
+- The two outputs stay apart: the output of the program is the output of `boxfork shell`, and its error output is the error output.
+- boxfork changes no settings of your own terminal.
+
+Give `--tty` for a terminal in the sandbox although your input is a pipe, and `--no-tty` for the other way round.
 
 A session follows the same rules as a command:
 
@@ -174,6 +187,8 @@ A session follows the same rules as a command:
 - One sandbox takes more than one session at the same time. Each session has its own size.
 - A session does not use the kept connection. The engine starts the program for each session.
 - If you go away, for example when your window closes, the daemon ends the program of the session.
+  It sends `SIGHUP` to each process of the session, which it finds by a mark in the environment.
+  The mark reaches more than the hangup of a real terminal does: also a process under `setsid`, and one in a pane of `tmux`.
   A program that ignores a hangup stays until the sandbox goes.
 
 A session is not available everywhere yet:

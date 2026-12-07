@@ -22,8 +22,10 @@ func TestATerminalSessionThroughAControlServiceIsRefused(t *testing.T) {
 	}
 	e, _ := body["error"].(map[string]any)
 	msg, _ := e["message"].(string)
-	if !strings.Contains(msg, "cluster") {
-		t.Fatalf("the answer does not say where to open one: %q", msg)
+	for _, want := range []string{"cluster", "GET /v1/clusters", "not known here"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("the answer does not hold %q: %q", want, msg)
+		}
 	}
 
 	// The same for a sandbox that the control service does not know: the
