@@ -200,19 +200,25 @@ func (c *Client) request(ctx context.Context, method, path string, query url.Val
 	}
 	if res.StatusCode >= 400 {
 		defer res.Body.Close()
-		raw, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
-		var e struct {
-			Error struct {
-				Code    string `json:"code"`
-				Message string `json:"message"`
-			} `json:"error"`
-		}
-		if json.Unmarshal(raw, &e) != nil || e.Error.Message == "" {
-			e.Error.Code, e.Error.Message = "http_error", fmt.Sprintf("the daemon answered %s", res.Status)
-		}
-		return nil, &Error{Status: res.StatusCode, Code: e.Error.Code, Message: e.Error.Message}
+		return nil, answerErr(res)
 	}
 	return res, nil
+}
+
+// answerErr reads the daemon's error body. An answer that is not one of
+// those still becomes an Error, so a caller always gets a code.
+func answerErr(res *http.Response) *Error {
+	raw, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	var e struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(raw, &e) != nil || e.Error.Message == "" {
+		e.Error.Code, e.Error.Message = "http_error", fmt.Sprintf("the daemon answered %s", res.Status)
+	}
+	return &Error{Status: res.StatusCode, Code: e.Error.Code, Message: e.Error.Message}
 }
 
 func unwrapURL(err error) error {

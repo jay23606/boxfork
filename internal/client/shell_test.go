@@ -1,0 +1,132 @@
+package client_test
+
+import (
+	"bufio"
+	"errors"
+	"io"
+	"strings"
+	"testing"
+
+	"boxfork/internal/client"
+)
+
+// awaitShown reads from a terminal until it has shown want.
+func awaitShown(t *testing.T, r *bufio.Reader, want string) string {
+	t.Helper()
+	var seen []byte
+	for !strings.Contains(string(seen), want) {
+		b, err := r.ReadByte()
+		if err != nil {
+			t.Fatalf("the terminal ended before it showed %q; it showed %q: %v", want, seen, err)
+		}
+		seen = append(seen, b)
+	}
+	return string(seen)
+}
+
+// A session carries typing and the size of the terminal, and ends with the
+// exit code of the program.
+func TestShellSession(t *testing.T) {
+	c, _ := start(t, 0)
+	sb, err := c.Create(ctx, client.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sh, err := c.Shell(ctx, sb.ID, client.ShellOptions{Cols: 100, Rows: 40})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sh.Close()
+	r := bufio.NewReader(sh)
+
+	if _, err := io.WriteString(sh, "size\n"); err != nil {
+		t.Fatal(err)
+	}
+	if got := awaitShown(t, r, "x40"); !strings.Contains(got, "100x40") {
+		t.Fatalf("the terminal is %q, want 100x40", got)
+	}
+	if err := sh.Resize(132, 50); err != nil {
+		t.Fatal(err)
+	}
+	awaitShown(t, r, "resized 132x50")
+
+	if _, err := io.WriteString(sh, "exit 7\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadAll(r); err != nil {
+		t.Fatalf("reading to the end of the session: %v", err)
+	}
+	code, ok := sh.ExitCode()
+	if !ok || code != 7 {
+		t.Fatalf("the session ended with %d (given: %v), want 7", code, ok)
+	}
+}
+
+// EndInput says that nothing more will be typed, so a shell that reads its
+// input ends. It is what a client does when its own input is a pipe that
+// reached its end.
+func TestShellSessionEndInput(t *testing.T) {
+	c, _ := start(t, 0)
+	sb, err := c.Create(ctx, client.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sh, err := c.Shell(ctx, sb.ID, client.ShellOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sh.Close()
+	if err := sh.EndInput(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadAll(sh); err != nil {
+		t.Fatalf("reading to the end of the session: %v", err)
+	}
+	if code, ok := sh.ExitCode(); !ok || code != 0 {
+		t.Fatalf("the session ended with %d (given: %v), want 0", code, ok)
+	}
+}
+
+// A sandbox that is killed under an open session ends it, and the client is
+// told that the program's own end is not known.
+func TestShellSessionCutShortByAKill(t *testing.T) {
+	c, _ := start(t, 0)
+	sb, err := c.Create(ctx, client.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sh, err := c.Shell(ctx, sb.ID, client.ShellOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sh.Close()
+	r := bufio.NewReader(sh)
+	if _, err := io.WriteString(sh, "alive\n"); err != nil {
+		t.Fatal(err)
+	}
+	awaitShown(t, r, "alive")
+
+	if err := c.Kill(ctx, sb.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadAll(r); !errors.Is(err, client.ErrShellCutShort) {
+		t.Fatalf("reading the terminal of a killed sandbox: %v, want ErrShellCutShort", err)
+	}
+	if code, ok := sh.ExitCode(); ok {
+		t.Fatalf("a cut session gave the exit code %d; there is none", code)
+	}
+}
+
+// A session the daemon refuses is an error with the API's code, as every
+// other call is.
+func TestShellSessionRefused(t *testing.T) {
+	c, _ := start(t, 0)
+	var apiErr *client.Error
+	_, err := c.Shell(ctx, "sbx_nope", client.ShellOptions{})
+	if !errors.As(err, &apiErr) || apiErr.Code != "sandbox_not_found" {
+		t.Fatalf("a session in a sandbox that does not exist: %v", err)
+	}
+	if !client.IsNotFound(err) {
+		t.Fatalf("IsNotFound said no for %v", err)
+	}
+}

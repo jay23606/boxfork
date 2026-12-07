@@ -2,6 +2,7 @@ package enginetest
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"strconv"
 	"strings"
@@ -19,8 +20,9 @@ import (
 //	exit <code>  it ends the session with that exit code
 //
 // A resize writes one line, "resized <cols>x<rows>", which stands for the
-// SIGWINCH that a real program gets. Input that ends, or a container that
-// goes, ends the session with exit code 0.
+// SIGWINCH that a real program gets. The end-of-file character, Ctrl-D, ends
+// the session with exit code 0, as a shell ends when its input ends. So does
+// a container that goes.
 
 // ExecTTY starts a scripted terminal in a container.
 func (f *Fake) ExecTTY(_ context.Context, id string, spec engine.ExecSpec, cols, rows uint16) (*engine.ExecStream, error) {
@@ -46,14 +48,16 @@ func (f *Fake) ExecTTY(_ context.Context, id string, spec engine.ExecSpec, cols,
 			return stream, nil
 		}
 	}
-	t := &fakeTTY{cols: cols, rows: rows, exit: make(chan int, 1)}
+	t := &fakeTTY{cols: cols, rows: rows, gone: make(chan struct{})}
 	t.shown.cond = sync.NewCond(&t.shown.mu)
 	f.mu.Lock()
 	if f.streams == nil {
 		f.streams = map[string][]func(){}
 	}
-	// A container that goes takes its terminal with it, as a real engine does.
-	f.streams[id] = append(f.streams[id], func() { t.end(0) })
+	// A container that goes takes its terminal with it, as a real engine
+	// does, and with it the exit status of the process: the engine keeps an
+	// exec of a container it no longer has.
+	f.streams[id] = append(f.streams[id], t.lose)
 	f.ttys = append(f.ttys, t)
 	f.mu.Unlock()
 	return &engine.ExecStream{
@@ -129,6 +133,9 @@ func (s *shown) close() {
 	s.cond.Broadcast()
 }
 
+// eof is the end-of-file character, Ctrl-D.
+const eof = 0x04
+
 // fakeTTY is one scripted terminal.
 type fakeTTY struct {
 	shown shown
@@ -138,7 +145,11 @@ type fakeTTY struct {
 	line       []byte
 	done       bool
 
-	exit chan int
+	// code is the exit code, or nil for a session that ended with none. It
+	// is set before gone is closed.
+	code *int
+	// gone is closed when the session ends, with or without a code.
+	gone chan struct{}
 }
 
 // Write takes what was typed. It echoes it and acts on each whole line.
@@ -151,6 +162,10 @@ func (t *fakeTTY) Write(p []byte) (int, error) {
 	var say []string
 	code, ending := 0, false
 	for _, b := range p {
+		if b == eof {
+			ending = true
+			continue
+		}
 		if b != '\n' && b != '\r' {
 			t.line = append(t.line, b)
 			continue
@@ -194,15 +209,21 @@ func (t *fakeTTY) resize(cols, rows uint16) error {
 }
 
 // end ends the session with an exit code, once.
-func (t *fakeTTY) end(code int) {
+func (t *fakeTTY) end(code int) { t.stop(&code) }
+
+// lose ends the session with no exit status, as a container that goes takes
+// the exec of its terminal with it.
+func (t *fakeTTY) lose() { t.stop(nil) }
+
+func (t *fakeTTY) stop(code *int) {
 	t.mu.Lock()
 	if t.done {
 		t.mu.Unlock()
 		return
 	}
-	t.done = true
+	t.done, t.code = true, code
 	t.mu.Unlock()
-	t.exit <- code
+	close(t.gone)
 	t.shown.close()
 }
 
@@ -214,11 +235,15 @@ func (t *fakeTTY) ended() bool {
 
 func (t *fakeTTY) wait(ctx context.Context) (int, error) {
 	select {
-	case code := <-t.exit:
-		// Kept for a second caller, as the engine keeps an exec's status.
-		t.exit <- code
-		return code, nil
+	case <-t.gone:
 	case <-ctx.Done():
 		return 0, ctx.Err()
 	}
+	t.mu.Lock()
+	code := t.code
+	t.mu.Unlock()
+	if code == nil {
+		return 0, fmt.Errorf("no such exec: %w", engine.ErrNotFound)
+	}
+	return *code, nil
 }
