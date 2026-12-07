@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"time"
 
@@ -49,17 +50,31 @@ const (
 // variable. HangUp does that.
 const SessionEnv = "BOXFORK_SESSION"
 
-// hangUp ends what a session left running. It reads the environment of each
-// process, and the hangup is the signal that a program gets when a real
-// terminal goes away.
+// EverySession is the mark of every terminal session of a sandbox: the
+// name of the variable with no value. A daemon that starts uses it, because
+// each session it finds in a running sandbox is one a daemon before it
+// left there.
+const EverySession = SessionEnv + "="
+
+// hangUpShell ends what a session left running in a sandbox whose helper
+// does not have the hangup command: one of an earlier build.
+//
+// It reads the environment of each process and sends the hangup to those
+// that carry the mark. It needs tr and grep, which an image does not have
+// to have, so it says when they are missing: a hangup that could not be
+// sent must not be reported as done.
 //
 // The redirection of the error output comes before the one of the input, so
 // that a process that ends while the loop runs prints nothing.
-const hangUp = `for d in /proc/[0-9]*; do tr '\0' '\n' 2>/dev/null < "$d/environ" | ` +
-	`grep -qxF "$BOXFORK_HANGUP" && kill -HUP "${d#/proc/}" 2>/dev/null; done; exit 0`
+const hangUpShell = `for p in tr grep; do command -v $p >/dev/null 2>&1 || ` +
+	`{ echo "this image has no $p, so the hangup of an older helper could not be sent" >&2; exit 1; }; done; ` +
+	`for d in /proc/[0-9]*; do case "$BOXFORK_HANGUP" in ` +
+	`*=) tr '\0' '\n' 2>/dev/null < "$d/environ" | grep -q "^$BOXFORK_HANGUP" && kill -HUP "${d#/proc/}" 2>/dev/null ;; ` +
+	`*) tr '\0' '\n' 2>/dev/null < "$d/environ" | grep -qxF "$BOXFORK_HANGUP" && kill -HUP "${d#/proc/}" 2>/dev/null ;; ` +
+	`esac; done; exit 0`
 
-// hangUpEnv names the variable that carries the mark to the hangup command.
-// It is not SessionEnv: a process of that command must not match itself.
+// hangUpEnv names the variable that carries the mark to the line of shell.
+// It is not SessionEnv: a process of that line must not match itself.
 const hangUpEnv = "BOXFORK_HANGUP"
 
 // hangUpWait bounds the hangup. It is a command of the daemon's own, and
@@ -169,19 +184,131 @@ func (m *Manager) Shell(ctx context.Context, id string, req ShellRequest) (*Shel
 // a real terminal that is closed, and the timeout of the sandbox is what
 // ends it then.
 func (s *Shell) HangUp(ctx context.Context) error {
+	return s.m.HangUp(ctx, s.id, SessionEnv+"="+s.mark)
+}
+
+// HangUp ends the processes that carry mark in a sandbox. mark is one
+// session, such as "BOXFORK_SESSION=term_abc", or EverySession.
+//
+// It is best effort for a program that ignores the hangup, as it is on a
+// real terminal that is closed, and the timeout of the sandbox is what ends
+// it then. It is not best effort about the sending: a hangup that could not
+// be sent is an error, never an answer that it was done.
+func (m *Manager) HangUp(ctx context.Context, id, mark string) error {
+	containerID, err := m.hangUpTarget(id, mark)
+	if containerID == "" {
+		return err
+	}
+	// The helper does the work; it needs nothing of the image.
+	line, err := m.askAs(ctx, containerID, "", hangUpWait, "hangup", mark)
+	if err != nil {
+		if strings.Contains(err.Error(), "unknown command") {
+			// A sandbox of an earlier build carries a helper without the
+			// command. A line of shell is what the daemon of that build
+			// used, and it is still what this sandbox understands.
+			return m.hangUpWithShell(ctx, id, mark)
+		}
+		return fmt.Errorf("the sandbox could not end what the terminal session left: %w", err)
+	}
+	if word, detail, _ := strings.Cut(line, " "); word != guest.HangUpOK {
+		return fmt.Errorf("the sandbox could not end what the terminal session left: %s", detail)
+	}
+	return nil
+}
+
+// addHangUp records a hangup to send once the sandbox can take one. The
+// mark of every session covers each other mark, so it replaces them.
+//
+// The caller holds the manager's lock.
+func (rec *record) addHangUp(mark string) {
+	if mark == EverySession {
+		rec.hangUps = []string{mark}
+		return
+	}
+	for _, had := range rec.hangUps {
+		if had == mark || had == EverySession {
+			return
+		}
+	}
+	rec.hangUps = append(rec.hangUps, mark)
+}
+
+// takeHangUps gives the hangups a sandbox still waits for, and forgets
+// them. A hangup that then fails is recorded again.
+//
+// The caller holds the manager's lock.
+func (rec *record) takeHangUps() []string {
+	marks := rec.hangUps
+	rec.hangUps = nil
+	return marks
+}
+
+// sendPendingHangUps ends what the sessions of a sandbox left running, for
+// each hangup that waited for the sandbox to be able to take one. It is
+// called after a resume and after a daemon finds a sandbox that a daemon
+// before it left running.
+func (m *Manager) sendPendingHangUps(ctx context.Context, id string) {
+	m.mu.Lock()
+	rec, ok := m.boxes[id]
+	if !ok {
+		m.mu.Unlock()
+		return
+	}
+	marks := rec.takeHangUps()
+	m.mu.Unlock()
+	for _, mark := range marks {
+		if err := m.HangUp(ctx, id, mark); err != nil {
+			m.cfg.Log.Warn("what a terminal session left running could not be ended", "sandbox", id, "error", err)
+			// Not done, so it is not forgotten: the next resume tries again.
+			m.mu.Lock()
+			if cur, ok := m.boxes[id]; ok {
+				cur.addHangUp(mark)
+			}
+			m.mu.Unlock()
+		}
+	}
+}
+
+// hangUpTarget gives the container to send a hangup to. An empty container
+// and no error means that there is nothing left to end.
+func (m *Manager) hangUpTarget(id, mark string) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rec, ok := m.boxes[id]
+	switch {
+	case !ok || rec.hidden():
+		// The sandbox is gone, and what the session ran went with it.
+		return "", nil
+	case rec.resetDone != nil || rec.State == StateSuspended || rec.ContainerID == "":
+		// A reset gives the sandbox another container, and a suspended
+		// sandbox has none at all. Either way the processes of the session
+		// went with the container they ran in.
+		return "", nil
+	case rec.State == StatePaused:
+		// Every process of a paused sandbox is frozen and no command runs
+		// in it. So the hangup waits for the resume, and it is not done.
+		rec.addHangUp(mark)
+		return "", fmt.Errorf("the sandbox is paused, so what the terminal session left is not ended yet; the daemon ends it when the sandbox resumes")
+	}
+	return rec.ContainerID, nil
+}
+
+// hangUpWithShell sends the hangup to a sandbox whose helper does not have
+// the command.
+func (m *Manager) hangUpWithShell(ctx context.Context, id, mark string) error {
 	spec := guest.RunSpec{
-		Cmd:       hangUp,
-		Env:       map[string]string{hangUpEnv: SessionEnv + "=" + s.mark},
+		Cmd:       hangUpShell,
+		Env:       map[string]string{hangUpEnv: mark},
 		TimeoutMS: hangUpWait.Milliseconds(),
 	}
-	res, err := s.m.Run(ctx, s.id, spec, nil, 4<<10)
+	res, err := m.Run(ctx, id, spec, nil, 4<<10)
 	switch {
-	case errors.Is(err, ErrNotFound), errors.Is(err, ErrPaused), errors.Is(err, ErrReset):
-		// The sandbox is gone, frozen or in another container. What the
-		// session ran is gone with it, or is nobody's to end.
+	case errors.Is(err, ErrNotFound), errors.Is(err, ErrReset):
+		// The sandbox is gone or in another container, and what the session
+		// ran went with it.
 		return nil
 	case err != nil:
-		return err
+		return fmt.Errorf("the sandbox could not end what the terminal session left: %w", err)
 	case res.ExitCode != 0:
 		return fmt.Errorf("the sandbox could not end what the terminal session left: %s", res.Stderr)
 	}

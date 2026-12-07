@@ -3,14 +3,17 @@ package sandbox
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"boxfork/internal/engine"
+	"boxfork/internal/guest"
 )
 
 // session opens a terminal in a sandbox and gives back the shell with a
@@ -366,5 +369,193 @@ func TestAShellSessionCannotSetTheGPUVariable(t *testing.T) {
 	_, err := e.m.Shell(context.Background(), sb.ID, ShellRequest{Env: map[string]string{gpuEnv: "all"}})
 	if !errors.As(err, &inv) {
 		t.Fatalf("a session that set %s: %v, want InvalidError", gpuEnv, err)
+	}
+}
+
+// markOf gives the mark of the session a terminal was started with.
+func markOf(t *testing.T, env []string) string {
+	t.Helper()
+	for _, kv := range env {
+		if name, value, _ := strings.Cut(kv, "="); name == SessionEnv {
+			return value
+		}
+	}
+	t.Fatalf("no %s in %v", SessionEnv, env)
+	return ""
+}
+
+// The hangup goes to the helper, which needs nothing of the image, and it
+// names one session: a second session in the same sandbox stays.
+func TestAHangUpAsksTheHelperAndEndsOneSession(t *testing.T) {
+	e := setup(t, 0, nil)
+	sb := mustCreate(t, e.m, CreateRequest{})
+	var envs [][]string
+	e.eng.TTYHook = func(_ string, spec engine.ExecSpec, _, _ uint16) *engine.ExecStream {
+		envs = append(envs, spec.Env)
+		return nil
+	}
+	first, _ := session(t, e.m, sb.ID, ShellRequest{})
+	session(t, e.m, sb.ID, ShellRequest{})
+	if open := e.eng.TTYsOpen(); open != 2 {
+		t.Fatalf("%d terminals are open, want 2", open)
+	}
+
+	if err := first.HangUp(context.Background()); err != nil {
+		t.Fatalf("the hangup: %v", err)
+	}
+	calls := e.eng.HangUps()
+	want := SessionEnv + "=" + markOf(t, envs[0])
+	if len(calls) != 1 || calls[0].Container != containerOf(t, e, sb.ID) || calls[0].Mark != want {
+		t.Fatalf("the daemon sent %+v, want one hangup of %s in %s", calls, want, sb.ID)
+	}
+	if open := e.eng.TTYsOpen(); open != 1 {
+		t.Fatalf("%d terminals are open after one hangup, want 1", open)
+	}
+}
+
+// A sandbox whose helper does not know the command gets the hangup the old
+// way: a line of shell that the daemon of that build used, with the mark of
+// the session in it.
+func TestAHangUpInASandboxOfAnEarlierBuildUsesAShell(t *testing.T) {
+	e := setup(t, 0, nil)
+	sb := mustCreate(t, e.m, CreateRequest{})
+	var envs [][]string
+	e.eng.TTYHook = func(_ string, spec engine.ExecSpec, _, _ uint16) *engine.ExecStream {
+		envs = append(envs, spec.Env)
+		return nil
+	}
+	sh, _ := session(t, e.m, sb.ID, ShellRequest{})
+
+	var mu sync.Mutex
+	var asked int
+	var ran []guest.RunSpec
+	e.eng.ExecIn = func(_ string, spec engine.ExecSpec) *engine.ExecStream {
+		switch {
+		case len(spec.Argv) >= 2 && spec.Argv[1] == "hangup":
+			// What a helper of the build before answers, and how it ends.
+			mu.Lock()
+			asked++
+			mu.Unlock()
+			s := newStandIn(`guest: unknown command "hangup"`)
+			s.toDaemon.Close()
+			return s.stream
+		case isServe(spec):
+			s := newStandIn("")
+			go func() {
+				s.hello()
+				for {
+					typ, id, p, err := guest.ReadMux(s.fromDaemon)
+					if err != nil {
+						return
+					}
+					if typ != guest.FrameSpec {
+						continue
+					}
+					var got guest.RunSpec
+					json.Unmarshal(p, &got)
+					mu.Lock()
+					ran = append(ran, got)
+					mu.Unlock()
+					started, _ := json.Marshal(guest.Started{PID: 7})
+					exit, _ := json.Marshal(guest.Exit{})
+					guest.WriteMux(s.toDaemon, guest.FrameStarted, id, started)
+					guest.WriteMux(s.toDaemon, guest.FrameExit, id, exit)
+				}
+			}()
+			return s.stream
+		}
+		return nil
+	}
+
+	if err := sh.HangUp(context.Background()); err != nil {
+		t.Fatalf("the hangup in a sandbox of an earlier build: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if asked != 1 {
+		t.Fatalf("the daemon asked the helper's command %d times, want 1", asked)
+	}
+	if len(ran) != 1 {
+		t.Fatalf("the daemon ran %d commands the old way, want 1: %+v", len(ran), ran)
+	}
+	mark := SessionEnv + "=" + markOf(t, envs[0])
+	if ran[0].Env[hangUpEnv] != mark {
+		t.Fatalf("the line of shell was given %q, want %q", ran[0].Env[hangUpEnv], mark)
+	}
+	for _, want := range []string{"/proc/", "kill -HUP", "command -v"} {
+		if !strings.Contains(ran[0].Cmd, want) {
+			t.Fatalf("the line of shell %q does not hold %q", ran[0].Cmd, want)
+		}
+	}
+}
+
+// A paused sandbox takes no command, so the hangup is not done, and the
+// daemon says so instead of reporting it as done. The resume sends it.
+func TestAHangUpForAPausedSandboxWaitsForTheResume(t *testing.T) {
+	e := setup(t, 0, nil)
+	ctx := context.Background()
+	sb := mustCreate(t, e.m, CreateRequest{})
+	sh, _ := session(t, e.m, sb.ID, ShellRequest{})
+	if _, err := e.m.Pause(ctx, sb.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := sh.HangUp(ctx); err == nil {
+		t.Fatal("the hangup for a paused sandbox was reported as done")
+	}
+	if calls := e.eng.HangUps(); len(calls) != 0 {
+		t.Fatalf("the daemon sent %+v to a paused sandbox, want none", calls)
+	}
+	if open := e.eng.TTYsOpen(); open != 1 {
+		t.Fatalf("%d terminals are open, want 1", open)
+	}
+
+	if _, err := e.m.Resume(ctx, sb.ID); err != nil {
+		t.Fatal(err)
+	}
+	if calls := e.eng.HangUps(); len(calls) != 1 || calls[0].Container != containerOf(t, e, sb.ID) {
+		t.Fatalf("after the resume the daemon sent %+v, want one hangup in %s", calls, sb.ID)
+	}
+	if open := e.eng.TTYsOpen(); open != 0 {
+		t.Fatalf("%d terminals are open after the resume, want 0", open)
+	}
+}
+
+// A daemon that starts ends the sessions that a daemon before it left in a
+// sandbox that still runs. Such a session has no client left, and a process
+// of it would keep its sandbox from being suspended.
+func TestADaemonThatStartsEndsTheSessionsOfTheDaemonBeforeIt(t *testing.T) {
+	e := setup(t, 0, nil)
+	ctx := context.Background()
+	runs := mustCreate(t, e.m, CreateRequest{})
+	paused := mustCreate(t, e.m, CreateRequest{})
+	session(t, e.m, runs.ID, ShellRequest{})
+	session(t, e.m, paused.ID, ShellRequest{})
+	if _, err := e.m.Pause(ctx, paused.ID); err != nil {
+		t.Fatal(err)
+	}
+	if open := e.eng.TTYsOpen(); open != 2 {
+		t.Fatalf("%d terminals are open, want 2", open)
+	}
+
+	// The daemon stops and another starts on the same state file.
+	m2, err := New(ctx, e.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := e.eng.HangUps()
+	if len(calls) != 1 || calls[0].Container != containerOf(t, e, runs.ID) || calls[0].Mark != EverySession {
+		t.Fatalf("the daemon sent %+v, want one hangup of %s in %s", calls, EverySession, runs.ID)
+	}
+	if open := e.eng.TTYsOpen(); open != 1 {
+		t.Fatalf("%d terminals are open after the daemon started, want 1", open)
+	}
+
+	// The paused sandbox takes no command. Its resume ends what was left.
+	if _, err := m2.Resume(ctx, paused.ID); err != nil {
+		t.Fatal(err)
+	}
+	if open := e.eng.TTYsOpen(); open != 0 {
+		t.Fatalf("%d terminals are open after the resume, want 0", open)
 	}
 }

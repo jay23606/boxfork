@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 
 	"boxfork/internal/engine"
+	"boxfork/internal/guest"
 )
 
 // A terminal in the test engine is a small scripted program, not a shell:
@@ -23,6 +25,12 @@ import (
 // SIGWINCH that a real program gets. The end-of-file character, Ctrl-D, ends
 // the session with exit code 0, as a shell ends when its input ends. So does
 // a container that goes.
+//
+// Closing the stream does NOT end the program, because a real engine keeps
+// the terminal of an exec open after the daemon closes its connection to
+// it: nothing in the sandbox sees that the terminal is gone. The program of
+// a closed stream stays, and TTYsOpen still counts it, until the hangup of
+// the daemon reaches it. That is why the hangup has a test that can fail.
 
 // ExecTTY starts a scripted terminal in a container.
 func (f *Fake) ExecTTY(_ context.Context, id string, spec engine.ExecSpec, cols, rows uint16) (*engine.ExecStream, error) {
@@ -48,7 +56,7 @@ func (f *Fake) ExecTTY(_ context.Context, id string, spec engine.ExecSpec, cols,
 			return stream, nil
 		}
 	}
-	t := &fakeTTY{cols: cols, rows: rows, gone: make(chan struct{})}
+	t := &fakeTTY{container: id, cols: cols, rows: rows, env: slices.Clone(spec.Env), gone: make(chan struct{})}
 	t.shown.cond = sync.NewCond(&t.shown.mu)
 	f.mu.Lock()
 	if f.streams == nil {
@@ -66,7 +74,9 @@ func (f *Fake) ExecTTY(_ context.Context, id string, spec engine.ExecSpec, cols,
 		Stderr: func() string { return "" },
 		Resize: func(_ context.Context, cols, rows uint16) error { return t.resize(cols, rows) },
 		Wait:   t.wait,
-		Closer: closer(func() error { t.end(0); return nil }),
+		// The daemon's end of the stream only. The program stays, as it
+		// stays on a real engine, until the hangup reaches it.
+		Closer: closer(func() error { t.detach(); return nil }),
 	}, nil
 }
 
@@ -75,6 +85,26 @@ func (f *Fake) TTYs() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return len(f.ttys)
+}
+
+// HangUp ends each terminal of a container whose session the mark names, as
+// the hangup of the daemon does in a real sandbox, and reports how many it
+// ended. The match is the helper's own (guest.MarkedBy), so the test engine
+// and the helper agree on what one hangup ends. One hangup reaches one
+// container, because it is one command in one sandbox.
+func (f *Fake) HangUp(container, mark string) int {
+	f.mu.Lock()
+	ttys := append([]*fakeTTY(nil), f.ttys...)
+	f.mu.Unlock()
+	n := 0
+	for _, t := range ttys {
+		if t.container != container || t.ended() || !guest.MarkedBy(t.env, mark) {
+			continue
+		}
+		t.hangUp()
+		n++
+	}
+	return n
 }
 
 // TTYsOpen is how many of those terminals have not ended.
@@ -139,11 +169,19 @@ const eof = 0x04
 // fakeTTY is one scripted terminal.
 type fakeTTY struct {
 	shown shown
+	// container is the container the session runs in, and env is the
+	// environment it started with: the hangup reads the session's mark from
+	// that environment.
+	container string
+	env       []string
 
 	mu         sync.Mutex
 	cols, rows uint16
 	line       []byte
-	done       bool
+	// detached is set when the daemon closed its end of the stream. The
+	// program is still there: only the hangup ends it.
+	detached bool
+	done     bool
 
 	// code is the exit code, or nil for a session that ended with none. It
 	// is set before gone is closed.
@@ -155,7 +193,7 @@ type fakeTTY struct {
 // Write takes what was typed. It echoes it and acts on each whole line.
 func (t *fakeTTY) Write(p []byte) (int, error) {
 	t.mu.Lock()
-	if t.done {
+	if t.done || t.detached {
 		t.mu.Unlock()
 		return 0, io.ErrClosedPipe
 	}
@@ -211,6 +249,25 @@ func (t *fakeTTY) resize(cols, rows uint16) error {
 // end ends the session with an exit code, once.
 func (t *fakeTTY) end(code int) { t.stop(&code) }
 
+// hangUp ends the program as the hangup of a terminal does: the code of a
+// program that SIGHUP ended, which a shell reports as 128 and the number of
+// the signal.
+func (t *fakeTTY) hangUp() { t.end(129) }
+
+// detach closes the daemon's end of the stream. What the terminal shows
+// reaches nobody from now on, and the daemon can type nothing more, but the
+// program itself stays: that is what a real engine does.
+func (t *fakeTTY) detach() {
+	t.mu.Lock()
+	if t.done || t.detached {
+		t.mu.Unlock()
+		return
+	}
+	t.detached = true
+	t.mu.Unlock()
+	t.shown.close()
+}
+
 // lose ends the session with no exit status, as a container that goes takes
 // the exec of its terminal with it.
 func (t *fakeTTY) lose() { t.stop(nil) }
@@ -254,4 +311,26 @@ func (f *Fake) NoTerminals() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.NoTerminalsWhy
+}
+
+// HangUpCall is one hangup the daemon sent to a container.
+type HangUpCall struct {
+	Container string
+	Mark      string
+}
+
+// HangUps are the hangups the daemon sent, oldest first.
+func (f *Fake) HangUps() []HangUpCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.hangUps)
+}
+
+// oneLine is a stream that answers one line, as a helper command does.
+func oneLine(line string) *engine.ExecStream {
+	return &engine.ExecStream{
+		Stdin: io.Discard, Stdout: strings.NewReader(line + "\n"),
+		Stderr: func() string { return "" },
+		Closer: closer(func() error { return nil }),
+	}
 }

@@ -1,7 +1,6 @@
 package guest
 
 import (
-	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -81,9 +80,6 @@ func hangUpIn(dir string, self int, mark string, kill func(pid int) error) (int,
 	if err != nil {
 		return 0, err
 	}
-	name, value, _ := strings.Cut(mark, "=")
-	want := []byte(mark)
-	prefix := []byte(name + "=")
 	n, seen := 0, false
 	for _, e := range entries {
 		pid, err := strconv.Atoi(e.Name())
@@ -100,7 +96,7 @@ func hangUpIn(dir string, self int, mark string, kill func(pid int) error) (int,
 			// is another user's to read. Either way it is not ended here.
 			continue
 		}
-		if !hasEntry(raw, want, prefix, value == "") {
+		if !MarkedBy(environOf(raw), mark) {
 			continue
 		}
 		if err := kill(pid); err != nil {
@@ -118,18 +114,32 @@ func hangUpIn(dir string, self int, mark string, kill func(pid int) error) (int,
 	return n, nil
 }
 
-// hasEntry reports whether an environ file holds the entry. The entries are
-// separated by a zero byte. With any set, an entry that starts with prefix
-// is enough, whatever its value.
-func hasEntry(raw, want, prefix []byte, any bool) bool {
-	for _, entry := range bytes.Split(raw, []byte{0}) {
-		if any {
-			if bytes.HasPrefix(entry, prefix) {
+// environOf reads the entries of an environ file, which a zero byte
+// separates.
+func environOf(raw []byte) []string {
+	return strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00")
+}
+
+// MarkedBy reports whether an environment holds the entry mark. It is how
+// the hangup picks the processes of one terminal session: the daemon gives
+// each session a mark such as "BOXFORK_SESSION=term_abc", and the program
+// of the session carries it, as does every process that program starts.
+//
+// A mark with no value, such as "BOXFORK_SESSION=", is every session.
+//
+// The helper matches the environment of a process with this, and the test
+// engine matches the environment of a session with it as well, so that the
+// two agree on what one hangup ends.
+func MarkedBy(env []string, mark string) bool {
+	name, value, _ := strings.Cut(mark, "=")
+	for _, entry := range env {
+		if value == "" {
+			if strings.HasPrefix(entry, name+"=") {
 				return true
 			}
 			continue
 		}
-		if bytes.Equal(entry, want) {
+		if entry == mark {
 			return true
 		}
 	}

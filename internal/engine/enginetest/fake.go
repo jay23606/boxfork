@@ -80,6 +80,11 @@ type Fake struct {
 	// NoTerminalsWhy, when set, is why this engine can hold no session at
 	// all, as engine.NoTerminals has it. Unset, the engine holds sessions.
 	NoTerminalsWhy string
+	// HangUpAnswer, when set and when it returns a line, is what the
+	// helper's hangup command answers with; no terminal is ended then.
+	HangUpAnswer func(id, mark string) string
+	// hangUps are the hangups the daemon sent, oldest first.
+	hangUps []HangUpCall
 	// TTYHook, when it returns a stream, stands in for the terminal of a
 	// shell session. Unset, the engine starts the scripted terminal of
 	// tty.go.
@@ -655,6 +660,21 @@ func (f *Fake) Exec(ctx context.Context, id string, spec engine.ExecSpec) (*engi
 	// here: there is no container, and this machine is not the sandbox.
 	if len(spec.Argv) == 2 && (spec.Argv[1] == "gpus" || spec.Argv[1] == "procs") {
 		return f.ask(id, spec.Argv[1]), nil
+	}
+	// Above all these two, which would otherwise look at the processes of
+	// the machine the tests run on. This one would signal them.
+	if len(spec.Argv) == 3 && spec.Argv[1] == "hangup" {
+		mark := spec.Argv[2]
+		f.mu.Lock()
+		f.hangUps = append(f.hangUps, HangUpCall{Container: id, Mark: mark})
+		answer := f.HangUpAnswer
+		f.mu.Unlock()
+		if answer != nil {
+			if line := answer(id, mark); line != "" {
+				return oneLine(line), nil
+			}
+		}
+		return oneLine(fmt.Sprintf("%s %d", guest.HangUpOK, f.HangUp(id, mark))), nil
 	}
 	// Above all this one, which would otherwise rewrite the resolver file
 	// of the machine the tests run on.
