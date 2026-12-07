@@ -2,6 +2,7 @@ package api
 
 import (
 	"bufio"
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -525,4 +527,218 @@ func awaitNoTTY(t *testing.T, eng *enginetest.Fake, what string) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("%s: a program of the session is still in the sandbox", what)
+}
+
+// scripted is a terminal a test drives itself: it shows what the test
+// gives it, and the test says when.
+type scripted struct {
+	shows  chan []byte
+	closed chan struct{}
+	once   sync.Once
+	// typed is closed when the daemon writes to the terminal.
+	typed chan struct{}
+	// write, when set, is what a write to the terminal gives back.
+	write error
+	// code is the exit code the engine keeps for the exec.
+	code int
+	left []byte
+}
+
+func newScripted(code int, write error) *scripted {
+	return &scripted{shows: make(chan []byte, 8), closed: make(chan struct{}), typed: make(chan struct{}), write: write, code: code}
+}
+
+// show gives the terminal something to draw.
+func (p *scripted) show(text string) { p.shows <- []byte(text) }
+
+// endProgram ends the program: what it showed is read first, and then the
+// stream ends.
+func (p *scripted) endProgram() { close(p.shows) }
+
+func (p *scripted) Read(b []byte) (int, error) {
+	for len(p.left) == 0 {
+		// A stream the daemon closed loses what was not read yet: the
+		// engine's connection for the exec is gone. It comes first, so a
+		// test of what reaches the client does not depend on a race.
+		select {
+		case <-p.closed:
+			return 0, io.ErrClosedPipe
+		default:
+		}
+		select {
+		case <-p.closed:
+			return 0, io.ErrClosedPipe
+		case text, ok := <-p.shows:
+			if !ok {
+				return 0, io.EOF
+			}
+			p.left = text
+		}
+	}
+	n := copy(b, p.left)
+	p.left = p.left[n:]
+	return n, nil
+}
+
+func (p *scripted) Write(b []byte) (int, error) {
+	p.once.Do(func() { close(p.typed) })
+	if p.write != nil {
+		return 0, p.write
+	}
+	return len(b), nil
+}
+
+func (p *scripted) stream() *engine.ExecStream {
+	return &engine.ExecStream{
+		Stdin: p, Stdout: p, Stderr: func() string { return "" },
+		Resize: func(context.Context, uint16, uint16) error { return nil },
+		Wait:   func(context.Context) (int, error) { return p.code, nil },
+		Closer: closerFunc(func() error { close(p.closed); return nil }),
+	}
+}
+
+type closerFunc func() error
+
+func (c closerFunc) Close() error { return c() }
+
+// Everything the program wrote reaches the client before the exit frame,
+// whatever the client sends meanwhile. A frame that arrives after the
+// program ended cannot be written to the terminal, and that must not close
+// the daemon's end of the stream while output is still unread in it.
+func TestAShellSessionShowsEverythingBeforeTheExitFrame(t *testing.T) {
+	c := newServer(t, nil)
+	sb := c.create(nil)
+	// The program writes to a terminal that has ended, so a write gives an
+	// error, as a closed engine connection does.
+	p := newScripted(5, io.ErrClosedPipe)
+	c.eng.TTYHook = func(string, engine.ExecSpec, uint16, uint16) *engine.ExecStream { return p.stream() }
+	s := c.openTerm(sb.ID, nil)
+
+	p.show("HEAD")
+	s.awaitShown("HEAD")
+	// The client types, and the terminal will not take it.
+	s.typeIn("x")
+	<-p.typed
+	// Only then does the program end, with TAIL still unread in the stream.
+	p.show("TAIL")
+	p.endProgram()
+
+	if got := s.awaitShown("TAIL"); !strings.Contains(got, "TAIL") {
+		t.Fatalf("the terminal showed %q, want TAIL", got)
+	}
+	if code := s.awaitExit(); code != 5 {
+		t.Fatalf("the session ended with %d, want 5", code)
+	}
+}
+
+// After the exit frame the daemon ends the stream in an order that is not a
+// reset: it closes its write side, so the client reads the exit frame and
+// then the end of the stream, and it reads away what the client still sends
+// until the client closes. A close while input is unread is a reset on the
+// other side, and a reset drops what the client has not read yet.
+func TestAShellSessionEndsTheStreamWithoutAReset(t *testing.T) {
+	c := newServer(t, nil)
+	sb := c.create(nil)
+	s := c.openTerm(sb.ID, nil)
+	s.typeIn("alive\n")
+	s.awaitShown("alive")
+
+	// The program ends, and the client keeps sending without reading: a
+	// person who pastes while a command ends does this.
+	s.typeIn("exit 3\n")
+	blob := make([]byte, 64<<10)
+	for i := 0; i < 8; i++ {
+		if err := WriteShellFrame(s.rw, ShellData, blob); err != nil {
+			break
+		}
+	}
+	if code := s.awaitExit(); code != 3 {
+		t.Fatalf("the session ended with %d, want 3", code)
+	}
+	// And then the end of the stream, not a reset.
+	if _, _, err := s.next("the end of the stream"); !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("after the exit frame the connection gave %v, want the end of the stream", err)
+	}
+}
+
+// A program that does not read its input holds nothing up: a resize still
+// reaches it, and a client that goes away is seen at once. The daemon reads
+// the connection all the while, because a connection nobody reads fills up.
+func TestAShellSessionWithAProgramThatReadsNoInputStillTakesAResize(t *testing.T) {
+	c := newServer(t, nil)
+	sb := c.create(nil)
+	// A terminal whose input never finishes, as a full input buffer is.
+	stuck := make(chan struct{})
+	t.Cleanup(func() { close(stuck) })
+	resized := make(chan [2]uint16, 4)
+	p := newScripted(0, nil)
+	st := p.stream()
+	st.Stdin = blockingWriter{stuck}
+	st.Resize = func(_ context.Context, cols, rows uint16) error {
+		resized <- [2]uint16{cols, rows}
+		return nil
+	}
+	c.eng.TTYHook = func(string, engine.ExecSpec, uint16, uint16) *engine.ExecStream { return st }
+	s := c.openTerm(sb.ID, nil)
+	p.show("ready")
+	s.awaitShown("ready")
+
+	// Typing that the program will never take.
+	s.typeIn("nobody reads this")
+	s.typeIn("nor this")
+	// The resize must not wait behind it.
+	s.resize(132, 50)
+	select {
+	case got := <-resized:
+		if got != [2]uint16{132, 50} {
+			t.Fatalf("the terminal was sized %v, want [132 50]", got)
+		}
+	case <-time.After(frameWait):
+		t.Fatal("a resize did not reach the sandbox while the program read no input")
+	}
+
+	// And a client that goes away is seen: the program is ended.
+	if err := s.rw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	awaitNoTTY(t, c.eng, "a client that went away while the program read no input")
+}
+
+// blockingWriter is an input that never finishes, as the input buffer of a
+// program that reads nothing is.
+type blockingWriter struct{ stuck chan struct{} }
+
+func (b blockingWriter) Write(p []byte) (int, error) {
+	<-b.stuck
+	return 0, io.ErrClosedPipe
+}
+
+// A sandbox that is killed or reset under a session gives the client the
+// end of the stream and no exit frame, and the daemon does not ask the
+// engine for a status that cannot exist.
+func TestAShellSessionOfAKilledSandboxAsksForNoExitStatus(t *testing.T) {
+	c := newServer(t, nil)
+	sb := c.create(nil)
+	// A terminal whose exec would answer with an exit code, as a real
+	// engine does for a container that is being removed.
+	var waits atomic.Int32
+	p := newScripted(137, nil)
+	st := p.stream()
+	st.Wait = func(context.Context) (int, error) {
+		waits.Add(1)
+		return 137, nil
+	}
+	c.eng.TTYHook = func(string, engine.ExecSpec, uint16, uint16) *engine.ExecStream { return st }
+	s := c.openTerm(sb.ID, nil)
+	p.show("alive")
+	s.awaitShown("alive")
+
+	c.want(http.StatusNoContent, "DELETE", "/v1/sandboxes/"+sb.ID, nil)
+	p.endProgram()
+	if _, _, err := s.next("the end of the session"); err == nil {
+		t.Fatal("the daemon sent a frame after the sandbox was killed")
+	}
+	if n := waits.Load(); n != 0 {
+		t.Fatalf("the daemon asked the engine for an exit status %d times, want 0", n)
+	}
 }

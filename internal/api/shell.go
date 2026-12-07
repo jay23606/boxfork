@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"boxfork/internal/sandbox"
@@ -114,6 +116,25 @@ func (b shellBody) size() (cols, rows uint16, err error) {
 // code once the terminal has ended.
 const shellWait = 30 * time.Second
 
+// shellWrite bounds the last write of a session, the exit frame. Every
+// other write to the client has no deadline, because a client that reads
+// slowly must slow the program down and not lose its output, as a terminal
+// does. The last one must end: a client that stopped reading would
+// otherwise hold the session, and with it the lease on its sandbox, open.
+const shellWrite = 30 * time.Second
+
+// shellLinger is how long the daemon reads away what a client sends after
+// the exit frame, before it closes. See endStream.
+const shellLinger = 10 * time.Second
+
+// shellTyped is how many frames of what a person typed wait for a terminal
+// that does not take them. The daemon must keep reading the connection, so
+// the typing waits in a queue, and what does not fit in it is dropped, as a
+// terminal drops what does not fit in the input buffer of its line
+// discipline. One frame, because only a program that reads none of its
+// input fills a buffer of a whole frame.
+const shellTyped = 1
+
 // upgraded reports whether a request asks for the connection of a session.
 // The HTTP rules have it that Connection carries a list of tokens and that
 // the case of neither header matters, so a proxy that adds its own token is
@@ -185,12 +206,19 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) error {
 		return nil
 	}
 
-	// What the person types, and the size of their terminal. The answer goes
-	// to gone before the session closes, so that the end below can tell a
-	// person who went away from a program that ended.
-	gone := make(chan bool, 1)
+	// What the person types, and the size of their terminal. The reader
+	// keeps reading until the client's own side ends, also once the terminal
+	// no longer takes what it sends: a connection the daemon stops reading
+	// fills up, and a close while input is unread is a reset on the other
+	// side. A reset drops what the client has not read, which is the end of
+	// the output and the exit frame.
+	reader := make(chan struct{})
+	var clientLeft atomic.Bool
 	go func() {
-		gone <- s.readShell(r, id, sh, buf)
+		defer close(reader)
+		s.readShell(r, id, sh, buf)
+		clientLeft.Store(true)
+		// The person is gone, so the terminal has nobody left to draw to.
 		sh.Close()
 	}()
 
@@ -198,15 +226,17 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) error {
 	// sandbox goes, or when the connection does.
 	broke := false
 	out := make([]byte, 32<<10)
+	var rerr error
 	for {
-		n, rerr := sh.Read(out)
+		n, err := sh.Read(out)
 		if n > 0 {
 			if WriteShellFrame(buf, ShellData, out[:n]) != nil || buf.Flush() != nil {
 				broke = true
 				break
 			}
 		}
-		if rerr != nil {
+		if err != nil {
+			rerr = err
 			break
 		}
 	}
@@ -214,41 +244,62 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), shellWait)
 	defer cancel()
 
-	// left is true when the person is what ended: the connection broke
-	// under what the terminal showed, or the reader of their frames stopped.
-	left := broke
-	select {
-	case gave := <-gone:
-		left = left || gave
-	default:
-		// The reader is still there, so the terminal is what ended.
-	}
-	if left {
-		// The person is gone, so there is nobody to tell how the program
-		// ended, and the program is still in the sandbox. The engine keeps
-		// the terminal of the exec open after this connection closes, so
-		// nothing in the sandbox sees a hangup: the daemon sends it.
+	// The person is what ended when the connection broke under what the
+	// terminal showed, or when their side of it ended.
+	if broke || clientLeft.Load() {
+		// There is nobody to tell how the program ended, and the program is
+		// still in the sandbox. The engine keeps the terminal of the exec
+		// open after this connection closes, so nothing in the sandbox sees
+		// a hangup: the daemon sends it.
 		if err := sh.HangUp(ctx); err != nil {
 			s.Log.Warn("what a terminal session left running could not be ended", "id", id, "error", err)
 		}
 		return nil
 	}
+	if why := sh.Ended(rerr); why != nil {
+		// The sandbox is what ended the session: a kill, a reset, or its
+		// timeout. The program of the session went with its container, and
+		// the engine has no exit status of it to give. The client learns
+		// from the end of the stream, with no exit frame, that the session
+		// did not end on its own.
+		s.Log.Info("a terminal session ended with its sandbox", "id", id, "reason", why)
+		return nil
+	}
 
 	// The stream of a terminal carries no exit status, so the engine is asked
-	// for it. A sandbox that was killed or reset has none to give: the client
-	// then gets no exit frame, which is how it learns the session did not end
-	// on its own.
+	// for it.
 	code, err := sh.Wait(ctx)
 	if err != nil {
 		s.Log.Info("a terminal session ended without an exit status", "id", id, "error", err)
 		return nil
 	}
+	// With a deadline, because it is the last thing the daemon writes: a
+	// client that stopped reading must not hold the session, and with it the
+	// lease on the sandbox, open.
+	conn.SetWriteDeadline(time.Now().Add(shellWrite))
 	var p [4]byte
 	binary.BigEndian.PutUint32(p[:], uint32(int32(code)))
-	if WriteShellFrame(buf, ShellExit, p[:]) == nil {
-		buf.Flush()
+	if WriteShellFrame(buf, ShellExit, p[:]) != nil || buf.Flush() != nil {
+		return nil
 	}
+	s.endStream(conn, reader)
 	return nil
+}
+
+// endStream ends the connection of a session in an order that is not a
+// reset. The write side is closed first, so the client reads the exit frame
+// and then the end of the stream. Then what the client still sends is read
+// away until the client closes as well, because a close while input is
+// unread is a reset on the other side, and a reset drops what the client
+// has not read yet.
+func (s *Server) endStream(conn net.Conn, reader <-chan struct{}) {
+	if cw, ok := conn.(interface{ CloseWrite() error }); ok {
+		cw.CloseWrite()
+	}
+	// The reader is what reads the rest away. The deadline ends it for a
+	// client that neither sends nor closes.
+	conn.SetReadDeadline(time.Now().Add(shellLinger))
+	<-reader
 }
 
 // endSession ends what a session left running in the sandbox. It is for a
@@ -263,30 +314,64 @@ func (s *Server) endSession(r *http.Request, id string, sh *sandbox.Shell) {
 	}
 }
 
-// readShell carries the client's frames to the terminal until the client
-// goes away or sends something the daemon does not understand.
+// readShell carries the client's frames to the terminal until the client's
+// own side of the connection ends: it closes, it breaks, or it sends
+// something the daemon does not understand.
 //
-// It reports whether the client is what ended. False means the terminal
-// ended first, and then the program has its own end to report.
-func (s *Server) readShell(r *http.Request, id string, sh *sandbox.Shell, buf io.Reader) bool {
+// It reads on also once the terminal no longer takes what the client sends.
+// A connection the daemon stops reading fills up, and a close while input
+// is unread is a reset on the other side, which drops what the client has
+// not read yet.
+//
+// What the client types goes to the terminal in a goroutine of its own, so
+// that one write that waits holds nothing else up: a resize must reach the
+// sandbox, and a client that goes away must be seen at once. A program that
+// does not read its input has a full input buffer, and what does not fit in
+// the queue is dropped, as a terminal drops what does not fit in the input
+// buffer of its line discipline.
+func (s *Server) readShell(r *http.Request, id string, sh *sandbox.Shell, buf io.Reader) {
+	typed := make(chan []byte, shellTyped)
+	defer close(typed)
+	// gone is set once the terminal no longer takes what is typed.
+	var gone atomic.Bool
+	go func() {
+		for p := range typed {
+			if _, err := sh.Write(p); err != nil {
+				// The terminal is gone, not the person.
+				gone.Store(true)
+			}
+		}
+	}()
+	dropped := 0
+	defer func() {
+		if dropped > 0 {
+			s.Log.Info("a terminal session dropped what was typed while the program read none of its input", "id", id, "frames", dropped)
+		}
+	}()
 	for {
 		typ, payload, err := ReadShellFrame(buf)
 		if err != nil {
 			if !errors.Is(err, io.EOF) {
 				s.Log.Info("the connection of a terminal session ended", "id", id, "error", err)
 			}
-			return true
+			return
+		}
+		if gone.Load() {
+			// Read and dropped: the connection must not fill up, and there
+			// is no terminal left to carry this to.
+			continue
 		}
 		switch typ {
 		case ShellData:
-			if _, err := sh.Write(payload); err != nil {
-				// The terminal is gone, not the person.
-				return false
+			select {
+			case typed <- payload:
+			default:
+				dropped++
 			}
 		case ShellResize:
 			if len(payload) != 4 {
 				s.Log.Warn("a terminal session sent a size of the wrong length; the session is closed", "id", id, "bytes", len(payload))
-				return true
+				return
 			}
 			cols := binary.BigEndian.Uint16(payload[0:2])
 			rows := binary.BigEndian.Uint16(payload[2:4])
@@ -298,7 +383,7 @@ func (s *Server) readShell(r *http.Request, id string, sh *sandbox.Shell, buf io
 			}
 		default:
 			s.Log.Warn("a terminal session sent a frame of a type that is not known; the session is closed", "id", id, "type", typ)
-			return true
+			return
 		}
 	}
 }

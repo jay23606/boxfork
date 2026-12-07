@@ -105,9 +105,12 @@ type ShellRequest struct {
 
 // Shell is an open terminal in a sandbox.
 type Shell struct {
-	m      *Manager
-	id     string
-	stream *engine.ExecStream
+	m  *Manager
+	id string
+	// container is the container the session runs in. A sandbox that is
+	// there under another container was reset under the session.
+	container string
+	stream    *engine.ExecStream
 	// mark is the value of SessionEnv for this session: what HangUp looks
 	// for in the sandbox.
 	mark string
@@ -185,7 +188,7 @@ func (m *Manager) Shell(ctx context.Context, id string, req ShellRequest) (*Shel
 	// From here the session is use of the sandbox: the lease ends when the
 	// stream is closed.
 	l.attach(stream)
-	sh := &Shell{m: m, id: id, stream: stream, mark: mark}
+	sh := &Shell{m: m, id: id, container: l.containerID, stream: stream, mark: mark}
 	m.mu.Lock()
 	if m.shells == nil {
 		m.shells = map[*Shell]struct{}{}
@@ -386,6 +389,37 @@ func (s *Shell) Resize(ctx context.Context, cols, rows uint16) error {
 		return invalid("this engine cannot change the size of a terminal")
 	}
 	return s.stream.Resize(ctx, cols, rows)
+}
+
+// Ended says whether the sandbox is what ended the session, and gives the
+// reason where it is. rerr is the error that ended the reading of the
+// terminal.
+//
+// It is ErrReset for a sandbox that is in another container now, and
+// ErrNotFound for one that is gone: a kill, or the timeout of the sandbox.
+// Neither has an exit status of the program to give, so the caller must not
+// ask the engine for one: the exec went with its container, and a status
+// the engine still answers with is the status of the kill, not of the
+// program.
+//
+// Nil means the program on the terminal is what ended, and then it has an
+// exit status of its own.
+func (s *Shell) Ended(rerr error) error {
+	if errors.Is(rerr, ErrReset) {
+		return ErrReset
+	}
+	s.m.mu.Lock()
+	defer s.m.mu.Unlock()
+	rec, ok := s.m.boxes[s.id]
+	switch {
+	case !ok || rec.hidden():
+		return ErrNotFound
+	case rec.ContainerID != s.container:
+		// The sandbox is there under another container: a reset that the
+		// read did not see.
+		return ErrReset
+	}
+	return nil
 }
 
 // Wait returns the exit code of the program on the terminal. The caller
