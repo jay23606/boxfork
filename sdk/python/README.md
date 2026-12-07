@@ -1,6 +1,6 @@
 # boxfork for Python
 
-This is the Python SDK for [boxfork](../../README.md), which gives isolated CPU and GPU sandboxes on your own machines.
+This is the Python SDK for [boxfork](https://github.com/mvplab-ai/boxfork), which gives isolated CPU and GPU sandboxes on your own machines.
 The SDK uses only the standard library and needs Python 3.9 or later.
 
 ```sh
@@ -93,7 +93,7 @@ asyncio.run(main())
 
 The calls of one event loop share a maximum of 100 connections to a daemon. `BOXFORK_MAX_CONNECTIONS` changes the limit.
 A cancelled call closes its connection, and the daemon stops its command.
-[examples/async_many.py](examples/async_many.py) runs 100 sandboxes and prints the times.
+[examples/async_many.py](https://github.com/mvplab-ai/boxfork/blob/main/sdk/python/examples/async_many.py) runs 100 sandboxes and prints the times.
 The tool kit is sync only. In an async program, use `asyncio.to_thread(kit.run_tool_call, call)`.
 
 ## Tools for a model
