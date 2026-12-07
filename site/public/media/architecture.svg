@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 470" font-family="ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" role="img" aria-labelledby="t d">
+  <title id="t">How boxfork works</title>
+  <desc id="d">Your agent, program or terminal talks to the boxfork daemon over HTTP. The daemon controls Docker with gVisor on one Linux machine. Each sandbox has a helper. One sandbox has a GPU. One sandbox is a fork of a snapshot.</desc>
+  <rect width="920" height="470" rx="14" fill="#f4eee2"/>
+  <g fill="#fffaf0" stroke="#141414" stroke-width="2">
+    <rect x="70" y="28" width="170" height="46" rx="6"/>
+    <rect x="270" y="28" width="170" height="46" rx="6"/>
+    <rect x="470" y="28" width="170" height="46" rx="6"/>
+    <rect x="670" y="28" width="180" height="46" rx="6"/>
+  </g>
+  <g font-size="17" font-weight="600" fill="#141414" text-anchor="middle">
+    <text x="155" y="57">Python SDK</text>
+    <text x="355" y="57">CLI</text>
+    <text x="555" y="57">MCP server</text>
+    <text x="760" y="57">HTTP API</text>
+  </g>
+  <text x="460" y="100" font-size="14" fill="#5b5348" text-anchor="middle">your agent, program or terminal</text>
+  <g stroke="#141414" stroke-width="2" fill="none">
+    <path d="M460 110 V150"/>
+    <path d="M452 141 L460 152 L468 141"/>
+  </g>
+  <text x="478" y="136" font-size="14" fill="#5b5348">HTTP, with the API key</text>
+  <rect x="150" y="156" width="620" height="84" rx="8" fill="#141414"/>
+  <rect x="150" y="156" width="10" height="84" fill="#ff5a1f"/>
+  <text x="460" y="192" font-size="20" font-weight="700" fill="#f4eee2" text-anchor="middle">boxfork daemon: one Go binary</text>
+  <text x="460" y="220" font-size="14.5" fill="#d9cfbd" text-anchor="middle">sandboxes · snapshots · pools · volumes · GPU allocator · one state file</text>
+  <g stroke="#141414" stroke-width="2" fill="none">
+    <path d="M460 240 V280"/>
+    <path d="M452 271 L460 282 L468 271"/>
+  </g>
+  <text x="478" y="266" font-size="14" fill="#5b5348">Docker Engine API</text>
+  <rect x="50" y="286" width="820" height="160" rx="8" fill="none" stroke="#141414" stroke-width="2" stroke-dasharray="7 5"/>
+  <text x="70" y="312" font-size="14.5" font-weight="600" fill="#141414">Docker with gVisor, on one Linux machine</text>
+  <g fill="#fffaf0" stroke="#141414" stroke-width="2">
+    <rect x="80" y="330" width="230" height="94" rx="6"/>
+    <rect x="345" y="330" width="230" height="94" rx="6"/>
+    <rect x="610" y="330" width="230" height="94" rx="6"/>
+  </g>
+  <g font-size="17" font-weight="600" fill="#141414" text-anchor="middle">
+    <text x="195" y="368">sandbox</text>
+    <text x="460" y="368">sandbox</text>
+    <text x="725" y="368">fork of a snapshot</text>
+  </g>
+  <g font-size="14.5" fill="#5b5348" text-anchor="middle">
+    <text x="195" y="396">helper</text>
+    <text x="725" y="396">helper</text>
+    <text x="430" y="396">helper +</text>
+  </g>
+  <rect x="468" y="380" width="62" height="24" rx="4" fill="#ff5a1f"/>
+  <text x="499" y="397" font-size="14" font-weight="700" fill="#141414" text-anchor="middle">1 GPU</text>
+</svg>

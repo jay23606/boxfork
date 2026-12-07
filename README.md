@@ -59,7 +59,7 @@ The name tells you what it does: a box, which is the sandbox, that you can fork.
 
 ## What you get
 
-| | |
+| Sandboxes | Speed and size |
 |---|---|
 | **Fork a sandbox that runs.** Prepare an environment one time, then copy it. An agent can try four solutions in parallel from the same state. | **A new sandbox in 1.5 ms.** A pool keeps sandboxes started. A command in a sandbox took 4 ms. |
 | **Strong isolation.** Each sandbox runs under [gVisor](https://gvisor.dev), which gives it a kernel of its own. | **A whole GPU for a sandbox.** `gpu=1` gives an NVIDIA GPU, with a check when the sandbox starts. |
@@ -110,20 +110,9 @@ These are medians from our test machine, which is slow and nested.
 
 ## How it works
 
-```mermaid
-flowchart TD
-    you["Your agent, program or terminal<br>Python SDK · CLI · MCP server · HTTP API"]
-    daemon["boxfork daemon: one Go binary<br>sandboxes · snapshots · pools · volumes · GPU allocator"]
-    engine["Docker with gVisor, on one Linux machine"]
-    a["sandbox<br>+ helper"]
-    b["sandbox<br>+ helper + 1 GPU"]
-    c["fork of a snapshot<br>+ helper"]
-    you -->|"HTTP, with the API key"| daemon
-    daemon -->|"Docker Engine API"| engine
-    engine --> a
-    engine --> b
-    engine --> c
-```
+<p align="center">
+  <img src="site/public/media/architecture.svg" width="820" alt="Your agent, program or terminal talks to the boxfork daemon over HTTP. The daemon controls Docker with gVisor on one Linux machine. Each sandbox has a helper.">
+</p>
 
 - The daemon is the only process that runs all the time. It keeps its state in one JSON file.
 - The daemon puts a small helper program in each sandbox. The helper runs commands and moves files.
