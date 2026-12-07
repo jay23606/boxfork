@@ -40,6 +40,9 @@ type fakeAPI struct {
 	execBody            map[string]any
 	// execResizes are the sizes the driver asked for, each as "hxw".
 	execResizes []string
+	// execResizeFails makes the engine refuse each resize of an exec, as it
+	// does while the process has not started yet.
+	execResizeFails bool
 	// execRunning is whether exec inspect still reports the process running.
 	// It counts down: the first inspect while it is above zero says running.
 	execRunning int
@@ -300,7 +303,12 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		f.mu.Lock()
 		f.execResizes = append(f.execResizes, q.Get("h")+"x"+q.Get("w"))
+		refuse := f.execResizeFails
 		f.mu.Unlock()
+		if refuse {
+			f.fail(w, 409, "exec e1 is not running")
+			return
+		}
 		w.WriteHeader(200)
 
 	case p == "/exec/e1/json":
@@ -913,5 +921,25 @@ func TestNetworkSubnets(t *testing.T) {
 		if err != nil || e.Remote() != remote {
 			t.Errorf("an engine at %s: remote %v, want %v (%v)", host, e != nil && e.Remote(), remote, err)
 		}
+	}
+}
+
+// A terminal the engine will not give a size is a session whose process
+// started all the same. This engine has no call that ends an exec, so the
+// error says that the caller must end what started.
+func TestExecTTYThatCannotBeSizedSaysTheProcessStarted(t *testing.T) {
+	f, d := startFakeAPI(t)
+	f.mu.Lock()
+	// The engine refuses each resize, and the process keeps running: it is
+	// not a short command that ended before the size was asked for.
+	f.execResizeFails = true
+	f.execRunning = 1 << 20
+	f.mu.Unlock()
+	_, err := d.ExecTTY(context.Background(), "c1", ExecSpec{Argv: []string{"/bin/bash"}}, 100, 40)
+	if !errors.Is(err, ErrSessionStarted) {
+		t.Fatalf("ExecTTY gave %v, want an error that wraps ErrSessionStarted", err)
+	}
+	if !strings.Contains(err.Error(), "size") {
+		t.Fatalf("the reason %q does not say what failed", err)
 	}
 }

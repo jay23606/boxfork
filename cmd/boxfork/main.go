@@ -338,6 +338,13 @@ func serve(args []string) error {
 	log.Info("shutting down; sandboxes keep running")
 	shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	// A terminal session has an upgraded connection, which Shutdown does not
+	// end: it waits for requests to finish and a session is not a request.
+	// Its client loses the connection with this daemon all the same, so the
+	// program of each session is ended here. The engine keeps the terminal
+	// of the exec open, so nothing in the sandbox sees a hangup otherwise,
+	// and such a program keeps its sandbox from being suspended.
+	mgr.EndSessions(shutCtx)
 	if err := httpSrv.Shutdown(shutCtx); err != nil {
 		httpSrv.Close()
 	}

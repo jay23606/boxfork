@@ -4,15 +4,19 @@ import (
 	"bufio"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"boxfork/internal/engine"
+	"boxfork/internal/engine/enginetest"
 )
 
 // term is a terminal session over the connection the daemon handed over.
@@ -447,4 +451,78 @@ func TestAClientThatGoesAwayEndsTheProgramInTheSandbox(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("the terminal in the sandbox is still open after the client went away")
+}
+
+// noHijack is a connection the server cannot hand over.
+type noHijack struct{ http.ResponseWriter }
+
+func (noHijack) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return nil, nil, errors.New("this connection cannot be handed over")
+}
+
+// badFlush hands the connection over with a writer that fails, as a
+// connection that broke between the request and the answer does.
+type badFlush struct{ http.ResponseWriter }
+
+type brokenWriter struct{}
+
+func (brokenWriter) Write([]byte) (int, error) { return 0, errors.New("the connection is gone") }
+
+func (b badFlush) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, _, err := b.ResponseWriter.(http.Hijacker).Hijack()
+	if err != nil {
+		return nil, nil, err
+	}
+	rw := bufio.NewReadWriter(bufio.NewReader(conn), bufio.NewWriter(brokenWriter{}))
+	return conn, rw, nil
+}
+
+// A session whose connection the daemon cannot take, or cannot answer the
+// upgrade on, leaves no program in the sandbox. The client never learns
+// that the session started, so it never closes it, and the engine keeps the
+// terminal of the exec open: the daemon sends the hangup.
+func TestAShellSessionWhoseConnectionFailsLeavesNoProgram(t *testing.T) {
+	for _, tc := range []struct {
+		what string
+		wrap func(http.ResponseWriter) http.ResponseWriter
+	}{
+		{"the connection cannot be handed over", func(w http.ResponseWriter) http.ResponseWriter { return noHijack{w} }},
+		{"the upgrade cannot be sent", func(w http.ResponseWriter) http.ResponseWriter { return badFlush{w} }},
+	} {
+		c := newServer(t, nil)
+		sb := c.create(nil)
+		// The same daemon, served so that the connection fails.
+		api := c.srv.Handler()
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			api.ServeHTTP(tc.wrap(w), r)
+		}))
+		t.Cleanup(ts.Close)
+
+		req, err := http.NewRequest("POST", ts.URL+"/v1/sandboxes/"+sb.ID+"/shell", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+c.key)
+		req.Header.Set("Connection", "Upgrade")
+		req.Header.Set("Upgrade", ShellUpgrade)
+		resp, err := (&http.Client{Timeout: answerWait}).Do(req)
+		if err == nil {
+			io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+		}
+		awaitNoTTY(t, c.eng, tc.what)
+	}
+}
+
+// awaitNoTTY waits until no terminal is left open in the engine. The hangup
+// happens on the daemon's side, after the request, so the test waits for it.
+func awaitNoTTY(t *testing.T, eng *enginetest.Fake, what string) {
+	t.Helper()
+	for i := 0; i < 500; i++ {
+		if eng.TTYsOpen() == 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("%s: a program of the session is still in the sandbox", what)
 }

@@ -494,6 +494,10 @@ type Manager struct {
 	volPending  map[string]int
 	volDeleting map[string]bool
 
+	// shells are the terminal sessions that are open. A daemon that stops
+	// ends each of them: see EndSessions.
+	shells map[*Shell]struct{}
+
 	// dnsWarned makes the warning about name servers that cannot be set for
 	// any sandbox appear once, not once a sandbox.
 	dnsWarned sync.Once

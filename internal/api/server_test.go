@@ -41,6 +41,9 @@ type client struct {
 	// eng is the test engine the daemon runs on, for a test that makes the
 	// engine behave in a certain way.
 	eng *enginetest.Fake
+	// srv is the daemon's own server, for a test that serves it in another
+	// way than the plain test server does.
+	srv *Server
 }
 
 func newServer(t *testing.T, change func(*Server)) *client {
@@ -65,7 +68,7 @@ func newServer(t *testing.T, change func(*Server)) *client {
 	}
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(ts.Close)
-	return &client{t: t, base: ts.URL, key: testKey, eng: eng}
+	return &client{t: t, base: ts.URL, key: testKey, eng: eng, srv: s}
 }
 
 // do sends a request and returns the status and body. A string body is sent

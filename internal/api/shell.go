@@ -167,8 +167,10 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) error {
 	conn, buf, err := hj.Hijack()
 	if err != nil {
 		// Nothing was sent yet, but the connection is no longer the server's
-		// to write an answer on either.
+		// to write an answer on either. The program is already in the
+		// sandbox and nobody can reach it now, so it is ended.
 		s.Log.Error("a terminal session could not take its connection", "id", id, "error", err)
+		s.endSession(r, id, sh)
 		return nil
 	}
 	defer conn.Close()
@@ -176,6 +178,10 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) error {
 	// connection and a line in the log, never an answer.
 	buf.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: " + ShellUpgrade + "\r\nConnection: Upgrade\r\n\r\n")
 	if err := buf.Flush(); err != nil {
+		// The client never learned that the session started, so it will
+		// never close it. The program in the sandbox is ended here.
+		s.Log.Info("a terminal session could not answer the upgrade", "id", id, "error", err)
+		s.endSession(r, id, sh)
 		return nil
 	}
 
@@ -243,6 +249,18 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) error {
 		buf.Flush()
 	}
 	return nil
+}
+
+// endSession ends what a session left running in the sandbox. It is for a
+// session whose client cannot be told anything: closing the daemon's end of
+// the stream does not end the program, because the engine keeps the
+// terminal of the exec open.
+func (s *Server) endSession(r *http.Request, id string, sh *sandbox.Shell) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), shellWait)
+	defer cancel()
+	if err := sh.HangUp(ctx); err != nil {
+		s.Log.Warn("what a terminal session left running could not be ended", "id", id, "error", err)
+	}
 }
 
 // readShell carries the client's frames to the terminal until the client

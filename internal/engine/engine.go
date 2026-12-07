@@ -240,6 +240,12 @@ var ErrExists = errors.New("already exists")
 // ErrInUse reports an image or a volume that containers still depend on.
 var ErrInUse = errors.New("in use")
 
+// ErrSessionStarted reports a session whose process started in the
+// container and whose stream the engine could not hand back. The engine has
+// no call that ends an exec, so the caller must end what the session left:
+// the daemon sends it the hangup.
+var ErrSessionStarted = errors.New("the session's process started in the sandbox")
+
 // ErrUnsupported reports an operation this engine cannot do. An error that
 // wraps it says what cannot be done; the API answers it as such, not as a
 // failure of the daemon.

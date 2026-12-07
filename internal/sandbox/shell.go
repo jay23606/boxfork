@@ -168,13 +168,65 @@ func (m *Manager) Shell(ctx context.Context, id string, req ShellRequest) (*Shel
 	stream, err := m.cfg.Engine.ExecTTY(ctx, l.containerID, spec, cols, rows)
 	if err != nil {
 		l.done()
+		if errors.Is(err, engine.ErrSessionStarted) {
+			// The program of the session runs in the sandbox and the engine
+			// handed back no stream for it, so nobody can reach it. It is
+			// ended here: it would otherwise keep the sandbox from being
+			// suspended until the sandbox timed out.
+			hctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hangUpWait)
+			herr := m.HangUp(hctx, id, SessionEnv+"="+mark)
+			cancel()
+			if herr != nil {
+				m.cfg.Log.Warn("a terminal session that could not be opened left a program running", "sandbox", id, "error", herr)
+			}
+		}
 		return nil, m.leaseErr(l, err)
 	}
 	// From here the session is use of the sandbox: the lease ends when the
 	// stream is closed.
 	l.attach(stream)
+	sh := &Shell{m: m, id: id, stream: stream, mark: mark}
+	m.mu.Lock()
+	if m.shells == nil {
+		m.shells = map[*Shell]struct{}{}
+	}
+	m.shells[sh] = struct{}{}
+	m.mu.Unlock()
 	m.cfg.Log.Info("a terminal was opened in a sandbox", "id", id, "cols", cols, "rows", rows)
-	return &Shell{m: m, id: id, stream: stream, mark: mark}, nil
+	return sh, nil
+}
+
+// EndSessions ends each session the daemon has open: it closes the session
+// and sends the hangup. A daemon that stops calls it.
+//
+// The connection of a session is the client's connection with this daemon,
+// and it goes when the daemon does. The engine keeps the terminal of the
+// exec open all the same, so nothing in the sandbox would see a hangup, and
+// a process of the session would keep its sandbox from being suspended
+// until the sandbox timed out.
+func (m *Manager) EndSessions(ctx context.Context) {
+	m.mu.Lock()
+	open := make([]*Shell, 0, len(m.shells))
+	for sh := range m.shells {
+		open = append(open, sh)
+	}
+	m.mu.Unlock()
+	if len(open) == 0 {
+		return
+	}
+	m.cfg.Log.Info("ending the terminal sessions that are open", "sessions", len(open))
+	var wg sync.WaitGroup
+	for _, sh := range open {
+		wg.Add(1)
+		go func(sh *Shell) {
+			defer wg.Done()
+			sh.Close()
+			if err := sh.HangUp(ctx); err != nil {
+				m.cfg.Log.Warn("what a terminal session left running could not be ended", "sandbox", sh.id, "error", err)
+			}
+		}(sh)
+	}
+	wg.Wait()
 }
 
 // HangUp ends what the session left running in the sandbox. The caller calls
@@ -346,10 +398,17 @@ func (s *Shell) Wait(ctx context.Context) (int, error) {
 	return s.stream.Wait(ctx)
 }
 
-// Close ends the session. The program on the terminal ends with it, as a
-// program ends when the terminal it runs on goes.
+// Close ends the daemon's end of the session, and with it the lease on the
+// sandbox. The program in the sandbox does not end with it: the engine
+// keeps the terminal of the exec open, so nothing in the sandbox sees that
+// the terminal is gone. HangUp is what ends the program.
 func (s *Shell) Close() error {
-	s.closeOnce.Do(func() { s.closeErr = s.stream.Close() })
+	s.closeOnce.Do(func() {
+		s.closeErr = s.stream.Close()
+		s.m.mu.Lock()
+		delete(s.m.shells, s)
+		s.m.mu.Unlock()
+	})
 	return s.closeErr
 }
 

@@ -559,3 +559,45 @@ func TestADaemonThatStartsEndsTheSessionsOfTheDaemonBeforeIt(t *testing.T) {
 		t.Fatalf("%d terminals are open after the resume, want 0", open)
 	}
 }
+
+// An engine that started the program of a session and could not hand back
+// its stream leaves nothing running: the daemon ends what started. The
+// engine has no call that ends an exec, and closing the connection to it
+// does not end it either.
+func TestASessionTheEngineCouldNotHandOverLeavesNoProgram(t *testing.T) {
+	e := setup(t, 0, nil)
+	sb := mustCreate(t, e.m, CreateRequest{})
+	e.eng.SetFail("ExecTTY", fmt.Errorf("%w: setting the size of the terminal: the engine refused", engine.ErrSessionStarted))
+
+	if _, err := e.m.Shell(context.Background(), sb.ID, ShellRequest{}); err == nil {
+		t.Fatal("the session opened")
+	}
+	calls := e.eng.HangUps()
+	if len(calls) != 1 || calls[0].Container != containerOf(t, e, sb.ID) || !strings.HasPrefix(calls[0].Mark, SessionEnv+"=term_") {
+		t.Fatalf("the daemon sent %+v, want one hangup of the session in %s", calls, sb.ID)
+	}
+}
+
+// A daemon that stops ends the sessions it knows. Their clients lose the
+// connection with the daemon, and the engine keeps the terminal of each
+// exec open, so nothing in a sandbox would see a hangup.
+func TestADaemonThatStopsEndsTheSessionsItKnows(t *testing.T) {
+	e := setup(t, 0, nil)
+	one := mustCreate(t, e.m, CreateRequest{})
+	two := mustCreate(t, e.m, CreateRequest{})
+	session(t, e.m, one.ID, ShellRequest{})
+	session(t, e.m, one.ID, ShellRequest{})
+	session(t, e.m, two.ID, ShellRequest{})
+	if open := e.eng.TTYsOpen(); open != 3 {
+		t.Fatalf("%d terminals are open, want 3", open)
+	}
+
+	e.m.EndSessions(context.Background())
+	if open := e.eng.TTYsOpen(); open != 0 {
+		t.Fatalf("%d terminals are open after the daemon stopped, want 0", open)
+	}
+	// A session the daemon ended is closed for its client too.
+	if calls := e.eng.HangUps(); len(calls) != 3 {
+		t.Fatalf("the daemon sent %d hangups, want 3: %+v", len(calls), calls)
+	}
+}

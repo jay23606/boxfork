@@ -629,8 +629,12 @@ func (d *Docker) ExecTTY(ctx context.Context, id string, spec ExecSpec, cols, ro
 	// the engine refuses a resize until it does, so this is asked again for
 	// a short while.
 	if err := d.resizeSoon(ctx, execID, cols, rows); err != nil {
+		// The process is running on a terminal of the wrong size, and this
+		// engine has no call that ends an exec. Closing the connection does
+		// not end it either: the engine keeps the terminal open. So the
+		// caller is told that it must end what started.
 		conn.Close()
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrSessionStarted, err)
 	}
 	return &ExecStream{
 		Stdin: conn, Stdout: br,
