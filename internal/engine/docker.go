@@ -592,26 +592,80 @@ func (d *Docker) RemoveVolume(ctx context.Context, name string) error {
 // Exec starts a process and takes over the connection for its stdio. ctx
 // bounds only the setup: afterwards the stream lives until it is closed.
 func (d *Docker) Exec(ctx context.Context, id string, spec ExecSpec) (*ExecStream, error) {
-	var created struct{ Id string }
-	err := d.call(ctx, "POST", "/containers/"+id+"/exec", nil, map[string]any{
-		"AttachStdin": true, "AttachStdout": true, "AttachStderr": true, "Tty": false,
-		"Cmd": spec.Argv, "Env": spec.Env, "User": spec.User, "WorkingDir": spec.WorkingDir,
-	}, &created)
+	execID, err := d.execCreate(ctx, id, spec, nil)
 	if err != nil {
 		return nil, err
 	}
-
-	conn, err := d.dial(ctx)
+	conn, br, err := d.execStart(ctx, execID, `{"Detach":false,"Tty":false}`)
 	if err != nil {
 		return nil, err
+	}
+	dm := &demux{r: br}
+	return &ExecStream{Stdin: conn, Stdout: dm, Stderr: dm.stderrText, Closer: conn}, nil
+}
+
+// ExecTTY starts a process on a terminal and takes over the connection for
+// it. With a terminal the engine sends the bytes as they are, with no header
+// to say which output they came from, so the stream is read raw.
+func (d *Docker) ExecTTY(ctx context.Context, id string, spec ExecSpec, cols, rows uint16) (*ExecStream, error) {
+	// The engine writes the size as the height and then the width.
+	size := []uint16{rows, cols}
+	execID, err := d.execCreate(ctx, id, spec, size)
+	if err != nil {
+		return nil, err
+	}
+	start, err := json.Marshal(map[string]any{"Detach": false, "Tty": true, "ConsoleSize": size})
+	if err != nil {
+		return nil, err
+	}
+	conn, br, err := d.execStart(ctx, execID, string(start))
+	if err != nil {
+		return nil, err
+	}
+	return &ExecStream{
+		Stdin: conn, Stdout: br,
+		// A terminal joins the two outputs, so there is no stderr to keep.
+		Stderr: func() string { return "" },
+		Resize: func(ctx context.Context, cols, rows uint16) error {
+			return d.execResize(ctx, execID, cols, rows)
+		},
+		Wait:   func(ctx context.Context) (int, error) { return d.execWait(ctx, execID) },
+		Closer: conn,
+	}, nil
+}
+
+// execCreate makes an exec of a container and returns its id. size, when not
+// nil, gives the process a terminal of that height and width: it is set here,
+// before the process starts, so that the first thing the process draws
+// already fits the terminal.
+func (d *Docker) execCreate(ctx context.Context, id string, spec ExecSpec, size []uint16) (string, error) {
+	body := map[string]any{
+		"AttachStdin": true, "AttachStdout": true, "AttachStderr": true, "Tty": size != nil,
+		"Cmd": spec.Argv, "Env": spec.Env, "User": spec.User, "WorkingDir": spec.WorkingDir,
+	}
+	if size != nil {
+		body["ConsoleSize"] = size
+	}
+	var created struct{ Id string }
+	if err := d.call(ctx, "POST", "/containers/"+id+"/exec", nil, body, &created); err != nil {
+		return "", err
+	}
+	return created.Id, nil
+}
+
+// execStart starts an exec and hands back the connection the engine gave to
+// its stdio. ctx bounds only the start.
+func (d *Docker) execStart(ctx context.Context, execID, body string) (net.Conn, *bufio.Reader, error) {
+	conn, err := d.dial(ctx)
+	if err != nil {
+		return nil, nil, err
 	}
 	if deadline, ok := ctx.Deadline(); ok {
 		conn.SetDeadline(deadline)
 	} else {
 		conn.SetDeadline(time.Now().Add(30 * time.Second))
 	}
-	const body = `{"Detach":false,"Tty":false}`
-	req := "POST /exec/" + created.Id + "/start HTTP/1.1\r\n" +
+	req := "POST /exec/" + execID + "/start HTTP/1.1\r\n" +
 		"Host: engine\r\n" +
 		"Content-Type: application/json\r\n" +
 		"Connection: Upgrade\r\n" +
@@ -619,23 +673,54 @@ func (d *Docker) Exec(ctx context.Context, id string, spec ExecSpec) (*ExecStrea
 		"Content-Length: " + strconv.Itoa(len(body)) + "\r\n\r\n" + body
 	if _, err := io.WriteString(conn, req); err != nil {
 		conn.Close()
-		return nil, err
+		return nil, nil, err
 	}
 	br := bufio.NewReader(conn)
 	resp, err := http.ReadResponse(br, &http.Request{Method: "POST"})
 	if err != nil {
 		conn.Close()
-		return nil, fmt.Errorf("starting exec: %w", err)
+		return nil, nil, fmt.Errorf("starting exec: %w", err)
 	}
 	// 101 is the upgrade; older engines answer 200 and then stream the same way.
 	if resp.StatusCode != http.StatusSwitchingProtocols && resp.StatusCode != http.StatusOK {
 		err := apiError(resp)
 		conn.Close()
-		return nil, err
+		return nil, nil, err
 	}
 	conn.SetDeadline(time.Time{})
-	dm := &demux{r: br}
-	return &ExecStream{Stdin: conn, Stdout: dm, Stderr: dm.stderrText, Closer: conn}, nil
+	return conn, br, nil
+}
+
+// execResize tells an exec's terminal its new size.
+func (d *Docker) execResize(ctx context.Context, execID string, cols, rows uint16) error {
+	q := url.Values{"h": {strconv.Itoa(int(rows))}, "w": {strconv.Itoa(int(cols))}}
+	return d.call(ctx, "POST", "/exec/"+execID+"/resize", q, nil, nil)
+}
+
+// execWait returns an exec's exit code. The stream of a terminal carries no
+// exit status, so the engine is asked for it; it can still report the process
+// as running for a moment after the stream ended.
+func (d *Docker) execWait(ctx context.Context, execID string) (int, error) {
+	for {
+		var raw struct {
+			Running  bool
+			ExitCode *int
+		}
+		if err := d.call(ctx, "GET", "/exec/"+execID+"/json", nil, nil, &raw); err != nil {
+			return 0, err
+		}
+		if !raw.Running {
+			if raw.ExitCode == nil {
+				return 0, fmt.Errorf("the container engine gave no exit status for exec %s", execID)
+			}
+			return *raw.ExitCode, nil
+		}
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
 }
 
 // demux reads the engine's multiplexed stream: 8-byte headers, each followed

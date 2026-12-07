@@ -135,6 +135,13 @@ type ExecStream struct {
 	// Stderr returns what the process has written to stderr so far. The
 	// sandbox helper writes there only to explain a failure.
 	Stderr func() string
+	// Resize sets the size of the process's terminal. Only ExecTTY fills it
+	// in: a process without a terminal has no size.
+	Resize func(ctx context.Context, cols, rows uint16) error
+	// Wait returns the process's exit code. It is for a caller that read the
+	// stream to its end, because only ExecTTY fills it in and a terminal
+	// carries no exit status of its own.
+	Wait func(ctx context.Context) (int, error)
 	io.Closer
 }
 
@@ -168,6 +175,15 @@ type Engine interface {
 	// Exec starts a process in a container. ctx bounds the start only: the
 	// stream it returns lives until it is closed, whatever becomes of ctx.
 	Exec(ctx context.Context, id string, spec ExecSpec) (*ExecStream, error)
+	// ExecTTY starts a process on a terminal of cols by rows characters, for
+	// a person who types to it. The stream it returns is raw in both
+	// directions: the terminal joins the two outputs, so Stderr is empty and
+	// Stdout is every byte the terminal shows. Resize and Wait are set. As
+	// Exec, ctx bounds the start only.
+	//
+	// An engine that cannot give a process a terminal returns an error that
+	// wraps ErrUnsupported and says so in words for the client.
+	ExecTTY(ctx context.Context, id string, spec ExecSpec, cols, rows uint16) (*ExecStream, error)
 	// Commit saves a container's filesystem as a local image named ref. The
 	// container is frozen while its files are read, so the image is consistent.
 	Commit(ctx context.Context, id, ref string) error

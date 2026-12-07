@@ -38,7 +38,12 @@ type fakeAPI struct {
 	createName          string
 	archive             []byte
 	execBody            map[string]any
-	requests            []string
+	// execResizes are the sizes the driver asked for, each as "hxw".
+	execResizes []string
+	// execRunning is whether exec inspect still reports the process running.
+	// It counts down: the first inspect while it is above zero says running.
+	execRunning int
+	requests    []string
 	// volumes are the engine's volumes by name, with their labels, and
 	// volumeInUse names one a container has mounted.
 	volumes     map[string]map[string]string
@@ -291,6 +296,27 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case p == "/containers/dead/exec":
 		f.fail(w, 409, "container dead is not running")
 
+	case p == "/exec/e1/resize" && r.Method == "POST":
+		q := r.URL.Query()
+		f.mu.Lock()
+		f.execResizes = append(f.execResizes, q.Get("h")+"x"+q.Get("w"))
+		f.mu.Unlock()
+		w.WriteHeader(200)
+
+	case p == "/exec/e1/json":
+		f.mu.Lock()
+		running := f.execRunning > 0
+		if running {
+			f.execRunning--
+		}
+		f.mu.Unlock()
+		// A process that still runs has no exit code yet, as the engine has it.
+		if running {
+			io.WriteString(w, `{"ID":"e1","Running":true}`)
+			return
+		}
+		io.WriteString(w, `{"ID":"e1","Running":false,"ExitCode":7}`)
+
 	case p == "/exec/e1/start":
 		if r.Header.Get("Upgrade") != "tcp" {
 			f.fail(w, 400, "no upgrade requested")
@@ -298,6 +324,9 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		// A real engine reads the start options before taking over the stream.
 		io.Copy(io.Discard, r.Body)
+		f.mu.Lock()
+		tty := f.execBody["Tty"] == true
+		f.mu.Unlock()
 		conn, rw, err := w.(http.Hijacker).Hijack()
 		if err != nil {
 			f.t.Error(err)
@@ -305,6 +334,23 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		defer conn.Close()
 		rw.WriteString("HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
+		if tty {
+			// With a terminal the engine sends the bytes as they are: no
+			// header says which output they came from.
+			rw.WriteString("$ ")
+			rw.Flush()
+			raw := make([]byte, 4096)
+			for {
+				n, err := rw.Read(raw)
+				if n > 0 {
+					rw.Write(raw[:n])
+					rw.Flush()
+				}
+				if err != nil {
+					return
+				}
+			}
+		}
 		// A stderr chunk first, then echo stdin back as stdout, with one
 		// reply deliberately split across two frames.
 		rw.Write(muxFrame(2, []byte("warning: from stderr\n")))
@@ -549,6 +595,63 @@ func TestExecStreamsStdoutAndKeepsStderrAside(t *testing.T) {
 	}
 	if s.Stderr() != "warning: from stderr" {
 		t.Fatalf("stderr = %q", s.Stderr())
+	}
+}
+
+// A terminal has one stream in each direction, with no header on the bytes,
+// a size that can change, and an exit status the engine keeps for the exec.
+func TestExecTTYAsksForATerminalAndReadsItRaw(t *testing.T) {
+	f, d := startFakeAPI(t)
+	// The engine says the process still runs the first two times it is asked.
+	f.mu.Lock()
+	f.execRunning = 2
+	f.mu.Unlock()
+	s, err := d.ExecTTY(context.Background(), "c1", ExecSpec{
+		Argv: []string{"/bin/bash"}, Env: []string{"TERM=xterm"}, WorkingDir: "/work",
+	}, 100, 40)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	wantBody := map[string]any{
+		"AttachStdin": true, "AttachStdout": true, "AttachStderr": true, "Tty": true,
+		"Cmd": []any{"/bin/bash"}, "Env": []any{"TERM=xterm"}, "User": "", "WorkingDir": "/work",
+		"ConsoleSize": []any{float64(40), float64(100)},
+	}
+	if !reflect.DeepEqual(f.execBody, wantBody) {
+		t.Fatalf("exec body = %v, want %v", f.execBody, wantBody)
+	}
+
+	// The first bytes are what the terminal shows, not a multiplexed frame.
+	got := make([]byte, 2)
+	if _, err := io.ReadFull(s.Stdout, got); err != nil || string(got) != "$ " {
+		t.Fatalf("first output = %q, %v; want %q", got, err, "$ ")
+	}
+	if _, err := io.WriteString(s.Stdin, "echo hi\r"); err != nil {
+		t.Fatal(err)
+	}
+	back := make([]byte, len("echo hi\r"))
+	if _, err := io.ReadFull(s.Stdout, back); err != nil || string(back) != "echo hi\r" {
+		t.Fatalf("echo = %q, %v", back, err)
+	}
+	if s.Stderr() != "" {
+		t.Fatalf("stderr = %q, want nothing: a terminal joins the two outputs", s.Stderr())
+	}
+
+	if err := s.Resize(context.Background(), 120, 48); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	resizes := append([]string(nil), f.execResizes...)
+	f.mu.Unlock()
+	if !reflect.DeepEqual(resizes, []string{"48x120"}) {
+		t.Fatalf("resizes = %v, want [48x120] as h then w", resizes)
+	}
+
+	// Wait keeps asking while the process runs, and gives its exit code.
+	code, err := s.Wait(context.Background())
+	if err != nil || code != 7 {
+		t.Fatalf("wait = %d, %v; want 7", code, err)
 	}
 }
 

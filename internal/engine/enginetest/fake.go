@@ -77,6 +77,12 @@ type Fake struct {
 	BeforeExec func(ctx context.Context, spec engine.ExecSpec) error
 	// ExecIn is ExecHook for tests that need to know which container.
 	ExecIn func(id string, spec engine.ExecSpec) *engine.ExecStream
+	// TTYHook, when it returns a stream, stands in for the terminal of a
+	// shell session. Unset, the engine starts the scripted terminal of
+	// tty.go.
+	TTYHook func(id string, spec engine.ExecSpec, cols, rows uint16) *engine.ExecStream
+	// ttys are the terminals that were started, oldest first.
+	ttys []*fakeTTY
 	// GPUsSeen, when set, is the line a container's helper answers with when
 	// asked which GPUs it sees ("guest gpus"). Unset, a container sees
 	// exactly the devices it was created with when they are named by UUID,
@@ -591,6 +597,9 @@ func (c closer) Close() error { return c() }
 // whether or not it could.
 func (f *Fake) Execs() int { return int(f.execs.Load()) }
 
+func errNotRunning(id string) error { return fmt.Errorf("container %s is not running", id) }
+func errPaused(id string) error     { return fmt.Errorf("container %s is paused", id) }
+
 // Exec runs the sandbox helper in this process, wired to pipes the way the
 // real engine wires it to an exec's stdio.
 func (f *Fake) Exec(ctx context.Context, id string, spec engine.ExecSpec) (*engine.ExecStream, error) {
@@ -609,10 +618,10 @@ func (f *Fake) Exec(ctx context.Context, id string, spec engine.ExecSpec) (*engi
 	f.mu.Lock()
 	c, err := f.get(id)
 	if err == nil && !c.Running {
-		err = fmt.Errorf("container %s is not running", id)
+		err = errNotRunning(id)
 	}
 	if err == nil && c.Paused {
-		err = fmt.Errorf("container %s is paused", id)
+		err = errPaused(id)
 	}
 	if err == nil {
 		if _, ok := c.Files[guest.Path]; !ok {

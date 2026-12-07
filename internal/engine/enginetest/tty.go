@@ -1,0 +1,182 @@
+package enginetest
+
+import (
+	"context"
+	"io"
+	"strconv"
+	"strings"
+	"sync"
+
+	"boxfork/internal/engine"
+)
+
+// A terminal in the test engine is a small scripted program, not a shell:
+// there is no pseudo-terminal here and no process of its own. It echoes what
+// is typed, as a terminal does, and it answers two lines so that a test can
+// see what a real terminal would show:
+//
+//	size         it writes the size of the terminal, as "<cols>x<rows>"
+//	exit <code>  it ends the session with that exit code
+//
+// A resize writes one line, "resized <cols>x<rows>", which stands for the
+// SIGWINCH that a real program gets. Input that ends, or a container that
+// goes, ends the session with exit code 0.
+
+// ExecTTY starts a scripted terminal in a container.
+func (f *Fake) ExecTTY(ctx context.Context, id string, spec engine.ExecSpec, cols, rows uint16) (*engine.ExecStream, error) {
+	f.execs.Add(1)
+	if err := f.fail("ExecTTY"); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	hook := f.TTYHook
+	c, err := f.get(id)
+	if err == nil && !c.Running {
+		err = errNotRunning(id)
+	}
+	if err == nil && c.Paused {
+		err = errPaused(id)
+	}
+	f.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if hook != nil {
+		if stream := hook(id, spec, cols, rows); stream != nil {
+			return stream, nil
+		}
+	}
+	t := &fakeTTY{cols: cols, rows: rows, exit: make(chan int, 1)}
+	t.outR, t.out = io.Pipe()
+	f.mu.Lock()
+	if f.streams == nil {
+		f.streams = map[string][]func(){}
+	}
+	// A container that goes takes its terminal with it, as a real engine does.
+	f.streams[id] = append(f.streams[id], func() { t.end(0) })
+	f.ttys = append(f.ttys, t)
+	f.mu.Unlock()
+	return &engine.ExecStream{
+		Stdin:  t,
+		Stdout: t.outR,
+		Stderr: func() string { return "" },
+		Resize: func(_ context.Context, cols, rows uint16) error { return t.resize(cols, rows) },
+		Wait:   t.wait,
+		Closer: closer(func() error { t.end(0); return nil }),
+	}, nil
+}
+
+// TTYs is how many terminals the engine was asked to start.
+func (f *Fake) TTYs() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.ttys)
+}
+
+// TTYsOpen is how many of those terminals have not ended.
+func (f *Fake) TTYsOpen() int {
+	f.mu.Lock()
+	ttys := append([]*fakeTTY(nil), f.ttys...)
+	f.mu.Unlock()
+	open := 0
+	for _, t := range ttys {
+		if !t.ended() {
+			open++
+		}
+	}
+	return open
+}
+
+// fakeTTY is one scripted terminal.
+type fakeTTY struct {
+	mu         sync.Mutex
+	cols, rows uint16
+	line       []byte
+	done       bool
+
+	out  *io.PipeWriter
+	outR *io.PipeReader
+	exit chan int
+}
+
+// Write takes what was typed. It echoes it and acts on each whole line.
+func (t *fakeTTY) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	if t.done {
+		t.mu.Unlock()
+		return 0, io.ErrClosedPipe
+	}
+	var say []string
+	code, ending := 0, false
+	for _, b := range p {
+		if b != '\n' && b != '\r' {
+			t.line = append(t.line, b)
+			continue
+		}
+		line := strings.TrimSpace(string(t.line))
+		t.line = t.line[:0]
+		switch {
+		case line == "size":
+			say = append(say, strconv.Itoa(int(t.cols))+"x"+strconv.Itoa(int(t.rows))+"\n")
+		case strings.HasPrefix(line, "exit"):
+			code, _ = strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(line, "exit")))
+			ending = true
+		}
+	}
+	t.mu.Unlock()
+	// The echo of a terminal: what is typed comes back.
+	if _, err := t.out.Write(p); err != nil {
+		return 0, err
+	}
+	for _, s := range say {
+		if _, err := io.WriteString(t.out, s); err != nil {
+			return 0, err
+		}
+	}
+	if ending {
+		t.end(code)
+	}
+	return len(p), nil
+}
+
+func (t *fakeTTY) resize(cols, rows uint16) error {
+	t.mu.Lock()
+	if t.done {
+		t.mu.Unlock()
+		return io.ErrClosedPipe
+	}
+	t.cols, t.rows = cols, rows
+	t.mu.Unlock()
+	_, err := io.WriteString(t.out, "resized "+strconv.Itoa(int(cols))+"x"+strconv.Itoa(int(rows))+"\n")
+	return err
+}
+
+// end ends the session with an exit code, once.
+func (t *fakeTTY) end(code int) {
+	t.mu.Lock()
+	if t.done {
+		t.mu.Unlock()
+		return
+	}
+	t.done = true
+	t.mu.Unlock()
+	t.exit <- code
+	t.out.Close()
+}
+
+func (t *fakeTTY) ended() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.done
+}
+
+func (t *fakeTTY) wait(ctx context.Context) (int, error) {
+	select {
+	case code := <-t.exit:
+		// Kept for a second caller, as the engine keeps an exec's status.
+		t.exit <- code
+		return code, nil
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+}
