@@ -95,3 +95,49 @@ func onResize(back func()) (stop func()) {
 		close(done)
 	}
 }
+
+// onDeath catches each signal that would end this program while its
+// terminal is in raw mode, puts the settings of the terminal back, and then
+// lets the signal end the program as it would have. It stops when stop is
+// called.
+//
+// A deferred call is not enough: a signal this program does not catch ends
+// it at once, and the terminal then keeps the settings of the session. The
+// person is left with a terminal that does not echo what they type.
+//
+// SIGINT and SIGTERM are not here. The program already catches those to end
+// the session, and it then leaves by its own way out.
+//
+// SIGPIPE is caught and dropped. The Go runtime ends a program that writes
+// to a closed standard output, which is what "boxfork shell sbx | head -1"
+// does; caught, the write fails with an error instead and the way out of
+// the program runs.
+func onDeath(restore func()) (stop func()) {
+	ch := make(chan os.Signal, 4)
+	signal.Notify(ch, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGPIPE)
+	done := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-done:
+				return
+			case got := <-ch:
+				sig, ok := got.(syscall.Signal)
+				if !ok || sig == syscall.SIGPIPE {
+					continue
+				}
+				restore()
+				// And now the end the signal would have made, with the
+				// status that belongs to it.
+				signal.Stop(ch)
+				signal.Reset(sig)
+				syscall.Kill(syscall.Getpid(), sig)
+				return
+			}
+		}
+	}()
+	return func() {
+		signal.Stop(ch)
+		close(done)
+	}
+}

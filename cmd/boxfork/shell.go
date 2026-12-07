@@ -19,7 +19,9 @@ import (
 //
 //   - This program's input is a terminal. The terminal goes into raw mode,
 //     its size goes to the sandbox at the start and at each change, and the
-//     old settings go back on every way out.
+//     old settings go back on every way out: the end of the program, an
+//     error, a lost connection, a closed output, and each signal that can
+//     be caught.
 //   - This program's input is a pipe or a file. Nothing is done to any
 //     terminal. Every byte goes to the sandbox, and the end of the input
 //     says that nothing more will be typed.
@@ -65,6 +67,8 @@ func runShell(ctx context.Context, c *client.Client, args []string, _ bool) erro
 		// On every way out: the end of the program, a signal, a lost
 		// connection, or an error of this program's own.
 		defer restore()
+		stopSignals := onDeath(restore)
+		defer stopSignals()
 		stopResize := onResize(func() {
 			if cols, rows, err := termSize(os.Stdin); err == nil {
 				sh.Resize(cols, rows)
