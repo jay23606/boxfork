@@ -124,11 +124,12 @@ func (m *Manager) Shell(ctx context.Context, id string, req ShellRequest) (*Shel
 	if rows == 0 {
 		rows = DefaultRows
 	}
-	// A program on a terminal draws with the sequences of a terminal type,
-	// and without TERM it draws none at all.
+	// The name of this session, which HangUp looks for later.
 	mark := randID("term_")
 	env := make([]string, 0, len(req.Env)+2)
 	env = append(env, SessionEnv+"="+mark)
+	// A program on a terminal draws with the sequences of a terminal type,
+	// and without TERM it draws none at all.
 	if _, ok := req.Env["TERM"]; !ok {
 		env = append(env, "TERM=xterm-256color")
 	}

@@ -34,12 +34,17 @@ func runShell(ctx context.Context, c *client.Client, args []string, _ bool) erro
 	id := args[0]
 	opts := client.ShellOptions{Cmd: args[1:], Cwd: opt.cwd, Env: opt.env, Cols: opt.cols, Rows: opt.rows}
 	tty := isTerminal(os.Stdin)
-	if tty && opts.Cols == 0 && opts.Rows == 0 {
+	if tty {
+		// Each size the flags did not give comes from this terminal. A size
+		// this terminal cannot give stays zero, and the daemon then uses
+		// the usual size of a terminal.
 		cols, rows, err := termSize(os.Stdin)
-		if err != nil {
-			return fmt.Errorf("the size of this terminal could not be read: %w", err)
+		if err == nil && opts.Cols == 0 {
+			opts.Cols = int(cols)
 		}
-		opts.Cols, opts.Rows = int(cols), int(rows)
+		if err == nil && opts.Rows == 0 {
+			opts.Rows = int(rows)
+		}
 	}
 
 	sh, err := c.Shell(ctx, id, opts)
@@ -81,16 +86,16 @@ func runShell(ctx context.Context, c *client.Client, args []string, _ bool) erro
 	// What the terminal shows, until the program ends or the session does.
 	_, copyErr := io.Copy(os.Stdout, sh)
 	close(ended)
-	if tty {
-		// The program left the terminal as it pleased, and the line this
-		// program may print next belongs at the start of a line.
-		fmt.Fprint(os.Stdout, "\r\n")
-	}
 	if code, ok := sh.ExitCode(); ok {
 		if code != 0 {
 			return exitError(code)
 		}
 		return nil
+	}
+	if tty {
+		// The program left the cursor where it pleased, and the line below
+		// belongs at the start of a line.
+		fmt.Fprint(os.Stderr, "\r\n")
 	}
 	// No exit code: the daemon never said how the program ended. main prints
 	// the error with the name of the program in front of it.

@@ -161,12 +161,14 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) error {
 
 	// What the terminal shows. It ends when the program ends, when the
 	// sandbox goes, or when the connection does.
+	broke := false
 	out := make([]byte, 32<<10)
 	for {
 		n, rerr := sh.Read(out)
 		if n > 0 {
 			if WriteShellFrame(buf, ShellData, out[:n]) != nil || buf.Flush() != nil {
-				return nil
+				broke = true
+				break
 			}
 		}
 		if rerr != nil {
@@ -177,9 +179,12 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), shellWait)
 	defer cancel()
 
-	left := false
+	// left is true when the person is what ended: the connection broke
+	// under what the terminal showed, or the reader of their frames stopped.
+	left := broke
 	select {
-	case left = <-gone:
+	case gave := <-gone:
+		left = left || gave
 	default:
 		// The reader is still there, so the terminal is what ended.
 	}

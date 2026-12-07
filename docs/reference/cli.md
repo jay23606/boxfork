@@ -23,7 +23,7 @@ Source:
 | `boxfork create [flags]` | Create a sandbox and print its identifier. |
 | `boxfork ls` | List the sandboxes. |
 | `boxfork exec [flags] <sandbox> <command> [args...]` | Run a command in a sandbox. |
-| `boxfork shell [flags] <sandbox> [-- command [args...]]` | Open a terminal in a sandbox. |
+| `boxfork shell [flags] <sandbox> [-- command...]` | Open a terminal in a sandbox. |
 | `boxfork cp <from> <to>` | Copy one file into a sandbox or out of a sandbox. |
 | `boxfork kill <sandbox>...` | Kill sandboxes. |
 | `boxfork pause <sandbox>` | Pause a sandbox. |
@@ -267,7 +267,7 @@ The exit status of `boxfork exec`:
 ### `boxfork shell`
 
 ```
-boxfork shell [flags] <sandbox> [-- command [args...]]
+boxfork shell [flags] <sandbox> [-- command...]
 ```
 
 This command opens a terminal in a sandbox and starts a program on it.

@@ -265,7 +265,7 @@ func init() {
 		},
 	}
 	commands["shell"] = &command{
-		usage: "shell [flags] <sandbox> [-- command [args...]]", most: -1, commandAfter: 1,
+		usage: "shell [flags] <sandbox> [-- command...]", most: -1, commandAfter: 1,
 		about: "open a terminal in a sandbox; without a command it starts the sandbox's own shell",
 		flags: func(fl *flag.FlagSet) {
 			opt.env = envFlag{}
