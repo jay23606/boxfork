@@ -1,0 +1,280 @@
+package sandbox
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"testing"
+	"time"
+
+	"boxfork/internal/engine"
+)
+
+// session opens a terminal in a sandbox and gives back the shell with a
+// reader of what the terminal shows.
+func session(t *testing.T, m *Manager, id string, req ShellRequest) (*Shell, *bufio.Reader) {
+	t.Helper()
+	sh, err := m.Shell(context.Background(), id, req)
+	if err != nil {
+		t.Fatalf("shell in %s: %v", id, err)
+	}
+	t.Cleanup(func() { sh.Close() })
+	return sh, bufio.NewReader(sh)
+}
+
+// typeLine types a line into a terminal.
+func typeLine(t *testing.T, sh *Shell, line string) {
+	t.Helper()
+	if _, err := sh.Write([]byte(line + "\n")); err != nil {
+		t.Fatalf("typing %q: %v", line, err)
+	}
+}
+
+// awaitLine reads lines from a terminal until one holds want.
+func awaitLine(t *testing.T, r *bufio.Reader, want string) string {
+	t.Helper()
+	for {
+		line, err := r.ReadString('\n')
+		if strings.Contains(line, want) {
+			return strings.TrimRight(line, "\r\n")
+		}
+		if err != nil {
+			t.Fatalf("the terminal ended before it showed %q: %v", want, err)
+		}
+	}
+}
+
+// A session carries what is typed and ends with the exit code of its
+// command, which is the exit code of a terminal session.
+func TestAShellSessionCarriesTypingAndEndsWithTheCommandsExitCode(t *testing.T) {
+	e := setup(t, 0, nil)
+	sb := mustCreate(t, e.m, CreateRequest{})
+	sh, r := session(t, e.m, sb.ID, ShellRequest{Cols: 100, Rows: 40})
+
+	typeLine(t, sh, "hello there")
+	awaitLine(t, r, "hello there")
+	typeLine(t, sh, "exit 7")
+	code, err := sh.Wait(context.Background())
+	if err != nil || code != 7 {
+		t.Fatalf("the session ended with %d, %v; want 7", code, err)
+	}
+}
+
+// Without a command of its own a session starts the sandbox's own shell:
+// bash where the image has it, and sh where it does not.
+func TestAShellSessionWithoutACommandStartsTheSandboxsOwnShell(t *testing.T) {
+	e := setup(t, 0, nil)
+	sb := mustCreate(t, e.m, CreateRequest{})
+	var argv []string
+	var env []string
+	e.eng.TTYHook = func(_ string, spec engine.ExecSpec, _, _ uint16) *engine.ExecStream {
+		argv, env = spec.Argv, spec.Env
+		return nil
+	}
+	session(t, e.m, sb.ID, ShellRequest{})
+
+	line := strings.Join(argv, " ")
+	for _, want := range []string{"/bin/sh", "/bin/bash", "exec"} {
+		if !strings.Contains(line, want) {
+			t.Fatalf("the session ran %v; it must look for %q", argv, want)
+		}
+	}
+	if !strings.Contains(strings.Join(env, " "), "TERM=") {
+		t.Fatalf("the session ran with %v; a terminal needs TERM", env)
+	}
+}
+
+// The size of the terminal goes to the sandbox when the session starts and
+// each time the terminal changes size.
+func TestAShellSessionPassesOnTheSizeOfTheTerminal(t *testing.T) {
+	e := setup(t, 0, nil)
+	sb := mustCreate(t, e.m, CreateRequest{})
+	sh, r := session(t, e.m, sb.ID, ShellRequest{Cols: 100, Rows: 40})
+
+	typeLine(t, sh, "size")
+	if got := awaitLine(t, r, "x"); !strings.Contains(got, "100x40") {
+		t.Fatalf("the terminal is %q, want 100x40", got)
+	}
+	if err := sh.Resize(context.Background(), 132, 50); err != nil {
+		t.Fatal(err)
+	}
+	awaitLine(t, r, "resized 132x50")
+	typeLine(t, sh, "size")
+	if got := awaitLine(t, r, "x5"); !strings.Contains(got, "132x50") {
+		t.Fatalf("after the resize the terminal is %q, want 132x50", got)
+	}
+}
+
+// A session that is open is use of the sandbox: nothing suspends a sandbox
+// under the person at its terminal. The idle time starts again when the
+// session ends.
+func TestAnOpenShellSessionKeepsItsSandboxFromBeingSuspended(t *testing.T) {
+	e := setup(t, 0, nil)
+	sb := mustCreate(t, e.m, CreateRequest{SuspendAfter: dur(time.Minute)})
+	sh, _ := session(t, e.m, sb.ID, ShellRequest{})
+
+	e.clock.Advance(10 * time.Minute)
+	if got := e.m.Reclaim(context.Background()); len(got) != 0 {
+		t.Fatalf("suspended %v while a terminal was open in it", got)
+	}
+	if err := sh.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := e.m.Reclaim(context.Background()); len(got) != 0 {
+		t.Fatalf("suspended %v the moment its terminal closed; the idle time starts again", got)
+	}
+	e.clock.Advance(time.Minute)
+	if got := e.m.Reclaim(context.Background()); len(got) != 1 || got[0] != sb.ID {
+		t.Fatalf("suspended %v after the idle time, want [%s]", got, sb.ID)
+	}
+}
+
+// A session brings a suspended sandbox back, as a command does.
+func TestAShellSessionWakesASuspendedSandbox(t *testing.T) {
+	e := setup(t, 0, nil)
+	sb := mustCreate(t, e.m, CreateRequest{SuspendAfter: dur(time.Minute)})
+	e.clock.Advance(2 * time.Minute)
+	if got := e.m.Reclaim(context.Background()); len(got) != 1 {
+		t.Fatalf("suspended %v, want the one sandbox", got)
+	}
+	if got, _ := e.m.Get(sb.ID); got.State != StateSuspended {
+		t.Fatalf("state is %s, want suspended", got.State)
+	}
+
+	sh, r := session(t, e.m, sb.ID, ShellRequest{Cols: 80, Rows: 24})
+	typeLine(t, sh, "awake")
+	awaitLine(t, r, "awake")
+	if got, _ := e.m.Get(sb.ID); got.State != StateRunning {
+		t.Fatalf("state is %s after a terminal was opened, want running", got.State)
+	}
+}
+
+// A kill ends an open session: the terminal stops and says so.
+func TestKillingASandboxEndsItsShellSession(t *testing.T) {
+	e := setup(t, 0, nil)
+	sb := mustCreate(t, e.m, CreateRequest{})
+	sh, r := session(t, e.m, sb.ID, ShellRequest{})
+	typeLine(t, sh, "alive")
+	awaitLine(t, r, "alive")
+
+	if err := e.m.Kill(context.Background(), sb.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadAll(r); err != nil && !errors.Is(err, io.EOF) {
+		t.Fatalf("reading the terminal of a killed sandbox: %v", err)
+	}
+	if _, err := sh.Write([]byte("gone\n")); err == nil {
+		t.Fatal("the terminal of a killed sandbox still took typing")
+	}
+	if e.eng.TTYsOpen() != 0 {
+		t.Fatalf("%d terminals are still open in the engine", e.eng.TTYsOpen())
+	}
+}
+
+// The timeout of a sandbox ends an open session: an open terminal does not
+// make a sandbox live longer than it was given.
+func TestTheTimeoutOfASandboxEndsItsShellSession(t *testing.T) {
+	e := setup(t, 0, nil)
+	sb := mustCreate(t, e.m, CreateRequest{Timeout: dur(time.Minute)})
+	sh, r := session(t, e.m, sb.ID, ShellRequest{})
+	typeLine(t, sh, "alive")
+	awaitLine(t, r, "alive")
+
+	e.clock.Advance(2 * time.Minute)
+	if got := e.m.Sweep(context.Background()); len(got) != 1 || got[0] != sb.ID {
+		t.Fatalf("swept %v, want [%s]", got, sb.ID)
+	}
+	if _, err := io.ReadAll(r); err != nil && !errors.Is(err, io.EOF) {
+		t.Fatalf("reading the terminal of a sandbox past its timeout: %v", err)
+	}
+	if _, err := sh.Write([]byte("gone\n")); err == nil {
+		t.Fatal("the terminal of a sandbox past its timeout still took typing")
+	}
+}
+
+// A reset gives the sandbox another container, and what ran in the old one
+// stops: a session there ends with ErrReset.
+func TestAResetEndsAnOpenShellSession(t *testing.T) {
+	e := setup(t, 0, nil)
+	sb := mustCreate(t, e.m, CreateRequest{})
+	snap, err := e.m.Snapshot(context.Background(), sb.ID, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sh, r := session(t, e.m, sb.ID, ShellRequest{})
+	typeLine(t, sh, "alive")
+	awaitLine(t, r, "alive")
+
+	if _, err := e.m.Reset(context.Background(), sb.ID, ResetRequest{Snapshot: snap.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadAll(r); !errors.Is(err, ErrReset) {
+		t.Fatalf("reading the terminal of a sandbox that was reset: %v, want ErrReset", err)
+	}
+}
+
+// One sandbox takes more than one terminal at a time, each with its own size.
+func TestASandboxCanHaveMoreThanOneShellSession(t *testing.T) {
+	e := setup(t, 0, nil)
+	sb := mustCreate(t, e.m, CreateRequest{})
+	one, r1 := session(t, e.m, sb.ID, ShellRequest{Cols: 80, Rows: 24})
+	two, r2 := session(t, e.m, sb.ID, ShellRequest{Cols: 132, Rows: 50})
+
+	typeLine(t, one, "size")
+	typeLine(t, two, "size")
+	if got := awaitLine(t, r1, "x2"); !strings.Contains(got, "80x24") {
+		t.Fatalf("the first terminal is %q, want 80x24", got)
+	}
+	if got := awaitLine(t, r2, "x5"); !strings.Contains(got, "132x50") {
+		t.Fatalf("the second terminal is %q, want 132x50", got)
+	}
+	// One that ends leaves the other as it was.
+	typeLine(t, one, "exit 3")
+	if code, err := one.Wait(context.Background()); err != nil || code != 3 {
+		t.Fatalf("the first session ended with %d, %v; want 3", code, err)
+	}
+	typeLine(t, two, "still here")
+	awaitLine(t, r2, "still here")
+}
+
+// A paused sandbox has nothing that can run; a sandbox that does not exist
+// is not found. Both are told apart from a failure of the daemon.
+func TestAShellSessionIsRefusedForAPausedOrUnknownSandbox(t *testing.T) {
+	e := setup(t, 0, nil)
+	sb := mustCreate(t, e.m, CreateRequest{})
+	if _, err := e.m.Pause(context.Background(), sb.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.m.Shell(context.Background(), sb.ID, ShellRequest{}); !errors.Is(err, ErrPaused) {
+		t.Fatalf("a terminal in a paused sandbox: %v, want ErrPaused", err)
+	}
+	if _, err := e.m.Shell(context.Background(), "sbx_nope", ShellRequest{}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a terminal in a sandbox that does not exist: %v, want ErrNotFound", err)
+	}
+}
+
+// An engine that cannot give a process a terminal says so, and the answer is
+// "not supported", not a failure of the daemon.
+func TestAnEngineWithoutTerminalsSaysSo(t *testing.T) {
+	e := setup(t, 0, nil)
+	sb := mustCreate(t, e.m, CreateRequest{})
+	e.eng.SetFail("ExecTTY", fmt.Errorf("%w: no terminals here", engine.ErrUnsupported))
+	_, err := e.m.Shell(context.Background(), sb.ID, ShellRequest{})
+	if !errors.Is(err, engine.ErrUnsupported) {
+		t.Fatalf("a terminal on an engine that has none: %v, want ErrUnsupported", err)
+	}
+}
+
+// The daemon sets NVIDIA_VISIBLE_DEVICES itself, in a session as everywhere.
+func TestAShellSessionCannotSetTheGPUVariable(t *testing.T) {
+	e := setup(t, 0, nil)
+	sb := mustCreate(t, e.m, CreateRequest{})
+	var inv *InvalidError
+	_, err := e.m.Shell(context.Background(), sb.ID, ShellRequest{Env: map[string]string{gpuEnv: "all"}})
+	if !errors.As(err, &inv) {
+		t.Fatalf("a session that set %s: %v, want InvalidError", gpuEnv, err)
+	}
+}

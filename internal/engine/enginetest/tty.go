@@ -23,7 +23,7 @@ import (
 // goes, ends the session with exit code 0.
 
 // ExecTTY starts a scripted terminal in a container.
-func (f *Fake) ExecTTY(ctx context.Context, id string, spec engine.ExecSpec, cols, rows uint16) (*engine.ExecStream, error) {
+func (f *Fake) ExecTTY(_ context.Context, id string, spec engine.ExecSpec, cols, rows uint16) (*engine.ExecStream, error) {
 	f.execs.Add(1)
 	if err := f.fail("ExecTTY"); err != nil {
 		return nil, err
@@ -47,7 +47,7 @@ func (f *Fake) ExecTTY(ctx context.Context, id string, spec engine.ExecSpec, col
 		}
 	}
 	t := &fakeTTY{cols: cols, rows: rows, exit: make(chan int, 1)}
-	t.outR, t.out = io.Pipe()
+	t.shown.cond = sync.NewCond(&t.shown.mu)
 	f.mu.Lock()
 	if f.streams == nil {
 		f.streams = map[string][]func(){}
@@ -58,7 +58,7 @@ func (f *Fake) ExecTTY(ctx context.Context, id string, spec engine.ExecSpec, col
 	f.mu.Unlock()
 	return &engine.ExecStream{
 		Stdin:  t,
-		Stdout: t.outR,
+		Stdout: &t.shown,
 		Stderr: func() string { return "" },
 		Resize: func(_ context.Context, cols, rows uint16) error { return t.resize(cols, rows) },
 		Wait:   t.wait,
@@ -87,15 +87,57 @@ func (f *Fake) TTYsOpen() int {
 	return open
 }
 
+// shown is what a terminal has written and nobody has read yet. A write to
+// it never waits, because a real terminal does not stop while the person
+// reads.
+type shown struct {
+	mu   sync.Mutex
+	cond *sync.Cond
+	buf  []byte
+	done bool
+}
+
+func (s *shown) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.done {
+		return 0, io.ErrClosedPipe
+	}
+	s.buf = append(s.buf, p...)
+	s.cond.Broadcast()
+	return len(p), nil
+}
+
+func (s *shown) Read(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for len(s.buf) == 0 && !s.done {
+		s.cond.Wait()
+	}
+	if len(s.buf) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(p, s.buf)
+	s.buf = s.buf[n:]
+	return n, nil
+}
+
+func (s *shown) close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.done = true
+	s.cond.Broadcast()
+}
+
 // fakeTTY is one scripted terminal.
 type fakeTTY struct {
+	shown shown
+
 	mu         sync.Mutex
 	cols, rows uint16
 	line       []byte
 	done       bool
 
-	out  *io.PipeWriter
-	outR *io.PipeReader
 	exit chan int
 }
 
@@ -125,11 +167,11 @@ func (t *fakeTTY) Write(p []byte) (int, error) {
 	}
 	t.mu.Unlock()
 	// The echo of a terminal: what is typed comes back.
-	if _, err := t.out.Write(p); err != nil {
+	if _, err := t.shown.Write(p); err != nil {
 		return 0, err
 	}
 	for _, s := range say {
-		if _, err := io.WriteString(t.out, s); err != nil {
+		if _, err := io.WriteString(&t.shown, s); err != nil {
 			return 0, err
 		}
 	}
@@ -147,7 +189,7 @@ func (t *fakeTTY) resize(cols, rows uint16) error {
 	}
 	t.cols, t.rows = cols, rows
 	t.mu.Unlock()
-	_, err := io.WriteString(t.out, "resized "+strconv.Itoa(int(cols))+"x"+strconv.Itoa(int(rows))+"\n")
+	_, err := io.WriteString(&t.shown, "resized "+strconv.Itoa(int(cols))+"x"+strconv.Itoa(int(rows))+"\n")
 	return err
 }
 
@@ -161,7 +203,7 @@ func (t *fakeTTY) end(code int) {
 	t.done = true
 	t.mu.Unlock()
 	t.exit <- code
-	t.out.Close()
+	t.shown.close()
 }
 
 func (t *fakeTTY) ended() bool {
