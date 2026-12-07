@@ -2,10 +2,14 @@ package sandbox
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"sync"
+	"time"
 
 	"boxfork/internal/engine"
+	"boxfork/internal/guest"
 )
 
 // A shell session is an open terminal in a sandbox: one process with a
@@ -34,6 +38,34 @@ const (
 	DefaultRows uint16 = 24
 )
 
+// SessionEnv names the terminal session that a process belongs to. The
+// daemon sets it for the program of each session, so a process the session
+// started carries it too.
+//
+// It is there because a client that goes away does not end the program by
+// itself. The engine keeps the terminal of an exec open after the daemon
+// closes its connection to it, so nothing in the sandbox sees a hangup. The
+// daemon thus sends the hangup itself, to the processes that carry this
+// variable. HangUp does that.
+const SessionEnv = "BOXFORK_SESSION"
+
+// hangUp ends what a session left running. It reads the environment of each
+// process, and the hangup is the signal that a program gets when a real
+// terminal goes away.
+//
+// The redirection of the error output comes before the one of the input, so
+// that a process that ends while the loop runs prints nothing.
+const hangUp = `for d in /proc/[0-9]*; do tr '\0' '\n' 2>/dev/null < "$d/environ" | ` +
+	`grep -qxF "$BOXFORK_HANGUP" && kill -HUP "${d#/proc/}" 2>/dev/null; done; exit 0`
+
+// hangUpEnv names the variable that carries the mark to the hangup command.
+// It is not SessionEnv: a process of that command must not match itself.
+const hangUpEnv = "BOXFORK_HANGUP"
+
+// hangUpWait bounds the hangup. It is a command of the daemon's own, and
+// nobody waits for its answer.
+const hangUpWait = 30 * time.Second
+
 // shellArgv starts the sandbox's own shell. Which shells an image has is not
 // known to the daemon, and asking the sandbox first would cost a second exec
 // for every session, so the sandbox answers the question itself: /bin/sh is
@@ -58,7 +90,12 @@ type ShellRequest struct {
 
 // Shell is an open terminal in a sandbox.
 type Shell struct {
+	m      *Manager
+	id     string
 	stream *engine.ExecStream
+	// mark is the value of SessionEnv for this session: what HangUp looks
+	// for in the sandbox.
+	mark string
 
 	closeOnce sync.Once
 	closeErr  error
@@ -70,6 +107,11 @@ type Shell struct {
 func (m *Manager) Shell(ctx context.Context, id string, req ShellRequest) (*Shell, error) {
 	if err := checkEnv(req.Env); err != nil {
 		return nil, err
+	}
+	if _, ok := req.Env[SessionEnv]; ok {
+		// A client that chose it could hide a session from the hangup, or
+		// end the session of somebody else.
+		return nil, invalid("%s is set by boxfork and names the terminal session", SessionEnv)
 	}
 	argv := req.Argv
 	if len(argv) == 0 {
@@ -84,7 +126,9 @@ func (m *Manager) Shell(ctx context.Context, id string, req ShellRequest) (*Shel
 	}
 	// A program on a terminal draws with the sequences of a terminal type,
 	// and without TERM it draws none at all.
-	env := make([]string, 0, len(req.Env)+1)
+	mark := randID("term_")
+	env := make([]string, 0, len(req.Env)+2)
+	env = append(env, SessionEnv+"="+mark)
 	if _, ok := req.Env["TERM"]; !ok {
 		env = append(env, "TERM=xterm-256color")
 	}
@@ -106,7 +150,33 @@ func (m *Manager) Shell(ctx context.Context, id string, req ShellRequest) (*Shel
 	// stream is closed.
 	l.attach(stream)
 	m.cfg.Log.Info("a terminal was opened in a sandbox", "id", id, "cols", cols, "rows", rows)
-	return &Shell{stream: stream}, nil
+	return &Shell{m: m, id: id, stream: stream, mark: mark}, nil
+}
+
+// HangUp ends what the session left running in the sandbox. The caller calls
+// it when the session ended and the program did not: the person went away.
+//
+// It is best effort. A program that ignores the hangup stays, as it stays on
+// a real terminal that is closed, and the timeout of the sandbox is what
+// ends it then.
+func (s *Shell) HangUp(ctx context.Context) error {
+	spec := guest.RunSpec{
+		Cmd:       hangUp,
+		Env:       map[string]string{hangUpEnv: SessionEnv + "=" + s.mark},
+		TimeoutMS: hangUpWait.Milliseconds(),
+	}
+	res, err := s.m.Run(ctx, s.id, spec, nil, 4<<10)
+	switch {
+	case errors.Is(err, ErrNotFound), errors.Is(err, ErrPaused), errors.Is(err, ErrReset):
+		// The sandbox is gone, frozen or in another container. What the
+		// session ran is gone with it, or is nobody's to end.
+		return nil
+	case err != nil:
+		return err
+	case res.ExitCode != 0:
+		return fmt.Errorf("the sandbox could not end what the terminal session left: %s", res.Stderr)
+	}
+	return nil
 }
 
 // Read gives what the terminal shows. It ends when the program ends or the

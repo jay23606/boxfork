@@ -150,11 +150,13 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) error {
 		return nil
 	}
 
-	// What the person types, and the size of their terminal. The program ends
-	// with the connection: a person who goes away leaves nothing running.
+	// What the person types, and the size of their terminal. The answer goes
+	// to gone before the session closes, so that the end below can tell a
+	// person who went away from a program that ended.
+	gone := make(chan bool, 1)
 	go func() {
-		defer sh.Close()
-		s.readShell(r, id, sh, buf)
+		gone <- s.readShell(r, id, sh, buf)
+		sh.Close()
 	}()
 
 	// What the terminal shows. It ends when the program ends, when the
@@ -172,12 +174,30 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), shellWait)
+	defer cancel()
+
+	left := false
+	select {
+	case left = <-gone:
+	default:
+		// The reader is still there, so the terminal is what ended.
+	}
+	if left {
+		// The person is gone, so there is nobody to tell how the program
+		// ended, and the program is still in the sandbox. The engine keeps
+		// the terminal of the exec open after this connection closes, so
+		// nothing in the sandbox sees a hangup: the daemon sends it.
+		if err := sh.HangUp(ctx); err != nil {
+			s.Log.Warn("what a terminal session left running could not be ended", "id", id, "error", err)
+		}
+		return nil
+	}
+
 	// The stream of a terminal carries no exit status, so the engine is asked
 	// for it. A sandbox that was killed or reset has none to give: the client
 	// then gets no exit frame, which is how it learns the session did not end
 	// on its own.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), shellWait)
-	defer cancel()
 	code, err := sh.Wait(ctx)
 	if err != nil {
 		s.Log.Info("a terminal session ended without an exit status", "id", id, "error", err)
@@ -193,24 +213,28 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) error {
 
 // readShell carries the client's frames to the terminal until the client
 // goes away or sends something the daemon does not understand.
-func (s *Server) readShell(r *http.Request, id string, sh *sandbox.Shell, buf io.Reader) {
+//
+// It reports whether the client is what ended. False means the terminal
+// ended first, and then the program has its own end to report.
+func (s *Server) readShell(r *http.Request, id string, sh *sandbox.Shell, buf io.Reader) bool {
 	for {
 		typ, payload, err := ReadShellFrame(buf)
 		if err != nil {
 			if !errors.Is(err, io.EOF) {
 				s.Log.Info("the connection of a terminal session ended", "id", id, "error", err)
 			}
-			return
+			return true
 		}
 		switch typ {
 		case ShellData:
 			if _, err := sh.Write(payload); err != nil {
-				return
+				// The terminal is gone, not the person.
+				return false
 			}
 		case ShellResize:
 			if len(payload) != 4 {
 				s.Log.Warn("a terminal session sent a size of the wrong length; the session is closed", "id", id, "bytes", len(payload))
-				return
+				return true
 			}
 			cols := binary.BigEndian.Uint16(payload[0:2])
 			rows := binary.BigEndian.Uint16(payload[2:4])
@@ -222,7 +246,7 @@ func (s *Server) readShell(r *http.Request, id string, sh *sandbox.Shell, buf io
 			}
 		default:
 			s.Log.Warn("a terminal session sent a frame of a type that is not known; the session is closed", "id", id, "type", typ)
-			return
+			return true
 		}
 	}
 }

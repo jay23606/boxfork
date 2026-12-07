@@ -87,6 +87,72 @@ func TestAShellSessionWithoutACommandStartsTheSandboxsOwnShell(t *testing.T) {
 	}
 }
 
+// The program of a session carries the name of its session, so the daemon
+// can end what the session left when the person goes away.
+func TestTheProgramOfAShellSessionCarriesTheNameOfItsSession(t *testing.T) {
+	e := setup(t, 0, nil)
+	sb := mustCreate(t, e.m, CreateRequest{})
+	var env []string
+	e.eng.TTYHook = func(_ string, spec engine.ExecSpec, _, _ uint16) *engine.ExecStream {
+		env = spec.Env
+		return nil
+	}
+	session(t, e.m, sb.ID, ShellRequest{Env: map[string]string{"K": "V"}})
+
+	var mark string
+	for _, kv := range env {
+		if name, value, _ := strings.Cut(kv, "="); name == SessionEnv {
+			mark = value
+		}
+	}
+	if mark == "" {
+		t.Fatalf("the session ran with %v; it must carry %s", env, SessionEnv)
+	}
+	if !strings.Contains(strings.Join(env, " "), "K=V") {
+		t.Fatalf("the session ran with %v; it must keep the client's own variables", env)
+	}
+	// Two sessions are two names, so one hangup ends one session.
+	var second string
+	e.eng.TTYHook = func(_ string, spec engine.ExecSpec, _, _ uint16) *engine.ExecStream {
+		for _, kv := range spec.Env {
+			if name, value, _ := strings.Cut(kv, "="); name == SessionEnv {
+				second = value
+			}
+		}
+		return nil
+	}
+	session(t, e.m, sb.ID, ShellRequest{})
+	if second == "" || second == mark {
+		t.Fatalf("the second session is named %q and the first %q; each needs its own", second, mark)
+	}
+}
+
+// A client cannot name the session itself. With that it could hide a
+// session from the hangup, or end the session of somebody else.
+func TestAShellSessionCannotSetTheNameOfItsSession(t *testing.T) {
+	e := setup(t, 0, nil)
+	sb := mustCreate(t, e.m, CreateRequest{})
+	var inv *InvalidError
+	_, err := e.m.Shell(context.Background(), sb.ID, ShellRequest{Env: map[string]string{SessionEnv: "term_other"}})
+	if !errors.As(err, &inv) {
+		t.Fatalf("a session that set %s: %v, want InvalidError", SessionEnv, err)
+	}
+}
+
+// A hangup for a sandbox that is gone is not a failure: there is nothing
+// left to end.
+func TestAHangUpForASandboxThatIsGoneIsNotAFailure(t *testing.T) {
+	e := setup(t, 0, nil)
+	sb := mustCreate(t, e.m, CreateRequest{})
+	sh, _ := session(t, e.m, sb.ID, ShellRequest{})
+	if err := e.m.Kill(context.Background(), sb.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := sh.HangUp(context.Background()); err != nil {
+		t.Fatalf("a hangup for a sandbox that is gone: %v", err)
+	}
+}
+
 // The size of the terminal goes to the sandbox when the session starts and
 // each time the terminal changes size.
 func TestAShellSessionPassesOnTheSizeOfTheTerminal(t *testing.T) {
