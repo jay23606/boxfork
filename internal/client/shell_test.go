@@ -6,22 +6,61 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"boxfork/internal/client"
 )
+
+// readWait is how long a test waits for what a terminal must show, or for
+// the end of a session. A session that shows something else, or nothing,
+// must fail the test that waits for it and not time the whole package out.
+const readWait = 20 * time.Second
+
+// within runs a read with a deadline and gives what it read.
+func within[T any](t *testing.T, what string, read func() T) T {
+	t.Helper()
+	done := make(chan T, 1)
+	go func() { done <- read() }()
+	select {
+	case v := <-done:
+		return v
+	case <-time.After(readWait):
+		t.Fatalf("%s did not happen in %v", what, readWait)
+		var none T
+		return none
+	}
+}
 
 // awaitShown reads from a terminal until it has shown want.
 func awaitShown(t *testing.T, r *bufio.Reader, want string) string {
 	t.Helper()
 	var seen []byte
 	for !strings.Contains(string(seen), want) {
-		b, err := r.ReadByte()
-		if err != nil {
-			t.Fatalf("the terminal ended before it showed %q; it showed %q: %v", want, seen, err)
+		b := within(t, "the terminal showing "+want, func() byteRead {
+			b, err := r.ReadByte()
+			return byteRead{b, err}
+		})
+		if b.err != nil {
+			t.Fatalf("the terminal ended before it showed %q; it showed %q: %v", want, seen, b.err)
 		}
-		seen = append(seen, b)
+		seen = append(seen, b.b)
 	}
 	return string(seen)
+}
+
+// byteRead is one byte of a terminal, or the error that ended it.
+type byteRead struct {
+	b   byte
+	err error
+}
+
+// awaitEnd reads a session to its end and gives the error that ended it.
+func awaitEnd(t *testing.T, r io.Reader) error {
+	t.Helper()
+	return within(t, "the end of the session", func() error {
+		_, err := io.ReadAll(r)
+		return err
+	})
 }
 
 // A session carries typing and the size of the terminal, and ends with the
@@ -53,7 +92,7 @@ func TestShellSession(t *testing.T) {
 	if _, err := io.WriteString(sh, "exit 7\n"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := io.ReadAll(r); err != nil {
+	if err := awaitEnd(t, r); err != nil {
 		t.Fatalf("reading to the end of the session: %v", err)
 	}
 	code, ok := sh.ExitCode()
@@ -79,7 +118,7 @@ func TestShellSessionEndInput(t *testing.T) {
 	if err := sh.EndInput(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := io.ReadAll(sh); err != nil {
+	if err := awaitEnd(t, sh); err != nil {
 		t.Fatalf("reading to the end of the session: %v", err)
 	}
 	if code, ok := sh.ExitCode(); !ok || code != 0 {
@@ -109,7 +148,7 @@ func TestShellSessionCutShortByAKill(t *testing.T) {
 	if err := c.Kill(ctx, sb.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := io.ReadAll(r); !errors.Is(err, client.ErrShellCutShort) {
+	if err := awaitEnd(t, r); !errors.Is(err, client.ErrShellCutShort) {
 		t.Fatalf("reading the terminal of a killed sandbox: %v, want ErrShellCutShort", err)
 	}
 	if code, ok := sh.ExitCode(); ok {

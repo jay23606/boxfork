@@ -77,12 +77,39 @@ func (s *term) resize(cols, rows uint16) {
 	}
 }
 
+// frameWait is how long a test waits for one frame. A frame that never
+// comes, because the daemon sent another kind or none at all, must fail the
+// test that waits for it and not time the whole package out.
+const frameWait = 20 * time.Second
+
+// next reads one frame, with a deadline.
+func (s *term) next(what string) (byte, []byte, error) {
+	s.t.Helper()
+	type frame struct {
+		typ     byte
+		payload []byte
+		err     error
+	}
+	got := make(chan frame, 1)
+	go func() {
+		typ, payload, err := ReadShellFrame(s.br)
+		got <- frame{typ, payload, err}
+	}()
+	select {
+	case f := <-got:
+		return f.typ, f.payload, f.err
+	case <-time.After(frameWait):
+		s.t.Fatalf("no frame in %v while waiting for %s", frameWait, what)
+		return 0, nil, nil
+	}
+}
+
 // awaitShown reads frames until the terminal has shown want, and returns
 // everything it showed up to there.
 func (s *term) awaitShown(want string) string {
 	s.t.Helper()
 	for !strings.Contains(string(s.left), want) {
-		typ, payload, err := ReadShellFrame(s.br)
+		typ, payload, err := s.next("the terminal to show " + want)
 		if err != nil {
 			s.t.Fatalf("the terminal ended before it showed %q; it showed %q: %v", want, s.left, err)
 		}
@@ -100,7 +127,7 @@ func (s *term) awaitShown(want string) string {
 func (s *term) awaitExit() int {
 	s.t.Helper()
 	for {
-		typ, payload, err := ReadShellFrame(s.br)
+		typ, payload, err := s.next("the exit frame")
 		if err != nil {
 			s.t.Fatalf("the session ended with no exit frame: %v", err)
 		}
@@ -128,7 +155,7 @@ func TestAShellSessionIsAnUpgradedConnectionThatEndsWithAnExitCode(t *testing.T)
 		t.Fatalf("the session ended with %d, want 7", got)
 	}
 	// The daemon closes once it has said how the program ended.
-	if _, _, err := ReadShellFrame(s.br); err == nil {
+	if _, _, err := s.next("the end of the session"); err == nil {
 		t.Fatal("the daemon sent a frame after the exit frame")
 	}
 }

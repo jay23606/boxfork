@@ -90,7 +90,10 @@ func (c *client) do(method, path string, body any) (int, []byte) {
 	if c.key != "" {
 		req.Header.Set("Authorization", "Bearer "+c.key)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	// With a deadline: a route that answers and then holds the connection,
+	// as the terminal session does, must fail this call and not the whole
+	// package.
+	resp, err := (&http.Client{Timeout: answerWait}).Do(req)
 	if err != nil {
 		c.t.Fatal(err)
 	}
@@ -98,6 +101,9 @@ func (c *client) do(method, path string, body any) (int, []byte) {
 	out, _ := io.ReadAll(resp.Body)
 	return resp.StatusCode, out
 }
+
+// answerWait is how long a test waits for a whole answer of the API.
+const answerWait = 30 * time.Second
 
 func (c *client) want(status int, method, path string, body any) []byte {
 	c.t.Helper()
