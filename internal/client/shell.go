@@ -69,7 +69,7 @@ func (c *Client) Shell(ctx context.Context, id string, opts ShellOptions) (*Shel
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Connection", "Upgrade")
 	req.Header.Set("Upgrade", api.ShellUpgrade)
-	res, err := c.HTTP.Do(req)
+	res, err := c.upgrading().Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
