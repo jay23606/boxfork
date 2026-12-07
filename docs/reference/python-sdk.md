@@ -21,13 +21,15 @@ The repository also has a TypeScript SDK in `sdk/typescript`. This page does not
 ## Installation
 
 The SDK needs Python 3.9 or later. It has no dependencies.
-Install it from the root directory of the repository:
+Install it from PyPI:
 
 ```sh
-pip install ./sdk/python
+pip install boxfork
 ```
 
-The package name is `boxfork`. The version is `0.1.0`, also available as `boxfork.__version__`.
+The package name is `boxfork`. Each release of boxfork publishes the package with the version of the release.
+The version is also available as `boxfork.__version__`.
+To install the SDK of a clone of the repository, run `pip install ./sdk/python` in its root directory.
 
 ```python
 from boxfork import Sandbox
