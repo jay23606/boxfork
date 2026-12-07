@@ -943,3 +943,56 @@ func TestExecTTYThatCannotBeSizedSaysTheProcessStarted(t *testing.T) {
 		t.Fatalf("the reason %q does not say what failed", err)
 	}
 }
+
+// A session without a terminal keeps the two outputs of the program apart,
+// gives it an end of file when its input ends, and keeps an exit status for
+// the exec.
+func TestExecPipesKeepsTheTwoOutputsApart(t *testing.T) {
+	f, d := startFakeAPI(t)
+	s, err := d.ExecPipes(context.Background(), "c1", ExecSpec{Argv: []string{"/bin/cat"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	wantBody := map[string]any{
+		"AttachStdin": true, "AttachStdout": true, "AttachStderr": true, "Tty": false,
+		"Cmd": []any{"/bin/cat"}, "Env": nil, "User": "", "WorkingDir": "",
+	}
+	if !reflect.DeepEqual(f.execBody, wantBody) {
+		t.Fatalf("exec body = %v, want %v", f.execBody, wantBody)
+	}
+	if s.Resize != nil {
+		t.Fatal("a session without a terminal has a size")
+	}
+
+	// The error output is a stream of its own, not a string kept aside.
+	if s.Errs == nil {
+		t.Fatal("the error output of the session is not a stream")
+	}
+	warn := make([]byte, len("warning: from stderr\n"))
+	if _, err := io.ReadFull(s.Errs, warn); err != nil || string(warn) != "warning: from stderr\n" {
+		t.Fatalf("the error output gave %q, %v", warn, err)
+	}
+	if _, err := io.WriteString(s.Stdin, "hello"); err != nil {
+		t.Fatal(err)
+	}
+	back := make([]byte, len("hello"))
+	if _, err := io.ReadFull(s.Stdout, back); err != nil || string(back) != "hello" {
+		t.Fatalf("the output gave %q, %v", back, err)
+	}
+
+	// The end of the input is the end of the program's input.
+	if s.EndInput == nil {
+		t.Fatal("a session without a terminal cannot be told that its input ended")
+	}
+	if err := s.EndInput(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadAll(s.Stdout); err != nil {
+		t.Fatalf("reading the output to its end: %v", err)
+	}
+	code, err := s.Wait(context.Background())
+	if err != nil || code != 7 {
+		t.Fatalf("the exec ended with %d, %v; want 7", code, err)
+	}
+}

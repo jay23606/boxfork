@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -272,6 +273,7 @@ func TestAShellSessionIsRefusedWithTheNormalErrorsBeforeTheUpgrade(t *testing.T)
 		{"a size above a terminal's", sb.ID, map[string]any{"rows": 70000}, http.StatusBadRequest, "invalid_request"},
 		{"a field the daemon does not know", sb.ID, map[string]any{"colls": 80}, http.StatusBadRequest, "invalid_request"},
 		{"the field cmd, which this route does not have", sb.ID, map[string]any{"cmd": []string{"/bin/sh"}}, http.StatusBadRequest, "invalid_request"},
+		{"a size for a session that asks for no terminal", sb.ID, map[string]any{"tty": false, "cols": 100}, http.StatusBadRequest, "invalid_request"},
 		{"a variable the daemon sets itself", sb.ID, map[string]any{"env": map[string]string{"NVIDIA_VISIBLE_DEVICES": "all"}}, http.StatusBadRequest, "invalid_request"},
 	}
 	for _, tc := range cases {
@@ -740,5 +742,78 @@ func TestAShellSessionOfAKilledSandboxAsksForNoExitStatus(t *testing.T) {
 	}
 	if n := waits.Load(); n != 0 {
 		t.Fatalf("the daemon asked the engine for an exit status %d times, want 0", n)
+	}
+}
+
+// awaitOf reads frames until one of type typ holds want, and gives
+// everything that type carried up to there. The exit frame ends the
+// session, so it is a failure here.
+func (s *term) awaitOf(typ byte, want string) string {
+	s.t.Helper()
+	var seen []byte
+	for !strings.Contains(string(seen), want) {
+		got, payload, err := s.next("a frame of type " + strconv.Itoa(int(typ)) + " that holds " + want)
+		if err != nil {
+			s.t.Fatalf("the session ended before a frame of type %d held %q; it held %q: %v", typ, want, seen, err)
+		}
+		if got == ShellExit {
+			s.t.Fatalf("the program ended before a frame of type %d held %q; it held %q", typ, want, seen)
+		}
+		if got != typ {
+			continue
+		}
+		seen = append(seen, payload...)
+	}
+	return string(seen)
+}
+
+// endInput says that nothing more will be typed.
+func (s *term) endInput() {
+	s.t.Helper()
+	if err := WriteShellFrame(s.rw, ShellEndInput, nil); err != nil {
+		s.t.Fatalf("ending the input: %v", err)
+	}
+}
+
+// A session without a terminal keeps the two outputs of the program apart,
+// each in frames of its own, and the end of its input is a frame and not a
+// character. It is what a client whose own input is a pipe asks for.
+func TestAShellSessionWithoutATerminal(t *testing.T) {
+	c := newServer(t, nil)
+	sb := c.create(nil)
+	s := c.openTerm(sb.ID, map[string]any{"tty": false})
+
+	s.typeIn("to the output\nerr to the error output\n")
+	if got := s.awaitOf(ShellErr, "error:"); !strings.Contains(got, "error: to the error output") {
+		t.Fatalf("the error output holds %q", got)
+	}
+	if got := s.awaitOf(ShellData, "to the output"); strings.Contains(got, "error:") {
+		t.Fatalf("the output holds what the error output should: %q", got)
+	}
+
+	// The end-of-file character is a byte here: only a terminal reads it as
+	// the end of an input.
+	s.typeIn("\x04")
+	s.awaitOf(ShellData, "\x04")
+	// The frame is what ends the input, and the program ends with it.
+	s.endInput()
+	if code := s.awaitExit(); code != 0 {
+		t.Fatalf("the session ended with %d, want 0", code)
+	}
+}
+
+// A session with a terminal has no end-of-input frame: a terminal has no
+// input to close, and the end of one there is a character among what is
+// typed. The daemon says so and keeps the session.
+func TestAnEndOfInputFrameInASessionWithATerminalIsNotAnEnd(t *testing.T) {
+	c := newServer(t, nil)
+	sb := c.create(nil)
+	s := c.openTerm(sb.ID, nil)
+	s.endInput()
+	s.typeIn("alive\n")
+	s.awaitShown("alive")
+	s.typeIn("exit 0\n")
+	if code := s.awaitExit(); code != 0 {
+		t.Fatalf("the session ended with %d, want 0", code)
 	}
 }

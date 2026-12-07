@@ -116,11 +116,13 @@ func TestShellThroughAPipeThatHoldsNothing(t *testing.T) {
 	}
 }
 
-// The size of the terminal can be given, and it reaches the sandbox.
+// The size of the terminal can be given, and it reaches the sandbox. A size
+// is the size of a terminal, so the session asks for one although the input
+// of this program is a pipe.
 func TestShellSizeFromTheFlags(t *testing.T) {
 	c := newCLI(t)
 	id := c.ok("create")
-	o := c.runWith("size\nexit 0\n", "shell", "--cols", "133", "--rows", "51", id)
+	o := c.runWith("size\nexit 0\n", "shell", "--tty", "--cols", "133", "--rows", "51", id)
 	if o.status != 0 {
 		t.Fatalf("status %d, want 0\nstderr: %q", o.status, o.stderr)
 	}
@@ -201,5 +203,118 @@ func TestShellUsage(t *testing.T) {
 	}
 	if o := c.run("shell", "--nope", "x"); o.status != 2 {
 		t.Fatalf("shell with a flag that does not exist: status %d, stderr %q", o.status, o.stderr)
+	}
+}
+
+// Input from a pipe ends the program with an end of file, and not with a
+// character that only a terminal reads as one. The end-of-file character
+// was sent again and again before, for a shell that was still starting, and
+// a command that ran longer than that never saw the end of its input.
+func TestShellThroughAPipeEndsTheInputWithAnEndOfFile(t *testing.T) {
+	c := newCLI(t)
+	id := c.ok("create")
+	var mu sync.Mutex
+	var sizes [][2]uint16
+	c.d.Engine.TTYHook = func(_ string, _ engine.ExecSpec, cols, rows uint16) *engine.ExecStream {
+		mu.Lock()
+		sizes = append(sizes, [2]uint16{cols, rows})
+		mu.Unlock()
+		return nil
+	}
+	// The input holds the end-of-file character and nothing else: without a
+	// terminal it is a byte, so it ends nothing, and the end of the input
+	// is what ends the program.
+	o := c.runWith("\x04\x04", "shell", id)
+	if o.status != 0 {
+		t.Fatalf("status %d, want 0\nstdout: %q\nstderr: %q", o.status, o.stdout, o.stderr)
+	}
+	if o.stdout != "\x04\x04" {
+		t.Fatalf("stdout = %q; the two bytes must come back as they are", o.stdout)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(sizes) != 1 || sizes[0] != [2]uint16{0, 0} {
+		t.Fatalf("the engine was asked for %v; a session from a pipe has no terminal and no size", sizes)
+	}
+}
+
+// Without a terminal the two outputs of the program stay apart: what it
+// writes to its error output is this program's error output.
+func TestShellThroughAPipeKeepsTheTwoOutputsApart(t *testing.T) {
+	c := newCLI(t)
+	id := c.ok("create")
+	o := c.runWith("to the output\nerr to the error output\nexit 0\n", "shell", id)
+	if o.status != 0 {
+		t.Fatalf("status %d, want 0\nstderr: %q", o.status, o.stderr)
+	}
+	if !strings.Contains(o.stdout, "to the output") {
+		t.Fatalf("stdout = %q; it must hold what the program wrote", o.stdout)
+	}
+	if strings.Contains(o.stdout, "error:") {
+		t.Fatalf("stdout = %q; it must not hold what went to the error output", o.stdout)
+	}
+	if !strings.Contains(o.stderr, "error: to the error output") {
+		t.Fatalf("stderr = %q; it must hold what the program wrote there", o.stderr)
+	}
+}
+
+// Every byte of a pipe reaches the program, and comes back as it is: a
+// session without a terminal carries bytes and not text, so nothing
+// translates a carriage return or an end-of-file character.
+func TestShellThroughAPipeCarriesEveryByte(t *testing.T) {
+	c := newCLI(t)
+	id := c.ok("create")
+	// Each byte of a byte, and no newline: the program echoes what it gets.
+	var raw []byte
+	for i := 0; i < 256; i++ {
+		if byte(i) == '\n' || byte(i) == '\r' {
+			continue
+		}
+		raw = append(raw, byte(i))
+	}
+	o := c.runWith(string(raw), "shell", id)
+	if o.status != 0 {
+		t.Fatalf("status %d, want 0\nstderr: %q", o.status, o.stderr)
+	}
+	if o.stdout != string(raw) {
+		t.Fatalf("the program got %d bytes back and %d went in; the first difference is at %d",
+			len(o.stdout), len(raw), firstDiff([]byte(o.stdout), raw))
+	}
+}
+
+// firstDiff is where two runs of bytes first differ, or -1.
+func firstDiff(a, b []byte) int {
+	for i := 0; i < len(a) && i < len(b); i++ {
+		if a[i] != b[i] {
+			return i
+		}
+	}
+	if len(a) != len(b) {
+		return min(len(a), len(b))
+	}
+	return -1
+}
+
+// --tty and --no-tty say which kind of session to open, whatever this
+// program's own input is. Both at once is a usage error.
+func TestShellTakesTheChoiceOfATerminal(t *testing.T) {
+	c := newCLI(t)
+	id := c.ok("create")
+	// With a terminal in the sandbox, although this program's input is a
+	// pipe: the terminal answers its size and ends on the character.
+	o := c.runWith("size\n\x04", "shell", "--tty", id)
+	if o.status != 0 || !strings.Contains(o.stdout, "80x24") {
+		t.Fatalf("with --tty: status %d, stdout %q; want 0 and the usual size", o.status, o.stdout)
+	}
+	// And with none, where this program's input is a pipe anyway.
+	o = c.runWith("exit 4\n", "shell", "--no-tty", id)
+	if o.status != 4 {
+		t.Fatalf("with --no-tty: status %d, want 4\nstderr: %q", o.status, o.stderr)
+	}
+	if o := c.run("shell", "--tty", "--no-tty", id); o.status == 0 || !strings.Contains(o.stderr, "one of them") {
+		t.Fatalf("both flags: status %d, stderr %q", o.status, o.stderr)
+	}
+	if o := c.run("shell", "--no-tty", "--cols", "100", id); o.status == 0 || !strings.Contains(o.stderr, "size of a terminal") {
+		t.Fatalf("a size without a terminal: status %d, stderr %q", o.status, o.stderr)
 	}
 }

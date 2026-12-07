@@ -648,6 +648,68 @@ func (d *Docker) ExecTTY(ctx context.Context, id string, spec ExecSpec, cols, ro
 	}, nil
 }
 
+// ExecPipes starts a process without a terminal and takes over the
+// connection for its stdio. Without a terminal the engine puts the two
+// outputs on one stream, with a header on each chunk that says which one it
+// came from, so the stream is split again here: a session carries the two
+// apart, as the two of a program are.
+func (d *Docker) ExecPipes(ctx context.Context, id string, spec ExecSpec) (*ExecStream, error) {
+	execID, err := d.execCreate(ctx, id, spec, nil)
+	if err != nil {
+		return nil, err
+	}
+	conn, br, err := d.execStart(ctx, execID, `{"Detach":false,"Tty":false}`)
+	if err != nil {
+		return nil, err
+	}
+	outR, outW := io.Pipe()
+	errR, errW := io.Pipe()
+	go func() {
+		err := splitStream(br, outW, errW)
+		outW.CloseWithError(err)
+		errW.CloseWithError(err)
+	}()
+	return &ExecStream{
+		Stdin:  conn,
+		Stdout: outR,
+		Errs:   errR,
+		// Nothing is kept aside: the error output of a session goes to its
+		// client as it comes.
+		Stderr: func() string { return "" },
+		EndInput: func() error {
+			// Half of the connection, which the engine passes on as the end
+			// of the process's input. The other half stays open: what the
+			// process writes after that still comes back.
+			cw, ok := conn.(interface{ CloseWrite() error })
+			if !ok {
+				return fmt.Errorf("the connection to the container engine (%s) cannot be closed one way, so a program cannot be told that its input ended", d.network)
+			}
+			return cw.CloseWrite()
+		},
+		Wait:   func(ctx context.Context) (int, error) { return d.execWait(ctx, execID) },
+		Closer: conn,
+	}, nil
+}
+
+// splitStream reads the engine's multiplexed stream and writes each chunk
+// to the output it came from. It ends with the error that ended the stream,
+// io.EOF included.
+func splitStream(r *bufio.Reader, out, errs io.Writer) error {
+	var h [8]byte
+	for {
+		if _, err := io.ReadFull(r, h[:]); err != nil {
+			return err
+		}
+		w := errs
+		if h[0] == 1 {
+			w = out
+		}
+		if _, err := io.CopyN(w, r, int64(binary.BigEndian.Uint32(h[4:]))); err != nil {
+			return err
+		}
+	}
+}
+
 // execCreate makes an exec of a container and returns its id. size, when not
 // nil, gives the process a terminal of that height and width: it is set here,
 // before the process starts, so that the first thing the process draws

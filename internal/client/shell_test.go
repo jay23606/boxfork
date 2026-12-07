@@ -169,3 +169,51 @@ func TestShellSessionRefused(t *testing.T) {
 		t.Fatalf("IsNotFound said no for %v", err)
 	}
 }
+
+// A session without a terminal: the two outputs come apart, every byte of
+// the input arrives as it is, and EndInput gives the program an end of file.
+func TestShellSessionWithoutATerminal(t *testing.T) {
+	c, _ := start(t, 0)
+	sb, err := c.Create(ctx, client.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	no := false
+	sh, err := c.Shell(ctx, sb.ID, client.ShellOptions{TTY: &no})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sh.Close()
+
+	// The error output is read beside the output: one connection carries
+	// both, so a caller that reads one of them must read the other.
+	errs := make(chan string, 1)
+	go func() {
+		got, _ := io.ReadAll(sh.Errs())
+		errs <- string(got)
+	}()
+
+	if _, err := io.WriteString(sh, "to the output\nerr to the error output\n"); err != nil {
+		t.Fatal(err)
+	}
+	r := bufio.NewReader(sh)
+	awaitShown(t, r, "to the output")
+
+	// The end of the input ends the program, with no character for it.
+	if err := sh.EndInput(); err != nil {
+		t.Fatal(err)
+	}
+	if err := awaitEnd(t, r); err != nil {
+		t.Fatalf("reading to the end of the session: %v", err)
+	}
+	if code, ok := sh.ExitCode(); !ok || code != 0 {
+		t.Fatalf("the session ended with %d (given: %v), want 0", code, ok)
+	}
+	got := within(t, "the error output of the program", func() string { return <-errs })
+	if !strings.Contains(got, "error: to the error output") {
+		t.Fatalf("the error output holds %q", got)
+	}
+	if strings.Contains(got, "to the output\n") {
+		t.Fatalf("the error output holds what the output should: %q", got)
+	}
+}

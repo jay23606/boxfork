@@ -33,7 +33,21 @@ import (
 // the daemon reaches it. That is why the hangup has a test that can fail.
 
 // ExecTTY starts a scripted terminal in a container.
-func (f *Fake) ExecTTY(_ context.Context, id string, spec engine.ExecSpec, cols, rows uint16) (*engine.ExecStream, error) {
+func (f *Fake) ExecTTY(ctx context.Context, id string, spec engine.ExecSpec, cols, rows uint16) (*engine.ExecStream, error) {
+	return f.execSession(ctx, id, spec, true, cols, rows)
+}
+
+// ExecPipes starts the same scripted program without a terminal: it echoes
+// what it is given to its output as it comes, byte for byte, a line that
+// starts with "err " also puts "error: " and the rest of that line on its
+// error output, and the end of its input ends it with exit code 0. The end-of-file character is an
+// ordinary byte here, because there is no terminal to read it as the end of
+// an input.
+func (f *Fake) ExecPipes(ctx context.Context, id string, spec engine.ExecSpec) (*engine.ExecStream, error) {
+	return f.execSession(ctx, id, spec, false, 0, 0)
+}
+
+func (f *Fake) execSession(_ context.Context, id string, spec engine.ExecSpec, tty bool, cols, rows uint16) (*engine.ExecStream, error) {
 	f.execs.Add(1)
 	if err := f.fail("ExecTTY"); err != nil {
 		return nil, err
@@ -56,8 +70,9 @@ func (f *Fake) ExecTTY(_ context.Context, id string, spec engine.ExecSpec, cols,
 			return stream, nil
 		}
 	}
-	t := &fakeTTY{container: id, cols: cols, rows: rows, env: slices.Clone(spec.Env), gone: make(chan struct{})}
+	t := &fakeTTY{container: id, tty: tty, cols: cols, rows: rows, env: slices.Clone(spec.Env), gone: make(chan struct{})}
 	t.shown.cond = sync.NewCond(&t.shown.mu)
+	t.errs.cond = sync.NewCond(&t.errs.mu)
 	f.mu.Lock()
 	if f.streams == nil {
 		f.streams = map[string][]func(){}
@@ -68,16 +83,22 @@ func (f *Fake) ExecTTY(_ context.Context, id string, spec engine.ExecSpec, cols,
 	f.streams[id] = append(f.streams[id], t.lose)
 	f.ttys = append(f.ttys, t)
 	f.mu.Unlock()
-	return &engine.ExecStream{
+	stream := &engine.ExecStream{
 		Stdin:  t,
 		Stdout: &t.shown,
 		Stderr: func() string { return "" },
-		Resize: func(_ context.Context, cols, rows uint16) error { return t.resize(cols, rows) },
 		Wait:   t.wait,
 		// The daemon's end of the stream only. The program stays, as it
 		// stays on a real engine, until the hangup reaches it.
 		Closer: closer(func() error { t.detach(); return nil }),
-	}, nil
+	}
+	if tty {
+		stream.Resize = func(_ context.Context, cols, rows uint16) error { return t.resize(cols, rows) }
+	} else {
+		stream.Errs = &t.errs
+		stream.EndInput = func() error { t.endInput(); return nil }
+	}
+	return stream, nil
 }
 
 // TTYs is how many terminals the engine was asked to start.
@@ -174,6 +195,12 @@ type fakeTTY struct {
 	// that environment.
 	container string
 	env       []string
+	// errs is what the program wrote to its error output, in a session
+	// without a terminal. A terminal joins the two outputs, so it stays
+	// empty in a session with one.
+	errs shown
+	// tty says whether the program runs on a terminal.
+	tty bool
 
 	mu         sync.Mutex
 	cols, rows uint16
@@ -197,10 +224,12 @@ func (t *fakeTTY) Write(p []byte) (int, error) {
 		t.mu.Unlock()
 		return 0, io.ErrClosedPipe
 	}
-	var say []string
+	var say, complain []string
 	code, ending := 0, false
 	for _, b := range p {
-		if b == eof {
+		// The end-of-file character ends an input only where a terminal
+		// reads it as the end of one. Without a terminal it is a byte.
+		if b == eof && t.tty {
 			ending = true
 			continue
 		}
@@ -211,8 +240,10 @@ func (t *fakeTTY) Write(p []byte) (int, error) {
 		line := strings.TrimSpace(string(t.line))
 		t.line = t.line[:0]
 		switch {
-		case line == "size":
+		case line == "size" && t.tty:
 			say = append(say, strconv.Itoa(int(t.cols))+"x"+strconv.Itoa(int(t.rows))+"\n")
+		case strings.HasPrefix(line, "err ") && !t.tty:
+			complain = append(complain, "error: "+strings.TrimPrefix(line, "err ")+"\n")
 		case strings.HasPrefix(line, "exit"):
 			code, _ = strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(line, "exit")))
 			ending = true
@@ -225,6 +256,11 @@ func (t *fakeTTY) Write(p []byte) (int, error) {
 	}
 	for _, s := range say {
 		if _, err := io.WriteString(&t.shown, s); err != nil {
+			return 0, err
+		}
+	}
+	for _, s := range complain {
+		if _, err := io.WriteString(&t.errs, s); err != nil {
 			return 0, err
 		}
 	}
@@ -249,6 +285,10 @@ func (t *fakeTTY) resize(cols, rows uint16) error {
 // end ends the session with an exit code, once.
 func (t *fakeTTY) end(code int) { t.stop(&code) }
 
+// endInput ends the program as the end of its input does: a program whose
+// input is a pipe reads an end of file and leaves.
+func (t *fakeTTY) endInput() { t.end(0) }
+
 // hangUp ends the program as the hangup of a terminal does: the code of a
 // program that SIGHUP ended, which a shell reports as 128 and the number of
 // the signal.
@@ -266,6 +306,7 @@ func (t *fakeTTY) detach() {
 	t.detached = true
 	t.mu.Unlock()
 	t.shown.close()
+	t.errs.close()
 }
 
 // lose ends the session with no exit status, as a container that goes takes
@@ -282,6 +323,7 @@ func (t *fakeTTY) stop(code *int) {
 	t.mu.Unlock()
 	close(t.gone)
 	t.shown.close()
+	t.errs.close()
 }
 
 func (t *fakeTTY) ended() bool {
@@ -305,12 +347,12 @@ func (t *fakeTTY) wait(ctx context.Context) (int, error) {
 	return *code, nil
 }
 
-// NoTerminals says why this engine can hold no session at all, which is
+// NoSessions says why this engine can hold no session at all, which is
 // nothing unless a test set it.
-func (f *Fake) NoTerminals() string {
+func (f *Fake) NoSessions() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.NoTerminalsWhy
+	return f.NoSessionsWhy
 }
 
 // HangUpCall is one hangup the daemon sent to a container.

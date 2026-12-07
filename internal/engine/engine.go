@@ -135,6 +135,15 @@ type ExecStream struct {
 	// Stderr returns what the process has written to stderr so far. The
 	// sandbox helper writes there only to explain a failure.
 	Stderr func() string
+	// Errs gives what the process writes to its error output, as a stream.
+	// Only ExecPipes fills it in: a terminal joins the two outputs into
+	// Stdout, and Exec keeps stderr aside for an error message instead.
+	Errs io.Reader
+	// EndInput says that the process gets no more input, so that a program
+	// that reads its input sees an end of file. Only ExecPipes fills it in:
+	// a terminal has no second stream to close, and the end of the input of
+	// one is a character.
+	EndInput func() error
 	// Resize sets the size of the process's terminal. Only ExecTTY fills it
 	// in: a process without a terminal has no size.
 	Resize func(ctx context.Context, cols, rows uint16) error
@@ -184,6 +193,16 @@ type Engine interface {
 	// An engine that cannot give a process a terminal returns an error that
 	// wraps ErrUnsupported and says so in words for the client.
 	ExecTTY(ctx context.Context, id string, spec ExecSpec, cols, rows uint16) (*ExecStream, error)
+	// ExecPipes starts a process without a terminal, for a session whose
+	// client has no terminal either: its input is a pipe or a file. The
+	// stream it returns keeps the two outputs apart, in Stdout and Errs,
+	// and EndInput gives the process an end of file. Wait is set and Resize
+	// is not: a process without a terminal has no size. As Exec, ctx bounds
+	// the start only.
+	//
+	// An engine that cannot hold a session returns an error that wraps
+	// ErrUnsupported, as ExecTTY does.
+	ExecPipes(ctx context.Context, id string, spec ExecSpec) (*ExecStream, error)
 	// Commit saves a container's filesystem as a local image named ref. The
 	// container is frozen while its files are read, so the image is consistent.
 	Commit(ctx context.Context, id, ref string) error
@@ -212,16 +231,16 @@ type NoReset interface {
 	NoReset() string
 }
 
-// NoTerminals is an engine that can give no process a terminal, so that it
-// can hold no session at all. The caller asks before it touches the
-// sandbox: a suspended sandbox must not be woken only to be told this.
+// NoSessions is an engine that can hold no terminal session at all. The
+// caller asks before it touches the sandbox: a suspended sandbox must not
+// be woken only to be told this.
 //
-// ExecTTY of such an engine answers the same thing, for a caller that does
-// not ask first.
-type NoTerminals interface {
-	// NoTerminals says why, in words for the client. An empty answer means
+// ExecTTY and ExecPipes of such an engine answer the same thing, for a
+// caller that does not ask first.
+type NoSessions interface {
+	// NoSessions says why, in words for the client. An empty answer means
 	// that this engine does hold sessions.
-	NoTerminals() string
+	NoSessions() string
 }
 
 // Killer is an engine that can stop every process of a container at once and

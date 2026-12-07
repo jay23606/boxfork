@@ -129,6 +129,7 @@ var opt struct {
 	cpus                 float64
 	timeout              time.Duration
 	noNetwork, stdin     bool
+	tty, noTTY           bool
 	cols, rows           int
 	env                  envFlag
 	placement            envFlag
@@ -269,6 +270,8 @@ func init() {
 		about: "open a terminal in a sandbox; without a command it starts the sandbox's own shell",
 		flags: func(fl *flag.FlagSet) {
 			opt.env = envFlag{}
+			fl.BoolVar(&opt.tty, "tty", false, "give the program a terminal (default: when this program's input is one)")
+			fl.BoolVar(&opt.noTTY, "no-tty", false, "give the program no terminal; the end of this program's input ends its input")
 			fl.IntVar(&opt.cols, "cols", 0, "columns of the terminal (default: this terminal's)")
 			fl.IntVar(&opt.rows, "rows", 0, "rows of the terminal (default: this terminal's)")
 			fl.StringVar(&opt.cwd, "cwd", "", "directory to start in")

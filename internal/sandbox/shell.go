@@ -88,22 +88,25 @@ const hangUpWait = 30 * time.Second
 // image has bash.
 var shellArgv = []string{"/bin/sh", "-c", "if [ -x /bin/bash ]; then exec /bin/bash; fi; exec /bin/sh"}
 
-// ShellRequest describes a terminal session to open.
+// ShellRequest describes a session to open.
 type ShellRequest struct {
-	// Argv is the program to run on the terminal. Empty starts the
-	// sandbox's own shell.
+	// Argv is the program to run. Empty starts the sandbox's own shell.
 	Argv []string
 	// Env are environment variables for the program, on top of the
 	// sandbox's own.
 	Env map[string]string
 	// Cwd is the directory to start in; empty is the image's.
 	Cwd string
-	// Cols and Rows are the size of the terminal in characters. Zero takes
-	// DefaultCols and DefaultRows.
+	// Terminal gives the program a terminal. Without one the two outputs
+	// of the program stay apart, a key is not turned into a signal, and the
+	// end of the input is an end of file and not a character.
+	Terminal bool
+	// Cols and Rows are the size of the terminal in characters, for a
+	// session with one. Zero takes DefaultCols and DefaultRows.
 	Cols, Rows uint16
 }
 
-// Shell is an open terminal in a sandbox.
+// Shell is an open session in a sandbox.
 type Shell struct {
 	m  *Manager
 	id string
@@ -111,6 +114,8 @@ type Shell struct {
 	// there under another container was reset under the session.
 	container string
 	stream    *engine.ExecStream
+	// tty says whether the program runs on a terminal.
+	tty bool
 	// mark is the value of SessionEnv for this session: what HangUp looks
 	// for in the sandbox.
 	mark string
@@ -119,15 +124,19 @@ type Shell struct {
 	closeErr  error
 }
 
-// Shell opens a terminal in a sandbox and starts a program on it. The caller
-// reads what the terminal shows, writes what the person types, and must
+// Shell opens a session in a sandbox and starts a program in it. The caller
+// reads what the program writes, writes what the person types, and must
 // Close the session when it is done with it.
+//
+// With a terminal the program draws on one, and the keys that end or stop a
+// program work. Without one the program reads a stream, which is what a
+// client whose own input is a pipe or a file gives it.
 func (m *Manager) Shell(ctx context.Context, id string, req ShellRequest) (*Shell, error) {
 	// Before the sandbox is touched: an engine that holds no session at all
 	// must not wake a suspended sandbox, and start its files again, only to
 	// refuse.
-	if no, ok := m.cfg.Engine.(engine.NoTerminals); ok {
-		if why := no.NoTerminals(); why != "" {
+	if no, ok := m.cfg.Engine.(engine.NoSessions); ok {
+		if why := no.NoSessions(); why != "" {
 			return nil, fmt.Errorf("%w: %s", engine.ErrUnsupported, why)
 		}
 	}
@@ -156,7 +165,7 @@ func (m *Manager) Shell(ctx context.Context, id string, req ShellRequest) (*Shel
 	env = append(env, SessionEnv+"="+mark)
 	// A program on a terminal draws with the sequences of a terminal type,
 	// and without TERM it draws none at all.
-	if _, ok := req.Env["TERM"]; !ok {
+	if _, ok := req.Env["TERM"]; !ok && req.Terminal {
 		env = append(env, "TERM=xterm-256color")
 	}
 	for k, v := range req.Env {
@@ -168,7 +177,12 @@ func (m *Manager) Shell(ctx context.Context, id string, req ShellRequest) (*Shel
 		return nil, err
 	}
 	spec := engine.ExecSpec{Argv: argv, Env: env, WorkingDir: req.Cwd}
-	stream, err := m.cfg.Engine.ExecTTY(ctx, l.containerID, spec, cols, rows)
+	var stream *engine.ExecStream
+	if req.Terminal {
+		stream, err = m.cfg.Engine.ExecTTY(ctx, l.containerID, spec, cols, rows)
+	} else {
+		stream, err = m.cfg.Engine.ExecPipes(ctx, l.containerID, spec)
+	}
 	if err != nil {
 		l.done()
 		if errors.Is(err, engine.ErrSessionStarted) {
@@ -188,14 +202,14 @@ func (m *Manager) Shell(ctx context.Context, id string, req ShellRequest) (*Shel
 	// From here the session is use of the sandbox: the lease ends when the
 	// stream is closed.
 	l.attach(stream)
-	sh := &Shell{m: m, id: id, container: l.containerID, stream: stream, mark: mark}
+	sh := &Shell{m: m, id: id, container: l.containerID, stream: stream, mark: mark, tty: req.Terminal}
 	m.mu.Lock()
 	if m.shells == nil {
 		m.shells = map[*Shell]struct{}{}
 	}
 	m.shells[sh] = struct{}{}
 	m.mu.Unlock()
-	m.cfg.Log.Info("a terminal was opened in a sandbox", "id", id, "cols", cols, "rows", rows)
+	m.cfg.Log.Info("a session was opened in a sandbox", "id", id, "terminal", req.Terminal, "cols", cols, "rows", rows)
 	return sh, nil
 }
 
@@ -370,9 +384,28 @@ func (m *Manager) hangUpWithShell(ctx context.Context, id, mark string) error {
 	return nil
 }
 
-// Read gives what the terminal shows. It ends when the program ends or the
+// Read gives what the terminal shows, or what the program writes to its
+// output where it has no terminal. It ends when the program ends or the
 // session is closed.
 func (s *Shell) Read(p []byte) (int, error) { return s.stream.Stdout.Read(p) }
+
+// Terminal reports whether the program of the session runs on a terminal.
+func (s *Shell) Terminal() bool { return s.tty }
+
+// Errs gives what the program writes to its error output. It is nil for a
+// session with a terminal, which joins the two outputs into one.
+func (s *Shell) Errs() io.Reader { return s.stream.Errs }
+
+// EndInput says that the program gets no more input, so that one that reads
+// its input sees an end of file. A session with a terminal has no second
+// stream to close: the end of an input is a character there, which the
+// client sends as what the person typed.
+func (s *Shell) EndInput() error {
+	if s.stream.EndInput == nil {
+		return invalid("the program of this session runs on a terminal, which has no input to close; send the end-of-file character instead")
+	}
+	return s.stream.EndInput()
+}
 
 // Write sends what the person typed to the terminal. The bytes of a key that
 // ends a program, such as Ctrl-C, are among them: the terminal in the

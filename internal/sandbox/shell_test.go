@@ -55,7 +55,7 @@ func awaitLine(t *testing.T, r *bufio.Reader, want string) string {
 func TestAShellSessionCarriesTypingAndEndsWithTheCommandsExitCode(t *testing.T) {
 	e := setup(t, 0, nil)
 	sb := mustCreate(t, e.m, CreateRequest{})
-	sh, r := session(t, e.m, sb.ID, ShellRequest{Cols: 100, Rows: 40})
+	sh, r := session(t, e.m, sb.ID, ShellRequest{Terminal: true, Cols: 100, Rows: 40})
 
 	typeLine(t, sh, "hello there")
 	awaitLine(t, r, "hello there")
@@ -77,7 +77,7 @@ func TestAShellSessionWithoutACommandStartsTheSandboxsOwnShell(t *testing.T) {
 		argv, env = spec.Argv, spec.Env
 		return nil
 	}
-	session(t, e.m, sb.ID, ShellRequest{})
+	session(t, e.m, sb.ID, ShellRequest{Terminal: true})
 
 	line := strings.Join(argv, " ")
 	for _, want := range []string{"/bin/sh", "/bin/bash", "exec"} {
@@ -100,7 +100,7 @@ func TestTheProgramOfAShellSessionCarriesTheNameOfItsSession(t *testing.T) {
 		env = spec.Env
 		return nil
 	}
-	session(t, e.m, sb.ID, ShellRequest{Env: map[string]string{"K": "V"}})
+	session(t, e.m, sb.ID, ShellRequest{Terminal: true, Env: map[string]string{"K": "V"}})
 
 	var mark string
 	for _, kv := range env {
@@ -124,7 +124,7 @@ func TestTheProgramOfAShellSessionCarriesTheNameOfItsSession(t *testing.T) {
 		}
 		return nil
 	}
-	session(t, e.m, sb.ID, ShellRequest{})
+	session(t, e.m, sb.ID, ShellRequest{Terminal: true})
 	if second == "" || second == mark {
 		t.Fatalf("the second session is named %q and the first %q; each needs its own", second, mark)
 	}
@@ -136,7 +136,7 @@ func TestAShellSessionCannotSetTheNameOfItsSession(t *testing.T) {
 	e := setup(t, 0, nil)
 	sb := mustCreate(t, e.m, CreateRequest{})
 	var inv *InvalidError
-	_, err := e.m.Shell(context.Background(), sb.ID, ShellRequest{Env: map[string]string{SessionEnv: "term_other"}})
+	_, err := e.m.Shell(context.Background(), sb.ID, ShellRequest{Terminal: true, Env: map[string]string{SessionEnv: "term_other"}})
 	if !errors.As(err, &inv) {
 		t.Fatalf("a session that set %s: %v, want InvalidError", SessionEnv, err)
 	}
@@ -147,7 +147,7 @@ func TestAShellSessionCannotSetTheNameOfItsSession(t *testing.T) {
 func TestAHangUpForASandboxThatIsGoneIsNotAFailure(t *testing.T) {
 	e := setup(t, 0, nil)
 	sb := mustCreate(t, e.m, CreateRequest{})
-	sh, _ := session(t, e.m, sb.ID, ShellRequest{})
+	sh, _ := session(t, e.m, sb.ID, ShellRequest{Terminal: true})
 	if err := e.m.Kill(context.Background(), sb.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +161,7 @@ func TestAHangUpForASandboxThatIsGoneIsNotAFailure(t *testing.T) {
 func TestAShellSessionPassesOnTheSizeOfTheTerminal(t *testing.T) {
 	e := setup(t, 0, nil)
 	sb := mustCreate(t, e.m, CreateRequest{})
-	sh, r := session(t, e.m, sb.ID, ShellRequest{Cols: 100, Rows: 40})
+	sh, r := session(t, e.m, sb.ID, ShellRequest{Terminal: true, Cols: 100, Rows: 40})
 
 	typeLine(t, sh, "size")
 	if got := awaitLine(t, r, "x"); !strings.Contains(got, "100x40") {
@@ -183,7 +183,7 @@ func TestAShellSessionPassesOnTheSizeOfTheTerminal(t *testing.T) {
 func TestAnOpenShellSessionKeepsItsSandboxFromBeingSuspended(t *testing.T) {
 	e := setup(t, 0, nil)
 	sb := mustCreate(t, e.m, CreateRequest{SuspendAfter: dur(time.Minute)})
-	sh, _ := session(t, e.m, sb.ID, ShellRequest{})
+	sh, _ := session(t, e.m, sb.ID, ShellRequest{Terminal: true})
 
 	e.clock.Advance(10 * time.Minute)
 	if got := e.m.Reclaim(context.Background()); len(got) != 0 {
@@ -213,7 +213,7 @@ func TestAShellSessionWakesASuspendedSandbox(t *testing.T) {
 		t.Fatalf("state is %s, want suspended", got.State)
 	}
 
-	sh, r := session(t, e.m, sb.ID, ShellRequest{Cols: 80, Rows: 24})
+	sh, r := session(t, e.m, sb.ID, ShellRequest{Terminal: true, Cols: 80, Rows: 24})
 	typeLine(t, sh, "awake")
 	awaitLine(t, r, "awake")
 	if got, _ := e.m.Get(sb.ID); got.State != StateRunning {
@@ -225,7 +225,7 @@ func TestAShellSessionWakesASuspendedSandbox(t *testing.T) {
 func TestKillingASandboxEndsItsShellSession(t *testing.T) {
 	e := setup(t, 0, nil)
 	sb := mustCreate(t, e.m, CreateRequest{})
-	sh, r := session(t, e.m, sb.ID, ShellRequest{})
+	sh, r := session(t, e.m, sb.ID, ShellRequest{Terminal: true})
 	typeLine(t, sh, "alive")
 	awaitLine(t, r, "alive")
 
@@ -248,7 +248,7 @@ func TestKillingASandboxEndsItsShellSession(t *testing.T) {
 func TestTheTimeoutOfASandboxEndsItsShellSession(t *testing.T) {
 	e := setup(t, 0, nil)
 	sb := mustCreate(t, e.m, CreateRequest{Timeout: dur(time.Minute)})
-	sh, r := session(t, e.m, sb.ID, ShellRequest{})
+	sh, r := session(t, e.m, sb.ID, ShellRequest{Terminal: true})
 	typeLine(t, sh, "alive")
 	awaitLine(t, r, "alive")
 
@@ -273,7 +273,7 @@ func TestAResetEndsAnOpenShellSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sh, r := session(t, e.m, sb.ID, ShellRequest{})
+	sh, r := session(t, e.m, sb.ID, ShellRequest{Terminal: true})
 	typeLine(t, sh, "alive")
 	awaitLine(t, r, "alive")
 
@@ -289,8 +289,8 @@ func TestAResetEndsAnOpenShellSession(t *testing.T) {
 func TestASandboxCanHaveMoreThanOneShellSession(t *testing.T) {
 	e := setup(t, 0, nil)
 	sb := mustCreate(t, e.m, CreateRequest{})
-	one, r1 := session(t, e.m, sb.ID, ShellRequest{Cols: 80, Rows: 24})
-	two, r2 := session(t, e.m, sb.ID, ShellRequest{Cols: 132, Rows: 50})
+	one, r1 := session(t, e.m, sb.ID, ShellRequest{Terminal: true, Cols: 80, Rows: 24})
+	two, r2 := session(t, e.m, sb.ID, ShellRequest{Terminal: true, Cols: 132, Rows: 50})
 
 	typeLine(t, one, "size")
 	typeLine(t, two, "size")
@@ -317,10 +317,10 @@ func TestAShellSessionIsRefusedForAPausedOrUnknownSandbox(t *testing.T) {
 	if _, err := e.m.Pause(context.Background(), sb.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.m.Shell(context.Background(), sb.ID, ShellRequest{}); !errors.Is(err, ErrPaused) {
+	if _, err := e.m.Shell(context.Background(), sb.ID, ShellRequest{Terminal: true}); !errors.Is(err, ErrPaused) {
 		t.Fatalf("a terminal in a paused sandbox: %v, want ErrPaused", err)
 	}
-	if _, err := e.m.Shell(context.Background(), "sbx_nope", ShellRequest{}); !errors.Is(err, ErrNotFound) {
+	if _, err := e.m.Shell(context.Background(), "sbx_nope", ShellRequest{Terminal: true}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("a terminal in a sandbox that does not exist: %v, want ErrNotFound", err)
 	}
 }
@@ -331,7 +331,7 @@ func TestAnEngineWithoutTerminalsSaysSo(t *testing.T) {
 	e := setup(t, 0, nil)
 	sb := mustCreate(t, e.m, CreateRequest{})
 	e.eng.SetFail("ExecTTY", fmt.Errorf("%w: no terminals here", engine.ErrUnsupported))
-	_, err := e.m.Shell(context.Background(), sb.ID, ShellRequest{})
+	_, err := e.m.Shell(context.Background(), sb.ID, ShellRequest{Terminal: true})
 	if !errors.Is(err, engine.ErrUnsupported) {
 		t.Fatalf("a terminal on an engine that has none: %v, want ErrUnsupported", err)
 	}
@@ -342,14 +342,14 @@ func TestAnEngineWithoutTerminalsSaysSo(t *testing.T) {
 // started again, only to be told that this engine has no terminals.
 func TestAnEngineWithoutTerminalsRefusesBeforeTheSandboxIsWoken(t *testing.T) {
 	e := setup(t, 0, nil)
-	e.eng.NoTerminalsWhy = "an interactive terminal in a sandbox is not available on Kubernetes yet"
+	e.eng.NoSessionsWhy = "an interactive terminal in a sandbox is not available on Kubernetes yet"
 	sb := mustCreate(t, e.m, CreateRequest{SuspendAfter: dur(time.Minute)})
 	e.clock.Advance(2 * time.Minute)
 	if got := e.m.Reclaim(context.Background()); len(got) != 1 {
 		t.Fatalf("suspended %v, want the one sandbox", got)
 	}
 
-	_, err := e.m.Shell(context.Background(), sb.ID, ShellRequest{})
+	_, err := e.m.Shell(context.Background(), sb.ID, ShellRequest{Terminal: true})
 	if !errors.Is(err, engine.ErrUnsupported) {
 		t.Fatalf("a session on an engine that holds none: %v, want ErrUnsupported", err)
 	}
@@ -366,7 +366,7 @@ func TestAShellSessionCannotSetTheGPUVariable(t *testing.T) {
 	e := setup(t, 0, nil)
 	sb := mustCreate(t, e.m, CreateRequest{})
 	var inv *InvalidError
-	_, err := e.m.Shell(context.Background(), sb.ID, ShellRequest{Env: map[string]string{gpuEnv: "all"}})
+	_, err := e.m.Shell(context.Background(), sb.ID, ShellRequest{Terminal: true, Env: map[string]string{gpuEnv: "all"}})
 	if !errors.As(err, &inv) {
 		t.Fatalf("a session that set %s: %v, want InvalidError", gpuEnv, err)
 	}
@@ -394,8 +394,8 @@ func TestAHangUpAsksTheHelperAndEndsOneSession(t *testing.T) {
 		envs = append(envs, spec.Env)
 		return nil
 	}
-	first, _ := session(t, e.m, sb.ID, ShellRequest{})
-	session(t, e.m, sb.ID, ShellRequest{})
+	first, _ := session(t, e.m, sb.ID, ShellRequest{Terminal: true})
+	session(t, e.m, sb.ID, ShellRequest{Terminal: true})
 	if open := e.eng.TTYsOpen(); open != 2 {
 		t.Fatalf("%d terminals are open, want 2", open)
 	}
@@ -424,7 +424,7 @@ func TestAHangUpInASandboxOfAnEarlierBuildUsesAShell(t *testing.T) {
 		envs = append(envs, spec.Env)
 		return nil
 	}
-	sh, _ := session(t, e.m, sb.ID, ShellRequest{})
+	sh, _ := session(t, e.m, sb.ID, ShellRequest{Terminal: true})
 
 	var mu sync.Mutex
 	var asked int
@@ -495,7 +495,7 @@ func TestAHangUpForAPausedSandboxWaitsForTheResume(t *testing.T) {
 	e := setup(t, 0, nil)
 	ctx := context.Background()
 	sb := mustCreate(t, e.m, CreateRequest{})
-	sh, _ := session(t, e.m, sb.ID, ShellRequest{})
+	sh, _ := session(t, e.m, sb.ID, ShellRequest{Terminal: true})
 	if _, err := e.m.Pause(ctx, sb.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -529,8 +529,8 @@ func TestADaemonThatStartsEndsTheSessionsOfTheDaemonBeforeIt(t *testing.T) {
 	ctx := context.Background()
 	runs := mustCreate(t, e.m, CreateRequest{})
 	paused := mustCreate(t, e.m, CreateRequest{})
-	session(t, e.m, runs.ID, ShellRequest{})
-	session(t, e.m, paused.ID, ShellRequest{})
+	session(t, e.m, runs.ID, ShellRequest{Terminal: true})
+	session(t, e.m, paused.ID, ShellRequest{Terminal: true})
 	if _, err := e.m.Pause(ctx, paused.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -569,7 +569,7 @@ func TestASessionTheEngineCouldNotHandOverLeavesNoProgram(t *testing.T) {
 	sb := mustCreate(t, e.m, CreateRequest{})
 	e.eng.SetFail("ExecTTY", fmt.Errorf("%w: setting the size of the terminal: the engine refused", engine.ErrSessionStarted))
 
-	if _, err := e.m.Shell(context.Background(), sb.ID, ShellRequest{}); err == nil {
+	if _, err := e.m.Shell(context.Background(), sb.ID, ShellRequest{Terminal: true}); err == nil {
 		t.Fatal("the session opened")
 	}
 	calls := e.eng.HangUps()
@@ -585,9 +585,9 @@ func TestADaemonThatStopsEndsTheSessionsItKnows(t *testing.T) {
 	e := setup(t, 0, nil)
 	one := mustCreate(t, e.m, CreateRequest{})
 	two := mustCreate(t, e.m, CreateRequest{})
-	session(t, e.m, one.ID, ShellRequest{})
-	session(t, e.m, one.ID, ShellRequest{})
-	session(t, e.m, two.ID, ShellRequest{})
+	session(t, e.m, one.ID, ShellRequest{Terminal: true})
+	session(t, e.m, one.ID, ShellRequest{Terminal: true})
+	session(t, e.m, two.ID, ShellRequest{Terminal: true})
 	if open := e.eng.TTYsOpen(); open != 3 {
 		t.Fatalf("%d terminals are open, want 3", open)
 	}
@@ -599,5 +599,97 @@ func TestADaemonThatStopsEndsTheSessionsItKnows(t *testing.T) {
 	// A session the daemon ended is closed for its client too.
 	if calls := e.eng.HangUps(); len(calls) != 3 {
 		t.Fatalf("the daemon sent %d hangups, want 3: %+v", len(calls), calls)
+	}
+}
+
+// A session without a terminal keeps the two outputs of the program apart,
+// has no size, and ends the program with an end of file and not with a
+// character. It is what a client whose own input is a pipe asks for.
+func TestASessionWithoutATerminal(t *testing.T) {
+	e := setup(t, 0, nil)
+	sb := mustCreate(t, e.m, CreateRequest{})
+	var env []string
+	e.eng.TTYHook = func(_ string, spec engine.ExecSpec, _, _ uint16) *engine.ExecStream {
+		env = spec.Env
+		return nil
+	}
+	sh, err := e.m.Shell(context.Background(), sb.ID, ShellRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sh.Close() })
+	if sh.Terminal() {
+		t.Fatal("the session says it has a terminal")
+	}
+	// No terminal, so nothing draws with the sequences of one.
+	if strings.Contains(strings.Join(env, " "), "TERM=") {
+		t.Fatalf("the session ran with %v; a program without a terminal needs no TERM", env)
+	}
+	// And no size.
+	if err := sh.Resize(context.Background(), 100, 40); err == nil {
+		t.Fatal("a session without a terminal took a size")
+	}
+
+	// The two outputs stay apart.
+	if _, err := sh.Write([]byte("to the output\nerr to the error output\n")); err != nil {
+		t.Fatal(err)
+	}
+	out := bufio.NewReader(sh)
+	awaitLine(t, out, "to the output")
+	if sh.Errs() == nil {
+		t.Fatal("a session without a terminal has no error output")
+	}
+	awaitLine(t, bufio.NewReader(sh.Errs()), "error: to the error output")
+
+	// The end of the input ends the program, as it ends a program whose
+	// input is a pipe.
+	if err := sh.EndInput(); err != nil {
+		t.Fatal(err)
+	}
+	code, err := sh.Wait(context.Background())
+	if err != nil || code != 0 {
+		t.Fatalf("the session ended with %d, %v; want 0", code, err)
+	}
+}
+
+// The end-of-file character is a byte without a terminal: only a terminal
+// reads it as the end of an input. This is why a client whose input is a
+// pipe asks for a session without one.
+func TestTheEndOfFileCharacterIsAByteWithoutATerminal(t *testing.T) {
+	e := setup(t, 0, nil)
+	sb := mustCreate(t, e.m, CreateRequest{})
+	sh, err := e.m.Shell(context.Background(), sb.ID, ShellRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sh.Close() })
+	if _, err := sh.Write([]byte{0x04, 0x04, 0x04}); err != nil {
+		t.Fatal(err)
+	}
+	// It came back as the bytes it is, and the program is still there.
+	got := make([]byte, 3)
+	if _, err := io.ReadFull(sh, got); err != nil {
+		t.Fatalf("reading what the program wrote back: %v", err)
+	}
+	if string(got) != "\x04\x04\x04" {
+		t.Fatalf("the program wrote back %q, want three end-of-file characters", got)
+	}
+	if e.eng.TTYsOpen() != 1 {
+		t.Fatal("the end-of-file character ended a session that has no terminal")
+	}
+}
+
+// A session with a terminal has no input to close: the end of an input is a
+// character there, and the client sends it as what the person typed.
+func TestASessionWithATerminalHasNoInputToClose(t *testing.T) {
+	e := setup(t, 0, nil)
+	sb := mustCreate(t, e.m, CreateRequest{})
+	sh, _ := session(t, e.m, sb.ID, ShellRequest{Terminal: true})
+	var inv *InvalidError
+	if err := sh.EndInput(); !errors.As(err, &inv) {
+		t.Fatalf("ending the input of a session with a terminal: %v, want InvalidError", err)
+	}
+	if sh.Errs() != nil {
+		t.Fatal("a session with a terminal has an error output of its own; a terminal joins the two")
 	}
 }

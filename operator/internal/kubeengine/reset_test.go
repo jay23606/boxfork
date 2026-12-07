@@ -30,8 +30,8 @@ func TestTheAPIOnKubernetesRefusesAReset(t *testing.T) {
 func TestAnInteractiveTerminalOnKubernetesIsRefused(t *testing.T) {
 	b := newBed(t, nil)
 	// The manager asks this first, before it touches the sandbox.
-	var no engine.NoTerminals = b.e
-	if why := no.NoTerminals(); why == "" {
+	var no engine.NoSessions = b.e
+	if why := no.NoSessions(); why == "" {
 		t.Fatal("the engine says it holds sessions")
 	}
 	_, err := b.e.ExecTTY(ctx, "sbx_any", engine.ExecSpec{Argv: []string{"/bin/bash"}}, 80, 24)

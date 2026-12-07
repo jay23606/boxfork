@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -19,6 +20,12 @@ import (
 // A terminal is two streams that last: the person types, and the program
 // draws. So the daemon answers 101 and the connection becomes a stream of
 // frames in both directions.
+//
+// A session runs with a terminal or without one, as "ssh" does with and
+// without -t. A person at a terminal asks for one. A client whose own input
+// is a pipe or a file asks for a session without one: the end of its input
+// is then the end of the program's input, and not a character that only a
+// terminal reads as one.
 //
 // One frame is a type byte, then the length of the payload as four bytes,
 // biggest first, then the payload. Frames, and not the raw bytes, because
@@ -44,6 +51,16 @@ const (
 	// ShellExit gives the exit code of the program as four bytes, biggest
 	// first. It goes down only, and it is the last frame of the session.
 	ShellExit byte = 2
+	// ShellErr carries what the program wrote to its error output. It goes
+	// down only, and only in a session without a terminal: a terminal joins
+	// the two outputs of a program into one stream.
+	ShellErr byte = 3
+	// ShellEndInput says that nothing more will be typed, so that a program
+	// that reads its input sees an end of file. It goes up only, and only
+	// in a session without a terminal: a terminal has no input to close,
+	// and the end of one there is a character among what is typed. Its
+	// payload is empty.
+	ShellEndInput byte = 4
 )
 
 // shellHeader is the type byte and the four bytes of the length.
@@ -97,9 +114,16 @@ type shellBody struct {
 	Argv []string          `json:"argv"`
 	Env  map[string]string `json:"env"`
 	Cwd  string            `json:"cwd"`
-	Cols int               `json:"cols"`
-	Rows int               `json:"rows"`
+	// TTY gives the program a terminal. Absent is a terminal, which is what
+	// a person at one asks for; false is a session without one, for a
+	// client whose own input is a pipe or a file.
+	TTY  *bool `json:"tty"`
+	Cols int   `json:"cols"`
+	Rows int   `json:"rows"`
 }
+
+// terminal reports whether the session gets a terminal.
+func (b shellBody) terminal() bool { return b.TTY == nil || *b.TTY }
 
 // size turns the size of the request into the size of a terminal. Zero takes
 // the usual size; anything a terminal cannot be is refused.
@@ -127,13 +151,18 @@ const shellWrite = 30 * time.Second
 // the exit frame, before it closes. See endStream.
 const shellLinger = 10 * time.Second
 
-// shellTyped is how many frames of what a person typed wait for a terminal
-// that does not take them. The daemon must keep reading the connection, so
-// the typing waits in a queue, and what does not fit in it is dropped, as a
-// terminal drops what does not fit in the input buffer of its line
-// discipline. One frame, because only a program that reads none of its
-// input fills a buffer of a whole frame.
+// shellTyped is how many frames of what a client sends wait for a program
+// that does not take them. One, because the daemon must keep reading the
+// connection and because only a program that reads none of its input fills
+// a queue of a whole frame. See readShell.
 const shellTyped = 1
+
+// sentIn is one thing the client sent for the program: bytes of its input,
+// or the end of that input.
+type sentIn struct {
+	data []byte
+	end  bool
+}
 
 // upgraded reports whether a request asks for the connection of a session.
 // The HTTP rules have it that Connection carries a list of tokens and that
@@ -170,6 +199,9 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	if !body.terminal() && (body.Cols != 0 || body.Rows != 0) {
+		return &sandbox.InvalidError{Msg: "cols and rows are the size of a terminal, and this session asks for none (tty is false)"}
+	}
 	// Checked before the session starts: a program in the sandbox must not be
 	// started for a connection that cannot be handed over.
 	hj, ok := w.(http.Hijacker)
@@ -178,7 +210,8 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) error {
 	}
 	id := r.PathValue("id")
 	sh, err := s.Manager.Shell(r.Context(), id, sandbox.ShellRequest{
-		Argv: body.Argv, Env: body.Env, Cwd: body.Cwd, Cols: cols, Rows: rows,
+		Argv: body.Argv, Env: body.Env, Cwd: body.Cwd,
+		Terminal: body.terminal(), Cols: cols, Rows: rows,
 	})
 	if err != nil {
 		return err
@@ -222,24 +255,40 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) error {
 		sh.Close()
 	}()
 
-	// What the terminal shows. It ends when the program ends, when the
-	// sandbox goes, or when the connection does.
-	broke := false
-	out := make([]byte, 32<<10)
-	var rerr error
-	for {
-		n, err := sh.Read(out)
-		if n > 0 {
-			if WriteShellFrame(buf, ShellData, out[:n]) != nil || buf.Flush() != nil {
-				broke = true
-				break
-			}
+	// One writer of frames, because the error output of a program without a
+	// terminal has frames of its own and they come from another goroutine.
+	var writing sync.Mutex
+	send := func(typ byte, p []byte) error {
+		writing.Lock()
+		defer writing.Unlock()
+		if err := WriteShellFrame(buf, typ, p); err != nil {
+			return err
 		}
-		if err != nil {
-			rerr = err
-			break
-		}
+		return buf.Flush()
 	}
+
+	// What the program writes. A terminal joins its two outputs into one; a
+	// session without a terminal keeps them apart, so each gets its frames.
+	errsDone := make(chan struct{})
+	var errsBroke atomic.Bool
+	if errs := sh.Errs(); errs != nil {
+		go func() {
+			defer close(errsDone)
+			if _, broke := pour(errs, ShellErr, send); broke {
+				errsBroke.Store(true)
+			}
+		}()
+	} else {
+		close(errsDone)
+	}
+	// It ends when the program ends, when the sandbox goes, or when the
+	// connection does.
+	rerr, broke := pour(sh, ShellData, send)
+	// The error output is read to its end as well, before anything says how
+	// the program ended: the last words of a program must not come after
+	// its exit code.
+	<-errsDone
+	broke = broke || errsBroke.Load()
 
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), shellWait)
 	defer cancel()
@@ -279,11 +328,29 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) error {
 	conn.SetWriteDeadline(time.Now().Add(shellWrite))
 	var p [4]byte
 	binary.BigEndian.PutUint32(p[:], uint32(int32(code)))
-	if WriteShellFrame(buf, ShellExit, p[:]) != nil || buf.Flush() != nil {
+	if send(ShellExit, p[:]) != nil {
 		return nil
 	}
 	s.endStream(conn, reader)
 	return nil
+}
+
+// pour reads one output of the program and sends it on as frames of one
+// type. It gives the error that ended the reading, and whether the sending
+// is what broke.
+func pour(r io.Reader, typ byte, send func(byte, []byte) error) (rerr error, broke bool) {
+	out := make([]byte, 32<<10)
+	for {
+		n, err := r.Read(out)
+		if n > 0 {
+			if send(typ, out[:n]) != nil {
+				return err, true
+			}
+		}
+		if err != nil {
+			return err, false
+		}
+	}
 }
 
 // endStream ends the connection of a session in an order that is not a
@@ -323,21 +390,31 @@ func (s *Server) endSession(r *http.Request, id string, sh *sandbox.Shell) {
 // is unread is a reset on the other side, which drops what the client has
 // not read yet.
 //
-// What the client types goes to the terminal in a goroutine of its own, so
+// What the client sends goes to the program in a goroutine of its own, so
 // that one write that waits holds nothing else up: a resize must reach the
-// sandbox, and a client that goes away must be seen at once. A program that
-// does not read its input has a full input buffer, and what does not fit in
-// the queue is dropped, as a terminal drops what does not fit in the input
-// buffer of its line discipline.
+// sandbox, and a client that goes away must be seen at once.
+//
+// With a terminal, what does not fit in the queue is dropped, as a terminal
+// drops what does not fit in the input buffer of its line discipline: only
+// a program that reads none of its input fills that queue, and the reader
+// must not stop. Without a terminal the input of the program is a stream
+// and every byte of it must arrive, so a frame that does not fit waits.
 func (s *Server) readShell(r *http.Request, id string, sh *sandbox.Shell, buf io.Reader) {
-	typed := make(chan []byte, shellTyped)
+	drop := sh.Terminal()
+	typed := make(chan sentIn, shellTyped)
 	defer close(typed)
-	// gone is set once the terminal no longer takes what is typed.
+	// gone is set once the program no longer takes what is sent.
 	var gone atomic.Bool
 	go func() {
-		for p := range typed {
-			if _, err := sh.Write(p); err != nil {
-				// The terminal is gone, not the person.
+		for in := range typed {
+			if in.end {
+				if err := sh.EndInput(); err != nil {
+					s.Log.Info("the end of the input of a session could not be sent", "id", id, "error", err)
+				}
+				continue
+			}
+			if _, err := sh.Write(in.data); err != nil {
+				// The program is gone, not the person.
 				gone.Store(true)
 			}
 		}
@@ -358,16 +435,24 @@ func (s *Server) readShell(r *http.Request, id string, sh *sandbox.Shell, buf io
 		}
 		if gone.Load() {
 			// Read and dropped: the connection must not fill up, and there
-			// is no terminal left to carry this to.
+			// is no program left to carry this to.
 			continue
 		}
 		switch typ {
 		case ShellData:
+			if !drop {
+				typed <- sentIn{data: payload}
+				continue
+			}
 			select {
-			case typed <- payload:
+			case typed <- sentIn{data: payload}:
 			default:
 				dropped++
 			}
+		case ShellEndInput:
+			// After what came before it, so that a program reads every byte
+			// of its input before the end of it.
+			typed <- sentIn{end: true}
 		case ShellResize:
 			if len(payload) != 4 {
 				s.Log.Warn("a terminal session sent a size of the wrong length; the session is closed", "id", id, "bytes", len(payload))
