@@ -38,6 +38,9 @@ type client struct {
 	t    *testing.T
 	base string
 	key  string
+	// eng is the test engine the daemon runs on, for a test that makes the
+	// engine behave in a certain way.
+	eng *enginetest.Fake
 }
 
 func newServer(t *testing.T, change func(*Server)) *client {
@@ -46,8 +49,9 @@ func newServer(t *testing.T, change func(*Server)) *client {
 	if err != nil {
 		t.Fatal(err)
 	}
+	eng := enginetest.New("ubuntu:24.04")
 	mgr, err := sandbox.New(context.Background(), sandbox.Config{
-		Engine:    enginetest.New("ubuntu:24.04"),
+		Engine:    eng,
 		GPUs:      alloc,
 		Helper:    func(string) ([]byte, error) { return []byte("helper"), nil },
 		StatePath: filepath.Join(t.TempDir(), "state.json"),
@@ -61,7 +65,7 @@ func newServer(t *testing.T, change func(*Server)) *client {
 	}
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(ts.Close)
-	return &client{t: t, base: ts.URL, key: testKey}
+	return &client{t: t, base: ts.URL, key: testKey, eng: eng}
 }
 
 // do sends a request and returns the status and body. A string body is sent
@@ -139,7 +143,7 @@ func TestAuth(t *testing.T) {
 
 	for name, key := range map[string]string{"no key": "", "wrong key": "abx_wrong", "prefix of the key": testKey[:10]} {
 		bad := &client{t: t, base: c.base, key: key}
-		for _, ep := range []string{"GET /v1/sandboxes", "POST /v1/sandboxes", "GET /v1/info", "GET /v1/gpus", "DELETE /v1/sandboxes/x", "POST /v1/sandboxes/x/exec", "GET /v1/sandboxes/x/files"} {
+		for _, ep := range []string{"GET /v1/sandboxes", "POST /v1/sandboxes", "GET /v1/info", "GET /v1/gpus", "DELETE /v1/sandboxes/x", "POST /v1/sandboxes/x/exec", "POST /v1/sandboxes/x/shell", "GET /v1/sandboxes/x/files"} {
 			method, path, _ := strings.Cut(ep, " ")
 			status, body := bad.do(method, path, nil)
 			if status != http.StatusUnauthorized || errCode(t, body) != "unauthorized" {

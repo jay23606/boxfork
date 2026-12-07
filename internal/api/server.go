@@ -107,6 +107,7 @@ func (s *Server) routes(auth func(http.HandlerFunc) http.Handler) http.Handler {
 	route("POST /v1/sandboxes/{id}/resume", s.resume)
 	route("POST /v1/sandboxes/{id}/timeout", s.setTimeout)
 	route("POST /v1/sandboxes/{id}/exec", s.exec)
+	route("POST /v1/sandboxes/{id}/shell", s.shell)
 	route("POST /v1/sandboxes/{id}/snapshot", s.snapshot)
 	route("POST /v1/sandboxes/{id}/fork", s.fork)
 	route("POST /v1/sandboxes/{id}/reset", s.reset)

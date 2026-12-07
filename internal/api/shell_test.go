@@ -1,0 +1,302 @@
+package api
+
+import (
+	"bufio"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"boxfork/internal/engine"
+)
+
+// term is a terminal session over the connection the daemon handed over.
+type term struct {
+	t    *testing.T
+	rw   io.ReadWriteCloser
+	br   *bufio.Reader
+	left []byte
+}
+
+// openTerm asks for a terminal session. It fails the test if the daemon did
+// not hand the connection over.
+func (c *client) openTerm(id string, body any) *term {
+	c.t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	req, err := http.NewRequest("POST", c.base+"/v1/sandboxes/"+id+"/shell", strings.NewReader(string(raw)))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+c.key)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", ShellUpgrade)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		out, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		c.t.Fatalf("shell in %s: status %d: %s", id, resp.StatusCode, out)
+	}
+	if got := resp.Header.Get("Upgrade"); got != ShellUpgrade {
+		c.t.Fatalf("the daemon upgraded to %q, want %q", got, ShellUpgrade)
+	}
+	rw, ok := resp.Body.(io.ReadWriteCloser)
+	if !ok {
+		c.t.Fatalf("the answer is not a connection in both directions: %T", resp.Body)
+	}
+	c.t.Cleanup(func() { rw.Close() })
+	return &term{t: c.t, rw: rw, br: bufio.NewReader(rw)}
+}
+
+// typeIn sends what the person typed.
+func (s *term) typeIn(text string) {
+	s.t.Helper()
+	if err := WriteShellFrame(s.rw, ShellData, []byte(text)); err != nil {
+		s.t.Fatalf("typing %q: %v", text, err)
+	}
+}
+
+// resize sends the new size of the terminal.
+func (s *term) resize(cols, rows uint16) {
+	s.t.Helper()
+	var p [4]byte
+	binary.BigEndian.PutUint16(p[0:2], cols)
+	binary.BigEndian.PutUint16(p[2:4], rows)
+	if err := WriteShellFrame(s.rw, ShellResize, p[:]); err != nil {
+		s.t.Fatalf("resize: %v", err)
+	}
+}
+
+// awaitShown reads frames until the terminal has shown want, and returns
+// everything it showed up to there.
+func (s *term) awaitShown(want string) string {
+	s.t.Helper()
+	for !strings.Contains(string(s.left), want) {
+		typ, payload, err := ReadShellFrame(s.br)
+		if err != nil {
+			s.t.Fatalf("the terminal ended before it showed %q; it showed %q: %v", want, s.left, err)
+		}
+		if typ != ShellData {
+			s.t.Fatalf("frame of type %d before the terminal showed %q", typ, want)
+		}
+		s.left = append(s.left, payload...)
+	}
+	shown := string(s.left)
+	s.left = nil
+	return shown
+}
+
+// awaitExit reads frames until the exit frame and returns the exit code.
+func (s *term) awaitExit() int {
+	s.t.Helper()
+	for {
+		typ, payload, err := ReadShellFrame(s.br)
+		if err != nil {
+			s.t.Fatalf("the session ended with no exit frame: %v", err)
+		}
+		if typ != ShellExit {
+			continue
+		}
+		if len(payload) != 4 {
+			s.t.Fatalf("the exit frame has %d bytes, want 4", len(payload))
+		}
+		return int(int32(binary.BigEndian.Uint32(payload)))
+	}
+}
+
+// A session is an upgraded connection: typing goes in, what the terminal
+// shows comes out, and the exit code of the program is the last frame.
+func TestAShellSessionIsAnUpgradedConnectionThatEndsWithAnExitCode(t *testing.T) {
+	c := newServer(t, nil)
+	sb := c.create(nil)
+	s := c.openTerm(sb.ID, map[string]any{"cols": 100, "rows": 40})
+
+	s.typeIn("hello there\n")
+	s.awaitShown("hello there")
+	s.typeIn("exit 7\n")
+	if got := s.awaitExit(); got != 7 {
+		t.Fatalf("the session ended with %d, want 7", got)
+	}
+	// The daemon closes once it has said how the program ended.
+	if _, _, err := ReadShellFrame(s.br); err == nil {
+		t.Fatal("the daemon sent a frame after the exit frame")
+	}
+}
+
+// The size of the terminal reaches the sandbox, at the start and on a resize.
+func TestAShellSessionCarriesTheSizeOfTheTerminal(t *testing.T) {
+	c := newServer(t, nil)
+	sb := c.create(nil)
+	s := c.openTerm(sb.ID, map[string]any{"cols": 100, "rows": 40})
+
+	s.typeIn("size\n")
+	if got := s.awaitShown("x40"); !strings.Contains(got, "100x40") {
+		t.Fatalf("the terminal is %q, want 100x40", got)
+	}
+	s.resize(132, 50)
+	s.awaitShown("resized 132x50")
+	s.typeIn("size\n")
+	if got := s.awaitShown("x50"); !strings.Contains(got, "132x50") {
+		t.Fatalf("after the resize the terminal is %q, want 132x50", got)
+	}
+}
+
+// A request with no size gets a terminal of the usual size.
+func TestAShellSessionWithoutASizeGetsTheUsualOne(t *testing.T) {
+	c := newServer(t, nil)
+	sb := c.create(nil)
+	s := c.openTerm(sb.ID, map[string]any{})
+	s.typeIn("size\n")
+	want := "80x24"
+	if got := s.awaitShown("x24"); !strings.Contains(got, want) {
+		t.Fatalf("the terminal is %q, want %s", got, want)
+	}
+}
+
+// A request the daemon refuses is refused before the upgrade, as a normal
+// error with a code for a program.
+func TestAShellSessionIsRefusedWithTheNormalErrorsBeforeTheUpgrade(t *testing.T) {
+	c := newServer(t, nil)
+	sb := c.create(nil)
+	paused := c.create(nil)
+	c.want(http.StatusOK, "POST", "/v1/sandboxes/"+paused.ID+"/pause", nil)
+
+	cases := []struct {
+		what   string
+		id     string
+		body   any
+		status int
+		code   string
+	}{
+		{"no such sandbox", "sbx_nope", nil, http.StatusNotFound, "sandbox_not_found"},
+		{"a paused sandbox", paused.ID, nil, http.StatusConflict, "sandbox_paused"},
+		{"a size that is not a size", sb.ID, map[string]any{"cols": -1}, http.StatusBadRequest, "invalid_request"},
+		{"a size above a terminal's", sb.ID, map[string]any{"rows": 70000}, http.StatusBadRequest, "invalid_request"},
+		{"a field the daemon does not know", sb.ID, map[string]any{"colls": 80}, http.StatusBadRequest, "invalid_request"},
+		{"a variable the daemon sets itself", sb.ID, map[string]any{"env": map[string]string{"NVIDIA_VISIBLE_DEVICES": "all"}}, http.StatusBadRequest, "invalid_request"},
+	}
+	for _, tc := range cases {
+		status, body := c.do("POST", "/v1/sandboxes/"+tc.id+"/shell", tc.body)
+		if status != tc.status || errCode(t, body) != tc.code {
+			t.Errorf("%s: status %d (%s), want %d (%s)", tc.what, status, body, tc.status, tc.code)
+		}
+	}
+}
+
+// An engine that cannot give a process a terminal answers "unsupported",
+// not a failure of the daemon. This is the answer on Kubernetes.
+func TestAShellSessionOnAnEngineWithoutTerminalsIsUnsupported(t *testing.T) {
+	c := newServer(t, nil)
+	sb := c.create(nil)
+	c.eng.SetFail("ExecTTY", fmt.Errorf("%w: an interactive terminal in a sandbox is not available on Kubernetes yet", engine.ErrUnsupported))
+	status, body := c.do("POST", "/v1/sandboxes/"+sb.ID+"/shell", nil)
+	if status != http.StatusNotImplemented || errCode(t, body) != "unsupported" {
+		t.Fatalf("status %d (%s), want 501 (unsupported)", status, body)
+	}
+	if !strings.Contains(string(body), "Kubernetes") {
+		t.Fatalf("the answer does not say why: %s", body)
+	}
+}
+
+// A frame larger than the cap is refused: the daemon ends the session
+// instead of holding what was sent.
+func TestAShellFrameAboveTheCapEndsTheSession(t *testing.T) {
+	c := newServer(t, nil)
+	sb := c.create(nil)
+	s := c.openTerm(sb.ID, nil)
+	s.typeIn("alive\n")
+	s.awaitShown("alive")
+
+	// The header says more than the cap; the daemon must not wait for it.
+	var hdr [5]byte
+	hdr[0] = ShellData
+	binary.BigEndian.PutUint32(hdr[1:5], uint32(MaxShellFrame)+1)
+	if _, err := s.rw.Write(hdr[:]); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := io.ReadAll(s.br)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("reading after an oversized frame: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the daemon kept the session open after an oversized frame")
+	}
+}
+
+// A frame of a type the daemon does not know ends the session: a client that
+// speaks a protocol the daemon does not is not guessed at.
+func TestAShellFrameOfAnUnknownTypeEndsTheSession(t *testing.T) {
+	c := newServer(t, nil)
+	sb := c.create(nil)
+	s := c.openTerm(sb.ID, nil)
+	s.typeIn("alive\n")
+	s.awaitShown("alive")
+
+	if err := WriteShellFrame(s.rw, 99, []byte("what is this")); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := io.ReadAll(s.br)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("reading after an unknown frame: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the daemon kept the session open after a frame of an unknown type")
+	}
+}
+
+// A session needs the API key, as every route does.
+func TestAShellSessionNeedsTheAPIKey(t *testing.T) {
+	c := newServer(t, nil)
+	sb := c.create(nil)
+	bad := &client{t: t, base: c.base, key: "abx_wrong"}
+	status, body := bad.do("POST", "/v1/sandboxes/"+sb.ID+"/shell", nil)
+	if status != http.StatusUnauthorized || errCode(t, body) != "unauthorized" {
+		t.Fatalf("status %d (%s), want 401 (unauthorized)", status, body)
+	}
+}
+
+// A client that goes away ends the program in the sandbox.
+func TestAClientThatGoesAwayEndsTheProgramInTheSandbox(t *testing.T) {
+	c := newServer(t, nil)
+	sb := c.create(nil)
+	s := c.openTerm(sb.ID, nil)
+	s.typeIn("alive\n")
+	s.awaitShown("alive")
+	if open := c.eng.TTYsOpen(); open != 1 {
+		t.Fatalf("%d terminals are open in the engine, want 1", open)
+	}
+	if err := s.rw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// The engine's terminal goes with the connection. It happens on the
+	// daemon's side, so the test waits for it.
+	for i := 0; i < 500; i++ {
+		if c.eng.TTYsOpen() == 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("the terminal in the sandbox is still open after the client went away")
+}
