@@ -70,7 +70,8 @@ jobs:
       - name: "a terminal in a sandbox (scripts/proof/shell.sh)"
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
-          sudo env URL="$URL" ISOLATION=gvisor sh -c 'KEY="$(cat /var/lib/boxfork/api-key)" exec sh scripts/proof/shell.sh' 2>&1 | tee "$LOGS/shell.log"
+          sudo env URL="$URL" ISOLATION=gvisor RESTART="systemctl restart boxfork" \
+            sh -c 'KEY="$(cat /var/lib/boxfork/api-key)" exec sh scripts/proof/shell.sh' 2>&1 | tee "$LOGS/shell.log"
 
       - name: "MCP over stdio (scripts/proof/mcp_e2e.py)"
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}

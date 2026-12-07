@@ -1,17 +1,23 @@
 #!/bin/sh
-# Proves an interactive terminal in a sandbox, on a real engine, through the
-# boxfork CLI: a session through a pipe, a session on a real
+# Proves a session in a sandbox, on a real engine, through the boxfork CLI:
+# a session without a terminal for input from a pipe, a session on a real
 # pseudo-terminal (scripts/proof/shell_pty.py), the size of the terminal and
 # a change of it, Ctrl-C, the settings of the client's own terminal, the
 # exit status, a sandbox that is killed under a session, a suspended sandbox
-# that wakes for one, and more than one session of one sandbox. Each check
-# reads what a user sees. The docker command then makes sure of the state
-# from the outside.
+# that wakes for one, and more than one session of one sandbox.
+#
+# It also proves the end of a session: a client that goes away leaves no
+# program, an image without tr and without grep gets the hangup all the
+# same, a restart of the daemon leaves no program, and a large output
+# reaches the client whole. Each check reads what a user sees. The docker
+# command then makes sure of the state from the outside.
 #
 #   URL=http://127.0.0.1:7070 KEY=abx_... ISOLATION=gvisor sh shell.sh
 #
 # ISOLATION is the isolation the daemon must report: gvisor (the default) or
 # container. Under gVisor the kernel in the sandbox must be gVisor's own.
+# RESTART is the command that restarts the daemon, such as
+# "systemctl restart boxfork"; the check of a restart needs it.
 # Needs the boxfork command, python3, curl and docker. Set PY to run python3
 # in another way, for example in a container on a machine that has none.
 # Exits 1 if a check failed.
@@ -19,6 +25,7 @@ set -u
 URL="${URL:-http://127.0.0.1:7070}"
 KEY="${KEY:?give the API key as KEY}"
 ISOLATION="${ISOLATION:-gvisor}"
+RESTART="${RESTART:-}"
 BOXFORK="${BOXFORK:-boxfork}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PY="${PY:-python3 -I}"
@@ -34,6 +41,20 @@ lacks() { case "$2" in *"$3"*) bad "$1: [$2] holds [$3]" ;; *) pass "$1" ;; esac
 
 export BOXFORK_URL="$URL" BOXFORK_API_KEY="$KEY"
 bx() { "$BOXFORK" "$@"; }
+# apiterm <path> [body]: asks for a session, with the headers of the
+# upgrade; prints the body, and the status is in $T/status. A refusal comes
+# before the upgrade, so curl reads an ordinary answer.
+apiterm() {
+	if [ $# -ge 2 ]; then
+		curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Authorization: Bearer $KEY" \
+			-H 'Content-Type: application/json' -H 'Connection: Upgrade' -H 'Upgrade: boxfork-shell' \
+			-d "$2" "$URL$1" >"$T/status"
+	else
+		curl -sS -o "$T/body" -w '%{http_code}' -X POST -H "Authorization: Bearer $KEY" \
+			-H 'Connection: Upgrade' -H 'Upgrade: boxfork-shell' "$URL$1" >"$T/status"
+	fi
+	cat "$T/body"
+}
 # api <method> <path> [body]: prints the body; the status is in $T/status.
 api() {
 	if [ $# -ge 3 ]; then
@@ -71,7 +92,7 @@ info="$(api GET /v1/info)"
 same "the daemon reports $ISOLATION isolation" "$(printf '%s' "$info" | field isolation)" "$ISOLATION"
 check "python3 can drive a pseudo-terminal" $PY -c 'import pty, termios, fcntl'
 
-echo "== 1. a session through a pipe"
+echo "== 1. a session through a pipe, which has no terminal"
 sb="$(bx create --timeout 15m)"
 check "create prints an id" [ -n "$sb" ]
 out="$(printf 'printf "OUT:%%s\\n" hello\nexit 7\n' | bx shell "$sb" 2>"$T/err")"
@@ -79,15 +100,62 @@ status=$?
 same "the status of boxfork is the status of the program" "$status" 7
 has "the output of the session reaches the client" "$out" "OUT:hello"
 lacks "nothing is printed on standard error" "$(cat "$T/err")" "boxfork:"
-# A terminal is given to the program even when the client has none.
-out="$(printf 'printf "TTY:%%s\\n" "$(tty)"\nexit 0\n' | bx shell "$sb")"
-has "the program in the sandbox has a terminal" "$out" "TTY:/dev/pts/"
+# Input from a pipe means no terminal in the sandbox, as ssh without -t.
+out="$(printf 'tty; printf "ISTTY:%%s\\n" "$?"\n' | bx shell "$sb" 2>/dev/null)"
+has "the program of a session from a pipe has no terminal" "$out" "ISTTY:1"
+# And --tty asks for one all the same.
+out="$(printf 'printf "TTY:%%s\\n" "$(tty)"\nexit 0\n' | bx shell --tty "$sb")"
+has "--tty gives the program a terminal although the client has none" "$out" "TTY:/dev/pts/"
 same "a session that ends by itself exits 0" "$(printf 'exit 0\n' | bx shell "$sb" >/dev/null; echo $?)" 0
 same "input that reaches its end ends the shell" "$(printf '' | bx shell "$sb" >/dev/null; echo $?)" 0
 # A command of its own, after the two dashes.
 out="$(printf 'ignored\n' | bx shell "$sb" -- /bin/echo own-command)"
 has "a command of its own runs in the place of the shell" "$out" "own-command"
 same "the sandbox is still there after its sessions" "$(state "$sb")" "running"
+
+echo "== 1a. the end of the input ends a command that runs longer than the shell takes to start"
+# The defect this proves: the client sent the end-of-file character ten
+# times over five seconds, and a command that was still running then never
+# saw the end of its input. The session never ended.
+start="$(date +%s)"
+printf 'sleep 10\n' | bx shell "$sb" >"$T/sleep" 2>&1
+status=$?
+took=$(( $(date +%s) - start ))
+same "a pipe that ends while sleep 10 runs still ends the session" "$status" 0
+check "and it ends when the command ends (${took}s)" awk "BEGIN { exit !($took >= 9 && $took < 40) }"
+# The same with a command of its own, and input that is already at its end.
+out="$(bx shell "$sb" -- /bin/sh -c 'sleep 10; printf "SLEPT:%%s\\n" done; exit 3' </dev/null 2>&1)"
+status=$?
+has "a command of its own that sleeps still reports its output" "$out" "SLEPT:done"
+same "and its exit status reaches the client" "$status" 3
+
+echo "== 1b. a large output reaches the client whole"
+# The defect this proves: the daemon closed its end of the engine's stream
+# while output was unread in it, and a client frame that arrived after the
+# program ended was enough to do that. The tail of the output was lost.
+printf 'head -c 4000000 /dev/urandom | base64\nexit 0\n' | bx shell "$sb" >"$T/big" 2>"$T/big.err"
+status=$?
+same "a session whose program writes megabytes exits 0" "$status" 0
+big=$(wc -c <"$T/big" | tr -d " ")
+check "the whole output arrives ($big bytes)" awk "BEGIN { exit !($big > 5000000) }"
+lacks "and the client reports no cut session" "$(cat "$T/big.err")" "ended before the program"
+# The same through a file, byte for byte.
+bx exec "$sb" 'head -c 3000000 /dev/urandom > /tmp/blob; md5sum /tmp/blob' >"$T/sum" 2>&1
+want="$(awk '{print $1}' <"$T/sum")"
+bx shell "$sb" -- /bin/cat /tmp/blob </dev/null >"$T/blob" 2>"$T/blob.err"
+status=$?
+same "a session that writes a file of 3 MB exits 0" "$status" 0
+got="$($PY -c 'import hashlib,sys; print(hashlib.md5(open(sys.argv[1],"rb").read()).hexdigest())' "$T/blob")"
+same "every byte of a binary file comes through a session unchanged" "$got" "$want"
+
+echo "== 1c. the two outputs of a program without a terminal stay apart"
+printf 'printf "O:%%s\\n" out; printf "E:%%s\\n" err >&2; exit 0\n' | bx shell "$sb" >"$T/out" 2>"$T/err"
+has "what the program writes to its output is the output of boxfork" "$(cat "$T/out")" "O:out"
+has "what it writes to its error output is the error output of boxfork" "$(cat "$T/err")" "E:err"
+lacks "and the two do not mix" "$(cat "$T/out")" "E:err"
+# A terminal joins them, as a terminal does.
+out="$(printf 'printf "O:%%s\\n" out; printf "E:%%s\\n" err >&2; exit 0\n' | bx shell --tty "$sb" 2>/dev/null)"
+has "a terminal joins the two outputs into one" "$out" "E:err"
 
 echo "== 2. a session on a real pseudo-terminal"
 if pty size "$sb"; then
@@ -223,22 +291,89 @@ else
 fi
 bx kill "$gone" >/dev/null
 
+echo "== 10a. an image without tr and without grep gets the hangup too"
+# The hangup was a line of shell that needed tr and grep. An image without
+# them answered that the hangup was done when it had done nothing. The
+# helper does the work itself now.
+bare="$(bx create --timeout 15m)"
+bcid="$(cid "$bare")"
+docker exec "$bcid" sh -c 'mv "$(command -v tr)" /tr.away && mv "$(command -v grep)" /grep.away' >/dev/null 2>&1 \
+	&& pass "tr and grep are moved aside in the sandbox" \
+	|| bad "tr and grep could not be moved aside"
+check "the sandbox has no tr" sh -c "! docker exec '$bcid' sh -c 'command -v tr'"
+check "the sandbox has no grep" sh -c "! docker exec '$bcid' sh -c 'command -v grep'"
+printf 'printf "BARE:%%s\\n" open\nsleep 600\n' >"$T/in"
+"$BOXFORK" shell "$bare" <"$T/in" >"$T/bare" 2>&1 &
+barepid=$!
+until_true 300 grep -q BARE:open "$T/bare" || bad "the session in the bare sandbox did not start"
+until_true 300 has_proc "$bcid" "sleep 600" || bad "sleep 600 did not run in the bare sandbox"
+kill -9 "$barepid" 2>/dev/null
+wait "$barepid" 2>/dev/null
+if until_true 600 no_proc "$bcid" "sleep 600"; then
+	pass "the program is ended in an image that has no tr and no grep"
+else
+	bad "sleep 600 is still running in a sandbox without tr and grep"
+fi
+bx kill "$bare" >/dev/null
+
+echo "== 10b. a restart of the daemon leaves no program of a session"
+if [ -n "$RESTART" ]; then
+	# The connection of a session is the client's connection with this
+	# daemon, and it goes when the daemon does. The engine keeps the
+	# terminal of the exec open all the same.
+	rs="$(bx create --timeout 15m)"
+	rcid="$(cid "$rs")"
+	printf 'printf "RS:%%s\\n" open\nsleep 600\n' >"$T/in"
+	"$BOXFORK" shell "$rs" <"$T/in" >"$T/rs" 2>&1 &
+	rspid=$!
+	until_true 300 grep -q RS:open "$T/rs" || bad "the session did not start before the restart"
+	until_true 300 has_proc "$rcid" "sleep 600" || bad "sleep 600 did not run before the restart"
+	$RESTART >/dev/null 2>&1 || bad "the daemon could not be restarted with: $RESTART"
+	until_true 600 sh -c "curl -sfS -H 'Authorization: Bearer $KEY' '$URL/v1/info' >/dev/null" \
+		&& pass "the daemon answers again after the restart" \
+		|| bad "the daemon does not answer after the restart"
+	kill -9 "$rspid" 2>/dev/null
+	wait "$rspid" 2>/dev/null
+	if until_true 600 no_proc "$rcid" "sleep 600"; then
+		pass "the program of a session is not left running by a restart"
+	else
+		bad "sleep 600 is still running after the daemon restarted"
+	fi
+	same "the sandbox itself keeps running" "$(state "$rs")" "running"
+	bx kill "$rs" >/dev/null
+else
+	echo "SKIP  a restart of the daemon: give RESTART, such as RESTART=\"systemctl restart boxfork\""
+fi
+
 echo "== 11. what the daemon refuses"
 paused="$(bx create --timeout 15m)"
 bx pause "$paused" >/dev/null
-api POST "/v1/sandboxes/$paused/shell" '{}' >/dev/null
+apiterm "/v1/sandboxes/$paused/shell" '{}' >/dev/null
 same "a session in a paused sandbox is a 409" "$(cat "$T/status")" "409"
 has "and its code says why" "$(cat "$T/body")" "sandbox_paused"
 bx resume "$paused" >/dev/null
 bx kill "$paused" >/dev/null
-api POST "/v1/sandboxes/sbx_nope/shell" '{}' >/dev/null
+apiterm "/v1/sandboxes/sbx_nope/shell" '{}' >/dev/null
 same "a session in a sandbox that does not exist is a 404" "$(cat "$T/status")" "404"
 has "and its code says why" "$(cat "$T/body")" "sandbox_not_found"
-api POST "/v1/sandboxes/$sb/shell" '{"cols": -1}' >/dev/null
+apiterm "/v1/sandboxes/$sb/shell" '{"cols": -1}' >/dev/null
 same "a size that is not a size is a 400" "$(cat "$T/status")" "400"
 has "and its code says why" "$(cat "$T/body")" "invalid_request"
-api POST "/v1/sandboxes/$sb/shell" '{"colls": 80}' >/dev/null
+apiterm "/v1/sandboxes/$sb/shell" '{"colls": 80}' >/dev/null
 same "a field the daemon does not know is a 400" "$(cat "$T/status")" "400"
+apiterm "/v1/sandboxes/$sb/shell" '{"cmd": ["/bin/sh"]}' >/dev/null
+same "the field cmd, which this route does not have, is a 400" "$(cat "$T/status")" "400"
+apiterm "/v1/sandboxes/$sb/shell" '{"tty": false, "cols": 100}' >/dev/null
+same "a size for a session that asks for no terminal is a 400" "$(cat "$T/status")" "400"
+# Without the headers of the upgrade the route starts nothing.
+api POST "/v1/sandboxes/$sb/shell" '{}' >/dev/null
+same "a session without the headers of the upgrade is a 400" "$(cat "$T/status")" "400"
+has "and its code says why" "$(cat "$T/body")" "upgrade_required"
+if no_proc "$(cid "$sb")" "/bin/bash"; then
+	pass "and it started no program in the sandbox"
+else
+	bad "a request without the headers of the upgrade started a shell in the sandbox"
+fi
 curl -sS -o "$T/body" -w '%{http_code}' -X POST "$URL/v1/sandboxes/$sb/shell" >"$T/status"
 same "a session with no API key is a 401" "$(cat "$T/status")" "401"
 
