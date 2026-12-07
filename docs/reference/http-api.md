@@ -29,6 +29,7 @@ Source:
 | `POST /v1/sandboxes/{id}/resume` | Resume a sandbox. |
 | `POST /v1/sandboxes/{id}/timeout` | Set a new timeout. |
 | `POST /v1/sandboxes/{id}/exec` | Run a command. |
+| `POST /v1/sandboxes/{id}/shell` | Open a terminal in a sandbox. |
 | `GET /v1/sandboxes/{id}/files` | Download a file. |
 | `PUT /v1/sandboxes/{id}/files` | Upload a file. |
 | `DELETE /v1/sandboxes/{id}/files` | Remove a file or a directory. |
@@ -558,6 +559,121 @@ curl -N -X POST http://127.0.0.1:7070/v1/sandboxes/sbx_k3v7q2mzj5xw4n6a/exec \
 {"type":"stderr","data":"dHdvCg=="}
 {"type":"exit","exit_code":0}
 ```
+
+## Terminals
+
+### `POST /v1/sandboxes/{id}/shell`
+
+Open a terminal in a sandbox and start a program on it.
+Use this route for a program that a person types to, such as a shell or an editor.
+Use [`POST /v1/sandboxes/{id}/exec`](#post-v1sandboxesidexec) for a command that runs and ends.
+
+A terminal is two streams that last, not a request and an answer.
+Thus this route is the one route that does not answer with a body.
+On success the daemon answers `101 Switching Protocols`, and the connection becomes a stream of frames in both directions.
+
+Send these headers with the request:
+
+| Header | Value |
+|---|---|
+| `Connection` | `Upgrade` |
+| `Upgrade` | `boxfork-shell` |
+
+The request body is JSON:
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `cmd` | array of strings | The shell of the sandbox | The program and its arguments. The daemon runs it directly, with no shell in front of it. |
+| `env` | object | None | Environment variables, on top of those of the sandbox. |
+| `cwd` | string | The directory of the image | The directory to start in. |
+| `cols` | integer | 80 | The columns of the terminal, from 1 to 65535. |
+| `rows` | integer | 24 | The rows of the terminal, from 1 to 65535. |
+
+**Note:** `cmd` here is an array, and not a line for a shell. In `exec` the field `cmd` is a line for a shell and the field `argv` is an array.
+
+Without `cmd` the daemon starts the shell of the sandbox: `/bin/bash` where the image has it, else `/bin/sh`.
+The sandbox answers that question itself, so the daemon needs no second call to find out.
+The daemon also sets `TERM` to `xterm-256color`, unless `env` gives a value for `TERM`.
+
+The daemon starts the program on a terminal of the engine.
+The program thus sees its input as a terminal, and the keys that end or stop a program work.
+The program does not go through the helper.
+
+#### The frames
+
+One frame is three parts, one after the other:
+
+1. One byte: the type.
+2. Four bytes: the length of the payload, with the biggest byte first.
+3. The payload, of that length.
+
+| Type | Name | Direction | Payload |
+|---|---|---|---|
+| 0 | Data | Both | From the client, what the person typed. From the daemon, what the terminal shows. |
+| 1 | Resize | To the daemon | Four bytes: the columns and then the rows, each as two bytes with the biggest byte first. |
+| 2 | Exit | From the daemon | Four bytes: the exit code of the program, with the biggest byte first. This is the last frame. |
+
+Rules for the frames:
+
+- A payload has a maximum of 1 MiB. The daemon closes the connection on a larger frame.
+- The daemon closes the connection on a frame of a type that it does not know.
+- A client must ignore a frame of a type that it does not know. A later version can add one.
+- The terminal joins the two outputs of the program. Thus a data frame holds no mark of standard output or standard error.
+- The data is not base64. A frame carries the bytes as they are.
+
+#### The end of a session
+
+The daemon sends the exit frame and then closes the connection.
+A session can also end with no exit frame. The client then does not know how the program ended.
+This happens when the sandbox goes while the session is open: a kill, a reset, or the timeout of the sandbox.
+On some engines a kill gives an exit frame with the code 137, which is the code of a program that `SIGKILL` ended.
+
+If the client closes the connection, the daemon ends the program in the sandbox.
+
+The daemon sends the hangup itself, and it does not wait for the engine.
+The engine keeps the terminal of the exec open after the daemon closes its connection to it.
+Thus nothing in the sandbox sees that the terminal is gone.
+The daemon gives the program of each session the variable `BOXFORK_SESSION`, with a name for that session.
+When a client goes away, the daemon runs one command in the sandbox that sends `SIGHUP` to each process that carries that name.
+A process that the session started carries it too, because it is in the environment.
+
+This is best effort. A program that ignores `SIGHUP` stays, as it stays on a real terminal that is closed.
+The timeout of the sandbox is what ends it then.
+A client cannot set `BOXFORK_SESSION` itself: the daemon answers `invalid_request`.
+
+#### Rules of the sandbox
+
+A session follows the rules of a command:
+
+- A suspended sandbox wakes for a session.
+- A session is use of the sandbox while it is open. The daemon does not suspend a sandbox that has an open session.
+  The idle time of the sandbox starts again when the session ends.
+- The timeout of the sandbox still ends the session.
+- A kill or a reset of the sandbox ends the session.
+- One sandbox can have more than one session at the same time. Each session has its own size.
+
+#### Errors
+
+The daemon answers an error before the upgrade, as an ordinary error with a status code and a code:
+
+| Status | Code | Reason |
+|---|---|---|
+| 400 | `invalid_request` | A size is not from 1 to 65535, a field is not known, or `env` sets a variable that the daemon sets. |
+| 401 | `unauthorized` | The API key is absent or wrong. |
+| 404 | `sandbox_not_found` | No sandbox has that id. |
+| 409 | `sandbox_paused` | The sandbox is paused. Resume it first. |
+| 501 | `unsupported` | The engine cannot give a program a terminal. Kubernetes answers this. |
+
+A control service also answers 501 with `unsupported`: open the session on the daemon of the cluster of the sandbox.
+See [Through a control service](#through-a-control-service).
+
+`curl` cannot drive this route: it sends a request and reads an answer, and a session is neither.
+Two clients of the project speak the frames, and each is a short read:
+
+- The CLI, `boxfork shell`. [cmd/boxfork/shell.go](../../cmd/boxfork/shell.go) is the whole command.
+- The Go client, `client.Shell`. [internal/client/shell.go](../../internal/client/shell.go) writes and reads the frames.
+
+The Python SDK and the TypeScript SDK do not have this route yet.
 
 ## Files
 
@@ -1386,6 +1502,7 @@ These routes are different:
 | `POST /v1/volumes` | A name that exists in a cluster gets `already_exists`. |
 | `DELETE /v1/volumes/{name}` | The control service deletes the volume in each cluster that has it. |
 | `POST /v1/pools` | A pool with the same shape in a different cluster is a different pool. Use `PATCH /v1/pools/{id}` to change the size of a pool. |
+| `POST /v1/sandboxes/{id}/shell` | 501 with `unsupported`. Each other call is one request and one answer, which the control service forwards or reads whole. A session is a connection that lasts as long as the person types, and nothing proves that the connection of a cluster stays open that long. Open the session on the daemon of the cluster of the sandbox, which `GET /v1/clusters` lists. |
 | `GET /v1/tools` | The control service answers with its own list. |
 | `POST /v1/tools/{name}` | The call goes to the cluster of its `sandbox_id`. `sandbox_create` goes to a cluster as a create does, without `placement`. `sandbox_list` and `gpu_list` ask each cluster. |
 | `GET /v1/clusters` | Only on a control service: the clusters, their labels, their connections and the GPUs that each reported. |

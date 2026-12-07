@@ -477,6 +477,32 @@ Source: `Manager.Exec` in [internal/sandbox/run.go](../internal/sandbox/run.go),
 The daemon does not limit the output of a streamed command.
 The command stops at its end, at its own timeout (`RunSpec.TimeoutMS`) or when the client closes the connection.
 
+### Open a terminal in a sandbox
+
+A terminal session is the one path that does not use the helper. The engine gives the program a terminal, and the daemon carries bytes both ways.
+
+Source: [internal/sandbox/shell.go](../internal/sandbox/shell.go), [internal/api/shell.go](../internal/api/shell.go), `Docker.ExecTTY` in [internal/engine/docker.go](../internal/engine/docker.go).
+[decisions.md](decisions.md) record 24 gives the reasons.
+
+1. The client sends `POST /v1/sandboxes/{id}/shell` with the headers `Connection: Upgrade` and `Upgrade: boxfork-shell`.
+2. `Server.shell` reads the body and refuses a size that is not a size of a terminal.
+3. `Server.shell` calls `Manager.Shell`, which calls `use`. A suspended sandbox wakes here.
+4. `Shell` calls `Engine.ExecTTY` with the program, the environment and the size. Without a program it uses `shellArgv`, which hands the terminal to `bash` where the image has it.
+5. `Docker.ExecTTY` creates the exec with `Tty` and `ConsoleSize`, starts it on a hijacked connection, and then calls `POST /exec/{id}/resize`.
+   The resize is necessary: Docker with gVisor gave the terminal no size from the exec alone.
+6. `lease.attach` ties the stream to the lease. A reset then cuts the session, and the close of the stream ends the lease.
+7. `Server.shell` takes the connection with `http.Hijacker` and writes `101 Switching Protocols`.
+8. One goroutine reads the frames of the client. A data frame goes to the terminal; a resize frame calls `Shell.Resize`.
+9. The handler reads what the terminal shows and sends it as data frames.
+10. At the end of the stream, `Shell.Wait` asks the engine for the exit code.
+11. The handler sends the exit frame and closes the connection.
+
+A terminal has one stream in each direction, so the engine sends the bytes with no header: `Docker.ExecTTY` does not use `demux`.
+If the client goes away, the handler calls `Shell.HangUp`.
+The engine keeps the terminal of the exec open after the daemon closes its connection to it, so nothing in the sandbox sees a hangup.
+`HangUp` thus runs one command in the sandbox, through the helper, that sends `SIGHUP` to each process with the session's `BOXFORK_SESSION`.
+If the sandbox goes while the session is open, the engine has no exit status to give, and the client gets no exit frame.
+
 ### Read a file
 
 To read a file, the daemon starts the helper in `fs` mode. The helper sends a header line and then the bytes, and the daemon copies the bytes to the client.

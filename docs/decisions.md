@@ -32,6 +32,7 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 21 | A reset gives a sandbox a new container from the snapshot, under the same ID | Accepted on 6 December 2026. Built on a daemon, not on Kubernetes. |
 | 22 | The async Python client has its own HTTP code on asyncio and the standard library. Both clients get their requests and answers from one module | Accepted on 6 December 2026 |
 | 23 | Releases on GitHub Releases and GHCR, attested with the artifact attestations of GitHub | Accepted on 6 December 2026. No release is published yet. |
+| 24 | A terminal session is an exec of the engine on a terminal, over one upgraded connection with frames | Accepted on 7 December 2026. On a daemon only. |
 
 ## 1. Sandboxes for agents first, open source, on your own machine
 
@@ -585,3 +586,60 @@ A checksum from the address of the file does not prove this. A person who can ch
 - A dry run does not sign, so the steps that push and attest run only for a real release. The dry run pushes each image to a registry on the runner with the same `skopeo copy`, but not to GHCR.
 - Only `vMAJOR.MINOR.PATCH` is a release. A tag such as `v1.0.0-rc.1` stops the workflow. A pre-release needs a change to the workflow.
 - The workflow also runs `fast` and `e2e` for the tag. Thus a release cannot be faster than `e2e`. A dry run took 6 minutes on 6 December 2026.
+
+## 24. A terminal session is an exec of the engine on a terminal, over one upgraded connection with frames
+
+**Context.** A client ran a command in a sandbox and read its output. Nobody typed to a program in one.
+A person who debugs wants a shell prompt. A coding agent that a person talks to needs the same thing.
+
+Decision 5 put a helper in each sandbox, and decision 13 keeps one connection for commands.
+The first question was thus whether a session goes that way.
+
+**Decision.**
+
+- The daemon asks the engine for an exec on a terminal: `Engine.ExecTTY` in [internal/engine/engine.go](../internal/engine/engine.go).
+  The program in the sandbox is the user's own, and the helper is not in the path.
+- The route is `POST /v1/sandboxes/{id}/shell`. It answers `101 Switching Protocols` with `Upgrade: boxfork-shell`, and the connection becomes a stream of frames in both directions.
+  One frame is a type byte, the length of the payload as four bytes with the biggest byte first, and the payload. The types are data, resize and exit.
+- A session takes a lease on the sandbox, as a command does ([internal/sandbox/suspend.go](../internal/sandbox/suspend.go)).
+  Thus it wakes a suspended sandbox, and it keeps the sandbox from a suspension while it is open.
+  The idle time starts again when it ends.
+  The timeout of the sandbox still ends it, and a kill or a reset ends it.
+- A control service and a cluster on Kubernetes refuse a session with the code `unsupported`.
+
+**Reason.**
+
+- **Not the helper.** The helper runs a command and frames its two outputs. A terminal has neither: it joins the outputs into one stream, and it turns `Ctrl-C` into a signal for the program.
+  A helper in the path must carry a terminal through its own protocol, which is the work the engine already does.
+  The cost of the exec, about 10 ms, is nothing for a session that a person keeps open.
+- **Frames, not raw bytes.** The connection carries more than the terminal. The size of the terminal goes up it, and the exit code of the program comes down it.
+  A terminal gives no exit status of its own, so the daemon reads it from the engine and sends it as the last frame.
+- **One connection, not two.** Two connections need an identifier for the session, and rules for the one that breaks first.
+  One connection ends in one way: the person goes, and the program in the sandbox goes with the terminal.
+- **The lease.** The rules of a command are already in the lease. A session that holds one needs no new rule for suspend, for a kill or for a reset.
+- **101, not a WebSocket.** A WebSocket needs its own handshake, its own frames and its own ping.
+  The project has no dependency outside the standard library (decision 3), so we write and test that code ourselves.
+  An upgrade to our own protocol is 50 lines on each side.
+
+**Cost.**
+
+- The route is the one route that is not a request and an answer. `curl` cannot drive it, and a proxy in front of the daemon must pass an upgrade through.
+- The SDKs do not have it. A client in a different language must speak the frames.
+- A control service cannot carry it. Each other call there is one request and one answer, which the service forwards or reads whole.
+- A session does not use the kept connection, so each session costs one exec of the engine.
+- A client that goes away does not end the program by itself.
+  The engine keeps the terminal of the exec open after the daemon closes its connection to it, so nothing in the sandbox sees a hangup.
+  Thus the daemon gives each session a name in the variable `BOXFORK_SESSION` and sends `SIGHUP` to the processes that carry it.
+  That command goes through the helper, which is what the helper is for: a command that runs and ends.
+  It is best effort: a program that ignores `SIGHUP` stays until the sandbox goes.
+- The engine must give the terminal its size after the exec starts, not only in the exec.
+  Docker with gVisor gave the terminal no size from the exec alone: `stty size` in the sandbox said `0 0`.
+  So [internal/engine/docker.go](../internal/engine/docker.go) asks `POST /exec/{id}/resize` once the exec runs, as the engine's own client does.
+
+**Other choices.**
+
+- A session through the helper, as a new command of its protocol. Not selected: the helper then carries a terminal that the engine already carries.
+  The protocol of the helper must also stay compatible (see [../CONTRIBUTING.md](../CONTRIBUTING.md#the-protocol-of-the-helper)).
+- A WebSocket. Not selected: see the reason above.
+- Two routes, one for each direction. Not selected: see the reason above.
+- The frames of the helper, [internal/guest/proto.go](../internal/guest/proto.go), for the session as well. Not selected: those types mean standard output, standard error and a signal, which a terminal does not have. One name for one thing (decision 15).

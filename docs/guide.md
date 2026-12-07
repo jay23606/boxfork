@@ -22,6 +22,7 @@ This page tells you how the features work together and what to expect from them.
 
 - [Sandboxes kept ready](#sandboxes-kept-ready)
 - [Commands that follow one another](#commands-that-follow-one-another)
+- [Open a terminal in a sandbox](#open-a-terminal-in-a-sandbox)
 - [Many sandboxes from one program](#many-sandboxes-from-one-program)
 - [Volumes](#volumes)
 - [GPUs](#gpus)
@@ -134,6 +135,52 @@ A command whose output the daemon streams still gets a connection of its own, an
   If a process kills the helper, you lose the commands that ran at that time, and the next command opens a new connection.
   If a process stops the helper, the next command gets an error after ten seconds, and the command after that opens a new connection.
   The daemon does not trust the data that the helper sends.
+
+## Open a terminal in a sandbox
+
+`boxfork shell` gives you a terminal in a sandbox. Use it to look around, to build something by hand, or to debug.
+
+```sh
+$ sb=$(boxfork create --timeout 1h)
+$ boxfork shell "$sb"
+root@f2c1a9b3d4e5:/# ls /etc | wc -l
+94
+root@f2c1a9b3d4e5:/# exit
+```
+
+The sandbox starts its own shell: `bash` where the image has it, else `sh`.
+To start a different program, put it after two dashes: `boxfork shell "$sb" -- python3`.
+
+A terminal is not a command. These are the differences from `boxfork exec`:
+
+- The program in the sandbox gets a terminal of its own. Thus `vim`, `top` and a shell prompt work.
+- `Ctrl-C` goes to the program in the sandbox and not to `boxfork`.
+- The two outputs of the program come back as one stream, because a terminal joins them.
+- The size of your terminal goes to the sandbox, also each time you change the size of your window.
+- The exit status of `boxfork shell` is the exit status of the program.
+
+A session also works with a pipe. Then boxfork changes no settings of your terminal:
+
+```sh
+$ printf 'echo hello\nexit 0\n' | boxfork shell "$sb"
+```
+
+A session follows the same rules as a command:
+
+- A suspended sandbox wakes for a session.
+- The daemon does not suspend a sandbox while a session is open, also when you type nothing for an hour.
+  The idle time of the sandbox starts again when the session ends.
+- The timeout of the sandbox still ends the session. Use `boxfork create --timeout` for a session that must last.
+- One sandbox takes more than one session at the same time. Each session has its own size.
+- A session does not use the kept connection. The engine starts the program for each session.
+- If you go away, for example when your window closes, the daemon ends the program of the session.
+  A program that ignores a hangup stays until the sandbox goes.
+
+A session is not available everywhere yet:
+
+- A cluster on Kubernetes refuses it. Its exec API has no call that changes the size of a terminal.
+- A control service refuses it. Open the session on the daemon of the cluster of the sandbox.
+- The Python SDK and the TypeScript SDK do not have it. Use the CLI, or the HTTP API directly.
 
 ## Many sandboxes from one program
 

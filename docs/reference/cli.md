@@ -23,6 +23,7 @@ Source:
 | `boxfork create [flags]` | Create a sandbox and print its identifier. |
 | `boxfork ls` | List the sandboxes. |
 | `boxfork exec [flags] <sandbox> <command> [args...]` | Run a command in a sandbox. |
+| `boxfork shell [flags] <sandbox> [-- command [args...]]` | Open a terminal in a sandbox. |
 | `boxfork cp <from> <to>` | Copy one file into a sandbox or out of a sandbox. |
 | `boxfork kill <sandbox>...` | Kill sandboxes. |
 | `boxfork pause <sandbox>` | Pause a sandbox. |
@@ -262,6 +263,71 @@ The exit status of `boxfork exec`:
 | A signal ended the command | 1 | `boxfork: the command was ended by signal` and the name of the signal |
 | The sandbox cannot start the command | 1 | `boxfork: the command could not be started:` and the reason |
 | The daemon refused the request, or the connection ended | 1 | `boxfork:` and the error |
+
+### `boxfork shell`
+
+```
+boxfork shell [flags] <sandbox> [-- command [args...]]
+```
+
+This command opens a terminal in a sandbox and starts a program on it.
+Use it for a program that you type to, such as a shell or an editor.
+Use [`boxfork exec`](#boxfork-exec) for a command that runs and ends.
+
+Without a command, the sandbox starts its own shell: `/bin/bash` where the image has it, else `/bin/sh`.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--cols <n>` | The columns of your terminal, else 80 | The columns of the terminal in the sandbox. |
+| `--rows <n>` | The rows of your terminal, else 24 | The rows of the terminal in the sandbox. |
+| `--cwd <dir>` | The default of the sandbox | The directory in which the program starts. |
+| `--env NAME=value` | none | An environment variable for the program. You can give this flag more than one time. |
+
+Rules:
+
+- Put all flags before the sandbox identifier. This includes `--url` and `--key`.
+- All text after the sandbox identifier is the command. The program does not read flags there.
+- The command is a program with its arguments. No shell reads it.
+- The program in the sandbox always gets a terminal, also when your own input is a pipe.
+
+If your standard input is a terminal, the command does these things:
+
+- It puts your terminal in raw mode, so that each key goes to the sandbox as it is.
+- It sends the size of your terminal at the start, and again each time your terminal changes size.
+- It puts the settings of your terminal back on each way out: the end of the program, a signal, or a lost connection.
+- `Ctrl-C` goes to the program in the sandbox, not to `boxfork`. The terminal of the sandbox makes the signal.
+
+If your standard input is a pipe or a file, the command does these things:
+
+- It changes no settings of any terminal.
+- It sends each byte to the terminal of the sandbox.
+- At the end of the input it sends the end-of-file character, which ends a shell.
+
+```sh
+$ boxfork shell sbx_k3v7q2mzj5xw4n6a
+root@f2c1a9b3d4e5:/#
+
+$ boxfork shell --cols 120 --rows 40 --cwd /work sbx_k3v7q2mzj5xw4n6a
+
+$ boxfork shell sbx_k3v7q2mzj5xw4n6a -- python3
+
+$ printf 'ls /etc | wc -l\nexit 0\n' | boxfork shell sbx_k3v7q2mzj5xw4n6a
+```
+
+The exit status of `boxfork shell`:
+
+| Result | Exit status | Message on the standard error output |
+|---|---|---|
+| The program ended with code 0 | 0 | none |
+| The program ended with a different code | That exit code | none |
+| The session ended before the program did | 1 | `boxfork: the terminal session ended before the program did` and the reason |
+| The daemon refused the request | 1 | `boxfork:` and the error |
+
+A session ends before the program when the sandbox goes while the session is open: a kill, a reset, or a timeout.
+On some engines a kill gives the exit status 137, which is the status of a program that `SIGKILL` ended.
+
+A control service, and a cluster on Kubernetes, refuse a session.
+`boxfork shell` then prints the reason and gives status 1.
 
 ### `boxfork cp`
 
