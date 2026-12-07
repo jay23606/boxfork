@@ -1,14 +1,35 @@
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="site/src/assets/mark-dark.svg">
+  <img src="site/src/assets/mark-light.svg" width="72" height="72" alt="The boxfork mark: a box with a line through it">
+</picture>
+
 # boxfork
 
-[![fast](https://github.com/mvplab-ai/boxfork/actions/workflows/fast.yml/badge.svg?branch=main)](https://github.com/mvplab-ai/boxfork/actions/workflows/fast.yml)
-[![e2e](https://github.com/mvplab-ai/boxfork/actions/workflows/e2e.yml/badge.svg?branch=main)](https://github.com/mvplab-ai/boxfork/actions/workflows/e2e.yml)
+**The open-source sandbox for AI agents.**<br>
+CPU and GPU sandboxes that you can snapshot and fork, on your own machine.
+
 [![release](https://img.shields.io/github/v/release/mvplab-ai/boxfork)](https://github.com/mvplab-ai/boxfork/releases/latest)
 [![PyPI](https://img.shields.io/pypi/v/boxfork)](https://pypi.org/project/boxfork/)
+[![fast](https://github.com/mvplab-ai/boxfork/actions/workflows/fast.yml/badge.svg?branch=main)](https://github.com/mvplab-ai/boxfork/actions/workflows/fast.yml)
+[![e2e](https://github.com/mvplab-ai/boxfork/actions/workflows/e2e.yml/badge.svg?branch=main)](https://github.com/mvplab-ai/boxfork/actions/workflows/e2e.yml)
 [![license](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+[![stars](https://img.shields.io/github/stars/mvplab-ai/boxfork?style=flat)](https://github.com/mvplab-ai/boxfork/stargazers)
 
-**The open-source AI sandbox for agents: CPU and GPU sandboxes that you can snapshot and fork, on your own machine.**
+[Quickstart](https://boxfork.dev/start/quickstart/) ·
+[Documentation](https://boxfork.dev/) ·
+[Tutorial](docs/tutorial.md) ·
+[Roadmap](ROADMAP.md) ·
+[Discussions](https://github.com/mvplab-ai/boxfork/discussions)
 
 [![A fork: one sandbox becomes two sandboxes with the same files](site/public/media/boxfork-fork.gif)](https://boxfork.dev/)
+
+</div>
+
+An AI agent writes code, and then it must run that code.
+With boxfork, the agent gets an isolated Linux sandbox for that code, on a machine that you own.
+One binary changes a Linux machine into a sandbox service.
 
 ```sh
 curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install.sh | sudo sh   # on a Linux machine
@@ -24,37 +45,43 @@ with Sandbox.create("python:3.12", gpu=1) as sbx:
     copies = sbx.fork(4)          # four sandboxes with the same files
 ```
 
-Watch [how boxfork works](https://boxfork.dev/) in 84 seconds, and read the documentation at [boxfork.dev](https://boxfork.dev/).
-The [quickstart](https://boxfork.dev/start/quickstart/) takes 5 minutes.
+> **If boxfork is useful to you, give the repository a star.** A star helps other people to find the project.
 
-If boxfork is useful to you, give the repository a star. A star helps other people to find the project.
+## Why boxfork
 
-An AI agent writes code, and then it must run that code.
-boxfork gives the agent an isolated Linux sandbox for that code.
-One binary changes a Linux machine into a sandbox service, with a whole GPU for each sandbox that needs one.
-Your code and your data stay on your machine.
+AI agents install packages, run tests, change files and train models.
+The code that a model writes can be incorrect, and a prompt from an attacker can make it hostile.
+Thus an agent must run its code on a machine that it can damage without risk to your data.
 
-boxfork gives the same kind of agent sandbox as hosted services such as E2B, Modal and Daytona, but you run it yourself.
+Today that machine is your laptop, or the computers of a hosted sandbox service.
+A third choice is boxfork: the same kind of sandbox as E2B, Modal and Daytona give, on your own machine.
 The name tells you what it does: a box, which is the sandbox, that you can fork.
 
-## Why boxfork is important
+## What you get
 
-AI agents do more than write text.
-They install packages, run tests, change files and train models.
-The code that a model writes can be incorrect, and a prompt from an attacker can make it hostile.
+| Sandboxes | Speed and size |
+|---|---|
+| **Fork a sandbox that runs.** Prepare an environment one time, then copy it. An agent can try four solutions in parallel from the same state. | **A new sandbox in 1.5 ms.** A pool keeps sandboxes started. A command in a sandbox took 4 ms. |
+| **Strong isolation.** Each sandbox runs under [gVisor](https://gvisor.dev), which gives it a kernel of its own. | **A whole GPU for a sandbox.** `gpu=1` gives an NVIDIA GPU, with a check when the sandbox starts. |
+| **One binary.** There is no Kubernetes, no database and no account. One command installs it. | **Kubernetes, when one machine is too small.** An operator moves sandboxes with their files when a node drains. |
+| **Reset for RL.** `sandbox.reset(snapshot)` puts the files back in 64 ms from a pool, with the same ID. | **Free and open.** The licence is Apache-2.0. There is no licence key and no telemetry. |
 
-Thus an agent must run its code on a machine that it can damage without risk to your data.
-This machine is a sandbox.
-An agent that trains or runs a model also needs a GPU in its sandbox.
+## Works with
 
-A team that needs sandboxes has two usual choices today, and each choice has a cost:
+| You use | How boxfork connects |
+|---|---|
+| **Claude Code, Cursor and other MCP clients** | `claude mcp add boxfork -- boxfork mcp`. All other MCP clients start the same command. |
+| **A model that calls tools** | The tool kit gives the tools in the formats of OpenAI-compatible APIs, of the Anthropic API and of the Gemini API. |
+| **Python** | `pip install boxfork`. There is a client with threads and a client for `asyncio`. |
+| **TypeScript** | The [TypeScript SDK](sdk/typescript) in this repository. |
+| **A terminal or a different language** | The `boxfork` CLI and a plain [HTTP API](docs/reference/http-api.md). |
+| **Kubernetes** | A Helm chart, an operator and a `Sandbox` resource. See [install.md](docs/install.md#on-kubernetes). |
 
-- **A hosted sandbox service.** The service runs your code and your data on the computers of a different company.
-  You pay a price for the time that you use.
-  You cannot run the service in your own network.
-- **A sandbox platform that you run yourself.** The open-source platforms that we examined need a cluster and many components, or they give no GPU.
+The daemon itself never calls a model.
+CI tests the MCP server with a scripted MCP client, and the tool kit with a scripted model.
+The tool kit also ran with one live model, GLM 5.4. Other models and agent apps are not tested yet.
 
-boxfork is a third choice:
+## boxfork and the other choices
 
 | | Hosted service | Platform that you run yourself | boxfork |
 |---|---|---|---|
@@ -64,146 +91,56 @@ boxfork is a third choice:
 | What you pay | A price for the time that you use | Your machines | Your machine, with no markup |
 | A private network with no internet | Not possible | Possible | Possible |
 
-## What boxfork gives you
+The hosted services are more mature, and they do more.
+Use boxfork when your code and data must stay on your machines, or when you already have the machines.
 
-- **One binary and one command.** There is no Kubernetes, no database and no account.
-  On a Linux machine, the installer sets up gVisor and the service.
-- **Strong isolation.** Each sandbox runs under [gVisor](https://gvisor.dev).
-  gVisor gives each sandbox a kernel of its own that runs as a program.
-  The system calls of the code in a sandbox go to that kernel, not to the kernel of your machine.
-- **CPU and GPU in one API.** `gpu=1` gives a sandbox a whole NVIDIA GPU.
-  The daemon makes sure that the sandbox sees its own GPU and no other GPU.
-  If you turn it on, a sandbox that stays idle releases its GPU for other sandboxes.
-- **Snapshot and fork.** Prepare an environment one time, then copy it.
-  An agent can try ten solutions in parallel from the same state.
-  A training run can start many episodes from one snapshot.
-- **Fast.** A pool keeps sandboxes started, so a create took 1.5 ms.
-  A command after the first command in a sandbox took 4 ms.
-  These are medians from our test machine, which is slow and nested ([measurements](docs/performance.md)).
-- **Any model and any agent.** Agent apps connect through MCP.
-  Models that call tools get plain JSON Schema tool definitions.
-  The tool kit gives them in the formats of OpenAI-compatible APIs such as GLM and DeepSeek, of the Anthropic API and of the Gemini API.
-  Programs use the Python SDK or the HTTP API.
-  The daemon itself never calls a model.
-- **Any cloud.** boxfork runs on each Linux machine that has Docker.
-  This includes AWS, Google Cloud, a GPU cloud and a server in your office.
-  There are guides for [AWS](docs/aws.md) and [Google Cloud](docs/gcp.md).
-- **Free and open.** The licence is Apache-2.0.
-  There is no account, no licence key and no telemetry.
+## The numbers
 
-## Who it is for
+| Operation | Time |
+|---|---|
+| Create a sandbox | 139 ms. 1.5 ms from a pool. |
+| Run a command | 4 ms, after the first command in the sandbox |
+| Reset to a snapshot | 168 ms. 64 ms from a pool. |
+| Fork into one copy | About 490 ms |
+| Start a GPU sandbox, NVIDIA L4 | 452 ms |
+| Move 4 sandboxes off a Kubernetes node that drains | 15 seconds, and no write was lost |
 
-- Teams that must keep their code and data in their own network.
-- Builders of agents that need a GPU in the sandbox, to run a model, to fine-tune it or to train it.
-- Reinforcement learning and evaluation, where many identical RL environments start from one snapshot.
-- Persons who own or rent a GPU machine and want their agents to use all of it.
-- Persons who need a safe place to run code that they do not trust, with no AI at all.
+These are medians from our test machine, which is slow and nested.
+[docs/performance.md](docs/performance.md) gives the method and each measurement.
 
 ## How it works
 
-```text
-   Your agent, program or terminal
-   Python SDK · CLI · MCP server · HTTP API
-                     │
-                     │  HTTP, with the API key
-                     ▼
-   ┌───────────────────────────────────────────┐
-   │ boxfork daemon: one Go binary            │
-   │ sandboxes · snapshots · pools · volumes   │
-   │ GPU allocator · timeouts · one state file │
-   └───────────────────────────────────────────┘
-                     │
-                     │  Docker Engine API
-                     ▼
-   Docker with gVisor, on one Linux machine
-   ┌────────────┐   ┌────────────┐   ┌────────────┐
-   │ sandbox    │   │ sandbox    │   │ fork of a  │
-   │ + helper   │   │ + helper   │   │ snapshot   │
-   │            │   │ + 1 GPU    │   │ + helper   │
-   └────────────┘   └────────────┘   └────────────┘
-```
+<p align="center">
+  <img src="site/public/media/architecture.svg" width="820" alt="Your agent, program or terminal talks to the boxfork daemon over HTTP. The daemon controls Docker with gVisor on one Linux machine. Each sandbox has a helper.">
+</p>
 
-- The daemon is the only process that runs all the time.
-  It keeps its state in one JSON file.
-- The daemon puts a small helper program in each sandbox.
-  The helper runs commands and moves files.
-- The daemon starts the helper through the engine, and does not open a network connection into a sandbox.
-  Thus you can use all functions of a sandbox that has no network.
+- The daemon is the only process that runs all the time. It keeps its state in one JSON file.
+- The daemon puts a small helper program in each sandbox. The helper runs commands and moves files.
+- The daemon does not open a network connection into a sandbox. Thus a sandbox with no network has all functions.
 - The CLI, the SDKs and the MCP server are clients of the same HTTP API.
 
 [docs/architecture.md](docs/architecture.md) gives the full design.
 [docs/decisions.md](docs/decisions.md) gives the reason for each important decision.
-
-## Status
-
-boxfork is new.
-The six steps of version 1 are built, and tests show each of them:
-
-- the core: sandboxes, commands, files, timeouts, pause and resume
-- snapshot and fork
-- the Python SDK, the TypeScript SDK, the CLI, the MCP server and the tool kit for any model
-- the GPU checks, GPU health and the release of an idle GPU
-- volumes and one model cache for all sandboxes
-- the installer, with guides for AWS and Google Cloud
-
-boxfork ran on Docker with gVisor on Ubuntu 24.04 (arm64) and on Podman on macOS.
-It also ran on a Google Cloud VM (x86_64) with an NVIDIA L4. There, a GPU sandbox ran `nvidia-smi` and a CUDA program under gVisor.
-Machines with more than one GPU and other GPU types are not proven. See [gcp.md](docs/gcp.md#what-ran-on-a-real-project).
-
-The tool kit for models ran with one live model, GLM 5.4. Other models are not tested yet.
-
-boxfork runs on one machine. The first step of Kubernetes support is built: a `Sandbox` resource, its operator and the API service.
-The proof ran on one kind cluster with gVisor. See [the Kubernetes section of install.md](docs/install.md#on-kubernetes).
-
-More than one boxfork daemon or Kubernetes cluster can join one control service, `boxfork-control`. You then use one address for all of them, and a label such as `region=eu` chooses where a sandbox runs. See [clusters.md](docs/clusters.md).
-On Kubernetes, snapshots, forks and pools work too: a fork can start on another node. See [the Kubernetes section of install.md](docs/install.md#on-kubernetes).
-
-The work on version 2 started.
-Pools and the kept connection for commands are complete.
-[ROADMAP.md](ROADMAP.md) gives each proof that remains and the work that comes next.
-[What it does not do yet](docs/guide.md#what-it-does-not-do-yet) gives the limits of the current build.
+[docs/security.md](docs/security.md) gives what boxfork protects and what it does not protect.
 
 ## Quick start
 
+The [quickstart](https://boxfork.dev/start/quickstart/) takes 5 minutes.
+
 ### Install it on a Linux machine
 
-On a Linux machine, one command installs gVisor and the service.
+One command installs gVisor and the service.
 On a GPU machine, the command also installs the NVIDIA Container Toolkit.
 
 ```sh
 curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install.sh | sudo sh
+export BOXFORK_API_KEY="$(sudo cat /var/lib/boxfork/api-key)"
+boxfork info
 ```
 
-The command installs the latest release from [GitHub Releases](https://github.com/mvplab-ai/boxfork/releases).
 [Verify a release](docs/install.md#verify-a-release) tells you how to make sure that the files are the files that the project built.
-To build a release from the source:
-
-```sh
-make dist VERSION=0.1.0     # on a computer with Go 1.26 or later
-scp dist/install.sh dist/boxfork-linux-amd64.tar.gz <user>@<machine>:
-ssh <user>@<machine> sudo sh install.sh --from ./boxfork-linux-amd64.tar.gz
-```
-
-[docs/install.md](docs/install.md) tells you how to upgrade, how to use HTTPS, how to run the daemon as a container and how to remove boxfork.
-The guides for [AWS](docs/aws.md) and [Google Cloud](docs/gcp.md) include a script that installs boxfork while a new machine starts.
-We did not do the steps of these two guides on a real account.
-
-### Run it from source
-
-```sh
-make build              # needs Go 1.26 or later
-./bin/boxfork serve    # needs a running container engine
-```
-
-On the first start, the daemon prints an API key one time.
-The daemon keeps the API key in the data directory.
-The API listens on `127.0.0.1:7070`.
-With `--tls-cert` and `--tls-key`, the daemon serves the API over HTTPS.
-
-If gVisor (`runsc`) is installed, the sandboxes run under gVisor.
-If gVisor is not installed, the sandboxes are plain containers, and the daemon tells you this.
-
-**Caution:** Run only code that you trust in plain containers.
+The page [docs/install.md](docs/install.md) tells you how to upgrade, how to use HTTPS, how to run the daemon as a container and how to remove boxfork.
+There are guides for [AWS](docs/aws.md), [Google Cloud](docs/gcp.md) and [three machines with k3s](docs/k3s.md).
 
 ### Use it from a terminal
 
@@ -242,7 +179,6 @@ In Claude Code, use this command:
 claude mcp add boxfork -- boxfork mcp
 ```
 
-All other MCP clients use the same command.
 The agent gets a sandbox of its own on its first call.
 When the agent disconnects, `boxfork mcp` removes the sandboxes that the agent started, unless you start it with `--keep`.
 
@@ -261,7 +197,61 @@ with Toolkit() as kit:
 The [user guide](docs/guide.md#give-it-to-an-agent) gives the ten tools and the rules for the sandboxes of an agent.
 The [tutorial](docs/tutorial.md) gives a full loop for a model, and a recorded run with GLM 5.4.
 
+<details>
+<summary><b>Run it from the source, also on a Mac</b></summary>
+
+```sh
+make build              # needs Go 1.26 or later
+./bin/boxfork serve    # needs a running container engine
+```
+
+On the first start, the daemon prints an API key one time.
+The API listens on `127.0.0.1:7070`.
+
+If gVisor (`runsc`) is installed, the sandboxes run under gVisor.
+If gVisor is not installed, the sandboxes are plain containers, and the daemon tells you this.
+
+**Caution:** Run only code that you trust in plain containers.
+
+</details>
+
+## Status
+
+boxfork is new. The first release was on 6 December 2026.
+
+**Built and proven**
+
+- The core on one machine: sandboxes, commands, files, timeouts, snapshot, fork, reset, pools and volumes.
+- The Python SDK, the TypeScript SDK, the CLI, the MCP server and the tool kit for any model.
+- A GPU sandbox: `nvidia-smi` and a CUDA program ran under gVisor on an NVIDIA L4 on Google Cloud ([gcp.md](docs/gcp.md#what-ran-on-a-real-project)).
+- Kubernetes: the operator, snapshots, forks, pools and the move of sandboxes when a node drains.
+- More than one daemon or cluster behind one address, with `boxfork-control` ([clusters.md](docs/clusters.md)).
+- For each pull request, CI installs boxfork with gVisor on a new machine and runs about 300 end-to-end checks ([testing.md](docs/testing.md#what-ci-runs)).
+- Each release installs on x86_64 and on arm64 before it is published.
+
+**Not proven yet**
+
+- Machines with more than one GPU, and GPU types other than the L4.
+- GPU nodes on Kubernetes, and a managed cluster such as EKS or GKE.
+- The tool kit with models other than GLM 5.4.
+
+[ROADMAP.md](ROADMAP.md) gives each proof that remains and the work that comes next.
+[What it does not do yet](docs/guide.md#what-it-does-not-do-yet) gives the limits of the current build.
+
+## Roadmap
+
+| When | What |
+|---|---|
+| **Now** | An environment wrapper with `reset()` and `step()` for reinforcement learning ([#15](https://github.com/mvplab-ai/boxfork/issues/15)) |
+| **Next** | A trusted isolation level for your own code ([#16](https://github.com/mvplab-ai/boxfork/issues/16)), and one GPU for many sandboxes ([#17](https://github.com/mvplab-ai/boxfork/issues/17)) |
+| **Next** | Adapters for agent frameworks ([#73](https://github.com/mvplab-ai/boxfork/issues/73)), and the TypeScript SDK level with Python ([#55](https://github.com/mvplab-ai/boxfork/issues/55)) |
+| **Later** | A microVM backend, for snapshots that keep memory and processes |
+
+[ROADMAP.md](ROADMAP.md) has the full list, with an issue for each item.
+
 ## Documentation
+
+The site [boxfork.dev](https://boxfork.dev/) has all pages, with a search.
 
 | Page | What it tells you |
 |---|---|
@@ -280,13 +270,16 @@ The [tutorial](docs/tutorial.md) gives a full loop for a model, and a recorded r
 ## Contribute
 
 boxfork is new, so each contribution has a large effect now.
-Each issue on GitHub gives the goal, the place in the code, the steps and the condition for done.
+The first pull request from outside the project arrived one day after the repository became public.
 
 1. Read [CONTRIBUTING.md](CONTRIBUTING.md).
 2. Set up your computer with [docs/development.md](docs/development.md).
 3. Select an issue with the label [`good first issue`](https://github.com/mvplab-ai/boxfork/labels/good%20first%20issue), or an item from [ROADMAP.md](ROADMAP.md).
 4. Write a comment on the issue, so that two persons do not do the same work.
 5. Send a pull request.
+
+Each issue gives the goal, the place in the code, the steps and the condition for done.
+For a question or an idea, use [Discussions](https://github.com/mvplab-ai/boxfork/discussions).
 
 These commands build boxfork and run all tests.
 The tests do not need a container engine.
