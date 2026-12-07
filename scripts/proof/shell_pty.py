@@ -1,0 +1,347 @@
+#!/usr/bin/env python3
+# Drives "boxfork shell" through a real pseudo-terminal, so that
+# scripts/proof/shell.sh can check what a person at a terminal sees. It does
+# no checks of its own: it prints lines of "<key>=<value>" on its standard
+# output, and shell.sh checks them.
+#
+#   BOXFORK_URL=http://127.0.0.1:7070 BOXFORK_API_KEY=abx_... \
+#     python3 -I shell_pty.py <check> <sandbox>
+#
+# The checks are size, resize, winch, interrupt, restore, exitcode and
+# killed. The client runs in a session of its own with the pseudo-terminal
+# as its controlling terminal, as it does for a person, so a change of the
+# size gives it SIGWINCH from the kernel.
+#
+# Needs the boxfork command, in $BOXFORK or on the path. Exits 1 if a check
+# could not be carried out, and says why on its standard error.
+
+import fcntl
+import os
+import pty
+import re
+import select
+import struct
+import subprocess
+import sys
+import termios
+import time
+
+BOXFORK = os.environ.get("BOXFORK", "boxfork")
+# Each wait is bounded: a check that hangs is a failure, not a run that
+# never ends.
+WAIT = float(os.environ.get("PTY_WAIT", "60"))
+# A prompt of sh or bash at the end of what the terminal showed.
+PROMPT = r"[$#] [^\n]*$"
+
+
+def set_size(fd, cols, rows):
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+
+
+def own_terminal():
+    """Make this process a session of its own, on the terminal it was given.
+
+    It runs in the child, between the fork and the program, so that the
+    pseudo-terminal is the client's controlling terminal. The kernel then
+    gives it SIGWINCH when the terminal changes size.
+    """
+    os.setsid()
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+
+class Session:
+    """One "boxfork shell" on a pseudo-terminal of its own."""
+
+    def __init__(self, args, cols, rows, keep_slave=False):
+        self.master, self.slave = pty.openpty()
+        set_size(self.slave, cols, rows)
+        self.proc = subprocess.Popen(
+            [BOXFORK, "shell"] + args,
+            stdin=self.slave, stdout=self.slave, stderr=self.slave,
+            close_fds=True, preexec_fn=own_terminal,
+        )
+        if not keep_slave:
+            # With the slave closed here, a read of the master ends when the
+            # client does.
+            os.close(self.slave)
+            self.slave = -1
+        self.seen = ""
+
+    def add(self, chunk):
+        """Keep what the terminal showed, with every line ending as "\\n".
+
+        A terminal ends a line with a carriage return and a line feed, and
+        it uses a carriage return of its own to go back to the start of a
+        line. Both become a line feed here, so that a check can look for a
+        line the sandbox printed.
+        """
+        text = chunk.decode("utf-8", "replace")
+        self.seen += text.replace("\r\n", "\n").replace("\r", "\n")
+
+    def send(self, text):
+        os.write(self.master, text.encode())
+
+    def line(self, text):
+        self.send(text + "\n")
+
+    def read_until(self, pattern, wait=None):
+        """Read until the pattern is in what the terminal showed."""
+        rx = re.compile(pattern)
+        end = time.monotonic() + (WAIT if wait is None else wait)
+        while not rx.search(self.seen):
+            left = end - time.monotonic()
+            if left <= 0:
+                raise TimeoutError("waited for %r; the terminal showed %r" % (pattern, self.seen[-800:]))
+            ready, _, _ = select.select([self.master], [], [], min(left, 0.5))
+            if not ready:
+                continue
+            try:
+                chunk = os.read(self.master, 65536)
+            except OSError:
+                chunk = b""
+            if not chunk:
+                raise TimeoutError("the terminal ended before %r; it showed %r" % (pattern, self.seen[-800:]))
+            self.add(chunk)
+        return self.seen
+
+    def drain(self, seconds):
+        """Read whatever arrives for a moment."""
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            ready, _, _ = select.select([self.master], [], [], 0.1)
+            if not ready:
+                continue
+            try:
+                chunk = os.read(self.master, 65536)
+            except OSError:
+                return
+            if not chunk:
+                return
+            self.add(chunk)
+
+    def wait(self, wait=None):
+        """Wait for the client to end and return its exit status."""
+        end = time.monotonic() + (WAIT if wait is None else wait)
+        while self.proc.poll() is None:
+            if time.monotonic() > end:
+                self.proc.kill()
+                self.proc.wait()
+                raise TimeoutError("boxfork shell did not end; it showed %r" % self.seen[-800:])
+            self.drain(0.2)
+        self.drain(0.5)
+        return self.proc.returncode
+
+    def close(self):
+        if self.proc.poll() is None:
+            self.proc.kill()
+            self.proc.wait()
+        for fd in (self.master, self.slave):
+            if fd < 0:
+                continue
+            try:
+                os.close(fd)
+            except OSError as err:
+                # The purpose here is that the descriptor is closed, and a
+                # descriptor that is closed already meets it.
+                sys.stderr.write("closing a terminal: %s\n" % err)
+
+
+def field(text, key):
+    """The last value the sandbox printed as "<key>:<value>"."""
+    found = re.findall(r"(?m)^[ \t]*" + re.escape(key) + r":(.*?)[ \t\r]*$", text)
+    return found[-1] if found else ""
+
+
+def ask(session, key, command):
+    """Have the shell print one marked line, and return its value.
+
+    What the terminal showed before is forgotten first, so that the answer
+    is this one and not an answer of the same shape from an earlier ask.
+    """
+    session.seen = ""
+    session.line('printf "%s:%%s\\n" "$(%s)"' % (key, command))
+    session.read_until(r"(?m)^[ \t]*" + key + ":")
+    return field(session.seen, key)
+
+
+def ask_until(session, key, command, want, tries=40, pause=0.5):
+    """Ask again, a bounded number of times, until the answer is want."""
+    got = ""
+    for _ in range(tries):
+        got = ask(session, key, command)
+        if got == want:
+            return got
+        time.sleep(pause)
+    return got
+
+
+def out(key, value):
+    print("%s=%s" % (key, value))
+
+
+def check_size(sandbox):
+    """The size the client asked for is the size inside, on a real terminal."""
+    # This program's terminal is 80 by 24; the flags ask for another size,
+    # and that is the size the sandbox must have.
+    session = Session(["--cols", "100", "--rows", "40", sandbox], 80, 24)
+    try:
+        session.read_until(PROMPT)
+        out("tty", ask(session, "T", "tty"))
+        out("size", ask(session, "S", "stty size"))
+        out("kernel", ask(session, "K", "uname -r"))
+        out("term", ask(session, "E", "echo $TERM"))
+        out("isatty", ask(session, "A", "test -t 0 && echo yes || echo no"))
+        session.line("exit 0")
+        out("status", session.wait())
+    finally:
+        session.close()
+
+
+def check_resize(sandbox):
+    """A change of the client's terminal reaches the sandbox."""
+    # No size in the flags: the client reads it from its own terminal.
+    session = Session([sandbox], 90, 30)
+    try:
+        session.read_until(PROMPT)
+        out("before", ask(session, "S", "stty size"))
+        set_size(session.master, 120, 45)
+        # The kernel gives the client SIGWINCH; the sandbox has the new size
+        # a moment later.
+        out("after", ask_until(session, "S", "stty size", "45 120"))
+        session.line("exit 0")
+        out("status", session.wait())
+    finally:
+        session.close()
+
+
+def check_winch(sandbox):
+    """The program in the sandbox gets SIGWINCH itself."""
+    session = Session([sandbox], 90, 30)
+    try:
+        session.read_until(PROMPT)
+        # A shell that waits in a builtin runs its trap when the signal
+        # arrives.
+        session.line('trap \'printf "W:%s\\n" "$(stty size)"\' WINCH; printf "R:ready\\n"; while :; do read -t 1 x; done')
+        session.read_until(r"(?m)^[ \t]*R:ready")
+        set_size(session.master, 111, 41)
+        session.read_until(r"(?m)^[ \t]*W:")
+        out("winch", field(session.seen, "W"))
+    finally:
+        session.close()
+
+
+def press_until_prompt(session, tries=8, wait=4):
+    """Press Ctrl-C until the shell shows a prompt again.
+
+    A person presses it again when nothing happened. The shell can take the
+    interrupt in the moment between two commands of a line, where it has
+    nothing to stop, and then the command after it runs on.
+    """
+    last = None
+    for _ in range(tries):
+        session.send("\x03")
+        try:
+            session.read_until(PROMPT, wait=wait)
+            return
+        except TimeoutError as err:
+            last = err
+    raise last
+
+
+def check_interrupt(sandbox):
+    """Ctrl-C ends the program in the sandbox, not the client."""
+    session = Session([sandbox], 100, 40)
+    try:
+        session.read_until(PROMPT)
+        session.seen = ""
+        session.line("printf 'B:begin\\n'; sleep 600")
+        session.read_until(r"(?m)^[ \t]*B:begin")
+        # A new prompt within seconds means the shell is back, so the sleep
+        # of ten minutes is gone. Nothing is typed before that prompt: a
+        # shell that handles the interrupt drops what was typed.
+        session.seen = ""
+        start = time.monotonic()
+        press_until_prompt(session)
+        out("back_in_seconds", "%.1f" % (time.monotonic() - start))
+        out("client_running", "yes" if session.proc.poll() is None else "no")
+        # The session still carries what is typed.
+        out("alive", ask(session, "A", "echo alive"))
+        session.line("exit 0")
+        out("status", session.wait())
+    finally:
+        session.close()
+
+
+def check_restore(sandbox):
+    """The client puts the settings of its terminal back when it ends."""
+    session = Session(["--cols", "100", "--rows", "40", sandbox], 80, 24, keep_slave=True)
+    try:
+        before = termios.tcgetattr(session.slave)
+        session.read_until(PROMPT)
+        during = termios.tcgetattr(session.slave)
+        # The check means something only if raw mode was really entered: the
+        # echo of the client's own terminal is off while the session is open.
+        out("raw_during", "yes" if not during[3] & termios.ECHO else "no")
+        session.line("exit 0")
+        out("status", session.wait())
+        after = termios.tcgetattr(session.slave)
+        out("restored", "yes" if after == before else "no")
+    finally:
+        session.close()
+
+
+def check_exitcode(sandbox):
+    """The status of the client is the status of the program."""
+    session = Session(["--cols", "100", "--rows", "40", sandbox], 80, 24)
+    try:
+        session.read_until(PROMPT)
+        session.line("exit 42")
+        out("status", session.wait())
+    finally:
+        session.close()
+
+
+def check_killed(sandbox):
+    """A sandbox that is killed under an open session ends it."""
+    session = Session(["--cols", "100", "--rows", "40", sandbox], 80, 24)
+    try:
+        session.read_until(PROMPT)
+        subprocess.run([BOXFORK, "kill", sandbox], check=True, stdout=subprocess.DEVNULL)
+        out("status", session.wait(wait=60))
+        # Either end is a clean one. The engine may still keep the exec of
+        # the container it removed, and then it reports that the program was
+        # killed; where it does not, the client says the session was cut
+        # short. Both tell the person the session is over.
+        if "ended before the program did" in session.seen:
+            out("end", "cut-short")
+        else:
+            out("end", "killed")
+    finally:
+        session.close()
+
+
+CHECKS = {
+    "size": check_size,
+    "resize": check_resize,
+    "winch": check_winch,
+    "interrupt": check_interrupt,
+    "restore": check_restore,
+    "exitcode": check_exitcode,
+    "killed": check_killed,
+}
+
+
+def main(argv):
+    if len(argv) != 2 or argv[0] not in CHECKS:
+        sys.stderr.write("usage: shell_pty.py <%s> <sandbox>\n" % "|".join(sorted(CHECKS)))
+        return 2
+    try:
+        CHECKS[argv[0]](argv[1])
+    except Exception as err:  # the check could not be made; shell.sh says FAIL
+        sys.stderr.write("shell_pty.py %s: %s\n" % (argv[0], err))
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

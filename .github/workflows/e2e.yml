@@ -65,6 +65,13 @@ jobs:
         run: |
           sudo env URL="$URL" ISOLATION=gvisor sh -c 'KEY="$(cat /var/lib/boxfork/api-key)" exec sh scripts/proof/journey.sh' 2>&1 | tee "$LOGS/journey.log"
 
+      # The terminal checks drive the CLI through a real pseudo-terminal, so
+      # they need python3. The runner has it.
+      - name: "a terminal in a sandbox (scripts/proof/shell.sh)"
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          sudo env URL="$URL" ISOLATION=gvisor sh -c 'KEY="$(cat /var/lib/boxfork/api-key)" exec sh scripts/proof/shell.sh' 2>&1 | tee "$LOGS/shell.log"
+
       - name: "MCP over stdio (scripts/proof/mcp_e2e.py)"
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
