@@ -87,9 +87,11 @@ func ReadShellFrame(r io.Reader) (byte, []byte, error) {
 }
 
 type shellBody struct {
-	// Cmd is the program and its arguments. Empty starts the sandbox's own
-	// shell.
-	Cmd  []string          `json:"cmd"`
+	// Argv is the program and its arguments. Empty starts the sandbox's own
+	// shell. It is argv, and not cmd, because the exec route gives those two
+	// names a meaning already: cmd is a line for a shell there, and argv is
+	// the program with its arguments.
+	Argv []string          `json:"argv"`
 	Env  map[string]string `json:"env"`
 	Cwd  string            `json:"cwd"`
 	Cols int               `json:"cols"`
@@ -128,7 +130,7 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) error {
 	}
 	id := r.PathValue("id")
 	sh, err := s.Manager.Shell(r.Context(), id, sandbox.ShellRequest{
-		Argv: body.Cmd, Env: body.Env, Cwd: body.Cwd, Cols: cols, Rows: rows,
+		Argv: body.Argv, Env: body.Env, Cwd: body.Cwd, Cols: cols, Rows: rows,
 	})
 	if err != nil {
 		return err

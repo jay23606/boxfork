@@ -32,7 +32,7 @@ func runShell(ctx context.Context, c *client.Client, args []string, _ bool) erro
 		return err
 	}
 	id := args[0]
-	opts := client.ShellOptions{Cmd: args[1:], Cwd: opt.cwd, Env: opt.env, Cols: opt.cols, Rows: opt.rows}
+	opts := client.ShellOptions{Argv: args[1:], Cwd: opt.cwd, Env: opt.env, Cols: opt.cols, Rows: opt.rows}
 	tty := isTerminal(os.Stdin)
 	if tty {
 		// Each size the flags did not give comes from this terminal. A size

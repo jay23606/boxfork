@@ -583,15 +583,13 @@ The request body is JSON:
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `cmd` | array of strings | The shell of the sandbox | The program and its arguments. The daemon runs it directly, with no shell in front of it. |
+| `argv` | array of strings | The shell of the sandbox | The program and its arguments. The daemon runs it directly, with no shell in front of it. |
 | `env` | object | None | Environment variables, on top of those of the sandbox. |
 | `cwd` | string | The directory of the image | The directory to start in. |
 | `cols` | integer | 80 | The columns of the terminal, from 1 to 65535. |
 | `rows` | integer | 24 | The rows of the terminal, from 1 to 65535. |
 
-**Note:** `cmd` here is an array, and not a line for a shell. In `exec` the field `cmd` is a line for a shell and the field `argv` is an array.
-
-Without `cmd` the daemon starts the shell of the sandbox: `/bin/bash` where the image has it, else `/bin/sh`.
+Without `argv` the daemon starts the shell of the sandbox: `/bin/bash` where the image has it, else `/bin/sh`.
 The sandbox answers that question itself, so the daemon needs no second call to find out.
 The daemon also sets `TERM` to `xterm-256color`, unless `env` gives a value for `TERM`.
 

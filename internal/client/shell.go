@@ -18,9 +18,9 @@ import (
 // ShellOptions describes a terminal session to open. The zero value starts
 // the sandbox's own shell on a terminal of the usual size.
 type ShellOptions struct {
-	// Cmd is the program and its arguments. Empty starts the sandbox's own
+	// Argv is the program and its arguments. Empty starts the sandbox's own
 	// shell.
-	Cmd []string `json:"cmd,omitempty"`
+	Argv []string `json:"argv,omitempty"`
 	// Env are environment variables on top of the sandbox's own.
 	Env map[string]string `json:"env,omitempty"`
 	Cwd string            `json:"cwd,omitempty"`

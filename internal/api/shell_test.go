@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -178,6 +179,31 @@ func TestAShellSessionCarriesTheSizeOfTheTerminal(t *testing.T) {
 	}
 }
 
+// The program of a session comes from argv. The exec route has both names
+// already: cmd is a line for a shell there, and argv is the program with its
+// arguments, which is what this route takes.
+func TestAShellSessionTakesItsProgramFromArgv(t *testing.T) {
+	c := newServer(t, nil)
+	sb := c.create(nil)
+	var mu sync.Mutex
+	var ran []string
+	c.eng.TTYHook = func(_ string, spec engine.ExecSpec, _, _ uint16) *engine.ExecStream {
+		mu.Lock()
+		ran = spec.Argv
+		mu.Unlock()
+		// The scripted terminal of the test engine takes it from here.
+		return nil
+	}
+	s := c.openTerm(sb.ID, map[string]any{"argv": []string{"/bin/sh", "-i"}})
+	s.typeIn("exit 0\n")
+	s.awaitExit()
+	mu.Lock()
+	defer mu.Unlock()
+	if strings.Join(ran, " ") != "/bin/sh -i" {
+		t.Fatalf("the sandbox ran %v, want [/bin/sh -i]", ran)
+	}
+}
+
 // A request with no size gets a terminal of the usual size.
 func TestAShellSessionWithoutASizeGetsTheUsualOne(t *testing.T) {
 	c := newServer(t, nil)
@@ -210,6 +236,7 @@ func TestAShellSessionIsRefusedWithTheNormalErrorsBeforeTheUpgrade(t *testing.T)
 		{"a size that is not a size", sb.ID, map[string]any{"cols": -1}, http.StatusBadRequest, "invalid_request"},
 		{"a size above a terminal's", sb.ID, map[string]any{"rows": 70000}, http.StatusBadRequest, "invalid_request"},
 		{"a field the daemon does not know", sb.ID, map[string]any{"colls": 80}, http.StatusBadRequest, "invalid_request"},
+		{"the field cmd, which this route does not have", sb.ID, map[string]any{"cmd": []string{"/bin/sh"}}, http.StatusBadRequest, "invalid_request"},
 		{"a variable the daemon sets itself", sb.ID, map[string]any{"env": map[string]string{"NVIDIA_VISIBLE_DEVICES": "all"}}, http.StatusBadRequest, "invalid_request"},
 	}
 	for _, tc := range cases {
