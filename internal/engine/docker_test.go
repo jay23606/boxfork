@@ -644,8 +644,10 @@ func TestExecTTYAsksForATerminalAndReadsItRaw(t *testing.T) {
 	f.mu.Lock()
 	resizes := append([]string(nil), f.execResizes...)
 	f.mu.Unlock()
-	if !reflect.DeepEqual(resizes, []string{"48x120"}) {
-		t.Fatalf("resizes = %v, want [48x120] as h then w", resizes)
+	// The first is the size of the new terminal, which the engine does not
+	// take from the exec alone; the second is the change.
+	if !reflect.DeepEqual(resizes, []string{"40x100", "48x120"}) {
+		t.Fatalf("resizes = %v, want [40x100 48x120] as h then w", resizes)
 	}
 
 	// Wait keeps asking while the process runs, and gives its exit code.

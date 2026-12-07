@@ -622,6 +622,16 @@ func (d *Docker) ExecTTY(ctx context.Context, id string, spec ExecSpec, cols, ro
 	if err != nil {
 		return nil, err
 	}
+	// The size in the exec is not enough. Docker under gVisor gave the
+	// terminal no size at all from it: "stty size" in the sandbox said
+	// "0 0". So the size is asked for again here, as the engine's own client
+	// does right after it attaches. The exec can take a moment to run, and
+	// the engine refuses a resize until it does, so this is asked again for
+	// a short while.
+	if err := d.resizeSoon(ctx, execID, cols, rows); err != nil {
+		conn.Close()
+		return nil, err
+	}
 	return &ExecStream{
 		Stdin: conn, Stdout: br,
 		// A terminal joins the two outputs, so there is no stderr to keep.
@@ -691,10 +701,47 @@ func (d *Docker) execStart(ctx context.Context, execID, body string) (net.Conn, 
 	return conn, br, nil
 }
 
+// resizeSoon sets the size of a terminal that has just started. It asks
+// again until the engine takes it, because an exec is not running the
+// instant it is started.
+func (d *Docker) resizeSoon(ctx context.Context, execID string, cols, rows uint16) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	for {
+		err := d.execResize(ctx, execID, cols, rows)
+		if err == nil {
+			return nil
+		}
+		// A process that has already ended has no terminal left to size, and
+		// that is no failure: a short command is over before this is asked.
+		if running, _, ierr := d.execState(ctx, execID); ierr == nil && !running {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("setting the size of the terminal: %w", err)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
 // execResize tells an exec's terminal its new size.
 func (d *Docker) execResize(ctx context.Context, execID string, cols, rows uint16) error {
 	q := url.Values{"h": {strconv.Itoa(int(rows))}, "w": {strconv.Itoa(int(cols))}}
 	return d.call(ctx, "POST", "/exec/"+execID+"/resize", q, nil, nil)
+}
+
+// execState reports whether an exec's process still runs, and its exit code
+// where it has one.
+func (d *Docker) execState(ctx context.Context, execID string) (running bool, code *int, err error) {
+	var raw struct {
+		Running  bool
+		ExitCode *int
+	}
+	if err := d.call(ctx, "GET", "/exec/"+execID+"/json", nil, nil, &raw); err != nil {
+		return false, nil, err
+	}
+	return raw.Running, raw.ExitCode, nil
 }
 
 // execWait returns an exec's exit code. The stream of a terminal carries no
@@ -702,18 +749,15 @@ func (d *Docker) execResize(ctx context.Context, execID string, cols, rows uint1
 // as running for a moment after the stream ended.
 func (d *Docker) execWait(ctx context.Context, execID string) (int, error) {
 	for {
-		var raw struct {
-			Running  bool
-			ExitCode *int
-		}
-		if err := d.call(ctx, "GET", "/exec/"+execID+"/json", nil, nil, &raw); err != nil {
+		running, code, err := d.execState(ctx, execID)
+		if err != nil {
 			return 0, err
 		}
-		if !raw.Running {
-			if raw.ExitCode == nil {
+		if !running {
+			if code == nil {
 				return 0, fmt.Errorf("the container engine gave no exit status for exec %s", execID)
 			}
-			return *raw.ExitCode, nil
+			return *code, nil
 		}
 		select {
 		case <-ctx.Done():
