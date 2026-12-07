@@ -77,6 +77,9 @@ type Fake struct {
 	BeforeExec func(ctx context.Context, spec engine.ExecSpec) error
 	// ExecIn is ExecHook for tests that need to know which container.
 	ExecIn func(id string, spec engine.ExecSpec) *engine.ExecStream
+	// NoTerminalsWhy, when set, is why this engine can hold no session at
+	// all, as engine.NoTerminals has it. Unset, the engine holds sessions.
+	NoTerminalsWhy string
 	// TTYHook, when it returns a stream, stands in for the terminal of a
 	// shell session. Unset, the engine starts the scripted terminal of
 	// tty.go.

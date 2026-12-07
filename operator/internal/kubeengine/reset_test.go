@@ -29,6 +29,11 @@ func TestTheAPIOnKubernetesRefusesAReset(t *testing.T) {
 // in words for the client, with an error the API answers as "unsupported".
 func TestAnInteractiveTerminalOnKubernetesIsRefused(t *testing.T) {
 	b := newBed(t, nil)
+	// The manager asks this first, before it touches the sandbox.
+	var no engine.NoTerminals = b.e
+	if why := no.NoTerminals(); why == "" {
+		t.Fatal("the engine says it holds sessions")
+	}
 	_, err := b.e.ExecTTY(ctx, "sbx_any", engine.ExecSpec{Argv: []string{"/bin/bash"}}, 80, 24)
 	if !errors.Is(err, engine.ErrUnsupported) {
 		t.Fatalf("ExecTTY gave %v, want an error that wraps ErrUnsupported", err)

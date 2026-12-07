@@ -334,6 +334,30 @@ func TestAnEngineWithoutTerminalsSaysSo(t *testing.T) {
 	}
 }
 
+// An engine that can hold no session at all says so before the sandbox is
+// touched. A suspended sandbox must not be woken, and its files must not be
+// started again, only to be told that this engine has no terminals.
+func TestAnEngineWithoutTerminalsRefusesBeforeTheSandboxIsWoken(t *testing.T) {
+	e := setup(t, 0, nil)
+	e.eng.NoTerminalsWhy = "an interactive terminal in a sandbox is not available on Kubernetes yet"
+	sb := mustCreate(t, e.m, CreateRequest{SuspendAfter: dur(time.Minute)})
+	e.clock.Advance(2 * time.Minute)
+	if got := e.m.Reclaim(context.Background()); len(got) != 1 {
+		t.Fatalf("suspended %v, want the one sandbox", got)
+	}
+
+	_, err := e.m.Shell(context.Background(), sb.ID, ShellRequest{})
+	if !errors.Is(err, engine.ErrUnsupported) {
+		t.Fatalf("a session on an engine that holds none: %v, want ErrUnsupported", err)
+	}
+	if !strings.Contains(err.Error(), "Kubernetes") {
+		t.Fatalf("the reason %q does not say why", err)
+	}
+	if got, _ := e.m.Get(sb.ID); got.State != StateSuspended {
+		t.Fatalf("the sandbox is %s after the session was refused, want suspended", got.State)
+	}
+}
+
 // The daemon sets NVIDIA_VISIBLE_DEVICES itself, in a session as everywhere.
 func TestAShellSessionCannotSetTheGPUVariable(t *testing.T) {
 	e := setup(t, 0, nil)

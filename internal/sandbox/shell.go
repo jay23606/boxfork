@@ -105,6 +105,14 @@ type Shell struct {
 // reads what the terminal shows, writes what the person types, and must
 // Close the session when it is done with it.
 func (m *Manager) Shell(ctx context.Context, id string, req ShellRequest) (*Shell, error) {
+	// Before the sandbox is touched: an engine that holds no session at all
+	// must not wake a suspended sandbox, and start its files again, only to
+	// refuse.
+	if no, ok := m.cfg.Engine.(engine.NoTerminals); ok {
+		if why := no.NoTerminals(); why != "" {
+			return nil, fmt.Errorf("%w: %s", engine.ErrUnsupported, why)
+		}
+	}
 	if err := checkEnv(req.Env); err != nil {
 		return nil, err
 	}

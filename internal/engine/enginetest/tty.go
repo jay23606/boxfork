@@ -247,3 +247,11 @@ func (t *fakeTTY) wait(ctx context.Context) (int, error) {
 	}
 	return *code, nil
 }
+
+// NoTerminals says why this engine can hold no session at all, which is
+// nothing unless a test set it.
+func (f *Fake) NoTerminals() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.NoTerminalsWhy
+}

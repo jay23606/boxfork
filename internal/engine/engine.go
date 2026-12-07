@@ -212,6 +212,18 @@ type NoReset interface {
 	NoReset() string
 }
 
+// NoTerminals is an engine that can give no process a terminal, so that it
+// can hold no session at all. The caller asks before it touches the
+// sandbox: a suspended sandbox must not be woken only to be told this.
+//
+// ExecTTY of such an engine answers the same thing, for a caller that does
+// not ask first.
+type NoTerminals interface {
+	// NoTerminals says why, in words for the client. An empty answer means
+	// that this engine does hold sessions.
+	NoTerminals() string
+}
+
 // Killer is an engine that can stop every process of a container at once and
 // leave the container where it is. A reset uses it when the engine does not
 // remove the container that the sandbox had: no process of that container
