@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"time"
 
 	"boxfork/internal/client"
 )
@@ -69,17 +70,17 @@ func runShell(ctx context.Context, c *client.Client, args []string, _ bool) erro
 
 	// What the person types. It is left to run: a read of a terminal waits
 	// for a key that may never come, and the session is what ends the wait.
+	ended := make(chan struct{})
 	go func() {
 		io.Copy(sh, os.Stdin)
 		if !tty {
-			// A terminal has no second stream to close, so the end of a pipe
-			// is sent as the end-of-file character. A shell then ends.
-			sh.EndInput()
+			endInput(sh, ended)
 		}
 	}()
 
 	// What the terminal shows, until the program ends or the session does.
 	_, copyErr := io.Copy(os.Stdout, sh)
+	close(ended)
 	if tty {
 		// The program left the terminal as it pleased, and the line this
 		// program may print next belongs at the start of a line.
@@ -97,4 +98,35 @@ func runShell(ctx context.Context, c *client.Client, args []string, _ bool) erro
 		return client.ErrShellCutShort
 	}
 	return copyErr
+}
+
+// How often, and how many times, the end of the input is sent again. Five
+// seconds is enough for a shell to start on each machine this ran on.
+const (
+	endInputEvery = 500 * time.Millisecond
+	endInputTries = 10
+)
+
+// endInput says that nothing more will be typed, and says it again while the
+// program runs.
+//
+// A terminal has no second stream to close, so the end of a pipe goes as the
+// end-of-file character: a shell that waits for input then ends. A shell
+// that is still starting misses that character. Its terminal is in its line
+// mode, where the character is the end of a read and not a byte, and the
+// shell turns that mode off before it reads. So it is sent again, until the
+// session ends or the tries run out. The extra characters reach only a
+// program that asks for more input, which has already been told there is
+// none.
+func endInput(sh *client.Shell, ended <-chan struct{}) {
+	for i := 0; i < endInputTries; i++ {
+		if sh.EndInput() != nil {
+			return
+		}
+		select {
+		case <-ended:
+			return
+		case <-time.After(endInputEvery):
+		}
+	}
 }
