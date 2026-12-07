@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"boxfork/internal/sandbox"
@@ -113,7 +114,33 @@ func (b shellBody) size() (cols, rows uint16, err error) {
 // code once the terminal has ended.
 const shellWait = 30 * time.Second
 
+// upgraded reports whether a request asks for the connection of a session.
+// The HTTP rules have it that Connection carries a list of tokens and that
+// the case of neither header matters, so a proxy that adds its own token is
+// still a request for the upgrade.
+func upgraded(r *http.Request) bool {
+	if !strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), ShellUpgrade) {
+		return false
+	}
+	for _, token := range strings.Split(r.Header.Get("Connection"), ",") {
+		if strings.EqualFold(strings.TrimSpace(token), "Upgrade") {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) shell(w http.ResponseWriter, r *http.Request) error {
+	// First of all, and before anything starts in the sandbox: the answer of
+	// this route is the upgrade, and a client that did not ask for it cannot
+	// read the frames that follow. Such a client must not be left with a
+	// program in the sandbox that it cannot reach.
+	if !upgraded(r) {
+		WriteError(w, http.StatusBadRequest, "upgrade_required",
+			"a terminal session needs the headers \"Connection: Upgrade\" and \"Upgrade: "+ShellUpgrade+
+				"\": the daemon answers 101 and the connection then carries the frames of the session in both directions")
+		return nil
+	}
 	var body shellBody
 	if err := decode(w, r, &body); err != nil {
 		return err

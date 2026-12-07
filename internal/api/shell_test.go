@@ -59,6 +59,35 @@ func (c *client) openTerm(id string, body any) *term {
 	return &term{t: c.t, rw: rw, br: bufio.NewReader(rw)}
 }
 
+// askTerm asks for a session with the headers of the upgrade and gives the
+// status and the body of the answer. An answer that hands the connection
+// over is closed at once: the caller wanted a refusal.
+func (c *client) askTerm(id string, body any) (int, []byte) {
+	c.t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	req, err := http.NewRequest("POST", c.base+"/v1/sandboxes/"+id+"/shell", strings.NewReader(string(raw)))
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+c.key)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", ShellUpgrade)
+	resp, err := (&http.Client{Timeout: answerWait}).Do(req)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusSwitchingProtocols {
+		return resp.StatusCode, nil
+	}
+	out, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, out
+}
+
 // typeIn sends what the person typed.
 func (s *term) typeIn(text string) {
 	s.t.Helper()
@@ -240,10 +269,75 @@ func TestAShellSessionIsRefusedWithTheNormalErrorsBeforeTheUpgrade(t *testing.T)
 		{"a variable the daemon sets itself", sb.ID, map[string]any{"env": map[string]string{"NVIDIA_VISIBLE_DEVICES": "all"}}, http.StatusBadRequest, "invalid_request"},
 	}
 	for _, tc := range cases {
-		status, body := c.do("POST", "/v1/sandboxes/"+tc.id+"/shell", tc.body)
+		status, body := c.askTerm(tc.id, tc.body)
 		if status != tc.status || errCode(t, body) != tc.code {
 			t.Errorf("%s: status %d (%s), want %d (%s)", tc.what, status, body, tc.status, tc.code)
 		}
+	}
+}
+
+// Without the headers of the upgrade the route refuses the request and
+// starts nothing. The connection of a session becomes a stream of frames, so
+// a client that did not ask for that cannot read what the daemon sends, and
+// a program it cannot reach must not be left in the sandbox.
+func TestAShellSessionWithoutTheUpgradeHeadersIsRefused(t *testing.T) {
+	c := newServer(t, nil)
+	sb := c.create(nil)
+	cases := []struct {
+		what                string
+		connection, upgrade string
+	}{
+		{"neither header", "", ""},
+		{"no Upgrade", "Upgrade", ""},
+		{"no Connection", "", ShellUpgrade},
+		{"another protocol", "Upgrade", "websocket"},
+	}
+	for _, tc := range cases {
+		req, err := http.NewRequest("POST", c.base+"/v1/sandboxes/"+sb.ID+"/shell", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+c.key)
+		if tc.connection != "" {
+			req.Header.Set("Connection", tc.connection)
+		}
+		if tc.upgrade != "" {
+			req.Header.Set("Upgrade", tc.upgrade)
+		}
+		resp, err := (&http.Client{Timeout: answerWait}).Do(req)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.what, err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest || errCode(t, body) != "upgrade_required" {
+			t.Errorf("%s: status %d (%s), want 400 (upgrade_required)", tc.what, resp.StatusCode, body)
+		}
+	}
+	if got := c.eng.TTYs(); got != 0 {
+		t.Fatalf("the engine started %d terminals for requests that asked for no upgrade, want 0", got)
+	}
+}
+
+// A list in Connection, as a proxy writes it, still asks for the upgrade.
+func TestAShellSessionTakesTheUpgradeHeadersOfAProxy(t *testing.T) {
+	c := newServer(t, nil)
+	sb := c.create(nil)
+	req, err := http.NewRequest("POST", c.base+"/v1/sandboxes/"+sb.ID+"/shell", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+c.key)
+	req.Header.Set("Connection", "keep-alive, Upgrade")
+	req.Header.Set("Upgrade", strings.ToUpper(ShellUpgrade))
+	resp, err := (&http.Client{Timeout: answerWait}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("status %d (%s), want 101", resp.StatusCode, body)
 	}
 }
 
@@ -253,7 +347,7 @@ func TestAShellSessionOnAnEngineWithoutTerminalsIsUnsupported(t *testing.T) {
 	c := newServer(t, nil)
 	sb := c.create(nil)
 	c.eng.SetFail("ExecTTY", fmt.Errorf("%w: an interactive terminal in a sandbox is not available on Kubernetes yet", engine.ErrUnsupported))
-	status, body := c.do("POST", "/v1/sandboxes/"+sb.ID+"/shell", nil)
+	status, body := c.askTerm(sb.ID, nil)
 	if status != http.StatusNotImplemented || errCode(t, body) != "unsupported" {
 		t.Fatalf("status %d (%s), want 501 (unsupported)", status, body)
 	}

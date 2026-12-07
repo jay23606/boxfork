@@ -579,6 +579,9 @@ Send these headers with the request:
 | `Connection` | `Upgrade` |
 | `Upgrade` | `boxfork-shell` |
 
+The daemon reads the two headers as the HTTP rules have them: the case does not matter, and `Connection` can carry more tokens.
+A request without them gets 400 with the code `upgrade_required`, and the daemon starts no program.
+
 The request body is JSON:
 
 | Field | Type | Default | Meaning |
@@ -656,6 +659,7 @@ The daemon answers an error before the upgrade, as an ordinary error with a stat
 
 | Status | Code | Reason |
 |---|---|---|
+| 400 | `upgrade_required` | The request does not carry the two headers of the upgrade. The daemon starts nothing. |
 | 400 | `invalid_request` | A size is not from 1 to 65535, a field is not known, or `env` sets a variable that the daemon sets. |
 | 401 | `unauthorized` | The API key is absent or wrong. |
 | 404 | `sandbox_not_found` | No sandbox has that id. |
