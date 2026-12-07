@@ -4,8 +4,10 @@ This is the Python SDK for [boxfork](https://github.com/mvplab-ai/boxfork), whic
 The SDK uses only the standard library and needs Python 3.9 or later.
 
 ```sh
-pip install ./sdk/python
+pip install boxfork
 ```
+
+From a clone of the repository, use `pip install ./sdk/python`.
 
 The SDK finds the daemon at `BOXFORK_URL` (default `http://127.0.0.1:7070`).
 It takes the API key from `BOXFORK_API_KEY`.
