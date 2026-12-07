@@ -2,20 +2,18 @@
 
 [![fast](https://github.com/mvplab-ai/boxfork/actions/workflows/fast.yml/badge.svg?branch=main)](https://github.com/mvplab-ai/boxfork/actions/workflows/fast.yml)
 [![e2e](https://github.com/mvplab-ai/boxfork/actions/workflows/e2e.yml/badge.svg?branch=main)](https://github.com/mvplab-ai/boxfork/actions/workflows/e2e.yml)
+[![release](https://img.shields.io/github/v/release/mvplab-ai/boxfork)](https://github.com/mvplab-ai/boxfork/releases/latest)
+[![PyPI](https://img.shields.io/pypi/v/boxfork)](https://pypi.org/project/boxfork/)
+[![license](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
 **The open-source AI sandbox for agents: CPU and GPU sandboxes that you can snapshot and fork, on your own machine.**
 
-[![Watch how boxfork works, in 84 seconds](site/public/media/boxfork-poster.jpg)](https://boxfork.dev/)
+[![A fork: one sandbox becomes two sandboxes with the same files](site/public/media/boxfork-fork.gif)](https://boxfork.dev/)
 
-Watch [how boxfork works](https://boxfork.dev/) in 84 seconds, and read the documentation at [boxfork.dev](https://boxfork.dev/).
-
-An AI agent writes code, and then it must run that code.
-boxfork gives the agent an isolated Linux sandbox for that code.
-One binary changes a Linux machine into a sandbox service, with a whole GPU for each sandbox that needs one.
-Your code and your data stay on your machine.
-
-boxfork gives the same kind of agent sandbox as hosted services such as E2B, Modal and Daytona, but you run it yourself.
-The name tells you what it does: a box, which is the sandbox, that you can fork.
+```sh
+curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install.sh | sudo sh   # on a Linux machine
+pip install boxfork                                                                             # the Python SDK
+```
 
 ```python
 from boxfork import Sandbox
@@ -25,6 +23,19 @@ with Sandbox.create("python:3.12", gpu=1) as sbx:
     print(sbx.run("python3 /work/train.py").stdout)
     copies = sbx.fork(4)          # four sandboxes with the same files
 ```
+
+Watch [how boxfork works](https://boxfork.dev/) in 84 seconds, and read the documentation at [boxfork.dev](https://boxfork.dev/).
+The [quickstart](https://boxfork.dev/start/quickstart/) takes 5 minutes.
+
+If boxfork is useful to you, give the repository a star. A star helps other people to find the project.
+
+An AI agent writes code, and then it must run that code.
+boxfork gives the agent an isolated Linux sandbox for that code.
+One binary changes a Linux machine into a sandbox service, with a whole GPU for each sandbox that needs one.
+Your code and your data stay on your machine.
+
+boxfork gives the same kind of agent sandbox as hosted services such as E2B, Modal and Daytona, but you run it yourself.
+The name tells you what it does: a box, which is the sandbox, that you can fork.
 
 ## Why boxfork is important
 
@@ -165,7 +176,7 @@ curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install
 
 The command installs the latest release from [GitHub Releases](https://github.com/mvplab-ai/boxfork/releases).
 [Verify a release](docs/install.md#verify-a-release) tells you how to make sure that the files are the files that the project built.
-Until the first release is published, build a release from the source:
+To build a release from the source:
 
 ```sh
 make dist VERSION=0.1.0     # on a computer with Go 1.26 or later

@@ -1,23 +1,54 @@
 ---
 title: Quickstart in 5 minutes
-description: Build boxfork, start the daemon, create a sandbox, run a command in it and fork it.
+description: Install boxfork, create a sandbox, run a command in it and fork it.
 ---
 
-import { Steps, Aside } from '@astrojs/starlight/components';
+import { Steps, Aside, Tabs, TabItem } from '@astrojs/starlight/components';
 
-<p class="bf-lede">This page takes you from the source code to a forked sandbox. It is the short path. The <a href="/tutorial/">tutorial</a> gives each step in full.</p>
+<p class="bf-lede">This page takes you from an empty machine to a forked sandbox. It is the short path. The <a href="/tutorial/">tutorial</a> gives each step in full.</p>
 
 ## What you need
 
-- A Linux machine with Docker, or a Mac with Docker or Podman.
-- Go 1.26 or later, to build boxfork.
+- A Linux machine, x86_64 or arm64, on which you are root. A cloud machine is a good choice.
+- Or a Mac with Docker or Podman, and Go 1.26 or later. On a Mac you build boxfork from the source.
 - Python 3.9 or later, for the last part.
 
-<Aside type="caution">
-Without gVisor, a sandbox is a plain container. Run only code that you trust in a plain container. On Linux, the [installer](/install/) sets up gVisor for you.
-</Aside>
-
 ## 1. Start the daemon
+
+<Tabs syncKey="os">
+<TabItem label="Linux">
+
+<Steps>
+
+1. Install the latest release. One command installs gVisor and boxfork, and starts the daemon as a service:
+
+   ```sh
+   curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install.sh | sudo sh
+   ```
+
+   On a GPU machine, the command also installs the NVIDIA Container Toolkit.
+   [Install](/install/#verify-a-release) tells you how to verify the files before you run them.
+
+2. Give the API key of the daemon to your terminal. Only root can read the key file:
+
+   ```sh
+   export BOXFORK_API_KEY="$(sudo cat /var/lib/boxfork/api-key)"
+   ```
+
+3. Make sure that the daemon answers and that it uses gVisor:
+
+   ```sh
+   boxfork info
+   ```
+
+</Steps>
+
+</TabItem>
+<TabItem label="Mac, or from the source">
+
+<Aside type="caution">
+Without gVisor, a sandbox is a plain container. Run only code that you trust in a plain container. gVisor does not run on a Mac.
+</Aside>
 
 <Steps>
 
@@ -44,18 +75,21 @@ Without gVisor, a sandbox is a plain container. Run only code that you trust in 
 
    On the first start, the daemon prints an API key one time. The CLI on the same machine finds the key itself.
 
+4. Open a second terminal for the next parts. In the commands below, write `./bin/boxfork` in place of `boxfork`.
+
 </Steps>
 
-## 2. Create a sandbox and run code in it
+</TabItem>
+</Tabs>
 
-Open a second terminal.
+## 2. Create a sandbox and run code in it
 
 <Steps>
 
 1. Create a sandbox. The command prints its ID:
 
    ```console
-   $ ./bin/boxfork create --image python:3.12
+   $ boxfork create --image python:3.12
    sbx_uulezsidjhktd4lb
    ```
 
@@ -64,14 +98,14 @@ Open a second terminal.
 2. Run a command in the sandbox:
 
    ```console
-   $ ./bin/boxfork exec sbx_uulezsidjhktd4lb -- python3 -c 'print(6 * 7)'
+   $ boxfork exec sbx_uulezsidjhktd4lb -- python3 -c 'print(6 * 7)'
    42
    ```
 
 3. Copy a file into the sandbox:
 
    ```sh
-   ./bin/boxfork cp ./data.csv sbx_uulezsidjhktd4lb:/work/data.csv
+   boxfork cp ./data.csv sbx_uulezsidjhktd4lb:/work/data.csv
    ```
 
 </Steps>
@@ -84,7 +118,7 @@ A sandbox has a timeout. When the timeout ends, the daemon kills the sandbox.
 A fork makes new sandboxes with the same files. This command makes three copies:
 
 ```console
-$ ./bin/boxfork fork --count 3 sbx_uulezsidjhktd4lb
+$ boxfork fork --count 3 sbx_uulezsidjhktd4lb
 sbx_ww35nl5skarr6d2y
 sbx_eq3pjkqbrx3sysm5
 sbx_ba322nviqowim5x4
@@ -124,8 +158,9 @@ At the end of the `with` block, the SDK kills the first sandbox.
 
 <Steps>
 
-1. Kill each sandbox that you made: `./bin/boxfork kill <id>`.
-2. Stop the daemon with Ctrl+C.
+1. Kill each sandbox that you made: `boxfork kill <id>`.
+2. If you started the daemon from the source, stop it with Ctrl+C. The installed service continues to run.
+   [Install](/install/) tells you how to remove boxfork.
 
 </Steps>
 
