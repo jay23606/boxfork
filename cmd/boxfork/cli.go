@@ -210,7 +210,7 @@ func init() {
 			fl.BoolVar(&opt.noCopy, "no-copy", false, "copy no directory into the sandbox")
 			fl.Var(opt.pass, "env", "NAME passes that variable of this environment to the program, NAME=value passes that value; may be repeated. Nothing else of this environment reaches the sandbox")
 			fl.StringVar(&opt.out, "out", "", "copy /work into this directory when the program ends; it must be empty or missing")
-			fl.BoolVar(&opt.withGit, "with-git", false, "copy .git out of the sandbox as well; git then runs the programs that a config and a hook of the sandbox name")
+			fl.BoolVar(&opt.withGit, "with-git", false, "copy each git repository out of the sandbox as well; git then runs the programs that a config and a hook of the sandbox name")
 			fl.BoolVar(&opt.rm, "rm", false, "remove the sandbox when the program ends (default: keep it)")
 			fl.DurationVar(&opt.timeout, "timeout", 0, "lifetime of the sandbox, such as 2h; 0 never expires (default: 4h, or the most this daemon permits)")
 			fl.IntVar(&opt.gpu, "gpu", 0, "whole GPUs to attach")
@@ -350,7 +350,7 @@ func init() {
 		about: "copy a file or a directory out of or into a sandbox; that side is written <sandbox>:<absolute path>",
 		flags: func(fl *flag.FlagSet) {
 			keep(fl)
-			fl.BoolVar(&opt.withGit, "with-git", false, "copy a git repository out of the sandbox as well; git then runs the programs that a config and a hook of the sandbox name")
+			fl.BoolVar(&opt.withGit, "with-git", false, "copy each git repository out of the sandbox as well; git then runs the programs that a config and a hook of the sandbox name")
 		},
 		run: func(ctx context.Context, c *client.Client, args []string, _ bool) error {
 			if len(args) != 2 {
