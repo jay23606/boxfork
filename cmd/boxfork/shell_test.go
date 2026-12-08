@@ -344,7 +344,9 @@ func TestShellTakesTheChoiceOfATerminal(t *testing.T) {
 	if o := c.run("shell", "--tty", "--no-tty", id); o.status == 0 || !strings.Contains(o.stderr, "one of them") {
 		t.Fatalf("both flags: status %d, stderr %q", o.status, o.stderr)
 	}
-	if o := c.run("shell", "--no-tty", "--cols", "100", id); o.status == 0 || !strings.Contains(o.stderr, "size of a terminal") {
+	// The refusal is this program's own, which says what to do about it.
+	// The daemon refuses such a request as well, in other words.
+	if o := c.run("shell", "--no-tty", "--cols", "100", id); o.status == 0 || !strings.Contains(o.stderr, "leave them out, or add --tty") {
 		t.Fatalf("a size without a terminal: status %d, stderr %q", o.status, o.stderr)
 	}
 }
