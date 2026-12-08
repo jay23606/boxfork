@@ -536,7 +536,9 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 		// the work is what matters, so the sandbox is kept and neither
 		// --out nor --rm runs. The person decides what to do with it.
 		keepSandbox = true
-		sayKept(sb, !opt.noCopy, "the program did not end by itself, so the sandbox is kept")
+		// Nothing came out: --out does not run for a program that did
+		// not end by itself.
+		sayKept(ctx, c, sb, !opt.noCopy, "the program did not end by itself, so the sandbox is kept", "")
 		return ran
 	}
 	if own && *shell.TTY {
@@ -552,7 +554,7 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 			// The work did not come out, or not all of it, so it is in the
 			// sandbox: --rm must not take it away now.
 			keepSandbox = true
-			sayKept(sb, !opt.noCopy, "the work could not come back, so the sandbox is kept")
+			sayKept(ctx, c, sb, !opt.noCopy, "the work could not come back, so the sandbox is kept", opt.out)
 			return err
 		}
 		fmt.Fprintf(os.Stderr, "boxfork: the work of %s is in %s: %d files, %d KiB\n", sb.ID, opt.out, sum.files, (sum.bytes+1023)/1024)
@@ -572,7 +574,7 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 		return ran
 	}
 	keepSandbox = true
-	sayKept(sb, !opt.noCopy, "the sandbox is kept")
+	sayKept(ctx, c, sb, !opt.noCopy, "the sandbox is kept", opt.out)
 	return ran
 }
 
@@ -591,7 +593,26 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 // of the person is not offered: tar in the sandbox is whatever the program
 // made it, and the tar of the person then makes the links, the pipes and
 // the devices that this copy leaves behind.
-func sayKept(sb sandbox.Sandbox, copied bool, why string) {
+// alsoAt is the directory of this machine that already holds the work of a
+// run, or an empty string when the work is in the sandbox only.
+func sayKept(ctx context.Context, c *client.Client, sb sandbox.Sandbox, copied bool, why, alsoAt string) {
+	// The sandbox is looked at before the person is told that it is there.
+	// A session that ends with no status of the program most often ends
+	// because the sandbox passed its timeout, and the daemon has removed
+	// the sandbox by then: a message that names it, with two commands that
+	// answer "no sandbox with that id", is worse than no message.
+	look, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	var e *client.Error
+	if _, err := c.Get(look, sb.ID); errors.As(err, &e) && e.NotFound() {
+		fmt.Fprintf(os.Stderr, "boxfork: %s is gone: its timeout passed, or somebody removed it\n", sb.ID)
+		if alsoAt != "" {
+			fmt.Fprintf(os.Stderr, "boxfork:   what came out of it is in %s\n", alsoAt)
+			return
+		}
+		fmt.Fprintf(os.Stderr, "boxfork:   the work that was in %s is gone with the sandbox; --out copies the work out while the sandbox is there\n", workDir)
+		return
+	}
 	when := "it never ends by itself"
 	if left := expires(sb); left != "never" {
 		when = "it goes " + left

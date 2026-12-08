@@ -55,6 +55,9 @@ type stub struct {
 	// gives a daemon one. A create that asks for more is refused with the
 	// message of the daemon (timeout in internal/sandbox/manager.go).
 	maxTimeout time.Duration
+	// vanished makes the daemon answer that there is no sandbox with that
+	// id, as it answers for a sandbox whose timeout passed.
+	vanished bool
 	// have are the snapshots that GET /v1/snapshots answers with.
 	have []sandbox.Snapshot
 	// work are the files of /work, by path, for a copy back.
@@ -177,6 +180,17 @@ func (s *stub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.made = append(s.made, id)
 		s.mu.Unlock()
 		sb := sandbox.Sandbox{ID: id, Image: in.Image, Snapshot: in.Snapshot, State: sandbox.StateRunning, Network: true}
+		if s.expires > 0 {
+			at := time.Now().Add(s.expires)
+			sb.ExpiresAt = &at
+		}
+		stubJSON(w, sb)
+	case r.Method == "GET" && oneSandbox(r.URL.Path):
+		if s.vanished {
+			api.WriteError(w, http.StatusNotFound, "sandbox_not_found", "no sandbox with that id; it may have timed out or been killed")
+			return
+		}
+		sb := sandbox.Sandbox{ID: strings.TrimPrefix(r.URL.Path, "/v1/sandboxes/"), State: sandbox.StateRunning, Network: true}
 		if s.expires > 0 {
 			at := time.Now().Add(s.expires)
 			sb.ExpiresAt = &at
@@ -324,6 +338,13 @@ func (s *stub) session(w http.ResponseWriter) {
 	binary.BigEndian.PutUint32(code[:], uint32(int32(s.exit)))
 	api.WriteShellFrame(buf, api.ShellExit, code[:])
 	buf.Flush()
+}
+
+// oneSandbox reports whether a path names one sandbox and nothing below it:
+// /v1/sandboxes/sbx_x, and not /v1/sandboxes/sbx_x/files/list.
+func oneSandbox(path string) bool {
+	id, ok := strings.CutPrefix(path, "/v1/sandboxes/")
+	return ok && id != "" && !strings.Contains(id, "/")
 }
 
 func stubJSON(w http.ResponseWriter, v any) {

@@ -166,6 +166,62 @@ func TestRunWithNoCopyOffersATerminalAtTheEnd(t *testing.T) {
 	}
 }
 
+// A session that ends without a status most often ends because the sandbox
+// passed its timeout, and the daemon removed the sandbox by then. The end
+// looks at the sandbox before it says that the sandbox is kept: a message
+// that names a sandbox which is gone, with two commands that answer "no
+// sandbox with that id", is worse than no message.
+func TestASandboxThatIsGoneIsNotSaidToBeKept(t *testing.T) {
+	c, s := newStub(t, func(s *stub) {
+		s.cutShort = true
+		s.vanished = true
+	})
+	o := c.run("run", "--dir", project(t), "--image", "python:3.12", "--", "the-program")
+	if o.status != 1 {
+		t.Fatalf("the run: %+v", o)
+	}
+	id := s.ids()[0]
+	asked := false
+	for _, r := range s.all() {
+		if r.method == "GET" && r.path == "/v1/sandboxes/"+id {
+			asked = true
+		}
+	}
+	if !asked {
+		t.Error("the end did not ask the daemon whether the sandbox is there")
+	}
+	for _, want := range []string{id + " is gone", "is gone with the sandbox"} {
+		if !strings.Contains(o.stderr, want) {
+			t.Errorf("the end does not say %q:\n%s", want, o.stderr)
+		}
+	}
+	for _, not := range []string{"is kept", "boxfork kill", "boxfork cp", "boxfork shell"} {
+		if strings.Contains(o.stderr, not) {
+			t.Errorf("the end still says %q for a sandbox that is gone:\n%s", not, o.stderr)
+		}
+	}
+}
+
+// A sandbox that is gone after the work came out says where the work is,
+// and not that the work is lost.
+func TestASandboxThatIsGoneAfterTheWorkCameOutSaysWhereItIs(t *testing.T) {
+	c, _ := newStub(t, func(s *stub) {
+		s.work = map[string]string{"/work/result.json": `{"ok":true}`}
+		s.vanished = true
+	})
+	out := filepath.Join(t.TempDir(), "out")
+	o := c.run("run", "--out", out, "--no-copy", "--image", "python:3.12", "--", "the-program")
+	if o.status != 0 {
+		t.Fatalf("the run: %+v", o)
+	}
+	if !strings.Contains(o.stderr, "is gone") || !strings.Contains(o.stderr, out) {
+		t.Errorf("the end does not say that the sandbox is gone and the work is in %s:\n%s", out, o.stderr)
+	}
+	if strings.Contains(o.stderr, "is gone with the sandbox") {
+		t.Errorf("the end says the work is lost although it came out:\n%s", o.stderr)
+	}
+}
+
 // A sandbox with no timeout is said to have none.
 func TestRunSaysWhenASandboxNeverEnds(t *testing.T) {
 	c, _ := newStub(t, func(s *stub) {
