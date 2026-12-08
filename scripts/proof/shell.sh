@@ -513,11 +513,17 @@ if command -v ss >/dev/null 2>&1; then
 	"$BOXFORK" shell "$sb" <"$T/in" >"$T/ka" 2>&1 &
 	kapid=$!
 	until_true 300 grep -q KA:open "$T/ka" || bad "the session for the keep-alive check did not start"
-	ka="$(ss -tno "sport = :$port" 2>/dev/null | grep keepalive | head -n 1 | sed -n 's/.*timer:(\([^)]*\)).*/\1/p')"
-	if [ -n "$ka" ]; then
-		pass "the connection of a session has TCP keep-alive on (timer $ka)"
+	# Every connection of the daemon that is open now, and the session is
+	# one of them: a check that reads the first socket with a timer cannot
+	# fail for the session alone.
+	ss -tno state established "sport = :$port" 2>/dev/null >"$T/socks"
+	open=$(wc -l <"$T/socks" | tr -d ' ')
+	withka=$(grep -c keepalive "$T/socks")
+	ka="$(sed -n 's/.*timer:(\(keepalive[^)]*\)).*/\1/p' "$T/socks" | head -n 1)"
+	if [ "$open" -ge 1 ] && [ "$open" = "$withka" ]; then
+		pass "each of the $open connections of the daemon has TCP keep-alive on (timer $ka)"
 	else
-		bad "the connection of a session has no keep-alive timer: $(ss -tno "sport = :$port" 2>/dev/null | tail -n +2 | head -n 3)"
+		bad "$withka of the $open connections of the daemon have a keep-alive timer: $(head -n 3 "$T/socks")"
 	fi
 	kill -9 "$kapid" 2>/dev/null
 	wait "$kapid" 2>/dev/null

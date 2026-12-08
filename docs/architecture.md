@@ -498,6 +498,9 @@ Source: [internal/sandbox/shell.go](../internal/sandbox/shell.go), [internal/api
 7. `Docker.ExecPipes` creates the exec without `Tty`. The engine then puts the two outputs on one stream, with a header on each chunk.
    `ExecStream.Next` gives one chunk at a time with the output it came from, in the order the engine sent them.
 8. `lease.attach` ties the stream to the lease. A reset then cuts the session, and the close of the stream ends the lease.
+   `Shell` then records the session under the lock that `EndSessions` takes for its list.
+   It reads the state of the stop again under that lock, so a session is refused or known.
+   A stop that comes while the engine starts the program thus misses none.
 9. `Server.shell` takes the connection with `http.Hijacker` and writes `101 Switching Protocols`.
    A failure of either sends the hangup: the client cannot learn that the session started.
 10. One goroutine reads the frames of the client and writes them to the program, in the order they came.
@@ -509,6 +512,8 @@ Source: [internal/sandbox/shell.go](../internal/sandbox/shell.go), [internal/api
     One reader carries both outputs, so neither can hold the other up.
     A session that closes frees that reader.
 12. `Shell.Ended` says whether the sandbox or the daemon is what ended the session. If it is, the client gets no exit frame.
+    A stream of the engine that was cut gets no exit frame either: `chunks.next` says `io.ErrUnexpectedEOF` when the stream ends with bytes of a chunk still owed.
+    The daemon then does not know how the program ended, and it sends the hangup.
 13. Else `Shell.Wait` asks the engine for the exit code, for a maximum of five seconds.
     The handler then sends the exit frame.
     A status that does not come is no end. The handler sends the hangup.
