@@ -428,7 +428,11 @@ func (s *Server) readShell(r *http.Request, id string, sh *sandbox.Shell, buf io
 			// After what came before it, so that a program reads every byte
 			// of its input before the end of it.
 			if err := sh.EndInput(); err != nil {
-				s.Log.Info("the end of the input of a session could not be sent", "id", id, "error", err)
+				// The program is gone, not the person, as it is for a data
+				// frame. A script that ends with "exit" is gone before the
+				// end of its input arrives, which is the usual end of such
+				// a session and nothing to write down.
+				gone = true
 			}
 		case ShellResize:
 			if len(payload) != 4 {

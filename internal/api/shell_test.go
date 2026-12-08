@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -1403,4 +1404,164 @@ func TestAShellSessionWhoseStreamIsCutSendsNoExitFrame(t *testing.T) {
 		t.Fatalf("the daemon sent a frame of type %d with %d bytes; want the end of the stream", typ, len(p))
 	}
 	awaitHangUp(c, "a session whose stream was cut")
+}
+
+// aliveTTY is the terminal of a program that keeps running: its stream ends
+// only when the daemon closes the session, and the engine answers no exit
+// status for it, because the program has not ended. It records whether the
+// daemon asked for one.
+type aliveTTY struct {
+	closed chan struct{}
+	asked  atomic.Bool
+}
+
+func (a *aliveTTY) Read(p []byte) (int, error) {
+	<-a.closed
+	return 0, io.EOF
+}
+
+func (a *aliveTTY) Write(p []byte) (int, error) { return len(p), nil }
+
+func (a *aliveTTY) stream() *engine.ExecStream {
+	var once sync.Once
+	return &engine.ExecStream{
+		Stdin: a, Stdout: a, Stderr: func() string { return "" },
+		Resize: func(context.Context, uint16, uint16) error { return nil },
+		Wait: func(ctx context.Context) (int, error) {
+			a.asked.Store(true)
+			<-ctx.Done()
+			return 0, ctx.Err()
+		},
+		Closer: closerFunc(func() error { once.Do(func() { close(a.closed) }); return nil }),
+	}
+}
+
+// A client that closed its connection is what ended the session, and the
+// daemon does not ask the engine how the program ended: the program is
+// still in the sandbox, so there is no status of it to get. The daemon sends
+// the hangup at once instead of waiting five seconds for a status that
+// cannot come.
+func TestAShellSessionWhoseClientLeftAsksForNoExitStatus(t *testing.T) {
+	c := newServer(t, nil)
+	sb := c.create(nil)
+	alive := &aliveTTY{closed: make(chan struct{})}
+	c.eng.TTYHook = func(string, engine.ExecSpec, uint16, uint16) *engine.ExecStream { return alive.stream() }
+	s := c.openTerm(sb.ID, nil)
+
+	// The person goes away while the program runs, and the program draws
+	// nothing: such a session is seen by the end of the connection alone.
+	s.rw.Close()
+	awaitHangUp(c, "a client that closed its connection")
+	if alive.asked.Load() {
+		t.Fatal("the daemon asked the engine for the exit status of a program that is still running")
+	}
+}
+
+// A size of the wrong length is a client that lost the protocol, and the
+// daemon closes the session: what follows on that connection cannot be
+// trusted to be frames. The program of the session gets the hangup.
+func TestAShellSessionEndsOnASizeOfTheWrongLength(t *testing.T) {
+	c := newServer(t, nil)
+	sb := c.create(nil)
+	s := c.openTerm(sb.ID, nil)
+	s.typeIn("alive\n")
+	s.awaitShown("alive")
+
+	// Three bytes where a size has four.
+	if err := WriteShellFrame(s.rw, ShellResize, []byte{0, 80, 0}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		typ, payload, err := s.next("the end of the session")
+		if err != nil {
+			break
+		}
+		if typ == ShellExit {
+			t.Fatalf("the session went on and ended with an exit frame of %d bytes", len(payload))
+		}
+	}
+	awaitHangUp(c, "a session that sent a size of the wrong length")
+}
+
+// The daemon closes its write half as soon as it has said how the program
+// ended, so a client reads the exit frame and then the end of the stream. A
+// client that sends nothing more and does not close would otherwise wait for
+// the linger of the daemon, which is ten seconds.
+func TestAShellSessionEndsTheStreamAsSoonAsTheExitFrameIsSent(t *testing.T) {
+	c := newServer(t, nil)
+	sb := c.create(nil)
+	s := c.openTerm(sb.ID, nil)
+	s.typeIn("exit 4\n")
+	if code := s.awaitExit(); code != 4 {
+		t.Fatalf("the session ended with %d, want 4", code)
+	}
+
+	// Half of the linger: an end of the stream within it can only come from
+	// the half-close of the daemon.
+	ended := make(chan error, 1)
+	go func() {
+		_, _, err := ReadShellFrame(s.br)
+		ended <- err
+	}()
+	select {
+	case err := <-ended:
+		if err == nil {
+			t.Fatal("the daemon sent a frame after the exit frame")
+		}
+	case <-time.After(shellLinger / 2):
+		t.Fatalf("the stream did not end within %v of the exit frame, so the daemon did not close its write half", shellLinger/2)
+	}
+}
+
+// logged is a log of the daemon that a test can read.
+type logged struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *logged) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *logged) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// A session that ends in the usual way adds no line to the log. The log has
+// a line about the end of a session only where something is wrong, as
+// docs/security.md says.
+//
+// A script into a session with a terminal ends the program itself, with
+// "exit", and the client then says that its input ended. That frame reaches
+// a program which has already gone, and the daemon must not write that
+// down: the program is gone, which is what the script wanted.
+func TestASessionThatEndsInTheUsualWayAddsNoLineToTheLog(t *testing.T) {
+	var log logged
+	c := newServer(t, func(s *Server) { s.Log = slog.New(slog.NewTextHandler(&log, nil)) })
+	sb := c.create(nil)
+	s := c.openTerm(sb.ID, nil)
+	s.typeIn("exit 3\n")
+	if code := s.awaitExit(); code != 3 {
+		t.Fatalf("the session ended with %d, want 3", code)
+	}
+	// The end of the input, after the program has gone: the client reached
+	// the end of the script it was sending.
+	if err := WriteShellFrame(s.rw, ShellEndInput, nil); err != nil {
+		t.Fatal(err)
+	}
+	s.rw.Close()
+
+	for i := 0; i < 500 && !strings.Contains(log.String(), "could not be sent"); i++ {
+		time.Sleep(20 * time.Millisecond)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(log.String()), "\n") {
+		if strings.Contains(line, "a session was opened in a sandbox") || line == "" {
+			continue
+		}
+		t.Fatalf("a session that ended in the usual way added this line to the log:\n%s", line)
+	}
 }
