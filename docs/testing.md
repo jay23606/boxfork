@@ -508,6 +508,7 @@ The proof scripts use their default values. The API key stays in `/var/lib/boxfo
 The job `the recipes of boxfork run` installs a release on a runner of its own and runs [scripts/proof/recipes.sh](../scripts/proof/recipes.sh).
 It is not one of the required checks.
 Each recipe installs a real program from a real package registry, and a registry that is down must not block each pull request.
+The job also does not run for a release, because [release.yml](../.github/workflows/release.yml) calls this workflow and waits for each job in it.
 The job `one daemon, end to end` proves the command itself with a stand-in for an agent.
 
 The job `control service with two daemons` runs [scripts/proof/control-phase3.sh](../scripts/proof/control-phase3.sh). It needs no engine.

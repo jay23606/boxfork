@@ -150,6 +150,10 @@ jobs:
   # stand-in for an agent and no registry.
   recipes:
     name: the recipes of boxfork run
+    # Not for a release: release.yml calls this workflow, and its result is
+    # the result of each job in it. A release must not wait for a package
+    # registry. The condition is false for a tag and for a run by hand.
+    if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
