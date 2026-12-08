@@ -77,6 +77,12 @@ const hangUpEnv = "BOXFORK_HANGUP"
 // nobody waits for its answer.
 const hangUpWait = 30 * time.Second
 
+// errHangUpPaused is what a hangup for a paused sandbox gives. No command
+// runs in a paused sandbox, so the hangup is not done; the daemon records it
+// and the resume of the sandbox sends it. The caller tells it from the other
+// failures to know that another attempt is to come.
+var errHangUpPaused = errors.New("the sandbox is paused, so what the terminal session left is not ended yet; the daemon ends it when the sandbox resumes")
+
 // shellArgv starts the sandbox's own shell. Which shells an image has is not
 // known to the daemon, and asking the sandbox first would cost a second exec
 // for every session, so the sandbox answers the question itself: /bin/sh is
@@ -295,9 +301,11 @@ func (m *Manager) HangUp(ctx context.Context, id, mark string) error {
 	defer cancel()
 	line, err := m.askAs(hctx, containerID, "", hangUpWait, "hangup", mark)
 	if err != nil {
-		if hctx.Err() != nil {
+		if hctx.Err() != nil || errors.Is(err, errAskTimedOut) {
 			// The helper did not answer in time, or the caller gave up.
-			// That says nothing about which build the sandbox has.
+			// That says nothing about which build the sandbox has. The two
+			// bounds of this call are the same length, so the answer says
+			// which of them ended the wait, and not the deadline.
 			return fmt.Errorf("the sandbox could not end what the terminal session left: %w", err)
 		}
 		// No answer line at all. A helper that knows the command answers
@@ -347,9 +355,18 @@ func (m *Manager) sendPendingHangUps(ctx context.Context, id string) {
 	marks := rec.takeHangUps()
 	m.mu.Unlock()
 	for _, mark := range marks {
-		if err := m.HangUp(ctx, id, mark); err != nil {
+		err := m.HangUp(ctx, id, mark)
+		switch {
+		case err == nil:
+		case errors.Is(err, errHangUpPaused):
+			// The sandbox is paused again. HangUp recorded the mark itself,
+			// and the next resume sends it.
+			m.cfg.Log.Info("a hangup of a terminal session waits for the next resume of the sandbox", "sandbox", id)
+		default:
 			m.cfg.Log.Warn("what a terminal session left running could not be ended", "sandbox", id, "error", err)
-			// Not done, so it is not forgotten: the next resume tries again.
+			// Not done, so it is not forgotten. Only a resume sends it, and
+			// a sandbox that runs is not resumed, so a later pause and
+			// resume of this sandbox is the one thing that tries again.
 			m.mu.Lock()
 			if cur, ok := m.boxes[id]; ok {
 				cur.addHangUp(mark)
@@ -393,7 +410,7 @@ func (m *Manager) hangUpTarget(ctx context.Context, id, mark string) (string, er
 			// done.
 			rec.addHangUp(mark)
 			m.mu.Unlock()
-			return "", fmt.Errorf("the sandbox is paused, so what the terminal session left is not ended yet; the daemon ends it when the sandbox resumes")
+			return "", errHangUpPaused
 		default:
 			containerID := rec.ContainerID
 			m.mu.Unlock()
@@ -416,6 +433,16 @@ func (m *Manager) hangUpWithShell(ctx context.Context, id, mark string) error {
 		// The sandbox is gone or in another container, and what the session
 		// ran went with it.
 		return nil
+	case errors.Is(err, ErrPaused):
+		// The sandbox was paused between the two attempts of this hangup,
+		// so neither could run. It waits for the resume, as it does for a
+		// sandbox that was paused before the first attempt.
+		m.mu.Lock()
+		if rec, ok := m.boxes[id]; ok && !rec.hidden() {
+			rec.addHangUp(mark)
+		}
+		m.mu.Unlock()
+		return errHangUpPaused
 	case err != nil:
 		return fmt.Errorf("the sandbox could not end what the terminal session left: %w", err)
 	case res.ExitCode != 0:

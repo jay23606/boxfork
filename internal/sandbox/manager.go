@@ -1369,6 +1369,11 @@ func (m *Manager) giveVolumes(ctx context.Context, id, containerID string, paths
 	}
 }
 
+// errAskTimedOut is what askAs gives when the sandbox answered nothing
+// within the wait. A caller tells it from an answer it did not understand: a
+// sandbox that is slow is not a sandbox with a helper of an earlier build.
+var errAskTimedOut = errors.New("timed out")
+
 // askAs runs the helper with arguments in a container, as a user ("" for
 // the image's own), and returns the one line it answers with.
 func (m *Manager) askAs(ctx context.Context, containerID, user string, wait time.Duration, argv ...string) (string, error) {
@@ -1404,7 +1409,7 @@ func (m *Manager) askAs(ctx context.Context, containerID, user string, wait time
 	case <-ctx.Done():
 		return "", ctx.Err()
 	case <-time.After(wait):
-		return "", errors.New("timed out")
+		return "", errAskTimedOut
 	}
 }
 
