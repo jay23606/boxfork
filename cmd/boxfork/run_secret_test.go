@@ -1,0 +1,233 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+
+	"boxfork/internal/engine"
+)
+
+// requests is the test daemon with each request kept, so that a test can
+// look for a value in everything that a command sent.
+type requests struct {
+	mu   sync.Mutex
+	sent []sentRequest
+}
+
+type sentRequest struct {
+	method, path, body string
+}
+
+func (q *requests) all() []sentRequest {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return append([]sentRequest(nil), q.sent...)
+}
+
+// record puts a recorder in front of the test daemon and points the CLI at
+// it.
+func (c *cli) record() *requests {
+	c.t.Helper()
+	q := &requests{}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		q.mu.Lock()
+		q.sent = append(q.sent, sentRequest{r.Method, r.URL.Path, string(raw)})
+		q.mu.Unlock()
+		r.Body = io.NopCloser(bytes.NewReader(raw))
+		c.d.Server.Handler().ServeHTTP(w, r)
+	}))
+	c.t.Cleanup(ts.Close)
+	c.env = append(c.env, "BOXFORK_URL="+ts.URL)
+	return q
+}
+
+// A value that --env gives goes into the request that starts the program,
+// and into nothing else: not the request that creates the sandbox, not the
+// setup, not the snapshot that is the cache or its metadata, not the state
+// file of the daemon, and not the output of the command.
+func TestRunPutsASecretInTheSessionAndNowhereElse(t *testing.T) {
+	c := newCLI(t)
+	q := c.record()
+	const secret = "sk-marked-secret-aaaa0000"
+	const fromEnv = "marked-secret-bbbb1111"
+	c.env = append(c.env, "PASSED_ON="+fromEnv)
+	o := c.runWith("exit 0\n", "run", "--no-copy", "--image", "python:3.12",
+		"--setup", "echo set-up", "--env", "MARKED="+secret, "--env", "PASSED_ON",
+		"--", "the-program")
+	if o.status != 0 {
+		t.Fatalf("the run: %+v", o)
+	}
+	// The one place it belongs: the request that starts the program.
+	sessions := 0
+	for _, r := range q.all() {
+		if !strings.HasSuffix(r.path, "/shell") {
+			continue
+		}
+		sessions++
+		for _, want := range []string{secret, fromEnv, `"MARKED"`, `"PASSED_ON"`} {
+			if !strings.Contains(r.body, want) {
+				t.Errorf("the request of the session lacks %s: %s", want, r.body)
+			}
+		}
+	}
+	if sessions != 1 {
+		t.Fatalf("%d requests of a session, want 1", sessions)
+	}
+	// And nowhere else that boxfork sent.
+	for _, r := range q.all() {
+		if strings.HasSuffix(r.path, "/shell") {
+			continue
+		}
+		for _, bad := range []string{secret, fromEnv} {
+			if strings.Contains(r.body, bad) {
+				t.Errorf("%s %s carried a value of --env: %s", r.method, r.path, r.body)
+			}
+		}
+	}
+	state, err := os.ReadFile(filepath.Join(c.dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	places := map[string]string{
+		"the state file of the daemon": string(state),
+		"the output of the command":    o.stdout,
+		"the error output":             o.stderr,
+		"boxfork ls --json":            c.ok("ls", "--json"),
+		"boxfork snapshots --json":     c.ok("snapshots", "--json"),
+	}
+	for name, text := range places {
+		for _, bad := range []string{secret, fromEnv} {
+			if strings.Contains(text, bad) {
+				t.Errorf("%s holds a value of --env", name)
+			}
+		}
+	}
+	// The metadata of the cache names the recipe and the setup, and nothing
+	// of the person's environment.
+	snaps := c.d.Manager.ListSnapshots()
+	if len(snaps) != 1 {
+		t.Fatalf("snapshots: %+v", snaps)
+	}
+	if _, named := snaps[0].Metadata["MARKED"]; named {
+		t.Errorf("the metadata of the cache names a variable: %v", snaps[0].Metadata)
+	}
+}
+
+// --env NAME takes the value of this environment, and a variable that is
+// not set there is a mistake on the line, not an empty value in the
+// sandbox.
+func TestRunRefusesAVariableThatIsNotSet(t *testing.T) {
+	c := newCLI(t)
+	o := c.run("run", "--no-copy", "--image", "python:3.12", "--env", "NOT_SET_HERE", "--", "the-program")
+	if o.status != 2 {
+		t.Fatalf("status %d, want 2\nstderr: %q", o.status, o.stderr)
+	}
+	if !strings.Contains(o.stderr, "NOT_SET_HERE is not set in this environment") {
+		t.Errorf("the message does not say which variable: %q", o.stderr)
+	}
+	if list := c.d.Manager.List(); len(list) != 0 {
+		t.Errorf("a wrong line left a sandbox: %+v", list)
+	}
+}
+
+// A recipe says which variables its program usually needs. One that the
+// person did not give is one line on the error output, and the run goes on:
+// an agent can have a login of its own.
+func TestRunHintsAtTheVariableOfARecipe(t *testing.T) {
+	c := newCLI(t)
+	r := recipes[0]
+	c.d.Engine.SetImage(r.image, engine.Image{})
+	// The cache of this recipe is there already, so the setup line of the
+	// recipe does not run on the machine of the test.
+	id := c.ok("create", "--image", r.image)
+	if _, err := c.d.Manager.Snapshot(context.Background(), id, map[string]string{
+		cacheKey: cacheMark(r.image, r.setup), cacheRecipe: r.name,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	c.ok("kill", id)
+	o := c.runWith("exit 0\n", "run", "--no-copy", r.name)
+	if o.status != 0 {
+		t.Fatalf("a run of the recipe %s: %+v", r.name, o)
+	}
+	if !strings.Contains(o.stderr, "--env "+r.keys[0]) {
+		t.Errorf("no hint for %s: %q", r.keys[0], o.stderr)
+	}
+	// It used the cache, so it installed nothing.
+	if n := len(c.d.Manager.ListSnapshots()); n != 1 {
+		t.Errorf("%d snapshots, want the one cache", n)
+	}
+	// And a variable that was given gets no hint.
+	c.env = append(c.env, r.keys[0]+"=marked-value-cccc")
+	o = c.runWith("exit 0\n", "run", "--no-copy", "--env", r.keys[0], r.name)
+	if o.status != 0 {
+		t.Fatalf("a run with the variable: %+v", o)
+	}
+	if strings.Contains(o.stderr, "is not given to the sandbox") {
+		t.Errorf("a hint for a variable that was given: %q", o.stderr)
+	}
+}
+
+// Each recipe is a preset of the flags, and the line of a recipe takes
+// arguments for the program.
+func TestRunReadsTheLineOfARecipeAndOfTheFlags(t *testing.T) {
+	for _, r := range recipes {
+		got, err := readSpec([]string{r.name, "--help"})
+		if err != nil {
+			t.Fatalf("the recipe %s: %v", r.name, err)
+		}
+		want := append(append([]string{}, r.argv...), "--help")
+		if got.image != r.image || got.setup != r.setup || !reflect.DeepEqual(got.argv, want) {
+			t.Errorf("the recipe %s gave %+v, want the image %q, the setup %q and the program %v", r.name, got, r.image, r.setup, want)
+		}
+		if got.recipe != r.name || len(got.keys) == 0 {
+			t.Errorf("the recipe %s gave %+v", r.name, got)
+		}
+		if !strings.Contains(r.image, ":") {
+			t.Errorf("the image of the recipe %s has no tag: %q", r.name, r.image)
+		}
+	}
+	// The flags are the same mechanism without a name.
+	opt.image, opt.setup = "alpine:3.21", "apk add git"
+	defer func() { opt.image, opt.setup = "", "" }()
+	got, err := readSpec([]string{"sh", "-c", "echo hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.recipe != "" || got.image != "alpine:3.21" || !reflect.DeepEqual(got.argv, []string{"sh", "-c", "echo hi"}) {
+		t.Errorf("--image with a program gave %+v", got)
+	}
+}
+
+// A line that names neither a recipe nor an image says what the recipes
+// are, and so does a name that is not a recipe. Neither starts anything.
+func TestRunSaysWhatTheRecipesAre(t *testing.T) {
+	c := newCLI(t)
+	for _, args := range [][]string{{"run"}, {"run", "nosuchagent"}} {
+		o := c.run(args...)
+		if o.status != 1 {
+			t.Errorf("%v gave status %d, want 1\nstderr: %q", args, o.status, o.stderr)
+		}
+		if !strings.Contains(o.stderr, "claude") || !strings.Contains(o.stderr, "codex") {
+			t.Errorf("%v does not say what the recipes are: %q", args, o.stderr)
+		}
+	}
+	// --image with no program is the other mistake of the same kind.
+	o := c.run("run", "--image", "python:3.12")
+	if o.status != 1 || !strings.Contains(o.stderr, "after --") {
+		t.Errorf("--image with no program: %+v", o)
+	}
+	if list := c.d.Manager.List(); len(list) != 0 {
+		t.Errorf("a wrong line left a sandbox: %+v", list)
+	}
+}

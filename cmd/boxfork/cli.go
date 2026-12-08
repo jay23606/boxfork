@@ -138,6 +138,11 @@ var opt struct {
 	maxSandboxes         int
 	keep                 bool
 	volumes              mountFlag
+	// The flags of boxfork run. pass holds its --env, which is not the
+	// --env of the other commands: see secrets in run.go.
+	setup, dir, out   string
+	fresh, noCopy, rm bool
+	pass              secrets
 }
 
 func secondsPtr(fl *flag.FlagSet, name string, d time.Duration) *float64 {
@@ -152,13 +157,42 @@ func secondsPtr(fl *flag.FlagSet, name string, d time.Duration) *float64 {
 
 var commands = map[string]*command{}
 
+// parsed is the flag set of the command that runs, for a command that must
+// know whether a flag was given at all and not only its value. keep sets it
+// while the flags are declared.
+var parsed *flag.FlagSet
+
 // order is the order commands are listed in.
-var order = []string{"create", "ls", "exec", "shell", "cp", "kill", "pause", "resume", "snapshot", "snapshots", "rmsnapshot", "fork", "reset", "mkvolume", "volumes", "rmvolume", "pool", "pools", "rmpool", "gpus", "info"}
+var order = []string{"run", "create", "ls", "exec", "shell", "cp", "kill", "pause", "resume", "snapshot", "snapshots", "rmsnapshot", "fork", "reset", "mkvolume", "volumes", "rmvolume", "pool", "pools", "rmpool", "gpus", "info"}
 
 func init() {
-	var parsed *flag.FlagSet
 	keep := func(fl *flag.FlagSet) { parsed = fl }
 
+	commands["run"] = &command{
+		usage: "run [flags] <recipe> [-- arguments...]", most: -1, commandAfter: 1,
+		about: "put a coding agent (claude, codex) or any program in a fresh sandbox with a copy of this directory",
+		flags: func(fl *flag.FlagSet) {
+			keep(fl)
+			opt.pass = secrets{}
+			fl.StringVar(&opt.image, "image", "", "image to start from, in the place of a recipe; needs the program after --")
+			fl.StringVar(&opt.setup, "setup", "", "one line of shell that installs the program in that image")
+			fl.BoolVar(&opt.fresh, "fresh", false, "do the setup again, and keep the result in the place of the snapshot that is there")
+			fl.StringVar(&opt.dir, "dir", "", "directory to copy to /work (default: this directory)")
+			fl.BoolVar(&opt.noCopy, "no-copy", false, "copy no directory into the sandbox")
+			fl.Var(opt.pass, "env", "NAME passes that variable of this environment to the program, NAME=value passes that value; may be repeated. Nothing else of this environment reaches the sandbox")
+			fl.StringVar(&opt.out, "out", "", "copy /work into this directory when the program ends; it must be empty or missing")
+			fl.BoolVar(&opt.rm, "rm", false, "remove the sandbox when the program ends (default: keep it)")
+			fl.DurationVar(&opt.timeout, "timeout", 0, "lifetime of the sandbox, such as 2h; 0 never expires (default: the daemon's)")
+			fl.IntVar(&opt.gpu, "gpu", 0, "whole GPUs to attach")
+			fl.Float64Var(&opt.cpus, "cpus", 0, "CPU cores")
+			fl.IntVar(&opt.memoryMB, "memory-mb", 0, "memory in MiB")
+			fl.BoolVar(&opt.noNetwork, "no-network", false, "start without network access; an agent that calls a model then cannot reach it")
+			fl.BoolVar(&opt.tty, "tty", false, "give the program a terminal (default: when this program's input is one)")
+			fl.BoolVar(&opt.noTTY, "no-tty", false, "give the program no terminal; the end of this program's input ends its input")
+			opt.cols, opt.rows = 0, 0
+		},
+		run: runRun,
+	}
 	commands["create"] = &command{
 		usage: "create [flags]", about: "start a sandbox and print its id",
 		flags: func(fl *flag.FlagSet) {

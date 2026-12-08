@@ -1,0 +1,639 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"boxfork/internal/client"
+	"boxfork/internal/sandbox"
+)
+
+// boxfork run is the one command that puts a coding agent, or any other
+// program, in a fresh sandbox with a copy of the person's project, lets the
+// person talk to it, and says at the end where the work is.
+//
+// It adds nothing to the daemon. A run is the commands that exist, in one
+// order: create a sandbox, run a setup line in it, keep the result as a
+// snapshot, copy the project in, open a session for the program, and copy
+// the work back. Decision 25 in docs/decisions.md gives the reason for each
+// part.
+//
+// Three things are worth knowing before you read on:
+//
+//   - A recipe is a preset of the flags --image, --setup and the program on
+//     the line. It is a name for an image, a line that installs a program,
+//     the program itself and the environment variables that program usually
+//     needs. recipes below is the whole table.
+//   - The snapshot of the setup is the cache. The first run of a recipe
+//     installs the program and keeps the result; each run after it creates
+//     its sandbox from that snapshot and installs nothing. The cache is
+//     found by the metadata of the snapshot, never by a name, so a snapshot
+//     that a person made is never taken for it.
+//   - A value of --env goes into one request only: the one that starts the
+//     program. It is never in the request that creates the sandbox, never in
+//     the setup, never in the snapshot or its metadata, and never in what
+//     the daemon writes down. secrets below says what that costs.
+
+// recipe is a name for a program that a person runs in a sandbox.
+type recipe struct {
+	// name is what a person writes on the line.
+	name string
+	// about is the program, for the help text and for a message.
+	about string
+	// image is the image to start from. It must hold git and the
+	// certificates of the authorities, because an agent uses both.
+	image string
+	// setup is one line of shell that installs the program.
+	setup string
+	// argv is the program and the arguments it always gets.
+	argv []string
+	// keys are the environment variables the program usually needs. They are
+	// used for one hint on the error output. A value of one of them reaches
+	// the sandbox only when --env names it.
+	keys []string
+}
+
+// recipes is the whole table of recipes. Each one was proven: the setup line
+// ran in a sandbox under gVisor and the program then gave its version. Both
+// images hold git, curl and the certificates of the authorities already,
+// because the image of Node.js is built on the image of the build tools.
+var recipes = []recipe{{
+	name:  "claude",
+	about: "Claude Code",
+	image: "node:22",
+	setup: "npm install -g @anthropic-ai/claude-code@latest",
+	argv:  []string{"claude"},
+	keys:  []string{"ANTHROPIC_API_KEY"},
+}, {
+	name:  "codex",
+	about: "the OpenAI Codex CLI",
+	image: "node:22",
+	setup: "npm install -g @openai/codex@latest",
+	argv:  []string{"codex"},
+	keys:  []string{"OPENAI_API_KEY"},
+}}
+
+func recipeNames() string {
+	names := make([]string, 0, len(recipes))
+	for _, r := range recipes {
+		names = append(names, r.name)
+	}
+	return strings.Join(names, ", ")
+}
+
+// The metadata that marks the snapshot of a setup. The cache is found by
+// these keys, and not by the id or a name of the snapshot: a person who
+// gives a snapshot of their own the same name does not get it in the place
+// of the cache, and a person who deletes it loses nothing but the time of
+// one setup.
+const (
+	// cacheKey holds a hash of the image and the setup line. Two runs share
+	// a cache exactly when both are the same.
+	cacheKey = "boxfork.run.setup"
+	// cacheRecipe holds the name of the recipe, for a person who reads
+	// "boxfork snapshots --json". A run of --image with --setup leaves it
+	// out.
+	cacheRecipe = "boxfork.run.recipe"
+)
+
+// cacheMark is the hash of an image and a setup line.
+func cacheMark(image, setup string) string {
+	sum := sha256.Sum256([]byte(image + "\n" + setup))
+	return hex.EncodeToString(sum[:12])
+}
+
+// spec is one run: where the sandbox starts from, what installs the program,
+// and the program itself.
+type spec struct {
+	recipe string
+	image  string
+	setup  string
+	argv   []string
+	keys   []string
+}
+
+// readSpec turns the line into a spec. A recipe is a preset of the flags, so
+// the two forms end in the same place.
+func readSpec(args []string) (spec, error) {
+	byFlags := opt.image != "" || opt.setup != ""
+	switch {
+	case byFlags && len(args) == 0:
+		return spec{}, errors.New("--image and --setup have no program to run; write the program after --, as in: boxfork run --image python:3.12 -- python3")
+	case byFlags:
+		if opt.image == "" {
+			return spec{}, errors.New("--setup needs --image: the image the setup line runs in")
+		}
+		return spec{image: opt.image, setup: opt.setup, argv: args}, nil
+	case len(args) == 0:
+		return spec{}, fmt.Errorf("missing the recipe to run (%s), or --image with the program after --", recipeNames())
+	}
+	for _, r := range recipes {
+		if r.name == args[0] {
+			return spec{recipe: r.name, image: r.image, setup: r.setup, argv: append(append([]string{}, r.argv...), args[1:]...), keys: r.keys}, nil
+		}
+	}
+	return spec{}, fmt.Errorf("%q is not a recipe; the recipes are %s, and --image with --setup runs any other program", args[0], recipeNames())
+}
+
+// secrets reads the --env flags of one run.
+//
+// Nothing of the person's environment reaches the sandbox unless the person
+// names it. --env NAME passes the variable NAME of this environment, and
+// --env NAME=value passes that value.
+//
+// A value here goes into the request that starts the program and nowhere
+// else. That is the whole rule, and it is what makes the other parts of a
+// run safe to keep: the snapshot of the setup is shared by every later run
+// of the same recipe, the state file of the daemon outlives the sandbox, and
+// both are written where a person can read them. A value that is only in the
+// session is in the memory of one process of the daemon and in the
+// environment of one program.
+type secrets map[string]string
+
+func (s secrets) String() string { return "" }
+
+// Set reads one --env flag. No message of an error holds a value: a message
+// goes to the error output, which a person copies into a bug report.
+func (s secrets) Set(v string) error {
+	name, value, given := strings.Cut(v, "=")
+	if name == "" || strings.ContainsAny(name, "\x00") {
+		return errors.New("write it as NAME to pass that variable of this environment, or as NAME=value")
+	}
+	if !given {
+		found, ok := os.LookupEnv(name)
+		if !ok {
+			return fmt.Errorf("%s is not set in this environment; give the value as --env %s=value", name, name)
+		}
+		value = found
+	}
+	s[name] = value
+	return nil
+}
+
+// missingKeys are the variables of a recipe that the person did not give.
+func missingKeys(sp spec, env secrets) []string {
+	var missing []string
+	for _, k := range sp.keys {
+		if _, ok := env[k]; !ok {
+			missing = append(missing, k)
+		}
+	}
+	return missing
+}
+
+// findCache is the newest snapshot that marks this image and setup line, or
+// an empty string when there is none.
+func findCache(ctx context.Context, c *client.Client, mark string) (string, error) {
+	list, err := c.ListSnapshots(ctx)
+	if err != nil {
+		return "", err
+	}
+	best := sandbox.Snapshot{}
+	for _, s := range list {
+		if s.Temporary || s.Metadata[cacheKey] != mark {
+			continue
+		}
+		if best.ID == "" || s.CreatedAt.After(best.CreatedAt) {
+			best = s
+		}
+	}
+	return best.ID, nil
+}
+
+// where the project goes in the sandbox, and where the program starts.
+const workDir = "/work"
+
+// Copying a project is one request for each file, as boxfork cp is. A very
+// large directory is thus slow, and a person who gave the wrong directory
+// must not wait for it with no end in sight. These bounds refuse such a
+// directory before the first file goes.
+const (
+	maxCopyFiles = 10000
+	maxCopyBytes = 1 << 30
+)
+
+// treeFile is one file to copy.
+type treeFile struct {
+	// path is the file on this machine; rel is its place below the
+	// destination, with forward slashes.
+	path, rel string
+	mode      uint32
+	size      int64
+}
+
+// tree is what a walk of a directory found.
+type tree struct {
+	files []treeFile
+	bytes int64
+	// skipped counts what has no bytes to copy: a symlink, a socket, a
+	// named pipe or a device.
+	skipped int
+}
+
+// walkTree lists the files of a directory. It stops at the bounds above, so
+// that a directory of a million files is a message and not a wait.
+//
+// A symlink is not followed and not copied. The copy of boxfork carries the
+// bytes of a file, and a link that points outside the directory is also the
+// way a file the person did not mean to send gets in: a link to
+// ~/.ssh/id_rsa in the project would put that key in the sandbox. So the
+// link is left behind and counted, and the file it names stays where it is.
+func walkTree(dir string) (tree, error) {
+	var t tree
+	stop := errors.New("stop")
+	var bound error
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if path == dir {
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if d.Type() != 0 {
+			t.skipped++
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		t.files = append(t.files, treeFile{path: path, rel: filepath.ToSlash(rel), mode: uint32(info.Mode().Perm()), size: info.Size()})
+		t.bytes += info.Size()
+		switch {
+		case len(t.files) > maxCopyFiles:
+			bound = fmt.Errorf("%s holds more than %d files, which is more than boxfork run copies into a sandbox; give a smaller directory with --dir, or --no-copy to copy nothing", dir, maxCopyFiles)
+			return stop
+		case t.bytes > maxCopyBytes:
+			bound = fmt.Errorf("%s holds more than %d MiB, which is more than boxfork run copies into a sandbox; give a smaller directory with --dir, or --no-copy to copy nothing", dir, maxCopyBytes>>20)
+			return stop
+		}
+		return nil
+	})
+	if bound != nil {
+		return tree{}, bound
+	}
+	if err != nil {
+		return tree{}, fmt.Errorf("reading %s: %w", dir, err)
+	}
+	// In the order of the walk the files of one directory are together,
+	// which is the order a person reads.
+	sort.Slice(t.files, func(i, j int) bool { return t.files[i].rel < t.files[j].rel })
+	return t, nil
+}
+
+// copyIn copies a directory of this machine into a sandbox, one file at a
+// time, with the file copy that boxfork cp uses. The helper makes the
+// directories of each path, so an empty directory of the project is not in
+// the sandbox.
+func copyIn(ctx context.Context, c *client.Client, id, dir, to string, t tree) error {
+	for _, f := range t.files {
+		src, err := os.Open(f.path)
+		if err != nil {
+			return err
+		}
+		_, err = c.WriteFile(ctx, id, to+"/"+f.rel, f.mode, src)
+		src.Close()
+		if err != nil {
+			return fmt.Errorf("copying %s: %w", f.rel, err)
+		}
+	}
+	return nil
+}
+
+// copyBack copies a directory of a sandbox to this machine, one file at a
+// time. It gives the number of files it copied and the number it left,
+// which are the entries that are not a file and not a directory.
+func copyBack(ctx context.Context, c *client.Client, id, from, to string) (files, skipped int, err error) {
+	entries, err := c.ListDir(ctx, id, from)
+	if err != nil {
+		return 0, 0, err
+	}
+	if err := os.MkdirAll(to, 0o755); err != nil {
+		return 0, 0, err
+	}
+	for _, e := range entries {
+		at := filepath.Join(to, filepath.Base(e.Name))
+		switch e.Type {
+		case "dir":
+			n, left, err := copyBack(ctx, c, id, from+"/"+e.Name, at)
+			files, skipped = files+n, skipped+left
+			if err != nil {
+				return files, skipped, err
+			}
+		case "file":
+			if files >= maxCopyFiles {
+				return files, skipped, fmt.Errorf("%s of the sandbox holds more than %d files, which is more than boxfork run copies back", from, maxCopyFiles)
+			}
+			if err := copyFileOut(ctx, c, id, from+"/"+e.Name, at, e.Mode); err != nil {
+				return files, skipped, err
+			}
+			files++
+		default:
+			skipped++
+		}
+	}
+	return files, skipped, nil
+}
+
+// copyFileOut copies one file of a sandbox to a path on this machine.
+func copyFileOut(ctx context.Context, c *client.Client, id, path, to, mode string) error {
+	body, err := c.ReadFile(ctx, id, path)
+	if err != nil {
+		return fmt.Errorf("copying %s back: %w", path, err)
+	}
+	defer body.Close()
+	perm := os.FileMode(0o666)
+	if m := os.FileMode(body.Mode).Perm(); m != 0 {
+		perm = m
+	}
+	f, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
+	if err != nil {
+		return err
+	}
+	n, err := io.Copy(f, body)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return fmt.Errorf("copying %s back: %w", path, err)
+	}
+	if body.Size >= 0 && n != body.Size {
+		return fmt.Errorf("copying %s back was cut short: %d of %d bytes arrived", path, n, body.Size)
+	}
+	return nil
+}
+
+// emptyDir makes sure a directory for --out can take the work. It is
+// checked before the run starts: a person must learn of it before the
+// program spends an hour in the sandbox.
+func emptyDir(dir string) error {
+	entries, err := os.ReadDir(dir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	case len(entries) > 0:
+		return fmt.Errorf("%s is not empty; --out writes the work of the sandbox into a directory of its own", dir)
+	}
+	return nil
+}
+
+// runRun carries out boxfork run. The order of its parts is the design:
+// everything that can be refused is refused before a sandbox exists, the
+// setup runs before the project is copied so that no project is in the
+// cache, and the end of the program is not the end of the command.
+func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error {
+	sp, err := readSpec(args)
+	if err != nil {
+		return err
+	}
+	// Before anything exists. A directory that holds something, or a project
+	// that cannot be read, must not cost the person a setup first.
+	if opt.out != "" {
+		if err := emptyDir(opt.out); err != nil {
+			return err
+		}
+	}
+	var project tree
+	from := ""
+	if !opt.noCopy {
+		if from, err = projectDir(); err != nil {
+			return err
+		}
+		if project, err = walkTree(from); err != nil {
+			return err
+		}
+	}
+	// The kind of session, which also says what a flag must not ask for.
+	shell := client.ShellOptions{Argv: sp.argv, Env: opt.pass}
+	if !opt.noCopy {
+		shell.Cwd = workDir
+	}
+	own, err := askedTerminal(&shell)
+	if err != nil {
+		return err
+	}
+	if missing := missingKeys(sp, opt.pass); len(missing) > 0 {
+		fmt.Fprintf(os.Stderr, "boxfork: %s is not given to the sandbox; pass it with --env %s if %s needs it, or let the program ask for its own login\n",
+			strings.Join(missing, " and "), missing[0], sp.about())
+	}
+
+	// A sandbox from the cache of this setup, or from the image.
+	mark := cacheMark(sp.image, sp.setup)
+	create := client.CreateOptions{
+		Image: sp.image, GPU: opt.gpu, CPUs: opt.cpus, MemoryMB: opt.memoryMB,
+		TimeoutSeconds: secondsPtr(parsed, "timeout", opt.timeout),
+	}
+	if opt.noNetwork {
+		off := false
+		create.Network = &off
+	}
+	cached := ""
+	if sp.setup != "" && !opt.fresh {
+		if cached, err = findCache(ctx, c, mark); err != nil {
+			return err
+		}
+		if cached != "" {
+			create.Image, create.Snapshot = "", cached
+		}
+	}
+	sb, err := c.Create(ctx, create)
+	if err != nil {
+		return err
+	}
+	// From here a sandbox exists, and every way out that is not the program
+	// itself removes it and what it made. A signal is one of those ways, and
+	// its context is already done, so the cleanup gets one of its own.
+	kept := false
+	madeSnapshot := ""
+	defer func() {
+		if kept {
+			return
+		}
+		away, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if err := c.Kill(away, sb.ID); err != nil {
+			fmt.Fprintf(os.Stderr, "boxfork: the sandbox %s of this run could not be removed and is left to expire: %v\n", sb.ID, err)
+		}
+		// After the sandbox, because the daemon refuses to delete a snapshot
+		// that a sandbox was created from.
+		if madeSnapshot != "" {
+			if err := c.DeleteSnapshot(away, madeSnapshot); err != nil {
+				fmt.Fprintf(os.Stderr, "boxfork: the snapshot %s of this run could not be deleted: %v\n", madeSnapshot, err)
+			}
+		}
+	}()
+
+	if sp.setup != "" && cached == "" {
+		if err := doSetup(ctx, c, sb.ID, sp.setup); err != nil {
+			return err
+		}
+		// The snapshot is the cache, and it is taken before the project is
+		// copied: the cache holds the program and nothing of the person's
+		// work. A signal must not leave half of it, so the call keeps its
+		// own context and the id is known the moment it answers.
+		away, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+		snap, serr := c.Snapshot(away, sb.ID, map[string]string{cacheKey: mark, cacheRecipe: sp.recipe})
+		cancel()
+		if serr != nil {
+			return fmt.Errorf("keeping the setup as a snapshot: %w", serr)
+		}
+		madeSnapshot = snap.ID
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+
+	if !opt.noCopy {
+		fmt.Fprintf(os.Stderr, "boxfork: copying %s to %s of %s: %d files, %d KiB\n", from, workDir, sb.ID, len(project.files), (project.bytes+1023)/1024)
+		if project.skipped > 0 {
+			fmt.Fprintf(os.Stderr, "boxfork: %d entries of %s are not copied: a symlink and anything else that is not a file goes nowhere\n", project.skipped, from)
+		}
+		if err := copyIn(ctx, c, sb.ID, from, workDir, project); err != nil {
+			return err
+		}
+	}
+
+	// The program. Its status is the status of this command, and the end of
+	// it is not the end of this command: the work must be given back and the
+	// person must learn where the sandbox is.
+	ran := session(ctx, c, sb.ID, shell, attach{in: os.Stdin, raw: own && *shell.TTY})
+	var status exitError
+	if ran != nil && !errors.As(ran, &status) {
+		if isUnsupported(ran) {
+			return fmt.Errorf("%w\nboxfork: the sandbox of this run is removed, because a run is a session and this address holds none", ran)
+		}
+		return ran
+	}
+	if own && *shell.TTY {
+		// The program left the cursor where it pleased.
+		fmt.Fprintln(os.Stderr)
+	}
+
+	if opt.out != "" {
+		files, skipped, err := copyBack(ctx, c, sb.ID, workDir, opt.out)
+		if err != nil {
+			kept = true
+			sayKept(sb, "the work could not be copied back, so the sandbox is kept")
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "boxfork: the work of %s is in %s: %d files\n", sb.ID, opt.out, files)
+		if skipped > 0 {
+			fmt.Fprintf(os.Stderr, "boxfork: %d entries of %s are not copied back: a symlink and anything else that is not a file goes nowhere\n", skipped, workDir)
+		}
+	}
+	if opt.rm {
+		away, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		kept = true
+		if err := c.Kill(away, sb.ID); err != nil {
+			return fmt.Errorf("removing the sandbox %s: %w", sb.ID, err)
+		}
+		fmt.Fprintf(os.Stderr, "boxfork: the sandbox %s is removed\n", sb.ID)
+		return ran
+	}
+	kept = true
+	sayKept(sb, "the sandbox is kept")
+	return ran
+}
+
+// sayKept says where the work is, how to get it and how to get rid of it.
+// It goes to the error output: the output of the command belongs to the
+// program that ran.
+func sayKept(sb sandbox.Sandbox, why string) {
+	when := "it never ends by itself"
+	if left := expires(sb); left != "never" {
+		when = "it goes " + left
+	}
+	fmt.Fprintf(os.Stderr, "boxfork: %s with the work in %s of %s, and %s\n", why, workDir, sb.ID, when)
+	fmt.Fprintf(os.Stderr, "boxfork:   get the work:      mkdir work-%s && boxfork exec %s -- tar -C %s -cf - . | tar -xf - -C work-%s\n", sb.ID, sb.ID, workDir, sb.ID)
+	fmt.Fprintf(os.Stderr, "boxfork:   remove it:         boxfork kill %s\n", sb.ID)
+}
+
+// doSetup runs the setup line and shows its output to the person, as
+// boxfork exec does. The output goes to the error output: what the program
+// of the run writes is the output of this command.
+func doSetup(ctx context.Context, c *client.Client, id, line string) error {
+	fmt.Fprintf(os.Stderr, "boxfork: setting %s up, one time for this image and setup line\n", id)
+	exit, err := c.ExecStream(ctx, id, client.ExecOptions{Cmd: line}, func(ev client.Event) {
+		switch ev.Type {
+		case "stdout", "stderr":
+			os.Stderr.Write(ev.Data)
+		}
+	})
+	switch {
+	case err != nil:
+		return fmt.Errorf("the setup could not be run: %w", err)
+	case exit.Error != "":
+		return errors.New("the setup could not be started: " + exit.Error)
+	case exit.TimedOut:
+		return errors.New("the setup was killed when its timeout ran out")
+	case exit.Signal != "":
+		return errors.New("the setup was ended by signal " + exit.Signal)
+	case exit.ExitCode != nil && *exit.ExitCode != 0:
+		return fmt.Errorf("the setup ended with status %d, so nothing of it is kept; correct the setup line and run it again", *exit.ExitCode)
+	}
+	return nil
+}
+
+// projectDir is the directory to copy: --dir, or this directory.
+func projectDir() (string, error) {
+	dir := opt.dir
+	if dir == "" {
+		here, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		dir = here
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	st, err := os.Stat(abs)
+	if err != nil {
+		return "", err
+	}
+	if !st.IsDir() {
+		return "", fmt.Errorf("%s is not a directory; --dir names the project to copy", abs)
+	}
+	return abs, nil
+}
+
+// isUnsupported reports whether the daemon said it holds no session at all,
+// which is what a control service and a cluster on Kubernetes say.
+func isUnsupported(err error) bool {
+	var e *client.Error
+	return errors.As(err, &e) && e.Code == "unsupported"
+}
+
+// about is the program of a spec, in words for a message.
+func (s spec) about() string {
+	for _, r := range recipes {
+		if r.name == s.recipe {
+			return r.about
+		}
+	}
+	if len(s.argv) > 0 {
+		return s.argv[0]
+	}
+	return "the program"
+}
