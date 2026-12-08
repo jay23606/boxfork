@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -321,69 +320,6 @@ func copyIn(ctx context.Context, c *client.Client, id, to string, t tree) error 
 	return nil
 }
 
-// copyBack copies a directory of a sandbox to this machine, one file at a
-// time. It gives the number of files it copied and the number it left,
-// which are the entries that are not a file and not a directory.
-func copyBack(ctx context.Context, c *client.Client, id, from, to string) (files, skipped int, err error) {
-	entries, err := c.ListDir(ctx, id, from)
-	if err != nil {
-		return 0, 0, err
-	}
-	if err := os.MkdirAll(to, 0o755); err != nil {
-		return 0, 0, err
-	}
-	for _, e := range entries {
-		at := filepath.Join(to, filepath.Base(e.Name))
-		switch e.Type {
-		case "dir":
-			n, left, err := copyBack(ctx, c, id, from+"/"+e.Name, at)
-			files, skipped = files+n, skipped+left
-			if err != nil {
-				return files, skipped, err
-			}
-		case "file":
-			if files >= maxCopyFiles {
-				return files, skipped, fmt.Errorf("%s of the sandbox holds more than %d files, which is more than boxfork run copies back", from, maxCopyFiles)
-			}
-			if err := copyFileOut(ctx, c, id, from+"/"+e.Name, at, e.Mode); err != nil {
-				return files, skipped, err
-			}
-			files++
-		default:
-			skipped++
-		}
-	}
-	return files, skipped, nil
-}
-
-// copyFileOut copies one file of a sandbox to a path on this machine.
-func copyFileOut(ctx context.Context, c *client.Client, id, path, to, mode string) error {
-	body, err := c.ReadFile(ctx, id, path)
-	if err != nil {
-		return fmt.Errorf("copying %s back: %w", path, err)
-	}
-	defer body.Close()
-	perm := os.FileMode(0o666)
-	if m := os.FileMode(body.Mode).Perm(); m != 0 {
-		perm = m
-	}
-	f, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
-	if err != nil {
-		return err
-	}
-	n, err := io.Copy(f, body)
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		return fmt.Errorf("copying %s back: %w", path, err)
-	}
-	if body.Size >= 0 && n != body.Size {
-		return fmt.Errorf("copying %s back was cut short: %d of %d bytes arrived", path, n, body.Size)
-	}
-	return nil
-}
-
 // emptyDir makes sure a directory for --out can take the work. It is
 // checked before the run starts: a person must learn of it before the
 // program spends an hour in the sandbox.
@@ -563,18 +499,18 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 	}
 
 	if opt.out != "" {
-		files, skipped, err := copyBack(ctx, c, sb.ID, workDir, opt.out)
+		lim := copyBounds()
+		lim.git = opt.withGit
+		sum, err := copyOut(ctx, c, sb.ID, workDir, opt.out, lim)
 		if err != nil {
-			// The work did not come out, so it is in the sandbox only:
-			// --rm must not take it away now.
+			// The work did not come out, or not all of it, so it is in the
+			// sandbox: --rm must not take it away now.
 			keepSandbox = true
 			sayKept(sb, !opt.noCopy, "the work could not come back, so the sandbox is kept")
 			return err
 		}
-		fmt.Fprintf(os.Stderr, "boxfork: the work of %s is in %s: %d files\n", sb.ID, opt.out, files)
-		if skipped > 0 {
-			fmt.Fprintf(os.Stderr, "boxfork: %d entries of %s did not come back: a symlink and anything else that is not a file goes nowhere\n", skipped, workDir)
-		}
+		fmt.Fprintf(os.Stderr, "boxfork: the work of %s is in %s: %d files, %d KiB\n", sb.ID, opt.out, sum.files, (sum.bytes+1023)/1024)
+		sayCopyOut(os.Stderr, sum, lim)
 	}
 	if opt.rm {
 		// The kill is here, and not in the cleanup above, because a kill

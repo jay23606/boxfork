@@ -1,0 +1,351 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"boxfork/internal/client"
+)
+
+// Everything that comes out of a sandbox onto the disk of the person goes
+// through this file: boxfork run --out, and boxfork cp of a directory.
+//
+// Each byte of a listing and of a file was chosen by whatever runs in the
+// sandbox. docs/security.md says that the helper is not trusted: code in the
+// sandbox can stop it, replace its file or write to its output, and the
+// daemon passes the entries of a listing on as it got them. So the names,
+// the types, the sizes, the modes, the number of entries and the bytes
+// themselves are all the answers of an attacker, and the copy treats them
+// that way:
+//
+//   - Every write goes through os.Root, which is opened on the directory of
+//     the work. "Methods on Root can only access files and directories
+//     beneath a root directory. If any component of a file name passed to a
+//     method of Root references a location outside the root, the method
+//     returns an error." A mistake above this layer thus cannot write
+//     outside the directory either.
+//   - Before that layer, each name of a listing must be the name of one file
+//     in one directory. A name that is not is refused, and no name is ever
+//     made into another name.
+//   - Only directories and regular files are made. A symlink, a device, a
+//     pipe and a socket of the sandbox are left behind and counted.
+//   - The modes come from boxfork. The sandbox chooses one bit: whether a
+//     file is a program.
+//   - The bounds are bounds of the whole copy: the bytes, the number of
+//     entries and the depth. At a bound the copy stops, and the message says
+//     that what is in the directory is not the whole work.
+//   - .git does not come back unless --with-git asks for it. A .git of a
+//     sandbox makes git on this machine run the programs that its config and
+//     its hooks name, and a person reads the work of an agent with git.
+//   - A name of the sandbox that goes into a message is printed with its
+//     control characters shown. Raw, it would move the cursor of the person
+//     or write a line that reads as a line of boxfork.
+
+// The bounds of one copy out of a sandbox. They are bounds of the whole
+// copy and not of one directory, so that a tree of many small directories
+// passes none of them.
+const (
+	// maxCopyDepth is how far below the directory of the work the copy goes.
+	// A sandbox that answers each listing with one more directory is a tree
+	// with no end, and this is what stops it.
+	maxCopyDepth = 64
+	// sayAtMost is how many names of entries that were left a message gives.
+	sayAtMost = 3
+	// gitDir is the directory that does not come back by default.
+	gitDir = ".git"
+	// The modes that boxfork gives. A file that the sandbox calls a program
+	// keeps that one bit, and nothing else of its mode arrives.
+	dirMode  = 0o755
+	exeMode  = 0o755
+	fileMode = 0o644
+)
+
+// copyLimits bounds one copy out of a sandbox.
+type copyLimits struct {
+	// files is the number of entries of the whole tree, directories and
+	// entries that are left included: each entry is a request.
+	files int
+	// bytes is the number of bytes of the whole copy.
+	bytes int64
+	// depth is how far below the directory of the work the copy goes.
+	depth int
+	// git copies .git as well. The caller then warns the person.
+	git bool
+}
+
+// copyBounds are the bounds of a copy that no flag changed.
+func copyBounds() copyLimits {
+	return copyLimits{files: maxCopyFiles, bytes: maxCopyBytes, depth: maxCopyDepth}
+}
+
+// copySummary is what one copy did. The counts are of the whole tree.
+type copySummary struct {
+	// files and bytes are the regular files that came out whole.
+	files int
+	bytes int64
+	// skipped is each entry that is not a file and not a directory, and left
+	// names the first few of them.
+	skipped int
+	left    []string
+	// git is each .git that did not come back, and gitAt names the first few
+	// places of one.
+	git   int
+	gitAt []string
+}
+
+// copyOut copies a directory of a sandbox into a directory of this machine.
+//
+// The directory of the work must not exist or must hold nothing. A caller
+// that spends an hour between its own check and this call gets the check
+// again here, through the same handle that every write goes through.
+func copyOut(ctx context.Context, c *client.Client, id, from, to string, lim copyLimits) (copySummary, error) {
+	t := &treeOut{c: c, id: id, lim: lim}
+	// The directory that the person named is the person's own, so a link
+	// that the person made to it is followed one time, here.
+	if err := os.MkdirAll(to, dirMode); err != nil {
+		return t.sum, err
+	}
+	root, err := os.OpenRoot(to)
+	if err != nil {
+		return t.sum, err
+	}
+	defer root.Close()
+	if err := rootIsEmpty(root, to); err != nil {
+		return t.sum, err
+	}
+	t.root = root
+	return t.sum, t.dir(ctx, path.Clean(from), "", 0)
+}
+
+// rootIsEmpty says that the directory of the work holds nothing. It reads
+// the directory through the open handle and not through its path, so the
+// answer is of the directory that the copy writes into.
+func rootIsEmpty(root *os.Root, to string) error {
+	d, err := root.Open(".")
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	names, err := d.Readdirnames(1)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	if len(names) > 0 {
+		return fmt.Errorf("%s is not empty, and a copy out of a sandbox writes into a directory of its own; it holds %s", to, shown(names[0]))
+	}
+	return nil
+}
+
+// treeOut carries one copy. root is the directory of the work, and nothing
+// below this point names a path of this machine again.
+type treeOut struct {
+	c    *client.Client
+	id   string
+	root *os.Root
+	lim  copyLimits
+	sum  copySummary
+	// seen is each entry of each listing, and used is each byte that was
+	// written. The bounds are on these two and not on the summary, which
+	// counts what came out whole.
+	seen int
+	used int64
+}
+
+// dir copies one directory of the sandbox. from is its path in the sandbox,
+// at is its place below the directory of the work, and depth is how far
+// below that directory it is.
+func (t *treeOut) dir(ctx context.Context, from, at string, depth int) error {
+	if depth > t.lim.depth {
+		return t.stop("%s is more than %d directories deep", shown(from), t.lim.depth)
+	}
+	entries, err := t.c.ListDir(ctx, t.id, from)
+	if err != nil {
+		return fmt.Errorf("reading %s of the sandbox: %s", shown(from), fromSandbox(err))
+	}
+	for _, e := range entries {
+		if err := t.entry(ctx, from, at, depth, e); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// entry copies one entry of a listing, or leaves it and counts it.
+func (t *treeOut) entry(ctx context.Context, from, at string, depth int, e client.Entry) error {
+	if !oneName(e.Name) {
+		return t.stop("the sandbox named an entry of %s that is not the name of one file: %s", shown(from), shown(e.Name))
+	}
+	t.seen++
+	if t.seen > t.lim.files {
+		return t.stop("%s of the sandbox holds more than %d entries", shown(from), t.lim.files)
+	}
+	below := e.Name
+	if at != "" {
+		below = at + "/" + e.Name
+	}
+	if e.Name == gitDir && !t.lim.git {
+		t.sum.git++
+		t.note(&t.sum.gitAt, below)
+		return nil
+	}
+	switch e.Type {
+	case "dir":
+		// Mkdir makes the name or fails: a name that is there already, a
+		// link included, is never written into.
+		if err := t.root.Mkdir(below, dirMode); err != nil {
+			return t.stop("the directory %s of the sandbox could not be made: %s", shown(below), shown(err.Error()))
+		}
+		return t.dir(ctx, path.Join(from, e.Name), below, depth+1)
+	case "file":
+		return t.file(ctx, path.Join(from, e.Name), below, e)
+	default:
+		// A symlink, a device, a pipe, a socket, and each type that a later
+		// helper can name. None of them is made on this machine.
+		t.sum.skipped++
+		t.note(&t.sum.left, below)
+		return nil
+	}
+}
+
+// file copies one regular file of the sandbox.
+func (t *treeOut) file(ctx context.Context, from, below string, e client.Entry) error {
+	body, err := t.c.ReadFile(ctx, t.id, from)
+	if err != nil {
+		return t.stop("%s could not be read: %s", shown(from), fromSandbox(err))
+	}
+	defer body.Close()
+	// O_CREATE with O_EXCL: the name must not be there already, and the
+	// standard library never follows a link for a name it creates that way
+	// ("Never follow symlinks when O_CREATE|O_EXCL, no matter what error the
+	// OS returns", rootOpenFileNolog in os/root_unix.go). A link that
+	// something put in the directory of the work between the check and this
+	// write is thus not written through.
+	f, err := t.root.OpenFile(below, os.O_WRONLY|os.O_CREATE|os.O_EXCL, modeOf(e.Mode))
+	if err != nil {
+		return t.stop("%s of the sandbox could not be written: %s", shown(below), shown(err.Error()))
+	}
+	// One byte past what is left of the bound is read, and no more: a stream
+	// with no end does not fill the disk of the person.
+	left := t.lim.bytes - t.used
+	n, cerr := io.Copy(f, io.LimitReader(body, left+1))
+	if err := f.Close(); cerr == nil {
+		cerr = err
+	}
+	t.used += n
+	switch {
+	case cerr != nil:
+		return t.stop("%s could not be copied: %s", shown(from), shown(cerr.Error()))
+	case n > left:
+		return t.stop("the whole copy is above %s", inUnits(t.lim.bytes))
+	case e.Size >= 0 && n > e.Size:
+		// The size of the listing is a claim of the sandbox, and the bytes
+		// that arrive are what the copy counts.
+		return t.stop("%s sent more than the %d bytes that the sandbox said: %d bytes arrived", shown(from), e.Size, n)
+	case body.Size >= 0 && n != body.Size:
+		return t.stop("%s was cut short: %d of %d bytes arrived", shown(from), n, body.Size)
+	}
+	t.sum.files++
+	t.sum.bytes += n
+	return nil
+}
+
+// stop ends the copy. What was written stays where it is, and the message
+// says that it is not the whole work: the person must know that before they
+// read it.
+func (t *treeOut) stop(format string, args ...any) error {
+	return fmt.Errorf("the sandbox stopped this copy, so the copy is not complete: "+format, args...)
+}
+
+// note keeps the first few names for a message.
+func (t *treeOut) note(list *[]string, name string) {
+	if len(*list) < sayAtMost {
+		*list = append(*list, shown(name))
+	}
+}
+
+// oneName reports whether a name of a listing is the name of one file in one
+// directory. Everything else is the sandbox naming a place of its own
+// choosing: ".." is the directory above the work, "a/b" is a path and not a
+// name, and an empty name and "." are the directory itself, which is how a
+// listing names itself again and again.
+//
+// A name that is refused stops the copy. It is never cleaned into a name
+// that is accepted: a copy that cannot be made as it was asked for is a
+// copy that the person did not ask for.
+func oneName(name string) bool {
+	if name == "" || name == "." || name == ".." {
+		return false
+	}
+	if strings.ContainsAny(name, "/\x00") {
+		return false
+	}
+	// And it must be usable as one element of a path of this machine:
+	// filepath.IsLocal refuses a name that is absolute or that walks up, and
+	// on Windows it also refuses the names that the system reserves.
+	return filepath.IsLocal(name) && filepath.Base(name) == name
+}
+
+// modeOf is the mode of a file that comes out of a sandbox. The sandbox
+// chooses one bit, whether the file is a program, and nothing else: no
+// set-uid bit, no set-gid bit and no sticky bit can arrive, and no owner and
+// no time of the sandbox is used.
+func modeOf(mode string) os.FileMode {
+	if m, err := strconv.ParseUint(mode, 8, 32); err == nil && m&0o111 != 0 {
+		return exeMode
+	}
+	return fileMode
+}
+
+// shown makes text that a program in the sandbox chose safe to print. The
+// bytes of a terminal sequence in a name would otherwise clear the screen of
+// the person or write a line that reads as a line of boxfork.
+func shown(s string) string { return strconv.Quote(s) }
+
+// fromSandbox makes an error of the daemon or of the helper safe to print:
+// its text holds a path, and that path came from the sandbox.
+func fromSandbox(err error) string { return shown(err.Error()) }
+
+// inUnits gives a number of bytes in the unit that a person reads.
+func inUnits(n int64) string {
+	switch {
+	case n >= 1<<30:
+		return fmt.Sprintf("%d GiB", n>>30)
+	case n >= 1<<20:
+		return fmt.Sprintf("%d MiB", n>>20)
+	case n >= 1<<10:
+		return fmt.Sprintf("%d KiB", n>>10)
+	}
+	return fmt.Sprintf("%d bytes", n)
+}
+
+// sayCopyOut writes what did not come back and what the person must know
+// before they read what did. The line that names the sandbox and the
+// directory belongs to the command, which says it in its own words.
+func sayCopyOut(w io.Writer, sum copySummary, lim copyLimits) {
+	if sum.skipped > 0 {
+		fmt.Fprintf(w, "boxfork: %d entries did not come back%s: a symlink, a device, a pipe and a socket go nowhere\n",
+			sum.skipped, named(sum.left))
+	}
+	if sum.git > 0 {
+		fmt.Fprintf(w, "boxfork: %d %s directories did not come back%s: git on this machine runs the programs that a config and a hook of the sandbox name; --with-git brings them out\n",
+			sum.git, gitDir, named(sum.gitAt))
+	}
+	if lim.git {
+		fmt.Fprintf(w, "boxfork: --with-git brought %s out of the sandbox: read its config and its hooks before you run git in that directory, because git runs the programs they name\n", gitDir)
+	}
+}
+
+// named gives the first few names of a list, for a message.
+func named(list []string) string {
+	if len(list) == 0 {
+		return ""
+	}
+	return " (" + strings.Join(list, ", ") + ")"
+}

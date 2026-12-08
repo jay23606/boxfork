@@ -223,12 +223,12 @@ func TestCopyBackBringsTheWorkOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := filepath.Join(dir, "out")
-	files, skipped, err := copyBack(context.Background(), c, sb.ID, work, out)
+	sum, err := copyOut(context.Background(), c, sb.ID, work, out, copyBounds())
 	if err != nil {
 		t.Fatalf("copying the work back: %v", err)
 	}
-	if files != 2 || skipped != 1 {
-		t.Errorf("copied %d files and left %d, want 2 and 1", files, skipped)
+	if sum.files != 2 || sum.skipped != 1 {
+		t.Errorf("copied %d files and left %d, want 2 and 1", sum.files, sum.skipped)
 	}
 	if got, err := os.ReadFile(filepath.Join(out, "result.json")); err != nil || string(got) != `{"ok":true}` {
 		t.Errorf("result.json came back as %q (%v)", got, err)

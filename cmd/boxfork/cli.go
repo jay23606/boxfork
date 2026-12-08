@@ -142,6 +142,7 @@ var opt struct {
 	// --env of the other commands: see secrets in run.go.
 	setup, dir, out   string
 	fresh, noCopy, rm bool
+	withGit           bool
 	pass              secrets
 }
 
@@ -181,6 +182,7 @@ func init() {
 			fl.BoolVar(&opt.noCopy, "no-copy", false, "copy no directory into the sandbox")
 			fl.Var(opt.pass, "env", "NAME passes that variable of this environment to the program, NAME=value passes that value; may be repeated. Nothing else of this environment reaches the sandbox")
 			fl.StringVar(&opt.out, "out", "", "copy /work into this directory when the program ends; it must be empty or missing")
+			fl.BoolVar(&opt.withGit, "with-git", false, "copy .git out of the sandbox as well; git then runs the programs that a config and a hook of the sandbox name")
 			fl.BoolVar(&opt.rm, "rm", false, "remove the sandbox when the program ends (default: keep it)")
 			fl.DurationVar(&opt.timeout, "timeout", 0, "lifetime of the sandbox, such as 2h; 0 never expires (default: the daemon's)")
 			fl.IntVar(&opt.gpu, "gpu", 0, "whole GPUs to attach")

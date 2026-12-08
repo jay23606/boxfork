@@ -259,11 +259,13 @@ func (s *stub) list(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		seen[name] = true
-		kind := "file"
+		// The daemon gives the size of a file in a listing, as the helper
+		// read it (entryFor in internal/guest/fs.go), so the stub does too.
+		kind, size := "file", len(s.work[path])
 		if deeper {
-			kind = "dir"
+			kind, size = "dir", 0
 		}
-		entries = append(entries, map[string]any{"name": name, "path": at + "/" + name, "type": kind, "mode": "0644"})
+		entries = append(entries, map[string]any{"name": name, "path": at + "/" + name, "type": kind, "size": size, "mode": "0644"})
 	}
 	stubJSON(w, map[string]any{"entries": entries})
 }
