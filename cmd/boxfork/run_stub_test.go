@@ -73,6 +73,9 @@ type stub struct {
 	setupLines []string
 	setupOut   string
 	setupExit  int
+	// setupError is the error of the daemon for a setup that could not
+	// start, as the engine gives it: its text holds a path of the sandbox.
+	setupError string
 	// hold, when set, is closed by the test; the setup waits for it, which
 	// is how a test interrupts a run in the middle of a setup. release
 	// closes it one time, whether the test did or the cleanup does.
@@ -287,6 +290,14 @@ func (s *stub) doSetup(w http.ResponseWriter, raw string) {
 	if hold != nil {
 		// The setup never ends by itself. The test interrupts the command.
 		<-hold
+		return
+	}
+	if s.setupError != "" {
+		// The command never started, and the text of the engine is what the
+		// daemon passes on.
+		line, _ := json.Marshal(map[string]any{"type": "exit", "error": s.setupError})
+		w.Write(append(line, '\n'))
+		flush()
 		return
 	}
 	code := s.setupExit

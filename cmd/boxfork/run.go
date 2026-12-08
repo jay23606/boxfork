@@ -604,8 +604,12 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 		return ran
 	}
 	if own && *shell.TTY {
-		// The program left the cursor where it pleased.
-		fmt.Fprintln(os.Stderr)
+		// The program had the terminal and left it as it pleased: on the
+		// alternate screen, with the text concealed, or with the cursor in
+		// the middle of a line. The lines below are the ones the person
+		// needs, so the terminal goes back to the ordinary screen with no
+		// attributes set, and to the start of a line.
+		fmt.Fprint(os.Stderr, "\x1b[?1049l\x1b[0m\r\n")
 	}
 
 	if opt.out != "" {
@@ -760,11 +764,13 @@ func doSetup(ctx context.Context, c *client.Client, id, line string) error {
 	case err != nil:
 		return fmt.Errorf("the setup could not be run: %w", err)
 	case exit.Error != "":
-		return errors.New("the setup could not be started: " + exit.Error)
+		// The text of the daemon holds a path, and that path came from the
+		// sandbox: shown, its control characters cannot move the cursor.
+		return errors.New("the setup could not be started: " + shown(exit.Error))
 	case exit.TimedOut:
 		return errors.New("the setup was killed when its timeout ran out")
 	case exit.Signal != "":
-		return errors.New("the setup was ended by signal " + exit.Signal)
+		return errors.New("the setup was ended by signal " + shown(exit.Signal))
 	case exit.ExitCode != nil && *exit.ExitCode != 0:
 		return fmt.Errorf("the setup ended with status %d, so nothing of it is kept; correct the setup line and run it again", *exit.ExitCode)
 	}
