@@ -316,7 +316,16 @@ The command keeps the result as a snapshot, and each later run of the same image
   Thus the snapshot holds the program and nothing of your work.
 - `boxfork snapshots --json` shows the metadata, and `boxfork rmsnapshot <id>` deletes the snapshot.
   The next run of the recipe does the setup again.
+  Each snapshot whose metadata holds `boxfork.run.setup` is a cache of a run, and nothing else uses one.
 - `--fresh` ignores the snapshot that is there and keeps a new one. The run after it finds the newest.
+  The older ones stay. This command lists the caches of a run, and `boxfork rmsnapshot` takes one away:
+
+  ```sh
+  $ boxfork snapshots --json | grep -B 8 boxfork.run.setup
+  ```
+
+- A release that changes a setup line changes the mark with it.
+  The caches of the old setup line stay, and each one is the size of an install.
 - A setup that ends with a status that is not 0 stops the run. The command keeps nothing of it.
 
 #### The copy into the sandbox
