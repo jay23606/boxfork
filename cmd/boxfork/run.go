@@ -286,15 +286,19 @@ const (
 
 // treeFile is one file to copy.
 type treeFile struct {
-	// path is the file on this machine; rel is its place below the
-	// destination, with forward slashes.
-	path, rel string
-	mode      uint32
-	size      int64
+	// rel is the place of the file below the directory of the walk, with
+	// forward slashes. It is the name that the copy opens, through the
+	// handle on that directory, and the place the file takes in the sandbox.
+	rel  string
+	mode uint32
+	size int64
 }
 
 // tree is what a walk of a directory found.
 type tree struct {
+	// dir is the directory of the walk, resolved. Each file below is opened
+	// through a handle on it and never by its path again.
+	dir   string
 	files []treeFile
 	bytes int64
 	// skipped counts what has no bytes to copy: a symlink, a socket, a
@@ -319,7 +323,7 @@ func (t *tooLarge) Error() string { return t.msg }
 // ~/.ssh/id_rsa in the project would put that key in the sandbox. So the
 // link is left behind and counted, and the file it names stays where it is.
 func walkTree(dir string, maxFiles int, maxBytes int64) (tree, error) {
-	var t tree
+	t := tree{dir: dir}
 	stop := errors.New("stop")
 	var bound error
 	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
@@ -344,7 +348,7 @@ func walkTree(dir string, maxFiles int, maxBytes int64) (tree, error) {
 		if err != nil {
 			return err
 		}
-		t.files = append(t.files, treeFile{path: path, rel: filepath.ToSlash(rel), mode: uint32(info.Mode().Perm()), size: info.Size()})
+		t.files = append(t.files, treeFile{rel: filepath.ToSlash(rel), mode: uint32(info.Mode().Perm()), size: info.Size()})
 		t.bytes += info.Size()
 		switch {
 		case len(t.files) > maxFiles:
@@ -371,19 +375,76 @@ func walkTree(dir string, maxFiles int, maxBytes int64) (tree, error) {
 // copyIn copies the files of a walk into a sandbox, one file at a time,
 // with the file copy that boxfork cp uses. The helper makes the directories
 // of each path, so an empty directory of the project is not in the sandbox.
+//
+// Every file goes through one handle on the project, which os.Root opens on
+// the directory of the walk. A name below it is thus a name below it: no
+// path of this machine is used again after the walk.
 func copyIn(ctx context.Context, c *client.Client, id, to string, t tree) error {
+	if len(t.files) == 0 {
+		return nil
+	}
+	root, err := os.OpenRoot(t.dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	for _, f := range t.files {
-		src, err := os.Open(f.path)
+		src, err := openInProject(root, f)
 		if err != nil {
 			return err
 		}
 		_, err = c.WriteFile(ctx, id, to+"/"+f.rel, f.mode, src)
 		src.Close()
 		if err != nil {
-			return fmt.Errorf("copying %s: %w", f.rel, err)
+			return fmt.Errorf("copying %s: %s", f.rel, fromSandbox(err))
 		}
 	}
 	return nil
+}
+
+// openInProject opens one file that the walk found, and refuses it where it
+// is no longer that file.
+//
+// The walk and this open are far apart: on a first run the create, the setup
+// and the snapshot are between them, which is minutes. Another program of
+// the person can put a link in the place of a file in that time: a checkout
+// of another branch does it, and so does a build tool that links into a
+// store. The bytes of the file that such a link names must not go into the
+// sandbox, where an agent with the network reads them.
+//
+// Three rules make that impossible:
+//
+//   - os.Root refuses each component of the path that leads out of the
+//     project, so a link to a directory outside it is an error and not a
+//     read.
+//   - O_NONBLOCK, and the check of the type below, mean that a named pipe in
+//     the place of the file does not hold this command with no end. Every
+//     signal of a run is caught, so only SIGKILL would end such a wait.
+//   - The open file must be the file that the name is, read without
+//     following a link. A link that points inside the project is refused
+//     this way too, because the name and the open file are then two files.
+func openInProject(root *os.Root, f treeFile) (*os.File, error) {
+	src, err := root.OpenFile(f.rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, fmt.Errorf("opening %s of the project: %w", f.rel, err)
+	}
+	byName, err := root.Lstat(f.rel)
+	if err == nil {
+		var open fs.FileInfo
+		open, err = src.Stat()
+		switch {
+		case err != nil:
+		case !open.Mode().IsRegular():
+			err = fmt.Errorf("it is %s now, and the copy carries the bytes of a regular file", open.Mode().String())
+		case !os.SameFile(byName, open):
+			err = errors.New("the name is a link now, and the copy follows no link")
+		}
+	}
+	if err != nil {
+		src.Close()
+		return nil, fmt.Errorf("%s of the project changed while the copy ran: %w", f.rel, err)
+	}
+	return src, nil
 }
 
 // emptyDir makes sure a directory for --out can take the work. It is

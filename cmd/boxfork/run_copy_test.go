@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"syscall"
 	"testing"
 
 	"boxfork/internal/apitest"
@@ -476,5 +477,126 @@ func TestRunRefusesADirThatIsNotADirectory(t *testing.T) {
 	}
 	if list := c.d.Manager.List(); len(list) != 0 {
 		t.Errorf("a wrong --dir left a sandbox: %+v", list)
+	}
+}
+
+// The walk of the project and the copy of its files are far apart: on a
+// first run the create, the setup and the snapshot are between them, which
+// is minutes. A path that the walk found as a regular file, and that is a
+// link by the time the copy opens it, is not followed. The seam is the two
+// calls below, so this test needs no timing of its own.
+func TestCopyInFollowsNoLink(t *testing.T) {
+	const marked = "-----BEGIN OPENSSH PRIVATE KEY----- marked-secret-of-the-person\n"
+
+	// swap is what another program of the person does to the project while
+	// the setup runs: it puts something else in the place of a file.
+	for _, tc := range []struct {
+		what string
+		swap func(t *testing.T, dir, outsideDir string)
+	}{{
+		what: "a link to a file outside the project",
+		swap: func(t *testing.T, dir, outsideDir string) {
+			at := filepath.Join(dir, "main.py")
+			if err := os.Remove(at); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(outsideDir, "id_ed25519"), at); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}, {
+		what: "a link to another file of the project",
+		swap: func(t *testing.T, dir, outsideDir string) {
+			at := filepath.Join(dir, "main.py")
+			if err := os.Remove(at); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("run.sh", at); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}, {
+		what: "a directory of the project that is a link to outside",
+		swap: func(t *testing.T, dir, outsideDir string) {
+			at := filepath.Join(dir, "pkg")
+			if err := os.RemoveAll(at); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(outsideDir, at); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}, {
+		what: "a named pipe in the place of a file",
+		swap: func(t *testing.T, dir, outsideDir string) {
+			at := filepath.Join(dir, "main.py")
+			if err := os.Remove(at); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Mkfifo(at, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}} {
+		t.Run(tc.what, func(t *testing.T) {
+			_, s := newStub(t, nil)
+			c, err := client.New(s.url, apitest.Key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := project(t)
+			// Outside the project: a key of the person, and a file with the
+			// name of a file of the project, so a link to this directory
+			// gives the copy something to read under that name.
+			outsideDir := t.TempDir()
+			for _, name := range []string{"id_ed25519", "lib.py"} {
+				if err := os.WriteFile(filepath.Join(outsideDir, name), []byte(marked), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tr, err := walkTree(dir, maxCopyFiles, maxCopyBytes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.swap(t, dir, outsideDir)
+			// A named pipe with nobody at the other end would hold a copy
+			// that opens it, so the copy must end by itself.
+			err = stoppedAtMost(t, tc.what, func() error {
+				return copyIn(context.Background(), c, "sbx_x", workDir, tr)
+			})
+			if err == nil {
+				t.Fatal("the copy went on with something else in the place of a file of the walk")
+			}
+			if !strings.Contains(err.Error(), "changed while the copy ran") && !strings.Contains(err.Error(), "opening") {
+				t.Errorf("the error does not say what happened: %v", err)
+			}
+			for _, r := range s.all() {
+				if strings.Contains(r.body, "marked-secret-of-the-person") {
+					t.Fatalf("a file outside the project went into the sandbox: %q", r.body)
+				}
+			}
+		})
+	}
+}
+
+// The honest project still goes in whole, through the same handle.
+func TestCopyInSendsTheFilesOfTheProject(t *testing.T) {
+	_, s := newStub(t, nil)
+	c, err := client.New(s.url, apitest.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr, err := walkTree(project(t), maxCopyFiles, maxCopyBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := copyIn(context.Background(), c, "sbx_x", workDir, tr); err != nil {
+		t.Fatalf("the copy of an honest project: %v", err)
+	}
+	paths := s.paths()
+	sort.Strings(paths)
+	want := []string{"/work/.hidden", "/work/main.py", "/work/pkg/lib.py", "/work/run.sh"}
+	if !reflect.DeepEqual(paths, want) {
+		t.Errorf("the files went to %v, want %v", paths, want)
 	}
 }

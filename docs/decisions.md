@@ -841,6 +841,7 @@ The question is where that one command belongs, and what it is permitted to keep
 - The command makes `/work` itself, and the helper makes the directories of each file that arrives.
   An empty directory below the project is thus not in the sandbox, and a project with no file in it still gets its `/work`.
 - A symlink is not copied and not followed, inward and outward.
+  The copy in opens each file through one handle on the project, so a link that arrives after the walk is refused as well.
   A project that needs a link does not work in the sandbox.
   The gain is that a link to a key of the person puts no key in the sandbox.
   The directory of the project itself is the one link that the command follows, one time, because the person named it.

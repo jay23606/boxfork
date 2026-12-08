@@ -336,6 +336,9 @@ The command copies the directory one file at a time, with the file copy of [`box
   The command refuses a directory above a bound before the first file goes, and names `--dir` and `--no-copy`.
 - The command does not copy a symlink and does not follow one.
   Thus a link that points outside the directory does not put that file in the sandbox.
+  This also holds for a link that arrives after the walk and before the copy.
+  The copy opens each file through one handle on the project and refuses a name that is a link then.
+  It gives status 1 and says which name changed. A hard link is the file itself, and its bytes go in.
 - A socket, a named pipe and a device also go nowhere. The command says how many entries it left.
 - Each file in the sandbox gets the permission bits of the file on your machine.
 - An empty directory of the project is not in the sandbox, because the helper makes the directories of each file that arrives.

@@ -267,6 +267,12 @@ The boundaries above apply to the sandbox of a run as they apply to each other s
   Nothing goes back until `--out` copies `/work` to a directory of the machine.
 - **A symlink of the project is not copied.** The copy carries the bytes of each file, and the command does not follow a link.
   Thus a link that points outside the project does not put that file in the sandbox.
+  The walk of the project and the copy of its files are minutes apart on a first run.
+
+  The copy opens each file through one handle on the project, which `os.Root` holds.
+  A name that is a link by then is refused, also a link that points inside the project.
+  So is a name that is no longer a regular file, for example a named pipe.
+  A hard link is not covered: a hard link is the file itself, and its bytes go in.
 - **The snapshot of the setup is shared.** The command keeps the result of the setup line as a snapshot.
   Each later run of the same recipe, or of the same image and setup line, starts from that snapshot.
   The command takes the snapshot before it copies the project.
