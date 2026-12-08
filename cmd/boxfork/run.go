@@ -611,7 +611,7 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 		keepSandbox = true
 		// Nothing came out: --out does not run for a program that did
 		// not end by itself.
-		sayKept(ctx, c, sb, !opt.noCopy, "the program did not end by itself, so the sandbox is kept", "")
+		sayKept(ctx, c, sb, !opt.noCopy, false, "the program did not end by itself, so the sandbox is kept", "")
 		return ran
 	}
 	if own && *shell.TTY {
@@ -623,6 +623,11 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 		fmt.Fprint(os.Stderr, "\x1b[?1049l\x1b[0m\r\n")
 	}
 
+	// stayed says that work of the agent is in the sandbox only. Nothing
+	// removes the sandbox then, whatever --rm says: decision 25 says that
+	// the command never destroys work, and a git repository or a symlink
+	// that the copy left behind is work that only the sandbox holds.
+	stayed, withGit := false, false
 	if opt.out != "" {
 		lim := copyBounds()
 		lim.git = opt.withGit
@@ -631,13 +636,14 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 			// The work did not come out, or not all of it, so it is in the
 			// sandbox: --rm must not take it away now.
 			keepSandbox = true
-			sayKept(ctx, c, sb, !opt.noCopy, "the work could not come back, so the sandbox is kept", opt.out)
+			sayKept(ctx, c, sb, !opt.noCopy, sum.git > 0, "the work could not come back, so the sandbox is kept", opt.out)
 			return err
 		}
 		fmt.Fprintf(os.Stderr, "boxfork: the work of %s is in %s: %d files, %d KiB\n", sb.ID, opt.out, sum.files, (sum.bytes+1023)/1024)
 		sayCopyOut(os.Stderr, sum, lim)
+		stayed, withGit = sum.git > 0 || sum.skipped > 0, sum.git > 0
 	}
-	if opt.rm {
+	if opt.rm && !stayed {
 		// The kill is here, and not in the cleanup above, because a kill
 		// that the person asked for is a failure of the command when it
 		// does not work.
@@ -651,7 +657,11 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 		return ran
 	}
 	keepSandbox = true
-	sayKept(ctx, c, sb, !opt.noCopy, "the sandbox is kept", opt.out)
+	why := "the sandbox is kept"
+	if stayed {
+		why = "the lines above say what did not come back, so the sandbox is kept and --rm did not remove it"
+	}
+	sayKept(ctx, c, sb, !opt.noCopy, withGit, why, opt.out)
 	return ran
 }
 
@@ -660,8 +670,10 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 // to the program that ran.
 //
 // alsoAt is the directory of this machine that already holds the work of a
-// run, or an empty string when the work is in the sandbox only.
-func sayKept(ctx context.Context, c *client.Client, sb sandbox.Sandbox, copied bool, why, alsoAt string) {
+// run, or an empty string when the work is in the sandbox only. withGit says
+// that a git repository stayed in the sandbox, so the command that gets the
+// work must carry the flag that brings one out.
+func sayKept(ctx context.Context, c *client.Client, sb sandbox.Sandbox, copied, withGit bool, why, alsoAt string) {
 	// The sandbox is looked at before the person is told that it is there.
 	// A session that ends with no status of the program most often ends
 	// because the sandbox passed its timeout, and the daemon has removed
@@ -686,7 +698,7 @@ func sayKept(ctx context.Context, c *client.Client, sb sandbox.Sandbox, copied b
 		if left := expires(sb); left != "never" {
 			when = "it goes " + left
 		}
-		sayWhere(sb, copied, why, when)
+		sayWhere(sb, copied, withGit, why, when)
 		return
 	}
 	fmt.Fprintf(os.Stderr, "boxfork: %s is gone: its timeout passed, or somebody removed it\n", sb.ID)
@@ -710,12 +722,19 @@ func sayKept(ctx context.Context, c *client.Client, sb sandbox.Sandbox, copied b
 // of the person is not offered: tar in the sandbox is whatever the program
 // made it, and the tar of the person then makes the links, the pipes and
 // the devices that this copy leaves behind.
-func sayWhere(sb sandbox.Sandbox, copied bool, why, when string) {
+func sayWhere(sb sandbox.Sandbox, copied, withGit bool, why, when string) {
 	at, needKey := address()
 	if copied {
+		// The copy left a git repository in the sandbox, so the command that
+		// gets the work asks for it here: without the flag it would leave
+		// the repository there a second time.
+		cp := at
+		if withGit {
+			cp += " --with-git"
+		}
 		fmt.Fprintf(os.Stderr, "boxfork: %s: %s, with the work in %s, and %s\n", why, sb.ID, workDir, when)
 		fmt.Fprintf(os.Stderr, "boxfork:   get the work:  boxfork cp%s %s %s\n",
-			at, shellArg(sb.ID+":"+workDir), shellArg("work-"+sb.ID))
+			cp, shellArg(sb.ID+":"+workDir), shellArg("work-"+sb.ID))
 	} else {
 		// Without a copy there is no /work to take, and the command that
 		// reads it would fail as it is printed.

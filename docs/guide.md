@@ -179,6 +179,7 @@ What to expect:
   A daemon that permits less gives the most it permits, and the command says so in one line.
 - **The work is in the sandbox at the end.** The command keeps the sandbox and writes the command that gets the work.
   `--out ./work` copies `/work` to a directory of your machine instead, and `--rm` then removes the sandbox.
+  Where the copy left something behind, `--rm` keeps the sandbox and the end says what to run to get the rest.
   The command looks at the sandbox first: where the sandbox is gone, it says so and prints no command.
 - **The copy is a copy.** The command copies this directory, `.git` included, to `/work`.
   It does not copy a symlink, so a link that points outside the directory puts no file in the sandbox.

@@ -267,7 +267,7 @@ An agent can have a login of its own.
 | `--env NAME`, `--env NAME=value` | none | `NAME` passes that variable of your environment. `NAME=value` passes that value. You can give this flag more than one time. Use `NAME` for a secret: see the rules below. |
 | `--out <dir>` | none | Copy `/work` into this directory when the program ends. The directory must be empty or missing. |
 | `--with-git` | off | Copy each git repository out of the sandbox as well. git then runs the programs that a config and a hook of the sandbox name. |
-| `--rm` | off | Remove the sandbox when the program ends. |
+| `--rm` | off | Remove the sandbox when the program ends, and only where the whole work came back. |
 | `--timeout <duration>` | 4 hours | The life of the sandbox, for example `2h`. `0` means that the sandbox never ends. |
 | `--gpu <n>` | 0 | The number of full GPUs to attach. |
 | `--cpus <n>` | The default of the daemon | CPU cores. A fraction is permitted. |
@@ -373,7 +373,12 @@ boxfork:   remove it:     boxfork kill sbx_k3v7q2mzj5xw4n6a
   Where `--out` already brought the work out, it names the directory that holds the work.
 - `--out <dir>` copies `/work` to that directory with the copy of [What comes out of a sandbox](#what-comes-out-of-a-sandbox).
   It refuses a directory that holds something at the start of the run, and again before the first file.
-- `--rm` removes the sandbox after `--out`.
+- `--rm` removes the sandbox after `--out`, and only where the whole work came back.
+  A copy that left something behind keeps the sandbox, whatever `--rm` says.
+  A git repository and a symlink are the two things that the copy leaves behind.
+  The end then says what stayed, says that the sandbox is kept because of it,
+  and prints the command that gets the rest with `--with-git`.
+  The exit status is the status of the program, as it is for a run that removed its sandbox.
 - A program that does not end by itself keeps the sandbox, whatever `--rm` says, and `--out` does not run.
   These are such cases: the session ended before the program did, or you stopped `boxfork run`.
   The work is in the sandbox, and you decide what to do with it.
@@ -445,6 +450,7 @@ The exit status of `boxfork run`:
 | The sandbox is gone at the end of the run | 1 | `boxfork:` and the two lines that say that the sandbox and the work are gone |
 | `--env` is not `NAME` or `NAME=value` | 2 | `boxfork:` and the form of the flag. No part of the argument is printed. |
 | `--rm` does not remove the sandbox | 1 | `boxfork:` and the error |
+| `--out` left something behind, and `--rm` kept the sandbox | The exit code of the program | The lines of what stayed, then the three lines of the end |
 | A control service or a cluster refused the session | 1 | `boxfork:` and the refusal of the daemon |
 
 ### `boxfork exec`

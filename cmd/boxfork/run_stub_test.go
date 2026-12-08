@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path"
 	"strings"
 	"sync"
 	"testing"
@@ -258,6 +259,8 @@ func (s *stub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/files/list"):
 		s.list(w, r)
+	case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/files/stat"):
+		s.stat(w, r)
 	case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/files"):
 		s.read(w, r)
 	case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/shell"):
@@ -334,6 +337,24 @@ func (s *stub) list(w http.ResponseWriter, r *http.Request) {
 		entries = append(entries, map[string]any{"name": name, "path": at + "/" + name, "type": kind, "size": size, "mode": "0644"})
 	}
 	stubJSON(w, map[string]any{"entries": entries})
+}
+
+// stat answers what one path of the work is, as the daemon answers it: a
+// path that holds other paths below it is a directory. boxfork cp asks this
+// first, so a test can run the command that the end of a run printed.
+func (s *stub) stat(w http.ResponseWriter, r *http.Request) {
+	at := strings.TrimSuffix(r.URL.Query().Get("path"), "/")
+	if body, ok := s.work[at]; ok {
+		stubJSON(w, map[string]any{"name": path.Base(at), "path": at, "type": "file", "size": len(body), "mode": "0644"})
+		return
+	}
+	for p := range s.work {
+		if strings.HasPrefix(p, at+"/") {
+			stubJSON(w, map[string]any{"name": path.Base(at), "path": at, "type": "dir", "size": 0, "mode": "0755"})
+			return
+		}
+	}
+	api.WriteError(w, http.StatusNotFound, "not_found", "no such file")
 }
 
 func (s *stub) read(w http.ResponseWriter, r *http.Request) {

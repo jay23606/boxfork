@@ -565,3 +565,68 @@ func await(t *testing.T, ok func() bool) bool {
 	}
 	return false
 }
+
+// --rm must not remove a sandbox that still holds work. A copy out that left
+// a git repository behind, or a symlink, is such a case: the person has the
+// files of the last checkout and the commits are in the sandbox only. The
+// end then says what stayed, that the sandbox is kept because of it, and the
+// two commands that get the rest and remove it.
+func TestOutWithRmKeepsTheSandboxWhenSomethingStayedBehind(t *testing.T) {
+	c, s := newStub(t, func(s *stub) {
+		s.work = map[string]string{
+			"/work/main.py":             "print('changed by the agent')\n",
+			"/work/.git/HEAD":           "ref: refs/heads/agent-work\n",
+			"/work/.git/objects/ab/cde": "the commits of the agent",
+		}
+	})
+	out := filepath.Join(t.TempDir(), "out")
+	o := c.run("run", "--dir", project(t), "--out", out, "--rm", "--image", "python:3.12", "--", "the-program")
+	// The status is the status of the program, as it is for a run that
+	// removed its sandbox.
+	if o.status != 0 {
+		t.Fatalf("the run: %+v", o)
+	}
+	if len(s.kills()) != 0 {
+		t.Fatalf("the sandbox that holds the only repository was removed: %v\n%s", s.kills(), o.stderr)
+	}
+	id := s.ids()[0]
+	for _, want := range []string{
+		"did not come back",
+		"--rm did not remove it",
+		"get the work:  boxfork cp --with-git " + id + ":/work work-" + id + "\n",
+		"remove it:     boxfork kill " + id + "\n",
+	} {
+		if !strings.Contains(o.stderr, want) {
+			t.Errorf("the end does not say %q:\n%s", want, o.stderr)
+		}
+	}
+	// And the command that it printed runs as it is printed.
+	line := firstLineWith(o.stderr, "get the work:")
+	words := strings.Fields(strings.SplitN(line, "get the work:", 2)[1])
+	again := filepath.Join(t.TempDir(), "again")
+	if got := c.run(append(words[1:len(words)-1], again)...); got.status != 0 {
+		t.Fatalf("the printed command: %+v", got)
+	}
+	if body, err := os.ReadFile(filepath.Join(again, ".git", "HEAD")); err != nil || string(body) != "ref: refs/heads/agent-work\n" {
+		t.Errorf("the printed command did not bring the repository out: %q (%v)", body, err)
+	}
+}
+
+// Where nothing stayed behind, --rm removes the sandbox as it says: the work
+// is on the disk of the person, whole.
+func TestOutWithRmRemovesTheSandboxWhenEverythingCameBack(t *testing.T) {
+	c, s := newStub(t, func(s *stub) {
+		s.work = map[string]string{"/work/result.json": `{"ok":true}`}
+	})
+	out := filepath.Join(t.TempDir(), "out")
+	o := c.run("run", "--out", out, "--rm", "--no-copy", "--image", "python:3.12", "--", "the-program")
+	if o.status != 0 {
+		t.Fatalf("the run: %+v", o)
+	}
+	if len(s.kills()) != 1 {
+		t.Fatalf("removed %v, want the one sandbox:\n%s", s.kills(), o.stderr)
+	}
+	if strings.Contains(o.stderr, "did not remove") {
+		t.Errorf("the end says that it kept the sandbox:\n%s", o.stderr)
+	}
+}

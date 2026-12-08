@@ -794,6 +794,8 @@ The question is where that one command belongs, and what it is permitted to keep
   [security.md](security.md#what-comes-back-from-a-sandbox-is-not-trusted) gives each guarantee and each gap.
 - The command never destroys work.
   A program that does not end by itself, and a copy back that fails, keep the sandbox whatever `--rm` says.
+  A copy that left something behind does the same, because that work is in the sandbox only.
+  The end then prints the command that gets it, with `--with-git`.
 - A run that fails before the program started leaves nothing.
   A session that the daemon refuses is such a failure: the program never started, so the sandbox goes.
   A run that fails after the setup keeps the snapshot of that setup, because the setup finished and the cache is whole.
