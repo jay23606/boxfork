@@ -33,6 +33,32 @@ ids() { bx ls --json | sed -n 's/^  *"id": "\(sbx_[^"]*\)",*$/\1/p'; }
 echo "== start"
 same "no sandbox is there at the start" "$(ids | wc -l | tr -d ' ')" "0"
 
+# The recipes reach the package registry by its name. This check comes
+# first, so that a machine on which a sandbox cannot resolve a name says so
+# with the facts, and not as an error of a package manager.
+echo "== a name resolves in a sandbox"
+probe="$(bx create --image ubuntu:24.04 --timeout "$TIMEOUT")"
+looked="$(bx exec "$probe" -- getent hosts registry.npmjs.org 2>&1)"
+case "$looked" in
+*[0-9a-f][.:][0-9a-f]*" registry.npmjs.org"*) pass "a sandbox resolves the name of the package registry" ;;
+*)
+	bad "a sandbox does not resolve the name of the package registry: [$looked]"
+	echo "      the name servers of the sandbox:"
+	bx exec "$probe" -- cat /etc/resolv.conf 2>&1 | sed 's/^/        /'
+	echo "      a connection by address, with no name (TCP 1.1.1.1:53):"
+	bx exec "$probe" -- bash -c 'if exec 3<>/dev/tcp/1.1.1.1/53; then echo "        open"; else echo "        not open"; fi' 2>&1 | tail -n 1
+	echo "      the name servers of the machine:"
+	sed 's/^/        /' /etc/resolv.conf 2>&1 | grep -v '^        #'
+	if [ -r /run/systemd/resolve/resolv.conf ]; then
+		echo "      the name servers that systemd-resolved forwards to:"
+		grep -v '^#' /run/systemd/resolve/resolv.conf | sed 's/^/        /'
+	fi
+	echo "      what the daemon said about names:"
+	journalctl -u boxfork --no-pager 2>/dev/null | grep -i 'name server\|names \|resolve\|dns' | tail -n 5 | cut -c1-300 | sed 's/^/        /'
+	;;
+esac
+bx kill "$probe" >/dev/null 2>&1
+
 # recipe <name> <what the version holds>
 recipe() {
 	name="$1"
