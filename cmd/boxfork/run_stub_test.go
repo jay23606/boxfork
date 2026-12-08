@@ -51,6 +51,10 @@ type stub struct {
 	cutShort bool
 	// expires is the life of the sandbox, or zero for one that never ends.
 	expires time.Duration
+	// maxTimeout is the longest life this daemon permits, as --max-timeout
+	// gives a daemon one. A create that asks for more is refused with the
+	// message of the daemon (timeout in internal/sandbox/manager.go).
+	maxTimeout time.Duration
 	// have are the snapshots that GET /v1/snapshots answers with.
 	have []sandbox.Snapshot
 	// work are the files of /work, by path, for a copy back.
@@ -158,8 +162,16 @@ func (s *stub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Method == "POST" && r.URL.Path == "/v1/sandboxes":
 		var in struct {
 			Image, Snapshot string
+			TimeoutSeconds  *float64 `json:"timeout_seconds"`
 		}
 		json.Unmarshal([]byte(raw), &in)
+		if s.maxTimeout > 0 && in.TimeoutSeconds != nil {
+			if asked := time.Duration(*in.TimeoutSeconds * float64(time.Second)); asked > s.maxTimeout {
+				api.WriteError(w, http.StatusBadRequest, "invalid_request",
+					fmt.Sprintf("timeout %s is over this host's limit of %s", asked, s.maxTimeout))
+				return
+			}
+		}
 		id := fmt.Sprintf("sbx_stub%d", len(s.made))
 		s.mu.Lock()
 		s.made = append(s.made, id)

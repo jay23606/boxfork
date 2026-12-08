@@ -91,30 +91,61 @@ func TestTheEndPrintsCommandsThatRunAsTheyArePrinted(t *testing.T) {
 	}
 }
 
-// The timeout of the daemon ends the session of an agent with it, and five
-// minutes is the default of a daemon. A run that did not ask for a timeout
-// says so at the start, before the setup, and not only at the end.
-func TestRunSaysWhenTheSandboxGoesSoon(t *testing.T) {
-	c, _ := newStub(t, func(s *stub) { s.expires = 5 * time.Minute })
+// The timeout of the sandbox ends the session and the program with it, and
+// the default of a daemon is five minutes, which is nothing for a person who
+// talks to an agent. A run that was given no --timeout asks for four hours
+// of its own.
+func TestARunWithNoTimeoutAsksForHours(t *testing.T) {
+	c, s := newStub(t, nil)
 	o := c.run("run", "--no-copy", "--image", "python:3.12", "--", "the-program")
 	if o.status != 0 {
 		t.Fatalf("the run: %+v", o)
 	}
-	for _, want := range []string{"goes in 5m", "--timeout"} {
-		if !strings.Contains(o.stderr, want) {
-			t.Errorf("the start does not say %q:\n%s", want, o.stderr)
+	if got := s.body("/v1/sandboxes"); !strings.Contains(got, `"timeout_seconds":14400`) {
+		t.Errorf("the create asked for %s, want four hours", got)
+	}
+	// And the line about a short timeout is gone with the short timeout.
+	if strings.Contains(o.stderr, "timeout of this daemon") {
+		t.Errorf("the run still says that its sandbox goes soon:\n%s", o.stderr)
+	}
+
+	// A timeout that the person gave is what the run asks for.
+	c2, s2 := newStub(t, nil)
+	if o := c2.run("run", "--no-copy", "--timeout", "5m", "--image", "python:3.12", "--", "the-program"); o.status != 0 {
+		t.Fatalf("the run with --timeout: %+v", o)
+	}
+	if got := s2.body("/v1/sandboxes"); !strings.Contains(got, `"timeout_seconds":300`) {
+		t.Errorf("the create asked for %s, want the five minutes of the flag", got)
+	}
+}
+
+// A daemon can permit less than four hours. The run then asks for the most
+// that daemon permits and says so in one line, because a sandbox is better
+// than no sandbox. A timeout that the person gave is never made smaller:
+// the refusal of the daemon is the answer.
+func TestARunTakesTheLongestLifeADaemonPermits(t *testing.T) {
+	c, s := newStub(t, func(s *stub) { s.maxTimeout = 30 * time.Minute })
+	o := c.run("run", "--no-copy", "--image", "python:3.12", "--", "the-program")
+	if o.status != 0 {
+		t.Fatalf("the run: %+v", o)
+	}
+	if !strings.Contains(o.stderr, "at most 30m0s") {
+		t.Errorf("the run does not say the longest life this daemon permits:\n%s", o.stderr)
+	}
+	var asked []string
+	for _, r := range s.all() {
+		if r.method == "POST" && r.path == "/v1/sandboxes" {
+			asked = append(asked, r.body)
 		}
 	}
-	// A timeout that the person gave is the person's own choice, and a long
-	// one needs no word either.
-	o = c.run("run", "--no-copy", "--timeout", "5m", "--image", "python:3.12", "--", "the-program")
-	if strings.Contains(o.stderr, "which is the timeout of this daemon") {
-		t.Errorf("a timeout that was given got a word about it:\n%s", o.stderr)
+	if len(asked) != 2 || !strings.Contains(asked[1], `"timeout_seconds":1800`) {
+		t.Errorf("the creates asked for %v, want four hours and then the 30 minutes of the daemon", asked)
 	}
-	c2, _ := newStub(t, func(s *stub) { s.expires = 4 * time.Hour })
-	o = c2.run("run", "--no-copy", "--image", "python:3.12", "--", "the-program")
-	if strings.Contains(o.stderr, "which is the timeout of this daemon") {
-		t.Errorf("a long timeout got a word about it:\n%s", o.stderr)
+
+	c2, _ := newStub(t, func(s *stub) { s.maxTimeout = 30 * time.Minute })
+	o = c2.run("run", "--no-copy", "--timeout", "2h", "--image", "python:3.12", "--", "the-program")
+	if o.status != 1 || !strings.Contains(o.stderr, "over this host's limit") {
+		t.Fatalf("a --timeout above the limit of the daemon: %+v", o)
 	}
 }
 

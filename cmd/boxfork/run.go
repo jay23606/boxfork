@@ -212,10 +212,35 @@ func findCache(ctx context.Context, c *client.Client, mark string) (string, erro
 // where the project goes in the sandbox, and where the program starts.
 const workDir = "/work"
 
-// shortRun is the life of a sandbox below which the command says so at the
-// start. A person who talks to an agent needs hours, and the default of a
-// daemon is five minutes.
-const shortRun = 30 * time.Minute
+// runTimeout is the life that a run asks for when the person gave no
+// --timeout. A person who talks to an agent needs hours, and the default of
+// a daemon is five minutes; a default of its own for this one command is
+// the smaller cost (decision 15 keeps one default for one thing).
+const runTimeout = 4 * time.Hour
+
+// longestLife is the longest life a daemon permits, read out of its refusal
+// of a timeout that is above it: "timeout 4h0m0s is over this host's limit
+// of 30m0s" (timeout in internal/sandbox/manager.go).
+//
+// No field of the API says it, and this feature does not change the HTTP API
+// (CONTRIBUTING.md). A refusal that cannot be read this way is passed on to
+// the person as it is, so a daemon whose message changes costs the run its
+// four hours and nothing else.
+func longestLife(err error) (time.Duration, bool) {
+	var e *client.Error
+	if !errors.As(err, &e) || e.Code != "invalid_request" {
+		return 0, false
+	}
+	_, after, ok := strings.Cut(e.Message, "limit of ")
+	if !ok {
+		return 0, false
+	}
+	most, perr := time.ParseDuration(strings.TrimSpace(after))
+	if perr != nil || most <= 0 {
+		return 0, false
+	}
+	return most, true
+}
 
 // Copying a project is one request for each file, as boxfork cp is. A very
 // large directory is thus slow, and a person who gave the wrong directory
@@ -383,6 +408,15 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 		Image: sp.image, GPU: opt.gpu, CPUs: opt.cpus, MemoryMB: opt.memoryMB,
 		TimeoutSeconds: secondsPtr(parsed, "timeout", opt.timeout),
 	}
+	// The timeout of the sandbox ends the session and the program with it,
+	// and the default of a daemon is five minutes, which is nothing for a
+	// person who talks to an agent. So a run that was given no --timeout
+	// asks for hours of its own.
+	ownTimeout := create.TimeoutSeconds == nil
+	if ownTimeout {
+		seconds := runTimeout.Seconds()
+		create.TimeoutSeconds = &seconds
+	}
 	if opt.noNetwork {
 		off := false
 		create.Network = &off
@@ -397,18 +431,20 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 		}
 	}
 	sb, err := c.Create(ctx, create)
+	if err != nil && ownTimeout {
+		// A daemon can permit less than a run asks for. The most it permits
+		// is better than no sandbox at all, so the run asks for that and
+		// says so. A timeout that the person gave is never made smaller:
+		// the refusal of the daemon is then the answer.
+		if most, ok := longestLife(err); ok {
+			fmt.Fprintf(os.Stderr, "boxfork: this daemon permits a sandbox of at most %v, so this run asks for that and not for %v\n", most, runTimeout)
+			seconds := most.Seconds()
+			create.TimeoutSeconds = &seconds
+			sb, err = c.Create(ctx, create)
+		}
+	}
 	if err != nil {
 		return err
-	}
-	// The timeout of the sandbox ends the session and the program with it,
-	// and the default of a daemon is five minutes, which is nothing for a
-	// person who talks to an agent. The person learns it here, before the
-	// setup, while a Ctrl-C still costs nothing.
-	if create.TimeoutSeconds == nil && sb.ExpiresAt != nil {
-		if left := time.Until(*sb.ExpiresAt); left < shortRun {
-			fmt.Fprintf(os.Stderr, "boxfork: %s goes in %v, which is the timeout of this daemon; give --timeout 2h for a session that lasts\n",
-				sb.ID, left.Round(time.Second))
-		}
 	}
 	// From here a sandbox exists. keepSandbox and keepSnapshot say what this
 	// run leaves behind, and both start false: a run that fails before the
