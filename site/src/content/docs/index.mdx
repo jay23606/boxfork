@@ -70,11 +70,20 @@ The GPU number is one run on Google Cloud. The drain ran on a kind cluster.
 ```python
 from boxfork import Sandbox
 
-with Sandbox.create("python:3.12", gpu=1) as sbx:
-    sbx.files.write("/work/train.py", code)
-    print(sbx.run("python3 /work/train.py").stdout)
-    copies = sbx.fork(4)          # four sandboxes with the same files
+with Sandbox.create("python:3.12") as sbx:
+    sbx.files.write("/work/hello.py", "print('hello')")
+    print(sbx.run("python3 /work/hello.py").stdout)
+    copies = sbx.fork(2)          # two sandboxes with the same files
 ```
+
+On a host with one free NVIDIA GPU, the same call takes `gpu=1`:
+
+```python
+with Sandbox.create("python:3.12", gpu=1) as sbx: print(sbx.run("python3 -c 'print(6 * 7)'").stdout)
+```
+
+The host is a Linux machine or a Linux VM. The installer needs root, and it sets up gVisor.
+On macOS, build from the source. The sandboxes are then plain containers, and gVisor does not run.
 
 Start with one binary on one Linux machine. There is no Kubernetes, no database and no account.
 When one machine is not enough, run boxfork on Kubernetes, or put many machines behind one address.

@@ -521,6 +521,10 @@ boxfork has these limits now:
 - Volumes have no size limit.
 - A model that has the tools above cannot create or mount a volume.
   The person or the program that creates the sandbox sets up the volumes.
-- boxfork runs on one machine only, with one daemon for each engine.
+- One daemon serves one engine on one machine.
+  Kubernetes runs sandboxes on many machines, and `boxfork-control` puts many daemons or clusters behind one address.
+  [install.md](install.md#on-kubernetes), [k3s.md](k3s.md) and [clusters.md](clusters.md) tell you how.
+  GPU nodes on Kubernetes are not proven, and a managed cluster such as EKS or GKE is not proven.
+  `boxfork-control` on two real machines is not proven.
 - You cannot run Docker in a sandbox.
 - The daemon has one API key, so each client of the daemon sees all sandboxes.
