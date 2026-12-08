@@ -472,12 +472,15 @@ To correct the problem:
 
 1. Run `boxfork exec <sandbox> -- getent hosts example.com`. An address proves that names resolve.
 2. If the command prints nothing, read the resolver file of the sandbox.
-3. Read the file `/etc/resolv.conf` of the machine. A loopback address is of no use to a sandbox.
-4. If the machine runs systemd-resolved, read the file `/run/systemd/resolve/resolv.conf`.
-5. If one of the two files names a name server, restart the daemon with `systemctl restart boxfork`.
-6. If no file of the machine names one, give the name servers yourself.
-7. Put `BOXFORK_EXTRA_ARGS="--dns 1.1.1.1"` in `/etc/boxfork/boxfork.env`, and restart the daemon.
-8. Create a new sandbox. A sandbox that exists keeps the name servers from its create.
+3. If the file names an address, try that address from the sandbox:
+   `boxfork exec <sandbox> -- bash -c 'exec 3<>/dev/tcp/<address>/53'`.
+   An error means that the sandbox cannot reach that name server. Give another one with `--dns`.
+4. Read the file `/etc/resolv.conf` of the machine. A loopback address is of no use to a sandbox.
+5. If the machine runs systemd-resolved, read the file `/run/systemd/resolve/resolv.conf`.
+6. If one of the two files names a name server, restart the daemon with `systemctl restart boxfork`.
+7. If no file of the machine names one, give the name servers yourself.
+8. Put `BOXFORK_EXTRA_ARGS="--dns 1.1.1.1"` in `/etc/boxfork/boxfork.env`, and restart the daemon.
+9. Create a new sandbox. A sandbox that exists keeps the name servers from its create.
 
 The daemon reads the files of the machine once, at its start.
 The file [cmd/boxfork/hostdns.go](../cmd/boxfork/hostdns.go) reads them, and `Manager.setDNS` in [internal/sandbox/manager.go](../internal/sandbox/manager.go) gives them to a sandbox.
