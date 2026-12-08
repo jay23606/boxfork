@@ -1,6 +1,6 @@
 # Roadmap
 
-boxfork runs sandboxes for AI agents on one Linux machine: CPU and GPU, snapshot and fork, one binary.
+boxfork runs sandboxes for AI agents on Linux: one machine with one binary, or many machines with Kubernetes or `boxfork-control`.
 This page says what is built, what is not proven, and what comes next.
 
 Each open item on this page is an issue on GitHub. The number after an item is the number of its issue.
@@ -13,7 +13,7 @@ If you want to work on an item, write a comment on its issue first. See [CONTRIB
 
 | Stage | Goal | State |
 |---|---|---|
-| Version 1 | A GPU sandbox that works on one machine | Built. The proof on real hardware is not complete. |
+| Version 1 | A GPU sandbox that works on one machine | Built. The GPU path ran on one NVIDIA L4 on Google Cloud (x86_64) on 6 December 2026. Other proofs in the next table are open. |
 | Proof of version 1 | Run version 1 on real hardware and real cloud accounts, and measure it | Open |
 | Version 2 | Faster and complete | Started. The speed work is built. |
 | Version 3 | Clusters: Kubernetes, and more than one cluster or cloud | Built. All 5 steps are done and pass their live proofs. Step 3 ran on real machines with k3s. Not proven: GPU nodes on Kubernetes, a managed cloud cluster. |
@@ -32,17 +32,17 @@ All six steps are written. Each step has tests, and each step ran on a real engi
 | 5 | Volumes and a shared read-only model cache | Built |
 | 6 | Installer, first-boot script, container image, guides for AWS and Google Cloud | Built |
 
-Proven on a real machine: Docker with gVisor on Ubuntu 24.04 (arm64, a nested virtual machine), and Podman on macOS.
+Proven on a real machine: Docker with gVisor on Ubuntu 24.04 (arm64, a nested virtual machine), Podman on macOS, and an NVIDIA L4 on Google Cloud (x86_64, 6 December 2026).
 
 ## Proof of version 1
 
-These items need hardware or accounts that the project does not have. Nothing in this list needs new features.
+Two items in this list are done. The open items need hardware or accounts that the project does not have. Nothing in this list needs new features.
 If you have the hardware or the account, you can do the item with the procedure in its issue.
 
 | Item | What it needs |
 |---|---|
 | Prove the GPU path on a machine with an NVIDIA GPU ([#1](https://github.com/mvplab-ai/boxfork/issues/1)) | Done on 6 December 2026: an NVIDIA L4 on Google Cloud. [gcp.md](docs/gcp.md#what-ran-on-a-real-project) gives the record. |
-| Prove the daemon and the installer on x86_64 ([#2](https://github.com/mvplab-ai/boxfork/issues/2)) | A Linux machine with an x86_64 processor |
+| Prove the daemon and the installer on x86_64 ([#2](https://github.com/mvplab-ai/boxfork/issues/2)) | Done on 6 December 2026: the installer and the daemon ran on the same Google Cloud VM as the GPU proof (Ubuntu 24.04.5, x86_64). [gcp.md](docs/gcp.md#what-ran-on-a-real-project) and [install.md](docs/install.md#what-we-tested) give the record. The upgrade, HTTPS, the first-boot script and the container image on that page ran on arm64 only. |
 | Run the AWS guide on a real AWS account ([#3](https://github.com/mvplab-ai/boxfork/issues/3)) | An AWS account |
 | Run the Google Cloud guide on a real project ([#4](https://github.com/mvplab-ai/boxfork/issues/4)) | A Google Cloud project |
 | Prove the block of the metadata service on Docker with nftables ([#5](https://github.com/mvplab-ai/boxfork/issues/5)) | A Linux machine, Docker set to nftables |

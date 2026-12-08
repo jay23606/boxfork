@@ -335,9 +335,20 @@ This list is as important as the lists above: each item is a gap that boxfork do
 ## Not proven
 
 - Nobody did a security review from outside the project.
-- Nobody ran the GPU checks on a machine with an NVIDIA GPU. They ran only against stand-ins.
-- Nobody ran the daemon on x86_64 or on a real AWS or Google Cloud account.
-  Thus the block of the metadata service did not run against a real metadata service.
-- The runs on a real engine were on Docker with gVisor on arm64, in a nested virtual machine, and on Podman.
-- The block of the metadata service is not proven on Docker with nftables.
+- On 6 December 2026 the daemon ran on one Google Cloud VM with an NVIDIA L4.
+  The VM was Ubuntu 24.04.5 on x86_64.
+  [gcp.md](gcp.md#what-ran-on-a-real-project) gives the record.
+- The GPU check is on by default.
+  It asks the sandbox which GPUs it sees, and a wrong list removes the sandbox.
+  The GPU sandboxes on that VM started, and `nvidia-smi` in them showed the L4.
+- A host with more than one GPU is not proven, and a GPU type other than the L4 is not proven.
+  The `cdi` driver is not proven.
+  A GPU that a program outside boxfork uses is not proven.
+- `boxfork info` on that VM showed that sandboxes are kept from the metadata service.
+  The record does not show a sandbox that asked the service.
+  Nobody ran the daemon on a real AWS account.
+  The block is also not proven on Docker with nftables.
+- The e2e workflow runs the daemon on an x86_64 GitHub runner, with Docker and gVisor, and with no GPU.
+  [testing.md](testing.md#what-ci-runs) gives that run.
+- The other runs on a real engine were on Docker with gVisor on arm64, in a nested virtual machine, and on Podman.
 - The tests of the rules in this page use the test engine. [testing.md](testing.md) says what the test engine cannot show.
