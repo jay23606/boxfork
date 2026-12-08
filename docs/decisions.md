@@ -33,6 +33,7 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 22 | The async Python client has its own HTTP code on asyncio and the standard library. Both clients get their requests and answers from one module | Accepted on 6 December 2026 |
 | 23 | Releases on GitHub Releases and GHCR, attested with the artifact attestations of GitHub | Accepted on 6 December 2026. No release is published yet. |
 | 24 | A terminal session is an exec of the engine on a terminal, over one upgraded connection with frames | Accepted on 7 December 2026. On a daemon only. |
+| 25 | One command puts an agent in a sandbox: a CLI feature, a snapshot as its cache, and the key only in the session | Accepted on 8 December 2026 |
 
 ## 1. Sandboxes for agents first, open source, on your own machine
 
@@ -749,3 +750,108 @@ The first question was thus whether a session goes that way.
 - A WebSocket. Not selected: see the reason above.
 - Two routes, one for each direction. Not selected: see the reason above.
 - The frames of the helper, [internal/guest/proto.go](../internal/guest/proto.go), for the session as well. Not selected: those types mean standard output, standard error and a signal, which a terminal does not have. One name for one thing (decision 15).
+
+## 25. One command puts an agent in a sandbox: a CLI feature, a snapshot as its cache, and the key only in the session
+
+**Context.** A person who finds boxfork has a project and an agent, and no sandbox.
+The parts of the work exist: create, a setup command, a snapshot, a file copy and a session (decision 24).
+Nobody put them together, so the first steps of a new user were five commands and a page of documentation.
+
+The question is where that one command belongs, and what it is permitted to keep.
+
+**Decision.**
+
+- `boxfork run` is a command of the CLI and not a route of the daemon.
+  It is the calls that exist, in one order.
+  These are the calls: create, the setup, the snapshot, the file copy, the session, and the copy back.
+  [../cmd/boxfork/run.go](../cmd/boxfork/run.go) is the whole feature. The HTTP API does not change.
+- A recipe is a preset of three flags: `--image`, `--setup` and the program on the line.
+  The table `recipes` in that file is the whole list, and it has `claude` and `codex`.
+  `--image` with `--setup` and a program is the same mechanism with no name.
+- The snapshot of the setup is the cache.
+  The first run of an image and a setup line installs the program and keeps the sandbox as a snapshot.
+  Each run after it creates its sandbox from that snapshot.
+  The metadata `boxfork.run.setup` holds a hash of the image and the setup line, and `boxfork.run.recipe` holds the name.
+  The command finds the cache by that metadata and never by a name or an identifier.
+  `--fresh` ignores the snapshot that is there and keeps a new one.
+- A value of `--env` goes into the request that starts the program and into no other request.
+  It is not in the create, not in the setup, and not in the snapshot or its metadata.
+  It is not in the state file of the daemon, and not in the log of the daemon.
+  Nothing of the environment of the person reaches the sandbox unless `--env` names it.
+- The sandbox is kept when the program ends.
+  The command writes the identifier of the sandbox, the command that gets the work, and the command that removes it.
+  `--out` copies `/work` to a directory of the machine, and `--rm` removes the sandbox.
+- The command never destroys work.
+  A program that does not end by itself, and a copy back that fails, keep the sandbox whatever `--rm` says.
+- A run that fails before the program started leaves nothing.
+  A run that fails after the setup keeps the snapshot of that setup, because the setup finished and the cache is whole.
+
+**Reason.**
+
+- **A CLI feature, not a route.** Each part of a run is a route that exists, and the daemon needs none of the new knowledge.
+  The directory to copy, the variables to pass and the place for the work are all on the machine of the person.
+  A route must carry the files of the project up to the daemon before it can do any of this.
+  The daemon also stays one small binary with no new state (decision 3), and a control service forwards each call as it is.
+  The cost is that each client must write the order for itself; the Python SDK can add it later.
+- **A snapshot as the cache, not an image.** The daemon keeps snapshots already, and it starts a sandbox from one in 139 ms.
+  An image of the agent needs a build tool, a registry and a name that two people can collide on.
+  A snapshot needs none of these, and the person removes it with `boxfork rmsnapshot`.
+- **The metadata, not a name.** A name in a shared space is a collision and a trust problem.
+  A snapshot of somebody else with the right name becomes the program that runs.
+  A hash of the image and the setup line is the identity of the cache.
+  The person cannot set it by mistake.
+- **The cache before the project.** The command takes the snapshot before it copies the directory.
+  Each later run of the recipe starts from that snapshot, so work of one person in it goes to the next run.
+  The order makes that impossible.
+- **The key in the session only.** The three other places are each a place that outlives the run or that a second person reads.
+  A snapshot is shared by every later run of the recipe.
+  The state file stays after the sandbox goes, and the log of the daemon goes to the journal of the machine.
+  A value of the session exists in the memory of the daemon, while the session runs, and in the environment of the program.
+  The sandbox itself does not get the value, so a command that runs in the same sandbox later does not see it.
+- **The sandbox is kept.** The work of an agent is in the sandbox, and the person is the one who decides what to do with it.
+  A command that removes the sandbox by default loses an hour of work to a wrong flag.
+  The cost is a sandbox that waits for its timeout, which the end message names.
+- **One session for `shell` and for `run`.** The program of a run is a program that a person talks to.
+  Each rule of a session is thus a rule of a run.
+  These are the rules: the terminal, the raw mode, the size, the piped input and the exit status.
+  `session` in [../cmd/boxfork/shell.go](../cmd/boxfork/shell.go) is that code, and both commands call it.
+
+**Cost.**
+
+- The copy is one request for each file, as `boxfork cp` is.
+  A directory of 10000 files or of 1 GiB is thus refused before the first file goes, and the message names `--dir` and `--no-copy`.
+  A directory of a million files is a message and not a wait.
+- An empty directory of the project is not in the sandbox. The helper makes the directories of each file that arrives, and nothing makes the others.
+- A symlink is not copied and not followed, inward and outward.
+  A project that needs a link does not work in the sandbox.
+  The gain is that a link to a key of the person puts no key in the sandbox.
+- The command that the end prints needs `tar` in the image.
+  The two images of the recipes hold it, and `--out` copies the work with the file copy of boxfork, which needs nothing in the image.
+  `boxfork cp` gets one file, and no command of boxfork copies a directory out of a sandbox.
+- The timeout of the sandbox is the default of the daemon, which is 5 minutes.
+  That is short for an agent, and the person must give `--timeout`.
+  A default of its own for this command is a second default for one thing (decision 15).
+- A control service, and a cluster on Kubernetes, hold no session (decision 24).
+  The command learns this only when it opens the session, which is after the setup.
+  It then removes the sandbox and the snapshot that it made and writes the refusal of the daemon.
+  The CLI cannot know it beforehand: no field of `GET /v1/info` says it, and a request that asks is a request that starts a session.
+- Each `--fresh` keeps one more snapshot. The run after it uses the newest, and the person removes the others.
+- The recipes name a floating image tag and the newest version of a package.
+  A run of a recipe is thus not the same two weeks later, and a registry that is down stops the first run of it.
+  The second run of the same recipe needs no registry at all.
+
+**Other choices.**
+
+- A route `POST /v1/runs` in the daemon. Not selected: see the reason above.
+- A tar of the project in one request, which a command in the sandbox then unpacks.
+  Not selected: it needs `tar` in the image for the copy in, which is the one step that must work in each image.
+  The file copy of the daemon needs nothing in the sandbox.
+- A request that asks whether the address holds a session, before the setup.
+  Not selected: the route that opens a session is the only answer.
+  A request to it with an identifier that nobody has can reach a sandbox of somebody else.
+  An answer in `GET /v1/info` is a change of the HTTP API, which this feature does not need (see [../CONTRIBUTING.md](../CONTRIBUTING.md#the-http-api)).
+- The setup through a session, for an earlier refusal on a control service.
+  Not selected: a session gives no streamed output of two kinds and no timeout of its own.
+  `boxfork exec` shows a command and its status to the person already.
+- `--out` by default, or `--rm` by default. Not selected: the first writes to the directory of the person without a word, and the second destroys the work.
+- An image for each agent, built by the project. Not selected: a build tool, a registry and a release of each image, for what one setup line does.

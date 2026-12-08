@@ -334,6 +334,8 @@ Other scripts do checks only, through a client:
 |---|---|---|
 | [scripts/proof/journey.sh](../scripts/proof/journey.sh) | The CLI and the Python SDK, through [scripts/proof/sdk_cli.py](../scripts/proof/sdk_cli.py) | The features that a user meets first. See [What CI runs](#what-ci-runs). |
 | [scripts/proof/shell.sh](../scripts/proof/shell.sh) | The CLI, through a pipe and through a real pseudo-terminal ([scripts/proof/shell_pty.py](../scripts/proof/shell_pty.py)) | A session in a sandbox, with a terminal and without one. See [What CI runs](#what-ci-runs). |
+| [scripts/proof/run.sh](../scripts/proof/run.sh) | The CLI, with a stand-in for an agent that the setup line writes | `boxfork run`: the setup, its snapshot as the cache, the project in `/work`, a value of `--env`, `--out`, `--rm` and an interrupt. See [What `run.sh` proves](#what-runsh-proves). |
+| [scripts/proof/recipes.sh](../scripts/proof/recipes.sh) | The CLI, with the recipes `claude` and `codex` | Each recipe installs its program from a real package registry, and the program then gives its version. The image holds `git` and the certificates of the authorities. |
 | [scripts/proof/mcp_e2e.py](../scripts/proof/mcp_e2e.py) | `boxfork mcp` over its standard input and output | The ten MCP tools, as an agent uses them. |
 | [scripts/proof/toolkit_e2e.py](../scripts/proof/toolkit_e2e.py) | `boxfork.Toolkit`, with a scripted model | The tool kit for any LLM. No model API and no API key. |
 | [scripts/proof/aio_e2e.py](../scripts/proof/aio_e2e.py) | `boxfork.aio`, the async Python client | Many sandboxes from one event loop, and the connections that the client keeps. |
@@ -353,6 +355,8 @@ It starts a control service and two test servers, and does its checks through th
 - No sandbox and no pool at the start. The first check of each script fails if a container of boxfork runs.
 - Access to a registry for the image, `ubuntu:24.04` by default.
 - For `pool.sh`: the default limit `--max-pooled 64`, and snapshots that work on the host.
+- For `run.sh`: the journal of the service, which it reads for a value that must not be there. It also needs `base64`.
+- For `recipes.sh`: access to the npm registry, and about 2 minutes for the two installs.
 
 **Caution:** Use a machine that has no sandboxes that you want to keep. The scripts restart the daemon and kill containers.
 
@@ -420,6 +424,28 @@ The script counts the processes `/.boxfork/guest serve` in a container. One such
 
 [performance.md](performance.md) gives the numbers that these scripts measured.
 
+### What `run.sh` proves
+
+The script proves `boxfork run` with a stand-in for an agent: the setup line writes the program.
+Thus it needs no key of a model and no package registry.
+[recipes.sh](../scripts/proof/recipes.sh) proves the two real recipes in a job of its own.
+
+| Section | What it proves |
+|---|---|
+| Start | No container of boxfork runs. The daemon reports the isolation. No cache of this setup is there. |
+| 1. The first run | The setup runs, and its output goes to the error output of the command and not to its output. The run keeps one snapshot with the mark of the setup, and it names that snapshot. |
+| 2. The project | The program starts in `/work` and gets the arguments of the line. The files and the directories of the project are there. The link that points outside the project is not, and the file that it names is nowhere in `/work`. The kernel in the sandbox is gVisor's own. |
+| 3. The end | The end names the sandbox and says when it goes. The command that gets the work runs as it is printed, and the work comes out with the file that the program wrote. The command that removes the sandbox also runs as it is printed. |
+| 4. The second run | It does no setup, keeps no second cache, and is faster than the first. The difference is the setup and the snapshot. `--rm` leaves no sandbox and no container. |
+| 5. `--fresh` | It does the setup again and keeps a second cache. The run after it uses the newest and does no setup. `--no-copy` copies no project. |
+| 6. The exit status | The status of the program is the status of the command. |
+| 7. A pipe | A run whose input is a pipe reaches the program and ends. |
+| 8. A value of `--env` | It is in the environment of the program. It is in none of these: the output of the command, the state file of the daemon, `boxfork ls --json`, the metadata of a snapshot, the container of the sandbox, the journal of the daemon, and the environment of the first process of the sandbox. A command that runs in the same sandbox later does not see it. |
+| 9. `--out` | The file that the program wrote and the files of the project come back. A directory that holds something is refused, and the refusal starts nothing. |
+| 10. An interrupt | A run that gets `SIGINT` during the setup leaves no sandbox, no container and no cache of that setup. |
+| 11. A program that destroys its own filesystem | A program that removes the whole filesystem of its sandbox ends. The daemon runs, the machine has its files, and the engine answers. A run from the cache works at once after it. |
+| 12. The end | No sandbox, no container and no cache of the script are left. |
+
 ### When you write a proof script
 
 - Start with a comment that says what the script proves, and give an example command.
@@ -473,11 +499,16 @@ The job `one daemon, end to end` does these steps in sequence:
 1. It builds a release with `make dist`.
 2. It installs the release with [scripts/install.sh](../scripts/install.sh) `--from` the archive, `--isolation gvisor` and `--require-daemon`. The installer adds gVisor to Docker.
 3. It runs a container with the runtime `runsc` and keeps the output of `dmesg`. This is the evidence that gVisor works on the runner.
-4. It runs the proof scripts one after the other: `journey.sh`, `shell.sh`, `mcp_e2e.py`, `toolkit_e2e.py`, `aio_e2e.py`, `pool.sh`, `conn.sh`, `reset.sh` and `reset-faults.sh`.
+4. It runs the proof scripts one after the other: `journey.sh`, `shell.sh`, `run.sh`, `mcp_e2e.py`, `toolkit_e2e.py`, `aio_e2e.py`, `pool.sh`, `conn.sh`, `reset.sh` and `reset-faults.sh`.
 5. It makes sure that no container of boxfork is left.
 6. If a step failed, it uploads the logs of the scripts and of the daemon as the artifact `proof-logs`.
 
 The proof scripts use their default values. The API key stays in `/var/lib/boxfork/api-key`, and the workflow hides it in the logs.
+
+The job `the recipes of boxfork run` installs a release on a runner of its own and runs [scripts/proof/recipes.sh](../scripts/proof/recipes.sh).
+It is not one of the required checks.
+Each recipe installs a real program from a real package registry, and a registry that is down must not block each pull request.
+The job `one daemon, end to end` proves the command itself with a stand-in for an agent.
 
 The job `control service with two daemons` runs [scripts/proof/control-phase3.sh](../scripts/proof/control-phase3.sh). It needs no engine.
 
@@ -554,6 +585,8 @@ It also makes sure that five pages of the site answer with 200.
 | Fork | `journey.sh` 5: each copy has the files, and a write in one copy does not reach the others. `mcp_e2e.py`: `sandbox_fork`. |
 | Warm pool | `pool.sh`: all sections. `journey.sh` 9: a create through the SDK gets a container that ran before the request. |
 | Kept connection | `conn.sh`: all sections. |
+| A program in a fresh sandbox (`boxfork run`) | `run.sh`: all sections. The setup that runs one time, the snapshot that is the cache, `--fresh`, the project in `/work`, the exit status, a value of `--env` that is in no place that boxfork keeps, `--out`, `--rm`, the commands that the end prints, an interrupt during the setup, and a program that destroys the filesystem of its own sandbox. `make test-go`: the tests of `cmd/boxfork` for the order of the calls, the bounds of the copy, the links it leaves and each way out. |
+| The recipes of `boxfork run` | `recipes.sh`, in a job that is not required: each recipe installs its program and the program gives its version. |
 | Terminal session | `shell.sh`: all sections. A session through a pipe, a session on a real pseudo-terminal, the size and a change of it, SIGWINCH, Ctrl-C, the settings of the client's terminal, the exit status, a kill under a session, a suspended sandbox that wakes, and a client that goes away. |
 | Session without a terminal | `shell.sh` 1, 1a, 1b and 1c: the two outputs apart, every byte of a binary file, a large output whole, and a pipe that ends while a command still runs. Section 1c also runs the documented example `boxfork shell --no-tty <sandbox> -- make 2> errors.txt` at a keyboard, and reads the file. |
 | The input of a session | `shell.sh` 1d: a paste of one mebibyte arrives whole, with its checksum, and a script of 300 KB on a pipe into `--tty` ends the session. |

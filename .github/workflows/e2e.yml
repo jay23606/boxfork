@@ -73,6 +73,12 @@ jobs:
           sudo env URL="$URL" ISOLATION=gvisor RESTART="systemctl restart boxfork" \
             sh -c 'KEY="$(cat /var/lib/boxfork/api-key)" exec sh scripts/proof/shell.sh' 2>&1 | tee "$LOGS/shell.log"
 
+      - name: "a program in a fresh sandbox (scripts/proof/run.sh)"
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          sudo env URL="$URL" ISOLATION=gvisor \
+            sh -c 'KEY="$(cat /var/lib/boxfork/api-key)" exec sh scripts/proof/run.sh' 2>&1 | tee "$LOGS/run.log"
+
       - name: "MCP over stdio (scripts/proof/mcp_e2e.py)"
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
@@ -136,6 +142,46 @@ jobs:
         with:
           name: proof-logs
           path: proof-logs/
+
+  # The recipes of "boxfork run" install a real program from a real package
+  # registry. A registry that is down or slow must not block every pull
+  # request, so this is a job of its own and not one of the required checks.
+  # The job "one daemon, end to end" proves the command itself, with a
+  # stand-in for an agent and no registry.
+  recipes:
+    name: the recipes of boxfork run
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      URL: http://127.0.0.1:7070
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: build and install a release
+        run: |
+          make dist VERSION="ci-${GITHUB_SHA::12}"
+          sudo sh dist/install.sh --from dist/boxfork-linux-amd64.tar.gz \
+            --isolation gvisor --require-daemon
+      - name: hide the API key in the logs
+        run: echo "::add-mask::$(sudo cat /var/lib/boxfork/api-key)"
+
+      - name: "each recipe installs its program (scripts/proof/recipes.sh)"
+        run: |
+          sudo env URL="$URL" \
+            sh -c 'KEY="$(cat /var/lib/boxfork/api-key)" exec sh scripts/proof/recipes.sh'
+
+      - name: nothing of boxfork is left
+        if: ${{ !cancelled() }}
+        run: |
+          left="$(sudo docker ps -aq --filter label=boxfork.managed=true)"
+          if [ -n "$left" ]; then
+            sudo docker ps -a --filter label=boxfork.managed=true
+            exit 1
+          fi
+          echo "no container of boxfork is left"
 
   clusters:
     name: control service with two daemons
