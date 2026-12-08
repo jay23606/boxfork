@@ -516,7 +516,7 @@ if command -v ss >/dev/null 2>&1; then
 	# Every connection of the daemon that is open now, and the session is
 	# one of them: a check that reads the first socket with a timer cannot
 	# fail for the session alone.
-	ss -tno state established "sport = :$port" 2>/dev/null >"$T/socks"
+	ss -tno state established "sport = :$port" 2>/dev/null | tail -n +2 >"$T/socks"
 	open=$(wc -l <"$T/socks" | tr -d ' ')
 	withka=$(grep -c keepalive "$T/socks")
 	ka="$(sed -n 's/.*timer:(\(keepalive[^)]*\)).*/\1/p' "$T/socks" | head -n 1)"
