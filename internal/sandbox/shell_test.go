@@ -9,6 +9,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -460,76 +461,176 @@ func TestAHangUpAsksTheHelperAndEndsOneSession(t *testing.T) {
 // A sandbox whose helper does not know the command gets the hangup the old
 // way: a line of shell that the daemon of that build used, with the mark of
 // the session in it.
+//
+// A helper that knows the command answers one line, OK or ERR. One of an
+// earlier build writes its usage to the error output and answers nothing,
+// so the answer of the protocol says which build the sandbox has and the
+// words of the message are not read. The exit status of the line of shell
+// is read as well: a hangup that failed must not be reported as done.
 func TestAHangUpInASandboxOfAnEarlierBuildUsesAShell(t *testing.T) {
+	for _, tc := range []struct {
+		what    string
+		says    string
+		exit    int
+		stderr  string
+		wantErr string
+	}{
+		{what: "the usage of the old helper", says: `guest: unknown command "hangup"`},
+		{what: "a message in other words", says: "guest: no such thing"},
+		{what: "nothing at all", says: ""},
+		{
+			what: "an image without tr", says: `guest: unknown command "hangup"`,
+			exit: 1, stderr: "this image has no tr", wantErr: "this image has no tr",
+		},
+	} {
+		t.Run(tc.what, func(t *testing.T) {
+			e := setup(t, 0, nil)
+			sb := mustCreate(t, e.m, CreateRequest{})
+			var envs [][]string
+			e.eng.TTYHook = func(_ string, spec engine.ExecSpec, _, _ uint16) *engine.ExecStream {
+				envs = append(envs, spec.Env)
+				return nil
+			}
+			sh, _ := session(t, e.m, sb.ID, ShellRequest{Terminal: true})
+
+			var mu sync.Mutex
+			var asked int
+			var ran []guest.RunSpec
+			e.eng.ExecIn = func(_ string, spec engine.ExecSpec) *engine.ExecStream {
+				switch {
+				case len(spec.Argv) >= 2 && spec.Argv[1] == "hangup":
+					// What a helper of the build before answers: its usage
+					// on the error output, and no answer at all.
+					mu.Lock()
+					asked++
+					mu.Unlock()
+					s := newStandIn(tc.says)
+					s.toDaemon.Close()
+					return s.stream
+				case isServe(spec):
+					s := newStandIn("")
+					go func() {
+						s.hello()
+						for {
+							typ, id, p, err := guest.ReadMux(s.fromDaemon)
+							if err != nil {
+								return
+							}
+							if typ != guest.FrameSpec {
+								continue
+							}
+							var got guest.RunSpec
+							json.Unmarshal(p, &got)
+							mu.Lock()
+							ran = append(ran, got)
+							mu.Unlock()
+							started, _ := json.Marshal(guest.Started{PID: 7})
+							exit, _ := json.Marshal(guest.Exit{ExitCode: tc.exit})
+							guest.WriteMux(s.toDaemon, guest.FrameStarted, id, started)
+							if tc.stderr != "" {
+								guest.WriteMux(s.toDaemon, guest.FrameStderr, id, []byte(tc.stderr))
+							}
+							guest.WriteMux(s.toDaemon, guest.FrameExit, id, exit)
+						}
+					}()
+					return s.stream
+				}
+				return nil
+			}
+
+			err := sh.HangUp(context.Background())
+			switch {
+			case tc.wantErr == "" && err != nil:
+				t.Fatalf("the hangup in a sandbox of an earlier build: %v", err)
+			case tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)):
+				t.Fatalf("the hangup gave %v, want an error that says %q", err, tc.wantErr)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if asked != 1 {
+				t.Fatalf("the daemon asked the helper's command %d times, want 1", asked)
+			}
+			if len(ran) != 1 {
+				t.Fatalf("the daemon ran %d commands the old way, want 1: %+v", len(ran), ran)
+			}
+			mark := SessionEnv + "=" + markOf(t, envs[0])
+			if ran[0].Env[hangUpEnv] != mark {
+				t.Fatalf("the line of shell was given %q, want %q", ran[0].Env[hangUpEnv], mark)
+			}
+			for _, want := range []string{"/proc/", "kill -HUP", "command -v"} {
+				if !strings.Contains(ran[0].Cmd, want) {
+					t.Fatalf("the line of shell %q does not hold %q", ran[0].Cmd, want)
+				}
+			}
+		})
+	}
+}
+
+// A helper that answers ERR could not do the hangup, and the daemon must
+// not report it as done: what the session left is still running.
+func TestAHangUpTheHelperCouldNotDoIsAFailure(t *testing.T) {
 	e := setup(t, 0, nil)
 	sb := mustCreate(t, e.m, CreateRequest{})
-	var envs [][]string
-	e.eng.TTYHook = func(_ string, spec engine.ExecSpec, _, _ uint16) *engine.ExecStream {
-		envs = append(envs, spec.Env)
-		return nil
+	sh, _ := session(t, e.m, sb.ID, ShellRequest{Terminal: true})
+	e.eng.HangUpAnswer = func(string, string) string { return guest.HangUpErr + " /proc lists no processes" }
+
+	err := sh.HangUp(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "no processes") {
+		t.Fatalf("the hangup gave %v, want an error that says what the helper said", err)
 	}
+	if open := e.eng.TTYsOpen(); open != 1 {
+		t.Fatalf("%d terminals are open, want 1: the helper did nothing", open)
+	}
+}
+
+// A hangup while a reset is under way waits for that reset. A reset gives
+// the sandbox another container, and the processes of the session go with
+// the container they ran in; a reset that fails leaves them where they
+// are, and the hangup must reach them there.
+func TestAHangUpDuringAResetWaitsForIt(t *testing.T) {
+	e := setup(t, 0, nil)
+	ctx := context.Background()
+	sb := mustCreate(t, e.m, CreateRequest{})
+	snap := mustSnapshot(t, e.m, sb.ID)
 	sh, _ := session(t, e.m, sb.ID, ShellRequest{Terminal: true})
 
-	var mu sync.Mutex
-	var asked int
-	var ran []guest.RunSpec
-	e.eng.ExecIn = func(_ string, spec engine.ExecSpec) *engine.ExecStream {
-		switch {
-		case len(spec.Argv) >= 2 && spec.Argv[1] == "hangup":
-			// What a helper of the build before answers, and how it ends.
-			mu.Lock()
-			asked++
-			mu.Unlock()
-			s := newStandIn(`guest: unknown command "hangup"`)
-			s.toDaemon.Close()
-			return s.stream
-		case isServe(spec):
-			s := newStandIn("")
-			go func() {
-				s.hello()
-				for {
-					typ, id, p, err := guest.ReadMux(s.fromDaemon)
-					if err != nil {
-						return
-					}
-					if typ != guest.FrameSpec {
-						continue
-					}
-					var got guest.RunSpec
-					json.Unmarshal(p, &got)
-					mu.Lock()
-					ran = append(ran, got)
-					mu.Unlock()
-					started, _ := json.Marshal(guest.Started{PID: 7})
-					exit, _ := json.Marshal(guest.Exit{})
-					guest.WriteMux(s.toDaemon, guest.FrameStarted, id, started)
-					guest.WriteMux(s.toDaemon, guest.FrameExit, id, exit)
-				}
-			}()
-			return s.stream
+	// The boot of the new container waits, and then it fails: the sandbox
+	// keeps the container it has, and the program of the session with it.
+	held, release := make(chan struct{}), make(chan struct{})
+	var armed atomic.Bool
+	armed.Store(true)
+	e.eng.BeforeExec = func(_ context.Context, spec engine.ExecSpec) error {
+		if len(spec.Argv) == 2 && spec.Argv[1] == "version" && armed.CompareAndSwap(true, false) {
+			close(held)
+			<-release
+			return errors.New("the new container does not answer")
 		}
 		return nil
 	}
+	reset := make(chan error, 1)
+	go func() {
+		_, err := e.m.Reset(ctx, sb.ID, ResetRequest{Snapshot: snap.ID})
+		reset <- err
+	}()
+	<-held
 
-	if err := sh.HangUp(context.Background()); err != nil {
-		t.Fatalf("the hangup in a sandbox of an earlier build: %v", err)
+	hangUp := make(chan error, 1)
+	go func() { hangUp <- sh.HangUp(ctx) }()
+	select {
+	case err := <-hangUp:
+		t.Fatalf("the hangup was answered while the reset was under way: %v", err)
+	case <-time.After(100 * time.Millisecond):
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	if asked != 1 {
-		t.Fatalf("the daemon asked the helper's command %d times, want 1", asked)
+
+	close(release)
+	if err := <-reset; err == nil {
+		t.Fatal("the reset of a container that does not answer was reported as done")
 	}
-	if len(ran) != 1 {
-		t.Fatalf("the daemon ran %d commands the old way, want 1: %+v", len(ran), ran)
+	if err := <-hangUp; err != nil {
+		t.Fatalf("the hangup after a reset that failed: %v", err)
 	}
-	mark := SessionEnv + "=" + markOf(t, envs[0])
-	if ran[0].Env[hangUpEnv] != mark {
-		t.Fatalf("the line of shell was given %q, want %q", ran[0].Env[hangUpEnv], mark)
-	}
-	for _, want := range []string{"/proc/", "kill -HUP", "command -v"} {
-		if !strings.Contains(ran[0].Cmd, want) {
-			t.Fatalf("the line of shell %q does not hold %q", ran[0].Cmd, want)
-		}
+	if open := e.eng.TTYsOpen(); open != 0 {
+		t.Fatalf("%d terminals are open after the hangup, want 0", open)
 	}
 }
 

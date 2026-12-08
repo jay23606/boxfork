@@ -260,20 +260,27 @@ func (s *Shell) HangUp(ctx context.Context) error {
 // it then. It is not best effort about the sending: a hangup that could not
 // be sent is an error, never an answer that it was done.
 func (m *Manager) HangUp(ctx context.Context, id, mark string) error {
-	containerID, err := m.hangUpTarget(id, mark)
+	containerID, err := m.hangUpTarget(ctx, id, mark)
 	if containerID == "" {
 		return err
 	}
 	// The helper does the work; it needs nothing of the image.
-	line, err := m.askAs(ctx, containerID, "", hangUpWait, "hangup", mark)
+	hctx, cancel := context.WithTimeout(ctx, hangUpWait)
+	defer cancel()
+	line, err := m.askAs(hctx, containerID, "", hangUpWait, "hangup", mark)
 	if err != nil {
-		if strings.Contains(err.Error(), "unknown command") {
-			// A sandbox of an earlier build carries a helper without the
-			// command. A line of shell is what the daemon of that build
-			// used, and it is still what this sandbox understands.
-			return m.hangUpWithShell(ctx, id, mark)
+		if hctx.Err() != nil {
+			// The helper did not answer in time, or the caller gave up.
+			// That says nothing about which build the sandbox has.
+			return fmt.Errorf("the sandbox could not end what the terminal session left: %w", err)
 		}
-		return fmt.Errorf("the sandbox could not end what the terminal session left: %w", err)
+		// No answer line at all. A helper that knows the command answers
+		// one, OK or ERR; a helper of an earlier build writes its usage to
+		// the error output and answers nothing. So the answer of the
+		// protocol says which build this sandbox has, and the words of the
+		// message are not read. A line of shell is what the daemon of that
+		// build used, and it is still what this sandbox understands.
+		return m.hangUpWithShell(ctx, id, mark)
 	}
 	if word, detail, _ := strings.Cut(line, " "); word != guest.HangUpOK {
 		return fmt.Errorf("the sandbox could not end what the terminal session left: %s", detail)
@@ -328,26 +335,45 @@ func (m *Manager) sendPendingHangUps(ctx context.Context, id string) {
 
 // hangUpTarget gives the container to send a hangup to. An empty container
 // and no error means that there is nothing left to end.
-func (m *Manager) hangUpTarget(id, mark string) (string, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	rec, ok := m.boxes[id]
-	switch {
-	case !ok || rec.hidden():
-		// The sandbox is gone, and what the session ran went with it.
-		return "", nil
-	case rec.resetDone != nil || rec.State == StateSuspended || rec.ContainerID == "":
-		// A reset gives the sandbox another container, and a suspended
-		// sandbox has none at all. Either way the processes of the session
-		// went with the container they ran in.
-		return "", nil
-	case rec.State == StatePaused:
-		// Every process of a paused sandbox is frozen and no command runs
-		// in it. So the hangup waits for the resume, and it is not done.
-		rec.addHangUp(mark)
-		return "", fmt.Errorf("the sandbox is paused, so what the terminal session left is not ended yet; the daemon ends it when the sandbox resumes")
+func (m *Manager) hangUpTarget(ctx context.Context, id, mark string) (string, error) {
+	for {
+		m.mu.Lock()
+		rec, ok := m.boxes[id]
+		switch {
+		case !ok || rec.hidden():
+			// The sandbox is gone, and what the session ran went with it.
+			m.mu.Unlock()
+			return "", nil
+		case rec.resetDone != nil:
+			// A reset that works gives the sandbox another container, and
+			// the processes of the session go with the container they ran
+			// in. A reset that fails leaves them where they are. So this
+			// waits for the reset and looks again, as a command does.
+			wait := rec.resetDone
+			m.mu.Unlock()
+			select {
+			case <-wait:
+			case <-ctx.Done():
+				return "", fmt.Errorf("what the terminal session left is not ended: %w", ctx.Err())
+			}
+		case rec.State == StateSuspended || rec.ContainerID == "":
+			// A suspended sandbox has no container, so the processes of the
+			// session went with the one it had.
+			m.mu.Unlock()
+			return "", nil
+		case rec.State == StatePaused:
+			// Every process of a paused sandbox is frozen and no command
+			// runs in it. So the hangup waits for the resume, and it is not
+			// done.
+			rec.addHangUp(mark)
+			m.mu.Unlock()
+			return "", fmt.Errorf("the sandbox is paused, so what the terminal session left is not ended yet; the daemon ends it when the sandbox resumes")
+		default:
+			containerID := rec.ContainerID
+			m.mu.Unlock()
+			return containerID, nil
+		}
 	}
-	return rec.ContainerID, nil
 }
 
 // hangUpWithShell sends the hangup to a sandbox whose helper does not have

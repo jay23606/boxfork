@@ -995,6 +995,77 @@ func TestAShellSessionThatEndsIsNotHeldByUnreadInput(t *testing.T) {
 	awaitNoExtraGoroutine(t, before, "the program ended while input of the client was unread")
 }
 
+// broken is a connection whose writes fail once a test breaks it, while its
+// read side stays open: the client is still there and the daemon can no
+// longer write to it.
+type broken struct {
+	net.Conn
+	gone atomic.Bool
+}
+
+func (c *broken) Write(p []byte) (int, error) {
+	if c.gone.Load() {
+		return 0, errors.New("the connection is gone")
+	}
+	return c.Conn.Write(p)
+}
+
+// breaking hands the connection of a session over as a broken one, and
+// gives it to the test.
+type breaking struct {
+	http.ResponseWriter
+	conns chan<- *broken
+}
+
+func (b breaking) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, _, err := b.ResponseWriter.(http.Hijacker).Hijack()
+	if err != nil {
+		return nil, nil, err
+	}
+	c := &broken{Conn: conn}
+	b.conns <- c
+	return c, bufio.NewReadWriter(bufio.NewReader(c), bufio.NewWriter(c)), nil
+}
+
+// A session the daemon can no longer write to ends the program in the
+// sandbox, although the client never closed its side. The person is what
+// ended when the terminal they read went away: the program must not be
+// left running, and the engine is not asked for a status that there is
+// nobody to tell.
+func TestAShellSessionTheDaemonCannotWriteToEndsTheProgram(t *testing.T) {
+	c := newServer(t, nil)
+	sb := c.create(nil)
+	p := newScripted(5, nil)
+	st := p.stream()
+	var waits atomic.Int32
+	st.Wait = func(context.Context) (int, error) {
+		waits.Add(1)
+		return 5, nil
+	}
+	c.eng.TTYHook = func(string, engine.ExecSpec, uint16, uint16) *engine.ExecStream { return st }
+	conns := make(chan *broken, 1)
+	api := c.srv.Handler()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		api.ServeHTTP(breaking{w, conns}, r)
+	}))
+	t.Cleanup(ts.Close)
+	cl := &client{t: t, base: ts.URL, key: c.key, eng: c.eng, srv: c.srv}
+
+	s := cl.openTerm(sb.ID, nil)
+	conn := <-conns
+	p.show("alive")
+	s.awaitShown("alive")
+
+	// From here the daemon cannot write, and the client sends nothing and
+	// does not close its side either.
+	conn.gone.Store(true)
+	p.show("more")
+	awaitHangUp(cl, "the daemon could no longer write to the client")
+	if n := waits.Load(); n != 0 {
+		t.Fatalf("the daemon asked the engine for an exit status %d times, want 0", n)
+	}
+}
+
 // strict is a connection that fails every write once a deadline is put on
 // it. It stands for a client that is alive and reads slowly, such as
 // "boxfork shell sbx | less", whose socket stays full for longer than any
