@@ -828,9 +828,11 @@ The question is where that one command belongs, and what it is permitted to keep
 - The command that the end prints needs `tar` in the image.
   The two images of the recipes hold it, and `--out` copies the work with the file copy of boxfork, which needs nothing in the image.
   `boxfork cp` gets one file, and no command of boxfork copies a directory out of a sandbox.
+  A run with `--no-copy` has no `/work`, so its end offers `boxfork shell` in the place of that command.
 - The timeout of the sandbox is the default of the daemon, which is 5 minutes.
   That is short for an agent, and the person must give `--timeout`.
   A default of its own for this command is a second default for one thing (decision 15).
+  So the command writes one line about it instead, before the setup, where a sandbox goes in less than 30 minutes.
 - A control service, and a cluster on Kubernetes, hold no session (decision 24).
   The command learns this only when it opens the session, which is after the setup.
   It then removes the sandbox and the snapshot that it made and writes the refusal of the daemon.
