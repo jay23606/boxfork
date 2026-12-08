@@ -59,9 +59,16 @@ type outcome struct {
 	status         int
 }
 
+// commandWait bounds a command of the CLI in a test. A command that waits
+// for something that never comes must fail its own test and not time the
+// whole package out.
+const commandWait = 60 * time.Second
+
 func (c *cli) runWith(stdin string, args ...string) outcome {
 	c.t.Helper()
-	cmd := exec.Command(os.Args[0], args...)
+	ctx, cancel := context.WithTimeout(context.Background(), commandWait)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], args...)
 	cmd.Env = c.env
 	cmd.Stdin = strings.NewReader(stdin)
 	var out, errOut bytes.Buffer
@@ -70,6 +77,9 @@ func (c *cli) runWith(stdin string, args ...string) outcome {
 	var exit *exec.ExitError
 	if err != nil && !errors.As(err, &exit) {
 		c.t.Fatal(err)
+	}
+	if ctx.Err() != nil {
+		c.t.Fatalf("boxfork %v did not end in %v\nstdout: %q\nstderr: %q", args, commandWait, out.String(), errOut.String())
 	}
 	return outcome{out.String(), errOut.String(), cmd.ProcessState.ExitCode()}
 }

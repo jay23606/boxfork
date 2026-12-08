@@ -336,12 +336,36 @@ func serve(args []string) error {
 	// Sandboxes are left running: they are recorded and picked up again on
 	// the next start. Only the API stops.
 	log.Info("shutting down; sandboxes keep running")
-	shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := httpSrv.Shutdown(shutCtx); err != nil {
+	if err := stopServing(stopGrace, mgr.EndSessions, httpSrv.Shutdown); err != nil {
 		httpSrv.Close()
 	}
 	return nil
+}
+
+// stopGrace is how long the stop waits for the sessions to end, and then how
+// long it waits for the requests that are still running.
+const stopGrace = 5 * time.Second
+
+// stopServing ends the terminal sessions of the daemon and then stops the
+// API. Each step gets the whole grace, and the one for the requests starts
+// once the sessions are ended.
+//
+// A terminal session has an upgraded connection, which Shutdown does not
+// end: it waits for requests to finish and a session is not a request. Its
+// client loses the connection with this daemon all the same, so the program
+// of each session is ended first. The engine keeps the terminal of the exec
+// open, so nothing in the sandbox sees a hangup otherwise, and such a
+// program keeps its sandbox from being suspended.
+//
+// The two budgets are apart because each hangup is a command in a sandbox: a
+// sandbox that answers slowly must not take the time that the requests get.
+func stopServing(grace time.Duration, endSessions func(context.Context), shutdown func(context.Context) error) error {
+	sessCtx, cancelSessions := context.WithTimeout(context.Background(), grace)
+	endSessions(sessCtx)
+	cancelSessions()
+	shutCtx, cancel := context.WithTimeout(context.Background(), grace)
+	defer cancel()
+	return shutdown(shutCtx)
 }
 
 // serveOn serves over HTTPS when the server was given a certificate, and

@@ -76,6 +76,8 @@ A test controls the test engine with these fields and methods:
 | `OpenNetwork` | The network does not isolate the sandboxes. |
 | `OnCommit`, `OnRemove` | The test runs code in the middle of a commit or before a removal. |
 | `ExecHook`, `ExecIn` | The test replaces the helper for one call. This is the stand-in for a helper that lies or stops. |
+| `TTYHook`, `TTYs()`, `TTYsOpen()` | The test replaces the program of a session, counts the sessions that were started, and counts those whose program still runs. |
+| `HangUps()`, `HangUpAnswer`, `NoSessionsWhy` | The test reads the hangups the daemon sent, answers one itself, and makes an engine that holds no session. |
 | `GPUsSeen`, `Procs`, `DNSAnswer`, `OwnAnswer` | The test gives the answer of the helper commands that the test engine answers itself. |
 | `Containers()`, `Execs()`, `DNSCalls()`, `OwnCalls()` | The test reads what the manager asked the engine to do. |
 
@@ -85,6 +87,11 @@ The test engine cannot show these things. Each of them needs a real engine:
 - The network: no traffic between sandboxes, the name servers, the firewall rules.
 - A real commit of a container and a real image.
 - A real GPU.
+- A pseudo-terminal. The program of a session in the test engine is a scripted one in [enginetest/tty.go](../internal/engine/enginetest/tty.go).
+  It has no line mode and no signal from a key.
+  It does keep two things of a real engine. A program whose stream the daemon closed still runs, and only the hangup ends it.
+- A real `SIGHUP` to a process. The test engine ends the program of a session that the hangup names; the helper sends the signal only in a real sandbox.
+- The settings of a real terminal of the CLI. `cmd/boxfork` opens `/dev/ptmx` for that, which works on Linux and on macOS, and `shell.sh` does it on the engine.
 - Time. All timings on this project come from the proof scripts.
 
 ## How each kind of test works
@@ -326,6 +333,7 @@ Other scripts do checks only, through a client:
 | Script | Client | What it proves |
 |---|---|---|
 | [scripts/proof/journey.sh](../scripts/proof/journey.sh) | The CLI and the Python SDK, through [scripts/proof/sdk_cli.py](../scripts/proof/sdk_cli.py) | The features that a user meets first. See [What CI runs](#what-ci-runs). |
+| [scripts/proof/shell.sh](../scripts/proof/shell.sh) | The CLI, through a pipe and through a real pseudo-terminal ([scripts/proof/shell_pty.py](../scripts/proof/shell_pty.py)) | A session in a sandbox, with a terminal and without one. See [What CI runs](#what-ci-runs). |
 | [scripts/proof/mcp_e2e.py](../scripts/proof/mcp_e2e.py) | `boxfork mcp` over its standard input and output | The ten MCP tools, as an agent uses them. |
 | [scripts/proof/toolkit_e2e.py](../scripts/proof/toolkit_e2e.py) | `boxfork.Toolkit`, with a scripted model | The tool kit for any LLM. No model API and no API key. |
 | [scripts/proof/aio_e2e.py](../scripts/proof/aio_e2e.py) | `boxfork.aio`, the async Python client | Many sandboxes from one event loop, and the connections that the client keeps. |
@@ -465,7 +473,7 @@ The job `one daemon, end to end` does these steps in sequence:
 1. It builds a release with `make dist`.
 2. It installs the release with [scripts/install.sh](../scripts/install.sh) `--from` the archive, `--isolation gvisor` and `--require-daemon`. The installer adds gVisor to Docker.
 3. It runs a container with the runtime `runsc` and keeps the output of `dmesg`. This is the evidence that gVisor works on the runner.
-4. It runs the proof scripts one after the other: `journey.sh`, `mcp_e2e.py`, `toolkit_e2e.py`, `aio_e2e.py`, `pool.sh`, `conn.sh`, `reset.sh` and `reset-faults.sh`.
+4. It runs the proof scripts one after the other: `journey.sh`, `shell.sh`, `mcp_e2e.py`, `toolkit_e2e.py`, `aio_e2e.py`, `pool.sh`, `conn.sh`, `reset.sh` and `reset-faults.sh`.
 5. It makes sure that no container of boxfork is left.
 6. If a step failed, it uploads the logs of the scripts and of the daemon as the artifact `proof-logs`.
 
@@ -546,6 +554,13 @@ It also makes sure that five pages of the site answer with 200.
 | Fork | `journey.sh` 5: each copy has the files, and a write in one copy does not reach the others. `mcp_e2e.py`: `sandbox_fork`. |
 | Warm pool | `pool.sh`: all sections. `journey.sh` 9: a create through the SDK gets a container that ran before the request. |
 | Kept connection | `conn.sh`: all sections. |
+| Terminal session | `shell.sh`: all sections. A session through a pipe, a session on a real pseudo-terminal, the size and a change of it, SIGWINCH, Ctrl-C, the settings of the client's terminal, the exit status, a kill under a session, a suspended sandbox that wakes, and a client that goes away. |
+| Session without a terminal | `shell.sh` 1, 1a, 1b and 1c: the two outputs apart, every byte of a binary file, a large output whole, and a pipe that ends while a command still runs. Section 1c also runs the documented example `boxfork shell --no-tty <sandbox> -- make 2> errors.txt` at a keyboard, and reads the file. |
+| The input of a session | `shell.sh` 1d: a paste of one mebibyte arrives whole, with its checksum, and a script of 300 KB on a pipe into `--tty` ends the session. |
+| The terminal of the person | `shell.sh` 5, 5a and 5b: raw mode with a terminal in the sandbox, the line discipline that stays with `--no-tty`, and an output whose reader goes away while the program writes. |
+| The end of a session | `shell.sh` 10, 10a, 10b and 10c: a client that goes away, one that goes away while the program writes to its error output, an image without `tr` and `grep`, and a restart of the daemon. |
+| The limits of the hangup | `shell.sh` 10d: a job that a session left in the background carries the mark of that session, and a restart of the daemon keeps it. |
+| A client that reads slowly | `shell.sh` 12: a reader that reads nothing for 40 seconds gets all the output and the exit status, and the connection of a session has TCP keep-alive. |
 | Suspend and wake | `journey.sh` 8: the container of an idle sandbox goes, and a command wakes it with its files. `conn.sh` 9. |
 | Volumes | `journey.sh` 7: a file outlives its sandbox, and a read-only mount refuses a write. `reset.sh`: the volumes stay through a reset. |
 | Reset | `reset.sh` and `reset-faults.sh`: all sections. `journey.sh` 5, `mcp_e2e.py` and `toolkit_e2e.py`: the files of the snapshot under the same id. |

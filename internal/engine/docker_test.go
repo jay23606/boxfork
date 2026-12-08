@@ -2,6 +2,7 @@ package engine
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -38,7 +39,15 @@ type fakeAPI struct {
 	createName          string
 	archive             []byte
 	execBody            map[string]any
-	requests            []string
+	// execResizes are the sizes the driver asked for, each as "hxw".
+	execResizes []string
+	// execResizeFails makes the engine refuse each resize of an exec, as it
+	// does while the process has not started yet.
+	execResizeFails bool
+	// execRunning is whether exec inspect still reports the process running.
+	// It counts down: the first inspect while it is above zero says running.
+	execRunning int
+	requests    []string
 	// volumes are the engine's volumes by name, with their labels, and
 	// volumeInUse names one a container has mounted.
 	volumes     map[string]map[string]string
@@ -291,6 +300,32 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case p == "/containers/dead/exec":
 		f.fail(w, 409, "container dead is not running")
 
+	case p == "/exec/e1/resize" && r.Method == "POST":
+		q := r.URL.Query()
+		f.mu.Lock()
+		f.execResizes = append(f.execResizes, q.Get("h")+"x"+q.Get("w"))
+		refuse := f.execResizeFails
+		f.mu.Unlock()
+		if refuse {
+			f.fail(w, 409, "exec e1 is not running")
+			return
+		}
+		w.WriteHeader(200)
+
+	case p == "/exec/e1/json":
+		f.mu.Lock()
+		running := f.execRunning > 0
+		if running {
+			f.execRunning--
+		}
+		f.mu.Unlock()
+		// A process that still runs has no exit code yet, as the engine has it.
+		if running {
+			io.WriteString(w, `{"ID":"e1","Running":true}`)
+			return
+		}
+		io.WriteString(w, `{"ID":"e1","Running":false,"ExitCode":7}`)
+
 	case p == "/exec/e1/start":
 		if r.Header.Get("Upgrade") != "tcp" {
 			f.fail(w, 400, "no upgrade requested")
@@ -298,6 +333,9 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		// A real engine reads the start options before taking over the stream.
 		io.Copy(io.Discard, r.Body)
+		f.mu.Lock()
+		tty := f.execBody["Tty"] == true
+		f.mu.Unlock()
 		conn, rw, err := w.(http.Hijacker).Hijack()
 		if err != nil {
 			f.t.Error(err)
@@ -305,6 +343,23 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		defer conn.Close()
 		rw.WriteString("HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
+		if tty {
+			// With a terminal the engine sends the bytes as they are: no
+			// header says which output they came from.
+			rw.WriteString("$ ")
+			rw.Flush()
+			raw := make([]byte, 4096)
+			for {
+				n, err := rw.Read(raw)
+				if n > 0 {
+					rw.Write(raw[:n])
+					rw.Flush()
+				}
+				if err != nil {
+					return
+				}
+			}
+		}
 		// A stderr chunk first, then echo stdin back as stdout, with one
 		// reply deliberately split across two frames.
 		rw.Write(muxFrame(2, []byte("warning: from stderr\n")))
@@ -549,6 +604,65 @@ func TestExecStreamsStdoutAndKeepsStderrAside(t *testing.T) {
 	}
 	if s.Stderr() != "warning: from stderr" {
 		t.Fatalf("stderr = %q", s.Stderr())
+	}
+}
+
+// A terminal has one stream in each direction, with no header on the bytes,
+// a size that can change, and an exit status the engine keeps for the exec.
+func TestExecTTYAsksForATerminalAndReadsItRaw(t *testing.T) {
+	f, d := startFakeAPI(t)
+	// The engine says the process still runs the first two times it is asked.
+	f.mu.Lock()
+	f.execRunning = 2
+	f.mu.Unlock()
+	s, err := d.ExecTTY(context.Background(), "c1", ExecSpec{
+		Argv: []string{"/bin/bash"}, Env: []string{"TERM=xterm"}, WorkingDir: "/work",
+	}, 100, 40)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	wantBody := map[string]any{
+		"AttachStdin": true, "AttachStdout": true, "AttachStderr": true, "Tty": true,
+		"Cmd": []any{"/bin/bash"}, "Env": []any{"TERM=xterm"}, "User": "", "WorkingDir": "/work",
+		"ConsoleSize": []any{float64(40), float64(100)},
+	}
+	if !reflect.DeepEqual(f.execBody, wantBody) {
+		t.Fatalf("exec body = %v, want %v", f.execBody, wantBody)
+	}
+
+	// The first bytes are what the terminal shows, not a multiplexed frame.
+	got := make([]byte, 2)
+	if _, err := io.ReadFull(s.Stdout, got); err != nil || string(got) != "$ " {
+		t.Fatalf("first output = %q, %v; want %q", got, err, "$ ")
+	}
+	if _, err := io.WriteString(s.Stdin, "echo hi\r"); err != nil {
+		t.Fatal(err)
+	}
+	back := make([]byte, len("echo hi\r"))
+	if _, err := io.ReadFull(s.Stdout, back); err != nil || string(back) != "echo hi\r" {
+		t.Fatalf("echo = %q, %v", back, err)
+	}
+	if s.Stderr() != "" {
+		t.Fatalf("stderr = %q, want nothing: a terminal joins the two outputs", s.Stderr())
+	}
+
+	if err := s.Resize(context.Background(), 120, 48); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	resizes := append([]string(nil), f.execResizes...)
+	f.mu.Unlock()
+	// The first is the size of the new terminal, which the engine does not
+	// take from the exec alone; the second is the change.
+	if !reflect.DeepEqual(resizes, []string{"40x100", "48x120"}) {
+		t.Fatalf("resizes = %v, want [40x100 48x120] as h then w", resizes)
+	}
+
+	// Wait keeps asking while the process runs, and gives its exit code.
+	code, err := s.Wait(context.Background())
+	if err != nil || code != 7 {
+		t.Fatalf("wait = %d, %v; want 7", code, err)
 	}
 }
 
@@ -808,5 +922,204 @@ func TestNetworkSubnets(t *testing.T) {
 		if err != nil || e.Remote() != remote {
 			t.Errorf("an engine at %s: remote %v, want %v (%v)", host, e != nil && e.Remote(), remote, err)
 		}
+	}
+}
+
+// A terminal the engine will not give a size is a session whose process
+// started all the same. This engine has no call that ends an exec, so the
+// error says that the caller must end what started.
+func TestExecTTYThatCannotBeSizedSaysTheProcessStarted(t *testing.T) {
+	f, d := startFakeAPI(t)
+	f.mu.Lock()
+	// The engine refuses each resize, and the process keeps running: it is
+	// not a short command that ended before the size was asked for.
+	f.execResizeFails = true
+	f.execRunning = 1 << 20
+	f.mu.Unlock()
+	_, err := d.ExecTTY(context.Background(), "c1", ExecSpec{Argv: []string{"/bin/bash"}}, 100, 40)
+	if !errors.Is(err, ErrSessionStarted) {
+		t.Fatalf("ExecTTY gave %v, want an error that wraps ErrSessionStarted", err)
+	}
+	if !strings.Contains(err.Error(), "size") {
+		t.Fatalf("the reason %q does not say what failed", err)
+	}
+}
+
+// A session without a terminal keeps the two outputs of the program apart,
+// gives it an end of file when its input ends, and keeps an exit status for
+// the exec.
+func TestExecPipesKeepsTheTwoOutputsApart(t *testing.T) {
+	f, d := startFakeAPI(t)
+	s, err := d.ExecPipes(context.Background(), "c1", ExecSpec{Argv: []string{"/bin/cat"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	wantBody := map[string]any{
+		"AttachStdin": true, "AttachStdout": true, "AttachStderr": true, "Tty": false,
+		"Cmd": []any{"/bin/cat"}, "Env": nil, "User": "", "WorkingDir": "",
+	}
+	if !reflect.DeepEqual(f.execBody, wantBody) {
+		t.Fatalf("exec body = %v, want %v", f.execBody, wantBody)
+	}
+	if s.Resize != nil {
+		t.Fatal("a session without a terminal has a size")
+	}
+	if s.Stdout != nil {
+		t.Fatal("a session without a terminal has one stream, and Next is it")
+	}
+
+	// One stream, and each piece of it says which output it came from. The
+	// error output comes first here, as the program wrote it first.
+	if got, stderr := take(t, s, len("warning: from stderr\n")); !stderr || got != "warning: from stderr\n" {
+		t.Fatalf("the first piece is %q, from the error output: %v", got, stderr)
+	}
+	if _, err := io.WriteString(s.Stdin, "hello"); err != nil {
+		t.Fatal(err)
+	}
+	// The engine sent the echo as two chunks, and each read stays inside
+	// the chunk it is in, so both pieces come from the output.
+	if got, stderr := take(t, s, 2); stderr || got != "he" {
+		t.Fatalf("the echo starts with %q, from the error output: %v", got, stderr)
+	}
+	if got, stderr := take(t, s, 3); stderr || got != "llo" {
+		t.Fatalf("the rest of the echo is %q, from the error output: %v", got, stderr)
+	}
+
+	// The end of the input is the end of the program's input.
+	if s.EndInput == nil {
+		t.Fatal("a session without a terminal cannot be told that its input ended")
+	}
+	if err := s.EndInput(); err != nil {
+		t.Fatal(err)
+	}
+	// Reading to the end of the stream, with a deadline: a stream that does
+	// not end must fail this test by name and not time the whole package
+	// out.
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		for {
+			p := make([]byte, 4096)
+			if _, _, err := s.Next(p); err != nil {
+				return
+			}
+		}
+	}()
+	select {
+	case <-ended:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the stream of the exec did not end in 20s after the end of its input")
+	}
+	code, err := s.Wait(context.Background())
+	if err != nil || code != 7 {
+		t.Fatalf("the exec ended with %d, %v; want 7", code, err)
+	}
+}
+
+// take reads up to n bytes of the one stream of a session, with a deadline:
+// a stream that gives nothing must fail the test that waits for it and not
+// time the whole package out.
+func take(t *testing.T, s *ExecStream, n int) (string, bool) {
+	t.Helper()
+	type piece struct {
+		p      []byte
+		stderr bool
+		err    error
+	}
+	got := make(chan piece, 1)
+	go func() {
+		p := make([]byte, n)
+		k, stderr, err := s.Next(p)
+		got <- piece{p[:k], stderr, err}
+	}()
+	select {
+	case g := <-got:
+		if g.err != nil {
+			t.Fatalf("reading the stream of the session: %v", g.err)
+		}
+		return string(g.p), g.stderr
+	case <-time.After(20 * time.Second):
+		t.Fatal("the stream of the session gave nothing in 20s")
+		return "", false
+	}
+}
+
+// A program that ended before the engine was asked for the size of its
+// terminal is no failure: a short command is over before the exec runs. The
+// session opens, and its exit status is the program's own.
+func TestExecTTYWhoseProgramEndedBeforeTheSizeIsNoFailure(t *testing.T) {
+	f, d := startFakeAPI(t)
+	f.mu.Lock()
+	// The engine refuses the resize, as it does for an exec that is not
+	// running, and it reports the process as ended.
+	f.execResizeFails = true
+	f.execRunning = 0
+	f.mu.Unlock()
+	s, err := d.ExecTTY(context.Background(), "c1", ExecSpec{Argv: []string{"/bin/true"}}, 100, 40)
+	if err != nil {
+		t.Fatalf("a session whose program ended before the size: %v", err)
+	}
+	defer s.Close()
+	code, err := s.Wait(context.Background())
+	if err != nil || code != 7 {
+		t.Fatalf("the exec ended with %d, %v; want 7", code, err)
+	}
+}
+
+// One read of the stream of a session stays inside the chunk it is in, also
+// when the reader's buffer is larger than that chunk. The header of a chunk
+// says which output of the program it came from, so a read that ran on would
+// give the error output of a program as its output.
+func TestOneReadOfTheStreamOfASessionStaysInsideItsChunk(t *testing.T) {
+	var stream []byte
+	stream = append(stream, muxFrame(2, []byte("warning: from stderr\n"))...)
+	stream = append(stream, muxFrame(1, []byte("hello"))...)
+	c := &chunks{r: bufio.NewReader(bytes.NewReader(stream))}
+
+	// A buffer large enough for the whole stream, and every byte of it is
+	// there to be read.
+	p := make([]byte, 4096)
+	n, stderr, err := c.next(p)
+	if err != nil || !stderr || string(p[:n]) != "warning: from stderr\n" {
+		t.Fatalf("the first read gave %q from the error output %v (%v); want the one chunk of the error output", p[:n], stderr, err)
+	}
+	n, stderr, err = c.next(p)
+	if err != nil || stderr || string(p[:n]) != "hello" {
+		t.Fatalf("the second read gave %q from the error output %v (%v); want %q from the output", p[:n], stderr, err, "hello")
+	}
+}
+
+// A stream that ends with bytes of a chunk still owed, or inside a header,
+// is a connection to the engine that broke. It is not the end of the
+// program, and the reader must not take it for one: the caller would then
+// ask the engine for an exit status and report it as the program's own.
+func TestAStreamOfASessionThatIsCutSaysSo(t *testing.T) {
+	whole := muxFrame(1, []byte("this chunk says it is longer than what follows"))
+	for _, tc := range []struct {
+		what string
+		cut  int
+		want string
+	}{
+		{what: "inside the payload of a chunk", cut: 8 + 10, want: "this chun"},
+		{what: "inside the header of a chunk", cut: 3},
+	} {
+		t.Run(tc.what, func(t *testing.T) {
+			c := &chunks{r: bufio.NewReader(bytes.NewReader(whole[:tc.cut]))}
+			var got []byte
+			var err error
+			for err == nil {
+				p := make([]byte, 4096)
+				var n int
+				n, _, err = c.next(p)
+				got = append(got, p[:n]...)
+			}
+			if !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Fatalf("a stream cut %s gave %v after %q; want io.ErrUnexpectedEOF", tc.what, err, got)
+			}
+			if !strings.HasPrefix(string(got), tc.want) {
+				t.Fatalf("the reader gave %q, want it to start with %q", got, tc.want)
+			}
+		})
 	}
 }

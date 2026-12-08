@@ -125,6 +125,7 @@ func (s *Server) Handler() http.Handler {
 	route("DELETE /v1/sandboxes/{id}", s.remove(store.Sandbox))
 	route("POST /v1/sandboxes/{id}/snapshot", s.snapshot)
 	route("POST /v1/sandboxes/{id}/fork", s.fork)
+	route("POST /v1/sandboxes/{id}/shell", s.noShell)
 	// Commands, files, pause, resume and timeout.
 	route("/v1/sandboxes/{id}/{rest...}", s.forward(store.Sandbox))
 	route("GET /v1/snapshots", s.list(store.Snapshot))
@@ -401,6 +402,21 @@ func (s *Server) forward(kind store.Kind) http.HandlerFunc {
 		ctx := context.WithValue(join.WithWait(r.Context(), s.Wait), targetKey{}, target{kind, id, cluster})
 		s.proxy.ServeHTTP(w, r.WithContext(ctx))
 	}
+}
+
+// noShell refuses a terminal session. Each other call is one request and
+// one answer, which the service forwards or reads whole. A session is an
+// upgraded connection that lasts as long as the person types, and nothing
+// proves that the tunnel of a cluster keeps one open that long. So the
+// refusal is plain, and it says where a session can be opened.
+//
+// It does not say at which address: GET /v1/clusters gives the name of a
+// cluster and its state, and the service knows no address of a daemon. A
+// cluster opens the tunnel to the service, and not the other way round.
+func (s *Server) noShell(w http.ResponseWriter, _ *http.Request) {
+	api.WriteError(w, http.StatusNotImplemented, "unsupported",
+		"a terminal session is not available through a control service; open it on the daemon of the sandbox's own cluster. "+
+			"GET /v1/clusters gives the name of that cluster; the address of its daemon is not known here, because a cluster opens the connection to this service")
 }
 
 // forgetGone forgets an object its cluster says it does not have.

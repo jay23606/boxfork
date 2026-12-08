@@ -32,6 +32,7 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 21 | A reset gives a sandbox a new container from the snapshot, under the same ID | Accepted on 6 December 2026. Built on a daemon, not on Kubernetes. |
 | 22 | The async Python client has its own HTTP code on asyncio and the standard library. Both clients get their requests and answers from one module | Accepted on 6 December 2026 |
 | 23 | Releases on GitHub Releases and GHCR, attested with the artifact attestations of GitHub | Accepted on 6 December 2026. No release is published yet. |
+| 24 | A terminal session is an exec of the engine on a terminal, over one upgraded connection with frames | Accepted on 7 December 2026. On a daemon only. |
 
 ## 1. Sandboxes for agents first, open source, on your own machine
 
@@ -585,3 +586,166 @@ A checksum from the address of the file does not prove this. A person who can ch
 - A dry run does not sign, so the steps that push and attest run only for a real release. The dry run pushes each image to a registry on the runner with the same `skopeo copy`, but not to GHCR.
 - Only `vMAJOR.MINOR.PATCH` is a release. A tag such as `v1.0.0-rc.1` stops the workflow. A pre-release needs a change to the workflow.
 - The workflow also runs `fast` and `e2e` for the tag. Thus a release cannot be faster than `e2e`. A dry run took 6 minutes on 6 December 2026.
+
+## 24. A terminal session is an exec of the engine on a terminal, over one upgraded connection with frames
+
+**Context.** A client ran a command in a sandbox and read its output. Nobody typed to a program in one.
+A person who debugs wants a shell prompt. A coding agent that a person talks to needs the same thing.
+
+Decision 5 put a helper in each sandbox, and decision 13 keeps one connection for commands.
+The first question was thus whether a session goes that way.
+
+**Decision.**
+
+- The daemon asks the engine for an exec: `Engine.ExecTTY` on a terminal, and `Engine.ExecPipes` without one.
+  Both are in [internal/engine/engine.go](../internal/engine/engine.go). The program in the sandbox is the user's own, and the helper is not in the path.
+- A session runs with a terminal in the sandbox or without one, as `ssh` does with and without `-t`.
+  The field `tty` of the request says which; absent it is a terminal.
+  The CLI asks for a terminal exactly when its own input is one, and `--tty` or `--no-tty` says it outright.
+- The route is `POST /v1/sandboxes/{id}/shell`. It answers `101 Switching Protocols` with `Upgrade: boxfork-shell`, and the connection becomes a stream of frames in both directions.
+  One frame is a type byte, the length of the payload as four bytes with the biggest byte first, and the payload.
+  The types are data, resize, exit, error output and end of input.
+  The error output is for a session without a terminal. The end of input is for both kinds of session.
+- A request without the headers of the upgrade gets 400 with the code `upgrade_required`, and the daemon starts nothing.
+- The CLI puts the terminal of the person in raw mode exactly when the program in the sandbox has a terminal.
+  With `--no-tty` at a keyboard the line discipline stays, as `ssh -T` leaves it.
+  Thus it echoes, `Enter` sends a newline, `Ctrl-D` ends the input and `Ctrl-C` ends the CLI.
+  A first build took the line discipline away in both kinds of session.
+  It left no key that ended the session at all.
+- A session takes a lease on the sandbox, as a command does ([internal/sandbox/suspend.go](../internal/sandbox/suspend.go)).
+  Thus it wakes a suspended sandbox, and it keeps the sandbox from a suspension while it is open.
+  The idle time starts again when it ends.
+  The timeout of the sandbox still ends it, and a kill or a reset ends it.
+- A control service and a cluster on Kubernetes refuse a session with the code `unsupported`.
+  An engine says beforehand that it holds no session (`engine.NoSessions`), so a suspended sandbox is not woken only to be refused.
+
+**Reason.**
+
+- **Not the helper.** The helper runs a command and frames its two outputs. A terminal has neither: it joins the outputs into one stream, and it turns `Ctrl-C` into a signal for the program.
+  A helper in the path must carry a terminal through its own protocol, which is the work the engine already does.
+  The cost of the exec, about 10 ms, is nothing for a session that a person keeps open.
+- **Frames, not raw bytes.** The connection carries more than the terminal. The size of the terminal goes up it, and the exit code of the program comes down it.
+  A terminal gives no exit status of its own, so the daemon reads it from the engine and sends it as the last frame.
+- **Two kinds of session, not one.** A terminal joins the two outputs, makes a signal from a key, and has a size.
+  A person at a terminal needs all three. None of them fits a client whose own input is a pipe.
+  The end of a pipe is the end of an input. A terminal has no input to close: the end of one there is a character.
+
+  A first build pushed that character into the terminal, again and again, for a shell that was still starting.
+  A command that ran longer than those tries never saw the end of its input.
+  A character that arrived after the end of the session made a reset of the connection.
+
+  So the end of the input is one frame in both kinds of session, and the client sends it once.
+  Without a terminal the daemon closes the write half of its connection to the exec, and the program reads a real end of file.
+  With a terminal the daemon writes the end-of-file character once.
+  That is where the character belongs: the terminal of the sandbox is what reads it as the end of an input.
+- **The two outputs apart, without a terminal.** The engine puts them on one stream with a header on each chunk, and the daemon keeps that one stream.
+  `ExecStream.Next` gives one chunk at a time with the output it came from, and one reader of the daemon carries both.
+  A program has two outputs. `boxfork shell --no-tty sbx -- make 2> errors.txt` must keep them apart, as `ssh` without `-t` does.
+
+  Two streams were the first build, fed by a goroutine of the engine driver. That goroutine had no way out.
+  A client that left while the program wrote to its error output stopped that write for good.
+  The other stream then stayed open, and the session never ended.
+  The program kept running in the sandbox, and the handler and the socket of the client leaked.
+
+  One stream with one reader has no such state.
+  A session that closes frees its reader, whichever output the program writes to.
+- **The input is a stream with backpressure.** The daemon drops nothing of what a client types.
+  One goroutine reads the frames and writes them to the program.
+  A program that does not read its input thus stops the reading of the connection.
+  The connection fills up and the client waits, as it does with `ssh`.
+
+  A queue of one frame was the first build, and it dropped what did not fit.
+  It lost about a third of a paste of one mebibyte.
+  A script of 300 KB on a pipe hung, because the frames with `exit` were among those it dropped.
+
+  The cost of the simpler design is accepted and documented.
+  While a program reads none of its input, and its input buffer is full, a resize waits behind the unread input.
+  A client that goes away is seen when the program next reads, writes or ends, or at the timeout of the sandbox.
+- **One connection, not two.** Two connections need an identifier for the session, and rules for the one that breaks first.
+  One connection ends in one way: the person goes, and the program in the sandbox goes with the terminal.
+- **The lease.** The rules of a command are already in the lease. A session that holds one needs no new rule for suspend, for a kill or for a reset.
+- **101, not a WebSocket.** A WebSocket needs its own handshake, its own frames and its own ping.
+  The project has no dependency outside the standard library (decision 3), so we write and test that code ourselves.
+  An upgrade to our own protocol is 50 lines on each side.
+
+**Cost.**
+
+- Only the standard input of the CLI chooses the kind of session.
+  Where its outputs go does not, and neither does a command on its line.
+  `ssh` chooses the other way for the second one: a command on its line gives a session without a terminal.
+  Thus a person at a keyboard gives `--no-tty` to keep the two outputs of a program apart.
+  The same line without the flag has a terminal, which joins the two outputs, and a file for the error output stays empty.
+  The examples in [guide.md](guide.md) and [reference/cli.md](reference/cli.md) give the flag, and a check of [../scripts/proof/shell.sh](../scripts/proof/shell.sh) runs the one with the file.
+- The route is the one route that is not a request and an answer. `curl` cannot drive it, and a proxy in front of the daemon must pass an upgrade through.
+- The SDKs do not have it. A client in a different language must speak the frames.
+- A control service cannot carry it. Each other call there is one request and one answer, which the service forwards or reads whole.
+- A session does not use the kept connection, so each session costs one exec of the engine.
+- A client that goes away does not end the program by itself.
+  The engine keeps the terminal of the exec open after the daemon closes its connection to it, so nothing in the sandbox sees a hangup.
+  Thus the daemon gives each session a name in the variable `BOXFORK_SESSION` and sends `SIGHUP` to the processes that carry it.
+  That command goes through the helper, which is what the helper is for: a command that runs and ends.
+  It is best effort: a program that ignores `SIGHUP` stays until the sandbox goes.
+- The helper does the hangup itself, with the command `guest hangup <NAME>=<value>`.
+  A line of shell needs `tr` and `grep`, which an image does not have to have.
+  The first build reported a hangup in such an image that it did not do.
+  A sandbox with a helper of an earlier build still gets the line of shell.
+- The hangup finds a process by the environment and not by a terminal, so it reaches more than the hangup of a real terminal does.
+  A process that the session started under `setsid`, or in a pane of `tmux`, carries the mark and gets the signal.
+- Each way out of a session must send the hangup, and not only the one where the client closes.
+  These also do: a connection that cannot be handed over, an upgrade that cannot be sent, and the stop of the daemon.
+  So does an engine that started the program and gave back no stream for it.
+  So does an engine that gives no exit status for a program whose stream ended.
+  A paused sandbox takes no command, so the hangup of one named session waits for the resume of that sandbox.
+- The daemon hangs up only the sessions that it knows, and a start of the daemon sends none.
+  Two limits come with that, and both are accepted.
+  After a daemon that was killed, and not stopped, the program of an open session runs on.
+  The timeout of the sandbox is what ends it then.
+  The daemon also never signals a job that a user left in the background of a session that ended cleanly.
+
+  A search at the start was the first build: it sent one hangup for every process with a `BOXFORK_SESSION` in each running sandbox.
+  It killed the background job of a session that ended cleanly, because such a job carries the mark for as long as it runs.
+  That contradicts "sandboxes keep running" across a restart.
+  A hangup of it that failed was kept for the next resume.
+  That resume then ended a live session of the running daemon.
+
+  One sandbox whose exec the engine did not start held the whole start of the daemon.
+  The search also ran on Kubernetes, where no session can exist, at one exec for each running pod.
+- A client that reads slowly keeps its output and its exit status. The daemon puts no deadline on what it writes to a client.
+  TCP keep-alive on the connection is what finds a client that is really gone.
+  Go puts it on each connection that it accepts, with 15 seconds of idle time, 15 seconds between the probes, and 9 probes.
+  The connection of a session keeps it after the hijack.
+  A deadline of 30 seconds on the exit frame was the first build, and `boxfork shell sbx | less` lost the status of its program to it.
+- The cost of no deadline is the time that a client which is gone holds a session.
+  It is 150 seconds with nothing left to send, and about 15 minutes while output waits for its acknowledgement.
+  Linux sends no keep-alive probe in the second case. `net.ipv4.tcp_retries2` bounds the retransmission timer instead.
+  `TCP_USER_TIMEOUT` for that case is not selected: it also ends the connection of a slow reader.
+  [security.md](security.md) and [reference/http-api.md](reference/http-api.md) give the numbers.
+- A daemon that stops ends the sessions it has and opens no new one: the route answers 503 with `daemon_stopping`.
+  A client that is connected sees the session cut short, with no exit status, because the program did not end by itself.
+  The hangups get five seconds, and the requests that are still running get five seconds after that.
+  Thus a sandbox that answers slowly does not take the grace of the ordinary requests.
+  `stopServing` in [../cmd/boxfork/main.go](../cmd/boxfork/main.go) has the two steps in that order.
+  One context for both was the first build: its five seconds ran while the hangups used theirs, so a slow sandbox cut the requests short.
+- The daemon registers a session under the lock that the stop takes for its list of open sessions.
+  A session is thus refused or known, and the stop misses none.
+  A first build read the state of the stop at the start of the request.
+  It registered the session much later, after the engine started the program.
+  A stop in that window took a list without that session, and nothing ended the program.
+- The daemon ends the connection of a session in an order that is not a reset.
+  It closes its write half first, and then reads away what the client still sends.
+  A connection that is closed while input on it is unread is a reset on the other side.
+  A reset drops the end of the output and the exit frame.
+- A session that the sandbox ended gets no exit frame, and the daemon asks the engine for no status.
+  A kill, a reset and the timeout of a sandbox end a session that way.
+  The exec went with its container, and a status the engine still answers with is the status of the kill.
+- The engine must give the terminal its size after the exec starts, not only in the exec.
+  Docker with gVisor gave the terminal no size from the exec alone: `stty size` in the sandbox said `0 0`.
+  So [internal/engine/docker.go](../internal/engine/docker.go) asks `POST /exec/{id}/resize` once the exec runs, as the engine's own client does.
+
+**Other choices.**
+
+- A session through the helper, as a new command of its protocol. Not selected: the helper then carries a terminal that the engine already carries.
+  The protocol of the helper must also stay compatible (see [../CONTRIBUTING.md](../CONTRIBUTING.md#the-protocol-of-the-helper)).
+- A WebSocket. Not selected: see the reason above.
+- Two routes, one for each direction. Not selected: see the reason above.
+- The frames of the helper, [internal/guest/proto.go](../internal/guest/proto.go), for the session as well. Not selected: those types mean standard output, standard error and a signal, which a terminal does not have. One name for one thing (decision 15).

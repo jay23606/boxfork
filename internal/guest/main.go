@@ -14,12 +14,16 @@ import (
 
 // Version is stamped into the helper so the daemon can tell which one a
 // sandbox carries.
-const Version = "2"
+//
+// 3 added the hangup command. A sandbox of an earlier build carries a
+// helper without it, and the daemon then sends the hangup with a line of
+// shell instead.
+const Version = "3"
 
 // Main runs the helper. args excludes the program name.
 func Main(args []string, in io.Reader, out, errOut io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(errOut, "usage: guest init | run | serve | fs <spec> | dial <port> | listen <port> | procs | gpus | dns [server...] | own [path...] | version")
+		fmt.Fprintln(errOut, "usage: guest init | run | serve | fs <spec> | dial <port> | listen <port> | hangup <NAME>=<value> | procs | gpus | dns [server...] | own [path...] | version")
 		return 2
 	}
 	switch args[0] {
@@ -47,6 +51,8 @@ func Main(args []string, in io.Reader, out, errOut io.Writer) int {
 			return 2
 		}
 		return runListen(args[1], in, out)
+	case "hangup":
+		return runHangUp(args[1:], out, errOut)
 	case "procs":
 		return runProcs(out, errOut)
 	case "gpus":

@@ -146,6 +146,30 @@ type closer func() error
 
 func (c closer) Close() error { return c() }
 
+// noSessions says why a sandbox on Kubernetes has no interactive terminal.
+// The exec API of Kubernetes can give a process a terminal, but it has no
+// call that changes the size of one and none that keeps the exit status
+// after the stream ends. A session would also have to follow the sandbox
+// when the operator moves it to another node. Issue #13 covers the work.
+const noSessions = "an interactive terminal in a sandbox is not available on Kubernetes yet; run commands with exec instead"
+
+// NoSessions says that this engine holds no session. The manager asks
+// before it touches the sandbox, so a suspended sandbox is not woken only
+// to be refused.
+func (e *Engine) NoSessions() string { return noSessions }
+
+// ExecTTY answers the same thing, for a caller that did not ask first.
+func (e *Engine) ExecTTY(context.Context, string, engine.ExecSpec, uint16, uint16) (*engine.ExecStream, error) {
+	return nil, fmt.Errorf("%w: %s", engine.ErrUnsupported, noSessions)
+}
+
+// ExecPipes is the same: a session without a terminal needs the exit status
+// after its stream ends, and it must follow the sandbox from node to node,
+// neither of which this engine does yet.
+func (e *Engine) ExecPipes(context.Context, string, engine.ExecSpec) (*engine.ExecStream, error) {
+	return nil, fmt.Errorf("%w: %s", engine.ErrUnsupported, noSessions)
+}
+
 // Exec starts a process in the sandbox's container. The exec API of
 // Kubernetes has no user, environment or working directory of its own: the
 // process runs as the container's user. The manager asks for root ("0")

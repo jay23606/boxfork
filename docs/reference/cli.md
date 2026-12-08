@@ -23,6 +23,7 @@ Source:
 | `boxfork create [flags]` | Create a sandbox and print its identifier. |
 | `boxfork ls` | List the sandboxes. |
 | `boxfork exec [flags] <sandbox> <command> [args...]` | Run a command in a sandbox. |
+| `boxfork shell [flags] <sandbox> [-- command...]` | Open a terminal in a sandbox. |
 | `boxfork cp <from> <to>` | Copy one file into a sandbox or out of a sandbox. |
 | `boxfork kill <sandbox>...` | Kill sandboxes. |
 | `boxfork pause <sandbox>` | Pause a sandbox. |
@@ -262,6 +263,139 @@ The exit status of `boxfork exec`:
 | A signal ended the command | 1 | `boxfork: the command was ended by signal` and the name of the signal |
 | The sandbox cannot start the command | 1 | `boxfork: the command could not be started:` and the reason |
 | The daemon refused the request, or the connection ended | 1 | `boxfork:` and the error |
+
+### `boxfork shell`
+
+```
+boxfork shell [flags] <sandbox> [-- command...]
+```
+
+This command opens a session in a sandbox and starts a program in it.
+Use it for a program that you type to, such as a shell or an editor.
+Use [`boxfork exec`](#boxfork-exec) for a command that runs and ends.
+
+Without a command, the sandbox starts its own shell: `/bin/bash` where the image has it, else `/bin/sh`.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--tty` | A terminal when your own standard input is one | Give the program a terminal. |
+| `--no-tty` | | Give the program no terminal. |
+| `--cols <n>` | The columns of your terminal, else 80 | The columns of the terminal in the sandbox. |
+| `--rows <n>` | The rows of your terminal, else 24 | The rows of the terminal in the sandbox. |
+| `--cwd <dir>` | The default of the sandbox | The directory in which the program starts. |
+| `--env NAME=value` | none | An environment variable for the program. You can give this flag more than one time. |
+
+Rules:
+
+- Put all flags before the sandbox identifier. This includes `--url` and `--key`.
+- All text after the sandbox identifier is the command. The program does not read flags there.
+- The command is a program with its arguments. No shell reads it.
+- `--tty` and `--no-tty` are two answers to one question. Give one of them, or neither.
+- `--cols` and `--rows` are the size of a terminal. A session without a terminal refuses them.
+
+#### The two kinds of session
+
+The command opens a session with a terminal in the sandbox, or one without, as `ssh` does with and without `-t`.
+Your own standard input decides, and `--tty` or `--no-tty` decides in its place:
+
+| Your standard input | The program in the sandbox |
+|---|---|
+| A terminal | Gets a terminal |
+| A pipe or a file | Gets no terminal |
+
+Only your standard input decides.
+Where your standard output and your standard error output go does not decide, and a command after the two dashes does not decide either.
+`ssh` gives no terminal when a command is on its line; this command does, unless you give `--no-tty`.
+
+With a terminal in the sandbox:
+
+- The program gets a terminal of its own. Thus a shell prompt, `vim` and `top` work.
+- The terminal joins the two outputs of the program. Both go to your standard output.
+  Thus `2> errors.txt` catches nothing in such a session. Give `--no-tty` to keep the two outputs apart.
+- The size of the terminal goes to the sandbox at the start, and again at each change of it.
+- `Ctrl-C` goes to the program in the sandbox, not to `boxfork`. The terminal of the sandbox makes the signal from it.
+- The end of your input becomes the end-of-file character, which is what a person presses to end a shell.
+  The daemon sends that character once.
+  A program on a terminal does not have to take it as the end of its input, as with `ssh -tt`.
+  Thus a script that you send into `--tty` must end the program itself, for example with `exit`.
+
+Without a terminal in the sandbox:
+
+- Each byte of your input reaches the program as it is. Nothing translates a byte, and the end-of-file character is a byte too.
+- The end of your input is the end of the input of the program. A program that reads its input then reads an end of file and ends.
+- The two outputs of the program stay apart. Its output goes to your standard output and its error output to your standard error output.
+- The program has no terminal, so it has no size, and no key becomes a signal.
+- At a keyboard, which `--no-tty` asks for, your terminal stays as it is.
+  It echoes what you type, `Enter` sends a newline, `Ctrl-D` ends the input and `Ctrl-C` ends `boxfork`, which ends the session.
+  `ssh -T` leaves your terminal alone for the same reason.
+
+If your own standard input is a terminal **and** the program in the sandbox gets one, the command also does these things:
+
+- It puts your terminal in raw mode, so that each key goes to the sandbox as it is.
+  The terminal in the sandbox does the echo, the line editing and the signals.
+- It puts the settings of your terminal back on each way out.
+  These are the ways out: the end of the program, an error, a lost connection, and a standard output whose reader went away.
+  A signal that it cannot catch, such as `SIGKILL`, leaves your terminal in raw mode. Run `stty sane` then.
+- A signal that the command can catch is also a way out: `SIGINT`, `SIGTERM`, `SIGHUP` and `SIGQUIT`.
+  Such a signal puts your terminal back and then ends the command with that signal.
+  It does so also while the reader of your standard output reads nothing, as `boxfork shell sbx | less` can.
+- It does not catch a signal that it was started to ignore.
+  Thus `nohup boxfork shell sbx` keeps the session when its terminal closes, which is what `nohup` asks for.
+  Your terminal stays in raw mode then, because the session goes on.
+- It sends the size of your terminal at each change of it.
+  A size that `--cols` or `--rows` gave is kept: a change of your terminal does not send that value in its place.
+
+```sh
+$ boxfork shell sbx_k3v7q2mzj5xw4n6a
+root@f2c1a9b3d4e5:/#
+
+$ boxfork shell --cols 120 --rows 40 --cwd /work sbx_k3v7q2mzj5xw4n6a
+
+$ boxfork shell sbx_k3v7q2mzj5xw4n6a -- python3
+
+$ printf 'ls /etc | wc -l\n' | boxfork shell sbx_k3v7q2mzj5xw4n6a
+
+$ boxfork shell --no-tty sbx_k3v7q2mzj5xw4n6a -- make 2> errors.txt
+```
+
+The last example gives `--no-tty` because it is typed at a keyboard, which is a terminal.
+Without the flag the session has a terminal, that terminal joins the two outputs of `make`, and `errors.txt` stays empty.
+
+The exit status of `boxfork shell`:
+
+| Result | Exit status | Message on the standard error output |
+|---|---|---|
+| The program ended with code 0 | 0 | none |
+| The program ended with a different code | That exit code | none |
+| The session ended before the program did | 1 | `boxfork: the terminal session ended before the program did` and the reason |
+| The daemon refused the request | 1 | `boxfork:` and the error |
+| A signal ended the command while your terminal was in raw mode | The end that the signal makes | none |
+| A signal ended the command, and your terminal was not in raw mode | 1 | `boxfork: boxfork shell was asked to stop` and what the daemon does |
+| The reader of your standard output went away | 1 | `boxfork: what the program wrote could not be given to the output` and the error |
+
+Your terminal is in raw mode when your standard input is a terminal and the program in the sandbox has a terminal.
+With `--tty` and a pipe for the input, your terminal is not in raw mode.
+In rare cases, a signal in raw mode ends the command with the status 1 and the message of the row below it.
+The settings of your terminal go back in each of these cases.
+
+A session ends before the program in four cases:
+
+- The sandbox goes while the session is open: a kill, a reset, or a timeout.
+  The program went with the container of the sandbox, and the engine keeps no status of a program it ended that way.
+- The daemon stops. It ends the program of each session that it has with `SIGHUP`.
+- The program closed its outputs and the engine gives no status for it in five seconds.
+- The stream of the program from the engine stops in the middle of a part.
+  The daemon then does not know how the program ended, and it ends the program with `SIGHUP`.
+
+The daemon gives no exit status in these cases.
+A status that the engine can still answer with is the status of the kill or of the hangup.
+It is not the status that the program chose.
+
+A session that you ask for while the daemon stops is refused with the code `daemon_stopping`.
+The sandboxes keep running, so you can open the session again once the daemon runs.
+
+A control service, and a cluster on Kubernetes, refuse a session.
+`boxfork shell` then prints the reason and gives status 1.
 
 ### `boxfork cp`
 

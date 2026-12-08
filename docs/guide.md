@@ -22,6 +22,7 @@ This page tells you how the features work together and what to expect from them.
 
 - [Sandboxes kept ready](#sandboxes-kept-ready)
 - [Commands that follow one another](#commands-that-follow-one-another)
+- [Open a terminal in a sandbox](#open-a-terminal-in-a-sandbox)
 - [Many sandboxes from one program](#many-sandboxes-from-one-program)
 - [Volumes](#volumes)
 - [GPUs](#gpus)
@@ -134,6 +135,87 @@ A command whose output the daemon streams still gets a connection of its own, an
   If a process kills the helper, you lose the commands that ran at that time, and the next command opens a new connection.
   If a process stops the helper, the next command gets an error after ten seconds, and the command after that opens a new connection.
   The daemon does not trust the data that the helper sends.
+
+## Open a terminal in a sandbox
+
+`boxfork shell` gives you a terminal in a sandbox. Use it to look around, to build something by hand, or to debug.
+
+```sh
+$ sb=$(boxfork create --timeout 1h)
+$ boxfork shell "$sb"
+root@f2c1a9b3d4e5:/# ls /etc | wc -l
+94
+root@f2c1a9b3d4e5:/# exit
+```
+
+The sandbox starts its own shell: `bash` where the image has it, else `sh`.
+To start a different program, put it after two dashes: `boxfork shell "$sb" -- python3`.
+
+A terminal is not a command. These are the differences from `boxfork exec`:
+
+- The program in the sandbox gets a terminal of its own. Thus `vim`, `top` and a shell prompt work.
+- `Ctrl-C` goes to the program in the sandbox and not to `boxfork`.
+- The two outputs of the program come back as one stream, because a terminal joins them.
+  Both go to your standard output, so `2> errors.txt` catches nothing in such a session.
+  Give `--no-tty` to keep the two outputs apart.
+- The size of your terminal goes to the sandbox, also each time you change the size of your window.
+- The exit status of `boxfork shell` is the exit status of the program.
+
+### A session with a pipe
+
+A session also works with a pipe or a file for its input:
+
+```sh
+$ printf 'ls /etc | wc -l\n' | boxfork shell "$sb"
+94
+$ boxfork shell --no-tty "$sb" -- make 2> errors.txt
+```
+
+`boxfork shell` asks for a terminal whenever its own standard input is one, and your keyboard is one.
+Where its output goes does not change that, and a command after the two dashes does not change it either.
+Thus the second example gives `--no-tty`.
+A terminal in the sandbox joins the two outputs of the program, so `errors.txt` stays empty without the flag.
+
+The program then gets no terminal, as with `ssh` without `-t`. Thus:
+
+- The end of your input is the end of the input of the program. A shell reads an end of file there and ends.
+- Each byte reaches the program as it is, so a file of any kind goes through a session.
+- The two outputs stay apart: the output of the program is the output of `boxfork shell`, and its error output is the error output.
+- boxfork changes no settings of your own terminal.
+
+Give `--tty` for a terminal in the sandbox although your input is a pipe, and `--no-tty` for the other way round.
+
+A session follows the same rules as a command:
+
+- A suspended sandbox wakes for a session.
+- The daemon does not suspend a sandbox while a session is open, also when you type nothing for an hour.
+  The idle time of the sandbox starts again when the session ends.
+- The timeout of the sandbox still ends the session. Use `boxfork create --timeout` for a session that must last.
+- One sandbox takes more than one session at the same time. Each session has its own size.
+- A session does not use the kept connection. The engine starts the program for each session.
+- If you go away, for example when your window closes, the daemon ends the program of the session.
+  It sends `SIGHUP` to each process of the session, which it finds by a mark in the environment.
+  The mark reaches more than the hangup of a real terminal does: also a process under `setsid`, and one in a pane of `tmux`.
+  A program that ignores a hangup stays until the sandbox goes.
+- A job that you leave in the background keeps running, and the daemon never ends it:
+
+  ```sh
+  $ boxfork shell "$sb"
+  root@f2c1a9b3d4e5:/# python3 train.py > log &
+  root@f2c1a9b3d4e5:/# exit
+  ```
+
+  The job keeps its sandbox from a suspension while it runs, and a restart of the daemon for an upgrade does not touch it.
+  Read its output with `boxfork exec "$sb" -- cat log`.
+- The daemon ends only the sessions that it knows about.
+  If the daemon is killed, and not stopped, the program of each open session runs on until the timeout of the sandbox ends it.
+  End it yourself with `boxfork exec`, or kill the sandbox.
+
+A session is not available everywhere yet:
+
+- A cluster on Kubernetes refuses it. Its exec API has no call that changes the size of a terminal.
+- A control service refuses it. Open the session on the daemon of the cluster of the sandbox.
+- The Python SDK and the TypeScript SDK do not have it. Use the CLI, or the HTTP API directly.
 
 ## Many sandboxes from one program
 

@@ -592,26 +592,170 @@ func (d *Docker) RemoveVolume(ctx context.Context, name string) error {
 // Exec starts a process and takes over the connection for its stdio. ctx
 // bounds only the setup: afterwards the stream lives until it is closed.
 func (d *Docker) Exec(ctx context.Context, id string, spec ExecSpec) (*ExecStream, error) {
-	var created struct{ Id string }
-	err := d.call(ctx, "POST", "/containers/"+id+"/exec", nil, map[string]any{
-		"AttachStdin": true, "AttachStdout": true, "AttachStderr": true, "Tty": false,
-		"Cmd": spec.Argv, "Env": spec.Env, "User": spec.User, "WorkingDir": spec.WorkingDir,
-	}, &created)
+	execID, err := d.execCreate(ctx, id, spec, nil)
 	if err != nil {
 		return nil, err
 	}
-
-	conn, err := d.dial(ctx)
+	conn, br, err := d.execStart(ctx, execID, `{"Detach":false,"Tty":false}`)
 	if err != nil {
 		return nil, err
+	}
+	dm := &demux{r: br}
+	return &ExecStream{Stdin: conn, Stdout: dm, Stderr: dm.stderrText, Closer: conn}, nil
+}
+
+// ExecTTY starts a process on a terminal and takes over the connection for
+// it. With a terminal the engine sends the bytes as they are, with no header
+// to say which output they came from, so the stream is read raw.
+func (d *Docker) ExecTTY(ctx context.Context, id string, spec ExecSpec, cols, rows uint16) (*ExecStream, error) {
+	// The engine writes the size as the height and then the width.
+	size := []uint16{rows, cols}
+	execID, err := d.execCreate(ctx, id, spec, size)
+	if err != nil {
+		return nil, err
+	}
+	start, err := json.Marshal(map[string]any{"Detach": false, "Tty": true, "ConsoleSize": size})
+	if err != nil {
+		return nil, err
+	}
+	conn, br, err := d.execStart(ctx, execID, string(start))
+	if err != nil {
+		return nil, err
+	}
+	// The size in the exec is not enough. Docker under gVisor gave the
+	// terminal no size at all from it: "stty size" in the sandbox said
+	// "0 0". So the size is asked for again here, as the engine's own client
+	// does right after it attaches. The exec can take a moment to run, and
+	// the engine refuses a resize until it does, so this is asked again for
+	// a short while.
+	if err := d.resizeSoon(ctx, execID, cols, rows); err != nil {
+		// The process is running on a terminal of the wrong size, and this
+		// engine has no call that ends an exec. Closing the connection does
+		// not end it either: the engine keeps the terminal open. So the
+		// caller is told that it must end what started.
+		conn.Close()
+		return nil, fmt.Errorf("%w: %w", ErrSessionStarted, err)
+	}
+	return &ExecStream{
+		Stdin: conn, Stdout: br,
+		// A terminal joins the two outputs, so there is no stderr to keep.
+		Stderr: func() string { return "" },
+		Resize: func(ctx context.Context, cols, rows uint16) error {
+			return d.execResize(ctx, execID, cols, rows)
+		},
+		Wait:   func(ctx context.Context) (int, error) { return d.execWait(ctx, execID) },
+		Closer: conn,
+	}, nil
+}
+
+// ExecPipes starts a process without a terminal and takes over the
+// connection for its stdio. Without a terminal the engine puts the two
+// outputs on one stream, with a header on each chunk that says which one it
+// came from. The stream stays one stream here, and Next gives each chunk
+// with the output it came from: a session carries the two apart, as the two
+// of a program are, and one reader carries both.
+func (d *Docker) ExecPipes(ctx context.Context, id string, spec ExecSpec) (*ExecStream, error) {
+	execID, err := d.execCreate(ctx, id, spec, nil)
+	if err != nil {
+		return nil, err
+	}
+	conn, br, err := d.execStart(ctx, execID, `{"Detach":false,"Tty":false}`)
+	if err != nil {
+		return nil, err
+	}
+	out := &chunks{r: br}
+	return &ExecStream{
+		Stdin: conn,
+		Next:  out.next,
+		// Nothing is kept aside: the error output of a session goes to its
+		// client as it comes.
+		Stderr: func() string { return "" },
+		EndInput: func() error {
+			// Half of the connection, which the engine passes on as the end
+			// of the process's input. The other half stays open: what the
+			// process writes after that still comes back.
+			cw, ok := conn.(interface{ CloseWrite() error })
+			if !ok {
+				return fmt.Errorf("the connection to the container engine (%s) cannot be closed one way, so a program cannot be told that its input ended", d.network)
+			}
+			return cw.CloseWrite()
+		},
+		Wait:   func(ctx context.Context) (int, error) { return d.execWait(ctx, execID) },
+		Closer: conn,
+	}, nil
+}
+
+// chunks reads the engine's multiplexed stream: an 8-byte header, and then
+// a chunk of one of the two outputs. It gives one chunk at a time, in the
+// order the engine sent them, so that one reader carries both outputs of a
+// process.
+type chunks struct {
+	r *bufio.Reader
+	// remain is what is left of the chunk being read, and stderr says which
+	// output that chunk came from.
+	remain int
+	stderr bool
+}
+
+// next reads the next piece of a chunk into p. A read is never longer than
+// the chunk it is in, so what it gives came from one output.
+func (c *chunks) next(p []byte) (int, bool, error) {
+	for c.remain == 0 {
+		var h [8]byte
+		if _, err := io.ReadFull(c.r, h[:]); err != nil {
+			return 0, false, err
+		}
+		// The engine marks the output of the process with 1 and its error
+		// output with 2.
+		c.remain, c.stderr = int(binary.BigEndian.Uint32(h[4:])), h[0] != 1
+	}
+	if len(p) > c.remain {
+		p = p[:c.remain]
+	}
+	n, err := c.r.Read(p)
+	c.remain -= n
+	if err == io.EOF && c.remain > 0 {
+		// The stream ended with bytes of this chunk still owed, so the
+		// connection to the engine broke. It is not the end of the program,
+		// and a caller that took it for one would ask the engine for an exit
+		// status and report it as the status the program chose.
+		err = io.ErrUnexpectedEOF
+	}
+	return n, c.stderr, err
+}
+
+// execCreate makes an exec of a container and returns its id. size, when not
+// nil, gives the process a terminal of that height and width: it is set here,
+// before the process starts, so that the first thing the process draws
+// already fits the terminal.
+func (d *Docker) execCreate(ctx context.Context, id string, spec ExecSpec, size []uint16) (string, error) {
+	body := map[string]any{
+		"AttachStdin": true, "AttachStdout": true, "AttachStderr": true, "Tty": size != nil,
+		"Cmd": spec.Argv, "Env": spec.Env, "User": spec.User, "WorkingDir": spec.WorkingDir,
+	}
+	if size != nil {
+		body["ConsoleSize"] = size
+	}
+	var created struct{ Id string }
+	if err := d.call(ctx, "POST", "/containers/"+id+"/exec", nil, body, &created); err != nil {
+		return "", err
+	}
+	return created.Id, nil
+}
+
+// execStart starts an exec and hands back the connection the engine gave to
+// its stdio. ctx bounds only the start.
+func (d *Docker) execStart(ctx context.Context, execID, body string) (net.Conn, *bufio.Reader, error) {
+	conn, err := d.dial(ctx)
+	if err != nil {
+		return nil, nil, err
 	}
 	if deadline, ok := ctx.Deadline(); ok {
 		conn.SetDeadline(deadline)
 	} else {
 		conn.SetDeadline(time.Now().Add(30 * time.Second))
 	}
-	const body = `{"Detach":false,"Tty":false}`
-	req := "POST /exec/" + created.Id + "/start HTTP/1.1\r\n" +
+	req := "POST /exec/" + execID + "/start HTTP/1.1\r\n" +
 		"Host: engine\r\n" +
 		"Content-Type: application/json\r\n" +
 		"Connection: Upgrade\r\n" +
@@ -619,23 +763,88 @@ func (d *Docker) Exec(ctx context.Context, id string, spec ExecSpec) (*ExecStrea
 		"Content-Length: " + strconv.Itoa(len(body)) + "\r\n\r\n" + body
 	if _, err := io.WriteString(conn, req); err != nil {
 		conn.Close()
-		return nil, err
+		return nil, nil, err
 	}
 	br := bufio.NewReader(conn)
 	resp, err := http.ReadResponse(br, &http.Request{Method: "POST"})
 	if err != nil {
 		conn.Close()
-		return nil, fmt.Errorf("starting exec: %w", err)
+		return nil, nil, fmt.Errorf("starting exec: %w", err)
 	}
 	// 101 is the upgrade; older engines answer 200 and then stream the same way.
 	if resp.StatusCode != http.StatusSwitchingProtocols && resp.StatusCode != http.StatusOK {
 		err := apiError(resp)
 		conn.Close()
-		return nil, err
+		return nil, nil, err
 	}
 	conn.SetDeadline(time.Time{})
-	dm := &demux{r: br}
-	return &ExecStream{Stdin: conn, Stdout: dm, Stderr: dm.stderrText, Closer: conn}, nil
+	return conn, br, nil
+}
+
+// resizeSoon sets the size of a terminal that has just started. It asks
+// again until the engine takes it, because an exec is not running the
+// instant it is started.
+func (d *Docker) resizeSoon(ctx context.Context, execID string, cols, rows uint16) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	for {
+		err := d.execResize(ctx, execID, cols, rows)
+		if err == nil {
+			return nil
+		}
+		// A process that has already ended has no terminal left to size, and
+		// that is no failure: a short command is over before this is asked.
+		if running, _, ierr := d.execState(ctx, execID); ierr == nil && !running {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("setting the size of the terminal: %w", err)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
+// execResize tells an exec's terminal its new size.
+func (d *Docker) execResize(ctx context.Context, execID string, cols, rows uint16) error {
+	q := url.Values{"h": {strconv.Itoa(int(rows))}, "w": {strconv.Itoa(int(cols))}}
+	return d.call(ctx, "POST", "/exec/"+execID+"/resize", q, nil, nil)
+}
+
+// execState reports whether an exec's process still runs, and its exit code
+// where it has one.
+func (d *Docker) execState(ctx context.Context, execID string) (running bool, code *int, err error) {
+	var raw struct {
+		Running  bool
+		ExitCode *int
+	}
+	if err := d.call(ctx, "GET", "/exec/"+execID+"/json", nil, nil, &raw); err != nil {
+		return false, nil, err
+	}
+	return raw.Running, raw.ExitCode, nil
+}
+
+// execWait returns an exec's exit code. The stream of a terminal carries no
+// exit status, so the engine is asked for it; it can still report the process
+// as running for a moment after the stream ended.
+func (d *Docker) execWait(ctx context.Context, execID string) (int, error) {
+	for {
+		running, code, err := d.execState(ctx, execID)
+		if err != nil {
+			return 0, err
+		}
+		if !running {
+			if code == nil {
+				return 0, fmt.Errorf("the container engine gave no exit status for exec %s", execID)
+			}
+			return *code, nil
+		}
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
 }
 
 // demux reads the engine's multiplexed stream: 8-byte headers, each followed

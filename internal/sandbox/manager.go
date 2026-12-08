@@ -168,6 +168,12 @@ type record struct {
 	// resetDone is set while the sandbox is being reset, and closed when
 	// that is over. A command that arrives meanwhile waits for it.
 	resetDone chan struct{}
+	// hangUps are the marks of terminal sessions whose processes are still
+	// to be ended in this sandbox. No command runs in a paused sandbox, so
+	// a hangup for a session that lost its client waits here until the
+	// sandbox resumes. Each mark names one session of this daemon, and the
+	// list does not outlive the daemon.
+	hangUps []string
 	// conn is the connection commands are sent down while they follow one
 	// another; see kept.go. connGate is held while it is opened. noConnIn is
 	// the container whose helper cannot keep one, and openFailed when the
@@ -219,6 +225,11 @@ var ErrNotFound = errors.New("sandbox not found")
 
 // ErrPaused means the sandbox must be resumed first.
 var ErrPaused = errors.New("sandbox is paused")
+
+// ErrStopping means the daemon is stopping. It ends the terminal sessions
+// it has, so it takes no new one: the client of one would get a connection
+// that the daemon ends in the same moment.
+var ErrStopping = errors.New("the daemon is stopping, so it opens no terminal session; the sandboxes keep running and a session can be opened again once the daemon runs")
 
 // InvalidError is a request the caller got wrong.
 type InvalidError struct{ Msg string }
@@ -487,6 +498,13 @@ type Manager struct {
 	// volume is deleted from under a sandbox that is starting.
 	volPending  map[string]int
 	volDeleting map[string]bool
+
+	// shells are the terminal sessions that are open. A daemon that stops
+	// ends each of them: see EndSessions.
+	shells map[*Shell]struct{}
+	// stopping is set once the daemon ends its sessions. It opens no new
+	// one from then on, and a session it ends is cut short for its client.
+	stopping bool
 
 	// dnsWarned makes the warning about name servers that cannot be set for
 	// any sandbox appear once, not once a sandbox.
@@ -1351,6 +1369,11 @@ func (m *Manager) giveVolumes(ctx context.Context, id, containerID string, paths
 	}
 }
 
+// errAskTimedOut is what askAs gives when the sandbox answered nothing
+// within the wait. A caller tells it from an answer it did not understand: a
+// sandbox that is slow is not a sandbox with a helper of an earlier build.
+var errAskTimedOut = errors.New("timed out")
+
 // askAs runs the helper with arguments in a container, as a user ("" for
 // the image's own), and returns the one line it answers with.
 func (m *Manager) askAs(ctx context.Context, containerID, user string, wait time.Duration, argv ...string) (string, error) {
@@ -1386,7 +1409,7 @@ func (m *Manager) askAs(ctx context.Context, containerID, user string, wait time
 	case <-ctx.Done():
 		return "", ctx.Err()
 	case <-time.After(wait):
-		return "", errors.New("timed out")
+		return "", errAskTimedOut
 	}
 }
 
@@ -1636,6 +1659,13 @@ func (m *Manager) setPaused(ctx context.Context, id string, pause bool) (Sandbox
 	}
 	m.mu.Unlock()
 
+	if !pause {
+		// Last of all, with no lock held: a hangup that waited for the
+		// sandbox to be able to take one. A command does not run in a
+		// paused sandbox, and a process of a session whose client is gone
+		// would otherwise keep the sandbox from being suspended.
+		defer func() { m.sendPendingHangUps(ctx, id) }()
+	}
 	// One such change at a time per sandbox, and none while a snapshot has
 	// the container frozen: this waits for the snapshot to be done.
 	rec.opMu.Lock()

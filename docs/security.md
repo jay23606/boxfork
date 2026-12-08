@@ -146,10 +146,17 @@ Thus each read from a sandbox has a limit of size, a limit of time, or both:
 | The first answer on a kept connection | 15 seconds | `keptHello` in [kept.go](../internal/sandbox/kept.go) |
 | A kept connection that does not take data. Time in which the engine freezes the sandbox does not count. | 10 seconds | `keptStall` in [kept.go](../internal/sandbox/kept.go) |
 | The content of a file | The size that the helper gave in the header, and no more | `ReadFile` in [files.go](../internal/sandbox/files.go) |
+| One frame of a terminal session, from the client | 1 MiB, then the daemon closes the session | `MaxShellFrame` in [shell.go](../internal/api/shell.go) |
+
+A terminal session is the one read that has no limit of size.
+What the terminal shows goes to the client as it comes, because a person watches it.
+The next item of "What is not protected" gives what that means.
 
 Other rules for this boundary:
 
 - The daemon ignores a frame of a type that it does not know, and it does not stop.
+- The daemon closes a terminal session on a frame of a type that it does not know, and on a frame above the limit.
+  A client of a terminal session is a program of the project, and not a client that must keep working.
 - A helper that is stopped or that lies can break only the commands of its own sandbox.
   The client then gets an error, and the daemon opens a new connection for the next command.
 - The daemon starts a file operation as one helper process with arguments. It does not build a shell command from a path.
@@ -269,7 +276,61 @@ This list is as important as the lists above: each item is a gap that boxfork do
 - **Images.** The daemon does not verify a signature of an image. It pulls the reference that the client gives.
 - **The helper as a witness.** The answers of the helper about GPUs and processes come from the sandbox, and code there can change them.
   The effect stays in that sandbox: for example, a sandbox can stop its own suspend.
+- **The terminal of the person.** In a session with a terminal the bytes of the sandbox go to the terminal of the person as they are.
+  A program in the sandbox can thus write the escape sequences of a terminal, and no code here filters them.
+  It can change the title of the window, move the cursor, or draw a line that looks like a line of your own shell.
+  A terminal that answers a sequence with text sends that text back into the sandbox.
+  This is the same exposure as `ssh` to a machine that you do not trust; `boxfork exec` gives you the output as data instead.
+- **The end of a terminal session.** The daemon ends the program of a session that its client left, with `SIGHUP` to each process that carries the session's `BOXFORK_SESSION`.
+  A program in the sandbox can remove that variable from the environment of a process it starts, and a program can ignore `SIGHUP`.
+  Either way the process stays until the sandbox goes, and it keeps the sandbox from a suspension while it runs.
+  Give each sandbox a timeout; `--max-timeout` makes the daemon refuse a sandbox without one.
+
+  The mark is the environment and not a terminal, so the hangup reaches more than the hangup of a real terminal does.
+  A process that the session started under `setsid`, or in a pane of `tmux`, carries the mark and gets the signal.
+
+  The daemon hangs up only the sessions that it knows.
+  A daemon that is killed, and not stopped, knows nothing of the sessions that were open.
+  The program of each of them runs on until the timeout of the sandbox.
+
+  A start of the daemon sends no hangup either.
+  A job that a session left in the background carries the mark of that session for as long as it runs.
+  Such a job is work that a user meant to leave running.
+  A timeout on each sandbox is thus the one bound that always holds.
+
+  A paused sandbox takes no command, so a hangup for one waits for the resume of that sandbox.
+  Two limits come with that wait:
+
+  - A clean stop of the daemon cannot send the hangup to a paused sandbox, and the daemon keeps the record of it in memory only.
+    The next daemon resumes the sandbox and sends nothing.
+    The program of that session stays until the timeout of the sandbox.
+  - A hangup that fails at a resume is kept, and only a later pause and resume of that sandbox sends it again.
+    The daemon does not resume a sandbox that runs, so such a hangup can stay unsent until the sandbox goes.
+
+  A resume sends the hangups that the sandbox owes, one after the other, with 30 seconds for each.
+  The whole resume has one minute, so a sandbox whose helper does not answer holds the resume call for that minute.
+- **How long a client that is gone holds a session.** The daemon puts no deadline on what it writes to a client.
+  A client that reads slowly must keep its output and its exit status.
+  TCP is thus what finds a client that is really gone, and the time it takes is the time of the host.
+  These are the numbers with the defaults of Linux:
+
+  - A connection with nothing left to send: 150 seconds.
+    Go puts keep-alive on each connection that it accepts, with 15 seconds of idle time, 15 seconds between the probes, and 9 probes.
+  - A connection with output that the client did not acknowledge: about 15 minutes.
+    Linux sends no keep-alive probe while output waits for its acknowledgement, and the retransmission timer is what ends the connection.
+    `net.ipv4.tcp_retries2` bounds that timer, and its default of 15 gives a timeout of 924.6 seconds.
+    A client that lost power while its program drew thus holds the lease on its sandbox for that time.
+  - Input that the program does not read, and a program that writes nothing: the timeout of the sandbox.
+    The daemon sees that the client is gone when the program next reads, writes or ends.
+
+  A session is use of its sandbox for as long as it is open, so the sandbox is not suspended in that time.
+  Give each sandbox a timeout. It is the one bound that always holds.
 - **Records of use.** The daemon keeps no audit record of which client did which request. The log has one line for a create and one for a removal.
+  The log has one line for each terminal session that opens, with the size of the terminal.
+  A session that ends in the usual way adds no line.
+
+  The log has a line about the end of a session only where something is wrong.
+  These are such lines: a connection that broke, a sandbox that ended the session, and a hangup that the daemon cannot send.
 
 ## Not proven
 

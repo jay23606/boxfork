@@ -135,6 +135,28 @@ type ExecStream struct {
 	// Stderr returns what the process has written to stderr so far. The
 	// sandbox helper writes there only to explain a failure.
 	Stderr func() string
+	// Next reads the next piece of what the process wrote into p and says
+	// whether the process wrote it to its error output. The pieces come in
+	// the order the engine sent them.
+	//
+	// It is one stream with one reader, so neither output can hold the
+	// other up, and a stream that is closed frees the reader. Only
+	// ExecPipes fills it in, and it fills in no Stdout: a terminal joins
+	// the two outputs into Stdout, and Exec keeps stderr aside for an
+	// error message instead.
+	Next func(p []byte) (n int, stderr bool, err error)
+	// EndInput says that the process gets no more input, so that a program
+	// that reads its input sees an end of file. Only ExecPipes fills it in:
+	// a terminal has no second stream to close, and the end of the input of
+	// one is a character.
+	EndInput func() error
+	// Resize sets the size of the process's terminal. Only ExecTTY fills it
+	// in: a process without a terminal has no size.
+	Resize func(ctx context.Context, cols, rows uint16) error
+	// Wait returns the process's exit code. It is for a caller that read the
+	// stream to its end, because only ExecTTY fills it in and a terminal
+	// carries no exit status of its own.
+	Wait func(ctx context.Context) (int, error)
 	io.Closer
 }
 
@@ -168,6 +190,25 @@ type Engine interface {
 	// Exec starts a process in a container. ctx bounds the start only: the
 	// stream it returns lives until it is closed, whatever becomes of ctx.
 	Exec(ctx context.Context, id string, spec ExecSpec) (*ExecStream, error)
+	// ExecTTY starts a process on a terminal of cols by rows characters, for
+	// a person who types to it. The stream it returns is raw in both
+	// directions: the terminal joins the two outputs, so Stderr is empty and
+	// Stdout is every byte the terminal shows. Resize and Wait are set. As
+	// Exec, ctx bounds the start only.
+	//
+	// An engine that cannot give a process a terminal returns an error that
+	// wraps ErrUnsupported and says so in words for the client.
+	ExecTTY(ctx context.Context, id string, spec ExecSpec, cols, rows uint16) (*ExecStream, error)
+	// ExecPipes starts a process without a terminal, for a session whose
+	// client has no terminal either: its input is a pipe or a file. The
+	// stream it returns gives both outputs in Next, each piece with the
+	// output it came from, and EndInput gives the process an end of file.
+	// Wait is set and Resize is not: a process without a terminal has no
+	// size. As Exec, ctx bounds the start only.
+	//
+	// An engine that cannot hold a session returns an error that wraps
+	// ErrUnsupported, as ExecTTY does.
+	ExecPipes(ctx context.Context, id string, spec ExecSpec) (*ExecStream, error)
 	// Commit saves a container's filesystem as a local image named ref. The
 	// container is frozen while its files are read, so the image is consistent.
 	Commit(ctx context.Context, id, ref string) error
@@ -196,6 +237,18 @@ type NoReset interface {
 	NoReset() string
 }
 
+// NoSessions is an engine that can hold no terminal session at all. The
+// caller asks before it touches the sandbox: a suspended sandbox must not
+// be woken only to be told this.
+//
+// ExecTTY and ExecPipes of such an engine answer the same thing, for a
+// caller that does not ask first.
+type NoSessions interface {
+	// NoSessions says why, in words for the client. An empty answer means
+	// that this engine does hold sessions.
+	NoSessions() string
+}
+
 // Killer is an engine that can stop every process of a container at once and
 // leave the container where it is. A reset uses it when the engine does not
 // remove the container that the sandbox had: no process of that container
@@ -211,6 +264,12 @@ var ErrExists = errors.New("already exists")
 
 // ErrInUse reports an image or a volume that containers still depend on.
 var ErrInUse = errors.New("in use")
+
+// ErrSessionStarted reports a session whose process started in the
+// container and whose stream the engine could not hand back. The engine has
+// no call that ends an exec, so the caller must end what the session left:
+// the daemon sends it the hangup.
+var ErrSessionStarted = errors.New("the session's process started in the sandbox")
 
 // ErrUnsupported reports an operation this engine cannot do. An error that
 // wraps it says what cannot be done; the API answers it as such, not as a

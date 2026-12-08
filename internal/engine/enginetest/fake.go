@@ -77,6 +77,20 @@ type Fake struct {
 	BeforeExec func(ctx context.Context, spec engine.ExecSpec) error
 	// ExecIn is ExecHook for tests that need to know which container.
 	ExecIn func(id string, spec engine.ExecSpec) *engine.ExecStream
+	// NoSessionsWhy, when set, is why this engine can hold no session at
+	// all, as engine.NoSessions has it. Unset, the engine holds sessions.
+	NoSessionsWhy string
+	// HangUpAnswer, when set and when it returns a line, is what the
+	// helper's hangup command answers with; no terminal is ended then.
+	HangUpAnswer func(id, mark string) string
+	// hangUps are the hangups the daemon sent, oldest first.
+	hangUps []HangUpCall
+	// TTYHook, when it returns a stream, stands in for the terminal of a
+	// shell session. Unset, the engine starts the scripted terminal of
+	// tty.go.
+	TTYHook func(id string, spec engine.ExecSpec, cols, rows uint16) *engine.ExecStream
+	// ttys are the terminals that were started, oldest first.
+	ttys []*fakeTTY
 	// GPUsSeen, when set, is the line a container's helper answers with when
 	// asked which GPUs it sees ("guest gpus"). Unset, a container sees
 	// exactly the devices it was created with when they are named by UUID,
@@ -591,6 +605,9 @@ func (c closer) Close() error { return c() }
 // whether or not it could.
 func (f *Fake) Execs() int { return int(f.execs.Load()) }
 
+func errNotRunning(id string) error { return fmt.Errorf("container %s is not running", id) }
+func errPaused(id string) error     { return fmt.Errorf("container %s is paused", id) }
+
 // Exec runs the sandbox helper in this process, wired to pipes the way the
 // real engine wires it to an exec's stdio.
 func (f *Fake) Exec(ctx context.Context, id string, spec engine.ExecSpec) (*engine.ExecStream, error) {
@@ -609,10 +626,10 @@ func (f *Fake) Exec(ctx context.Context, id string, spec engine.ExecSpec) (*engi
 	f.mu.Lock()
 	c, err := f.get(id)
 	if err == nil && !c.Running {
-		err = fmt.Errorf("container %s is not running", id)
+		err = errNotRunning(id)
 	}
 	if err == nil && c.Paused {
-		err = fmt.Errorf("container %s is paused", id)
+		err = errPaused(id)
 	}
 	if err == nil {
 		if _, ok := c.Files[guest.Path]; !ok {
@@ -643,6 +660,21 @@ func (f *Fake) Exec(ctx context.Context, id string, spec engine.ExecSpec) (*engi
 	// here: there is no container, and this machine is not the sandbox.
 	if len(spec.Argv) == 2 && (spec.Argv[1] == "gpus" || spec.Argv[1] == "procs") {
 		return f.ask(id, spec.Argv[1]), nil
+	}
+	// Above all these two, which would otherwise look at the processes of
+	// the machine the tests run on. This one would signal them.
+	if len(spec.Argv) == 3 && spec.Argv[1] == "hangup" {
+		mark := spec.Argv[2]
+		f.mu.Lock()
+		f.hangUps = append(f.hangUps, HangUpCall{Container: id, Mark: mark})
+		answer := f.HangUpAnswer
+		f.mu.Unlock()
+		if answer != nil {
+			if line := answer(id, mark); line != "" {
+				return oneLine(line), nil
+			}
+		}
+		return oneLine(fmt.Sprintf("%s %d", guest.HangUpOK, f.HangUp(id, mark))), nil
 	}
 	// Above all this one, which would otherwise rewrite the resolver file
 	// of the machine the tests run on.

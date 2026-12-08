@@ -38,6 +38,12 @@ type client struct {
 	t    *testing.T
 	base string
 	key  string
+	// eng is the test engine the daemon runs on, for a test that makes the
+	// engine behave in a certain way.
+	eng *enginetest.Fake
+	// srv is the daemon's own server, for a test that serves it in another
+	// way than the plain test server does.
+	srv *Server
 }
 
 func newServer(t *testing.T, change func(*Server)) *client {
@@ -46,8 +52,9 @@ func newServer(t *testing.T, change func(*Server)) *client {
 	if err != nil {
 		t.Fatal(err)
 	}
+	eng := enginetest.New("ubuntu:24.04")
 	mgr, err := sandbox.New(context.Background(), sandbox.Config{
-		Engine:    enginetest.New("ubuntu:24.04"),
+		Engine:    eng,
 		GPUs:      alloc,
 		Helper:    func(string) ([]byte, error) { return []byte("helper"), nil },
 		StatePath: filepath.Join(t.TempDir(), "state.json"),
@@ -61,7 +68,7 @@ func newServer(t *testing.T, change func(*Server)) *client {
 	}
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(ts.Close)
-	return &client{t: t, base: ts.URL, key: testKey}
+	return &client{t: t, base: ts.URL, key: testKey, eng: eng, srv: s}
 }
 
 // do sends a request and returns the status and body. A string body is sent
@@ -86,7 +93,10 @@ func (c *client) do(method, path string, body any) (int, []byte) {
 	if c.key != "" {
 		req.Header.Set("Authorization", "Bearer "+c.key)
 	}
-	resp, err := http.DefaultClient.Do(req)
+	// With a deadline: a route that answers and then holds the connection,
+	// as the terminal session does, must fail this call and not the whole
+	// package.
+	resp, err := (&http.Client{Timeout: answerWait}).Do(req)
 	if err != nil {
 		c.t.Fatal(err)
 	}
@@ -94,6 +104,9 @@ func (c *client) do(method, path string, body any) (int, []byte) {
 	out, _ := io.ReadAll(resp.Body)
 	return resp.StatusCode, out
 }
+
+// answerWait is how long a test waits for a whole answer of the API.
+const answerWait = 30 * time.Second
 
 func (c *client) want(status int, method, path string, body any) []byte {
 	c.t.Helper()
@@ -139,7 +152,7 @@ func TestAuth(t *testing.T) {
 
 	for name, key := range map[string]string{"no key": "", "wrong key": "abx_wrong", "prefix of the key": testKey[:10]} {
 		bad := &client{t: t, base: c.base, key: key}
-		for _, ep := range []string{"GET /v1/sandboxes", "POST /v1/sandboxes", "GET /v1/info", "GET /v1/gpus", "DELETE /v1/sandboxes/x", "POST /v1/sandboxes/x/exec", "GET /v1/sandboxes/x/files"} {
+		for _, ep := range []string{"GET /v1/sandboxes", "POST /v1/sandboxes", "GET /v1/info", "GET /v1/gpus", "DELETE /v1/sandboxes/x", "POST /v1/sandboxes/x/exec", "POST /v1/sandboxes/x/shell", "GET /v1/sandboxes/x/files"} {
 			method, path, _ := strings.Cut(ep, " ")
 			status, body := bad.do(method, path, nil)
 			if status != http.StatusUnauthorized || errCode(t, body) != "unauthorized" {

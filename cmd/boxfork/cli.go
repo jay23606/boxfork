@@ -129,6 +129,8 @@ var opt struct {
 	cpus                 float64
 	timeout              time.Duration
 	noNetwork, stdin     bool
+	tty, noTTY           bool
+	cols, rows           int
 	env                  envFlag
 	placement            envFlag
 	idle                 time.Duration
@@ -151,7 +153,7 @@ func secondsPtr(fl *flag.FlagSet, name string, d time.Duration) *float64 {
 var commands = map[string]*command{}
 
 // order is the order commands are listed in.
-var order = []string{"create", "ls", "exec", "cp", "kill", "pause", "resume", "snapshot", "snapshots", "rmsnapshot", "fork", "reset", "mkvolume", "volumes", "rmvolume", "pool", "pools", "rmpool", "gpus", "info"}
+var order = []string{"create", "ls", "exec", "shell", "cp", "kill", "pause", "resume", "snapshot", "snapshots", "rmsnapshot", "fork", "reset", "mkvolume", "volumes", "rmvolume", "pool", "pools", "rmpool", "gpus", "info"}
 
 func init() {
 	var parsed *flag.FlagSet
@@ -262,6 +264,20 @@ func init() {
 			}
 			return nil
 		},
+	}
+	commands["shell"] = &command{
+		usage: "shell [flags] <sandbox> [-- command...]", most: -1, commandAfter: 1,
+		about: "open a terminal in a sandbox; without a command it starts the sandbox's own shell",
+		flags: func(fl *flag.FlagSet) {
+			opt.env = envFlag{}
+			fl.BoolVar(&opt.tty, "tty", false, "give the program a terminal (default: when this program's input is one)")
+			fl.BoolVar(&opt.noTTY, "no-tty", false, "give the program no terminal; the end of this program's input ends its input")
+			fl.IntVar(&opt.cols, "cols", 0, "columns of the terminal (default: this terminal's)")
+			fl.IntVar(&opt.rows, "rows", 0, "rows of the terminal (default: this terminal's)")
+			fl.StringVar(&opt.cwd, "cwd", "", "directory to start in")
+			fl.Var(opt.env, "env", "environment variable NAME=value; may be repeated")
+		},
+		run: runShell,
 	}
 	commands["cp"] = &command{
 		usage: "cp <from> <to>", most: 2,
