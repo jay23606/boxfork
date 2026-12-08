@@ -816,9 +816,6 @@ func TestASessionWithoutATerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { sh.Close() })
-	if sh.Terminal() {
-		t.Fatal("the session says it has a terminal")
-	}
 	// No terminal, so nothing draws with the sequences of one.
 	if strings.Contains(strings.Join(env, " "), "TERM=") {
 		t.Fatalf("the session ran with %v; a program without a terminal needs no TERM", env)

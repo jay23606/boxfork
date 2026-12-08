@@ -110,8 +110,6 @@ type Shell struct {
 	// there under another container was reset under the session.
 	container string
 	stream    *engine.ExecStream
-	// tty says whether the program runs on a terminal.
-	tty bool
 	// mark is the value of SessionEnv for this session: what HangUp looks
 	// for in the sandbox.
 	mark string
@@ -204,7 +202,7 @@ func (m *Manager) Shell(ctx context.Context, id string, req ShellRequest) (*Shel
 	// From here the session is use of the sandbox: the lease ends when the
 	// stream is closed.
 	l.attach(stream)
-	sh := &Shell{m: m, id: id, container: l.containerID, stream: stream, mark: mark, tty: req.Terminal}
+	sh := &Shell{m: m, id: id, container: l.containerID, stream: stream, mark: mark}
 	m.mu.Lock()
 	if m.shells == nil {
 		m.shells = map[*Shell]struct{}{}
@@ -425,9 +423,6 @@ func (s *Shell) Next(p []byte) (n int, stderr bool, err error) {
 	}
 	return s.stream.Next(p)
 }
-
-// Terminal reports whether the program of the session runs on a terminal.
-func (s *Shell) Terminal() bool { return s.tty }
 
 // EndInput says that the program gets no more input, so that one that reads
 // its input sees an end of file.
