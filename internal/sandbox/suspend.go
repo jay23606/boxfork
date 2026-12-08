@@ -108,7 +108,20 @@ func (l *lease) attach(stream *engine.ExecStream) {
 		defer l.done()
 		return inner.Close()
 	})
-	stream.Stdout = cutReader{stream.Stdout, l}
+	if stream.Stdout != nil {
+		stream.Stdout = cutReader{stream.Stdout, l}
+	}
+	if next := stream.Next; next != nil {
+		// The one stream of a session without a terminal, which gives each
+		// chunk with the output it came from.
+		stream.Next = func(p []byte) (int, bool, error) {
+			n, stderr, err := next(p)
+			if err != nil && l.wasCut() {
+				err = ErrReset
+			}
+			return n, stderr, err
+		}
+	}
 	stream.Stdin = cutWriter{stream.Stdin, l}
 	l.m.mu.Lock()
 	l.stream = stream

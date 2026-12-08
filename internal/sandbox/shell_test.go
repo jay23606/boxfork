@@ -25,7 +25,51 @@ func session(t *testing.T, m *Manager, id string, req ShellRequest) (*Shell, *bu
 		t.Fatalf("shell in %s: %v", id, err)
 	}
 	t.Cleanup(func() { sh.Close() })
-	return sh, bufio.NewReader(sh)
+	return sh, bufio.NewReader(shows{sh})
+}
+
+// shows is what the terminal of a session shows, as one stream: a terminal
+// joins the two outputs of a program into one.
+type shows struct{ sh *Shell }
+
+func (s shows) Read(p []byte) (int, error) {
+	n, _, err := s.sh.Next(p)
+	return n, err
+}
+
+// twoOutputs reads the one stream of a session and keeps the two outputs
+// of the program apart, as a client does.
+type twoOutputs struct {
+	sh *Shell
+	// kept is what each output carried and the test has not read yet.
+	kept [2][]byte
+}
+
+func (o *twoOutputs) at(stderr bool) *[]byte {
+	if stderr {
+		return &o.kept[1]
+	}
+	return &o.kept[0]
+}
+
+// await reads until one output holds want, and gives what that output
+// carried up to there. stderr picks the error output of the program. What
+// the other output carried meanwhile is kept for the next call.
+func (o *twoOutputs) await(t *testing.T, stderr bool, want string) string {
+	t.Helper()
+	for !strings.Contains(string(*o.at(stderr)), want) {
+		p := make([]byte, 4096)
+		n, isErr, err := o.sh.Next(p)
+		if n > 0 {
+			*o.at(isErr) = append(*o.at(isErr), p[:n]...)
+		}
+		if err != nil {
+			t.Fatalf("the session ended before the output held %q; it held %q and %q: %v", want, o.kept[0], o.kept[1], err)
+		}
+	}
+	got := string(*o.at(stderr))
+	*o.at(stderr) = nil
+	return got
 }
 
 // typeLine types a line into a terminal.
@@ -630,16 +674,17 @@ func TestASessionWithoutATerminal(t *testing.T) {
 		t.Fatal("a session without a terminal took a size")
 	}
 
-	// The two outputs stay apart.
+	// The two outputs stay apart, in one stream that says which is which.
 	if _, err := sh.Write([]byte("to the output\nerr to the error output\n")); err != nil {
 		t.Fatal(err)
 	}
-	out := bufio.NewReader(sh)
-	awaitLine(t, out, "to the output")
-	if sh.Errs() == nil {
-		t.Fatal("a session without a terminal has no error output")
+	two := &twoOutputs{sh: sh}
+	if got := two.await(t, true, "error: to the error output"); strings.Contains(got, "to the output\n") {
+		t.Fatalf("the error output holds what the output should: %q", got)
 	}
-	awaitLine(t, bufio.NewReader(sh.Errs()), "error: to the error output")
+	if got := two.await(t, false, "to the output"); strings.Contains(got, "error:") {
+		t.Fatalf("the output holds what the error output should: %q", got)
+	}
 
 	// The end of the input ends the program, as it ends a program whose
 	// input is a pipe.
@@ -667,11 +712,7 @@ func TestTheEndOfFileCharacterIsAByteWithoutATerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 	// It came back as the bytes it is, and the program is still there.
-	got := make([]byte, 3)
-	if _, err := io.ReadFull(sh, got); err != nil {
-		t.Fatalf("reading what the program wrote back: %v", err)
-	}
-	if string(got) != "\x04\x04\x04" {
+	if got := (&twoOutputs{sh: sh}).await(t, false, "\x04\x04\x04"); got != "\x04\x04\x04" {
 		t.Fatalf("the program wrote back %q, want three end-of-file characters", got)
 	}
 	if e.eng.TTYsOpen() != 1 {
@@ -688,8 +729,5 @@ func TestASessionWithATerminalHasNoInputToClose(t *testing.T) {
 	var inv *InvalidError
 	if err := sh.EndInput(); !errors.As(err, &inv) {
 		t.Fatalf("ending the input of a session with a terminal: %v, want InvalidError", err)
-	}
-	if sh.Errs() != nil {
-		t.Fatal("a session with a terminal has an error output of its own; a terminal joins the two")
 	}
 }

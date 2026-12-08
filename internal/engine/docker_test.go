@@ -964,21 +964,25 @@ func TestExecPipesKeepsTheTwoOutputsApart(t *testing.T) {
 	if s.Resize != nil {
 		t.Fatal("a session without a terminal has a size")
 	}
-
-	// The error output is a stream of its own, not a string kept aside.
-	if s.Errs == nil {
-		t.Fatal("the error output of the session is not a stream")
+	if s.Stdout != nil {
+		t.Fatal("a session without a terminal has one stream, and Next is it")
 	}
-	warn := make([]byte, len("warning: from stderr\n"))
-	if _, err := io.ReadFull(s.Errs, warn); err != nil || string(warn) != "warning: from stderr\n" {
-		t.Fatalf("the error output gave %q, %v", warn, err)
+
+	// One stream, and each piece of it says which output it came from. The
+	// error output comes first here, as the program wrote it first.
+	if got, stderr := take(t, s, len("warning: from stderr\n")); !stderr || got != "warning: from stderr\n" {
+		t.Fatalf("the first piece is %q, from the error output: %v", got, stderr)
 	}
 	if _, err := io.WriteString(s.Stdin, "hello"); err != nil {
 		t.Fatal(err)
 	}
-	back := make([]byte, len("hello"))
-	if _, err := io.ReadFull(s.Stdout, back); err != nil || string(back) != "hello" {
-		t.Fatalf("the output gave %q, %v", back, err)
+	// The engine sent the echo as two chunks, and each read stays inside
+	// the chunk it is in, so both pieces come from the output.
+	if got, stderr := take(t, s, 2); stderr || got != "he" {
+		t.Fatalf("the echo starts with %q, from the error output: %v", got, stderr)
+	}
+	if got, stderr := take(t, s, 3); stderr || got != "llo" {
+		t.Fatalf("the rest of the echo is %q, from the error output: %v", got, stderr)
 	}
 
 	// The end of the input is the end of the program's input.
@@ -988,12 +992,43 @@ func TestExecPipesKeepsTheTwoOutputsApart(t *testing.T) {
 	if err := s.EndInput(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := io.ReadAll(s.Stdout); err != nil {
-		t.Fatalf("reading the output to its end: %v", err)
+	for {
+		p := make([]byte, 4096)
+		if _, _, err := s.Next(p); err != nil {
+			break
+		}
 	}
 	code, err := s.Wait(context.Background())
 	if err != nil || code != 7 {
 		t.Fatalf("the exec ended with %d, %v; want 7", code, err)
+	}
+}
+
+// take reads up to n bytes of the one stream of a session, with a deadline:
+// a stream that gives nothing must fail the test that waits for it and not
+// time the whole package out.
+func take(t *testing.T, s *ExecStream, n int) (string, bool) {
+	t.Helper()
+	type piece struct {
+		p      []byte
+		stderr bool
+		err    error
+	}
+	got := make(chan piece, 1)
+	go func() {
+		p := make([]byte, n)
+		k, stderr, err := s.Next(p)
+		got <- piece{p[:k], stderr, err}
+	}()
+	select {
+	case g := <-got:
+		if g.err != nil {
+			t.Fatalf("reading the stream of the session: %v", g.err)
+		}
+		return string(g.p), g.stderr
+	case <-time.After(20 * time.Second):
+		t.Fatal("the stream of the session gave nothing in 20s")
+		return "", false
 	}
 }
 

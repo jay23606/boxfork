@@ -651,8 +651,9 @@ func (d *Docker) ExecTTY(ctx context.Context, id string, spec ExecSpec, cols, ro
 // ExecPipes starts a process without a terminal and takes over the
 // connection for its stdio. Without a terminal the engine puts the two
 // outputs on one stream, with a header on each chunk that says which one it
-// came from, so the stream is split again here: a session carries the two
-// apart, as the two of a program are.
+// came from. The stream stays one stream here, and Next gives each chunk
+// with the output it came from: a session carries the two apart, as the two
+// of a program are, and one reader carries both.
 func (d *Docker) ExecPipes(ctx context.Context, id string, spec ExecSpec) (*ExecStream, error) {
 	execID, err := d.execCreate(ctx, id, spec, nil)
 	if err != nil {
@@ -662,17 +663,10 @@ func (d *Docker) ExecPipes(ctx context.Context, id string, spec ExecSpec) (*Exec
 	if err != nil {
 		return nil, err
 	}
-	outR, outW := io.Pipe()
-	errR, errW := io.Pipe()
-	go func() {
-		err := splitStream(br, outW, errW)
-		outW.CloseWithError(err)
-		errW.CloseWithError(err)
-	}()
+	out := &chunks{r: br}
 	return &ExecStream{
-		Stdin:  conn,
-		Stdout: outR,
-		Errs:   errR,
+		Stdin: conn,
+		Next:  out.next,
 		// Nothing is kept aside: the error output of a session goes to its
 		// client as it comes.
 		Stderr: func() string { return "" },
@@ -691,23 +685,36 @@ func (d *Docker) ExecPipes(ctx context.Context, id string, spec ExecSpec) (*Exec
 	}, nil
 }
 
-// splitStream reads the engine's multiplexed stream and writes each chunk
-// to the output it came from. It ends with the error that ended the stream,
-// io.EOF included.
-func splitStream(r *bufio.Reader, out, errs io.Writer) error {
-	var h [8]byte
-	for {
-		if _, err := io.ReadFull(r, h[:]); err != nil {
-			return err
+// chunks reads the engine's multiplexed stream: an 8-byte header, and then
+// a chunk of one of the two outputs. It gives one chunk at a time, in the
+// order the engine sent them, so that one reader carries both outputs of a
+// process.
+type chunks struct {
+	r *bufio.Reader
+	// remain is what is left of the chunk being read, and stderr says which
+	// output that chunk came from.
+	remain int
+	stderr bool
+}
+
+// next reads the next piece of a chunk into p. A read is never longer than
+// the chunk it is in, so what it gives came from one output.
+func (c *chunks) next(p []byte) (int, bool, error) {
+	for c.remain == 0 {
+		var h [8]byte
+		if _, err := io.ReadFull(c.r, h[:]); err != nil {
+			return 0, false, err
 		}
-		w := errs
-		if h[0] == 1 {
-			w = out
-		}
-		if _, err := io.CopyN(w, r, int64(binary.BigEndian.Uint32(h[4:]))); err != nil {
-			return err
-		}
+		// The engine marks the output of the process with 1 and its error
+		// output with 2.
+		c.remain, c.stderr = int(binary.BigEndian.Uint32(h[4:])), h[0] != 1
 	}
+	if len(p) > c.remain {
+		p = p[:c.remain]
+	}
+	n, err := c.r.Read(p)
+	c.remain -= n
+	return n, c.stderr, err
 }
 
 // execCreate makes an exec of a container and returns its id. size, when not

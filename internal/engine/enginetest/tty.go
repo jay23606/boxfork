@@ -67,12 +67,19 @@ func (f *Fake) execSession(_ context.Context, id string, spec engine.ExecSpec, t
 	}
 	if hook != nil {
 		if stream := hook(id, spec, cols, rows); stream != nil {
+			// A container that goes takes the exec of the session with it,
+			// as a real engine does, whoever gave the stream.
+			f.mu.Lock()
+			if f.streams == nil {
+				f.streams = map[string][]func(){}
+			}
+			f.streams[id] = append(f.streams[id], func() { stream.Close() })
+			f.mu.Unlock()
 			return stream, nil
 		}
 	}
 	t := &fakeTTY{container: id, tty: tty, cols: cols, rows: rows, env: slices.Clone(spec.Env), gone: make(chan struct{})}
 	t.shown.cond = sync.NewCond(&t.shown.mu)
-	t.errs.cond = sync.NewCond(&t.errs.mu)
 	f.mu.Lock()
 	if f.streams == nil {
 		f.streams = map[string][]func(){}
@@ -85,7 +92,6 @@ func (f *Fake) execSession(_ context.Context, id string, spec engine.ExecSpec, t
 	f.mu.Unlock()
 	stream := &engine.ExecStream{
 		Stdin:  t,
-		Stdout: &t.shown,
 		Stderr: func() string { return "" },
 		Wait:   t.wait,
 		// The daemon's end of the stream only. The program stays, as it
@@ -93,9 +99,12 @@ func (f *Fake) execSession(_ context.Context, id string, spec engine.ExecSpec, t
 		Closer: closer(func() error { t.detach(); return nil }),
 	}
 	if tty {
+		stream.Stdout = &t.shown
 		stream.Resize = func(_ context.Context, cols, rows uint16) error { return t.resize(cols, rows) }
 	} else {
-		stream.Errs = &t.errs
+		// One stream, as the engine's own is: each chunk says which output
+		// of the program it came from, in the order the program wrote them.
+		stream.Next = t.shown.next
 		stream.EndInput = func() error { t.endInput(); return nil }
 	}
 	return stream, nil
@@ -142,40 +151,67 @@ func (f *Fake) TTYsOpen() int {
 	return open
 }
 
-// shown is what a terminal has written and nobody has read yet. A write to
-// it never waits, because a real terminal does not stop while the person
-// reads.
+// shown is what a program has written and nobody has read yet, in the
+// order it wrote it: each chunk says whether it went to the error output.
+// A write to it never waits, because a real terminal does not stop while
+// the person reads.
 type shown struct {
-	mu   sync.Mutex
-	cond *sync.Cond
-	buf  []byte
-	done bool
+	mu     sync.Mutex
+	cond   *sync.Cond
+	chunks []chunk
+	done   bool
 }
 
-func (s *shown) Write(p []byte) (int, error) {
+// chunk is one piece of what the program wrote, and the output it came
+// from.
+type chunk struct {
+	b      []byte
+	stderr bool
+}
+
+func (s *shown) Write(p []byte) (int, error) { return s.write(p, false) }
+
+// writeErr is a write to the error output of the program.
+func (s *shown) writeErr(p []byte) (int, error) { return s.write(p, true) }
+
+func (s *shown) write(p []byte, stderr bool) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.done {
 		return 0, io.ErrClosedPipe
 	}
-	s.buf = append(s.buf, p...)
+	s.chunks = append(s.chunks, chunk{b: append([]byte(nil), p...), stderr: stderr})
 	s.cond.Broadcast()
 	return len(p), nil
 }
 
-func (s *shown) Read(p []byte) (int, error) {
+// take gives the next piece and the output it came from.
+func (s *shown) take(p []byte) (int, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for len(s.buf) == 0 && !s.done {
+	for len(s.chunks) == 0 && !s.done {
 		s.cond.Wait()
 	}
-	if len(s.buf) == 0 {
-		return 0, io.EOF
+	if len(s.chunks) == 0 {
+		return 0, false, io.EOF
 	}
-	n := copy(p, s.buf)
-	s.buf = s.buf[n:]
-	return n, nil
+	c := &s.chunks[0]
+	n := copy(p, c.b)
+	if c.b = c.b[n:]; len(c.b) == 0 {
+		s.chunks = s.chunks[1:]
+	}
+	return n, c.stderr, nil
 }
+
+// Read gives what the terminal of a session shows: one output, because a
+// terminal joins the two of a program.
+func (s *shown) Read(p []byte) (int, error) {
+	n, _, err := s.take(p)
+	return n, err
+}
+
+// next is the one stream of a session without a terminal.
+func (s *shown) next(p []byte) (int, bool, error) { return s.take(p) }
 
 func (s *shown) close() {
 	s.mu.Lock()
@@ -195,10 +231,6 @@ type fakeTTY struct {
 	// that environment.
 	container string
 	env       []string
-	// errs is what the program wrote to its error output, in a session
-	// without a terminal. A terminal joins the two outputs, so it stays
-	// empty in a session with one.
-	errs shown
 	// tty says whether the program runs on a terminal.
 	tty bool
 
@@ -260,7 +292,7 @@ func (t *fakeTTY) Write(p []byte) (int, error) {
 		}
 	}
 	for _, s := range complain {
-		if _, err := io.WriteString(&t.errs, s); err != nil {
+		if _, err := t.shown.writeErr([]byte(s)); err != nil {
 			return 0, err
 		}
 	}
@@ -306,7 +338,6 @@ func (t *fakeTTY) detach() {
 	t.detached = true
 	t.mu.Unlock()
 	t.shown.close()
-	t.errs.close()
 }
 
 // lose ends the session with no exit status, as a container that goes takes
@@ -323,7 +354,6 @@ func (t *fakeTTY) stop(code *int) {
 	t.mu.Unlock()
 	close(t.gone)
 	t.shown.close()
-	t.errs.close()
 }
 
 func (t *fakeTTY) ended() bool {

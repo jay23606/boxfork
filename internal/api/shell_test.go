@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -787,6 +788,169 @@ func (h *heldWriter) seen() []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return slices.Clone(h.logs)
+}
+
+// miniDocker is the least of a container engine that a session without a
+// terminal needs. Its exec writes chunks of one output, as the engine's
+// multiplexed stream carries them: type 1 is the output of the program and
+// type 2 is its error output. chunks is how many it writes; zero is for as
+// long as the connection takes them.
+func miniDocker(t *testing.T, typ byte, chunks int) *engine.Docker {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/exec") && r.Method == "POST":
+			io.WriteString(w, `{"Id":"e1"}`)
+		case strings.HasSuffix(r.URL.Path, "/start"):
+			conn, rw, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			rw.WriteString("HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
+			rw.Flush()
+			frame := make([]byte, 8, 8+1024)
+			frame[0] = typ
+			binary.BigEndian.PutUint32(frame[4:], 1024)
+			frame = append(frame, bytes.Repeat([]byte("x"), 1024)...)
+			for i := 0; chunks == 0 || i < chunks; i++ {
+				if _, err := conn.Write(frame); err != nil {
+					return
+				}
+			}
+		case strings.HasSuffix(r.URL.Path, "/json"):
+			io.WriteString(w, `{"Running":false,"ExitCode":0}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})}
+	go srv.Serve(ln)
+	t.Cleanup(func() { srv.Close() })
+	d, err := engine.NewDocker("tcp://" + ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
+// A session that ends leaves no goroutine of its own behind, whichever way
+// it ends. Its output is one stream with one reader, so no reader and no
+// writer of it can be left waiting for another.
+func TestAShellSessionLeavesNoGoroutineBehind(t *testing.T) {
+	for _, tc := range []struct {
+		what   string
+		out    byte
+		chunks int
+		// end does the way out, after the first chunk arrived.
+		end func(c *client, sb sandbox.Sandbox, s *term)
+	}{
+		{"the program ends", 1, 2, func(c *client, _ sandbox.Sandbox, s *term) {
+			if code := s.awaitExit(); code != 0 {
+				s.t.Fatalf("the session ended with %d, want 0", code)
+			}
+		}},
+		{"the client leaves while the program writes to its output", 1, 0, func(c *client, _ sandbox.Sandbox, s *term) {
+			s.rw.Close()
+			awaitHangUp(c, "the client left while the program wrote to its output")
+		}},
+		{"the client leaves while the program writes to its error output", 2, 0, func(c *client, _ sandbox.Sandbox, s *term) {
+			s.rw.Close()
+			awaitHangUp(c, "the client left while the program wrote to its error output")
+		}},
+		{"the sandbox is killed", 1, 0, func(c *client, sb sandbox.Sandbox, s *term) {
+			c.want(http.StatusNoContent, "DELETE", "/v1/sandboxes/"+sb.ID, nil)
+			for {
+				if _, _, err := s.next("the end of the session"); err != nil {
+					return
+				}
+			}
+		}},
+	} {
+		t.Run(tc.what, func(t *testing.T) {
+			c := newServer(t, nil)
+			sb := c.create(nil)
+			d := miniDocker(t, tc.out, tc.chunks)
+			c.eng.TTYHook = func(_ string, spec engine.ExecSpec, _, _ uint16) *engine.ExecStream {
+				s, err := d.ExecPipes(context.Background(), "c1", spec)
+				if err != nil {
+					t.Error(err)
+					return nil
+				}
+				return s
+			}
+			before := runtime.NumGoroutine()
+			s := c.openTerm(sb.ID, map[string]any{"tty": false})
+			want := ShellData
+			if tc.out == 2 {
+				want = ShellErr
+			}
+			if typ, _, err := s.next("the first chunk of the output"); err != nil || typ != want {
+				t.Fatalf("the first frame is of type %d, %v; want type %d", typ, err, want)
+			}
+
+			tc.end(c, sb, s)
+			awaitNoExtraGoroutine(t, before, tc.what)
+		})
+	}
+}
+
+// awaitHangUp waits until the daemon sent a hangup, which it does on the
+// side of the daemon and after the client is gone.
+func awaitHangUp(c *client, what string) {
+	c.t.Helper()
+	for i := 0; i < 500; i++ {
+		if len(c.eng.HangUps()) > 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	c.t.Fatalf("%s: the daemon sent no hangup, so the program is still in the sandbox", what)
+}
+
+// awaitNoExtraGoroutine waits until no goroutine of the session is left. A
+// session that ends unwinds on the side of the daemon, so the test waits
+// for it.
+//
+// The count of all goroutines is not the measure: a client that makes
+// another request leaves a connection of its own in the pool. What must be
+// gone is every goroutine that the session itself runs in, and every
+// goroutine it started.
+func awaitNoExtraGoroutine(t *testing.T, before int, what string) {
+	t.Helper()
+	for i := 0; i < 500; i++ {
+		if ofSession() == "" {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("%s: a goroutine of the session is still there. %d goroutines now, and %d before the session:\n%s",
+		what, runtime.NumGoroutine(), before, ofSession())
+}
+
+// ofSession gives the stacks of the goroutines that a session of the daemon
+// runs in, and of the goroutines a session started.
+func ofSession() string {
+	buf := make([]byte, 1<<20)
+	n := runtime.Stack(buf, true)
+	var left []string
+	for _, g := range strings.Split(string(buf[:n]), "\n\n") {
+		for _, frame := range []string{
+			"boxfork/internal/api.(*Server).shell",
+			"boxfork/internal/api.(*Server).readShell",
+			"boxfork/internal/api.relay",
+			"boxfork/internal/engine.(*chunks).next",
+		} {
+			if strings.Contains(g, frame) {
+				left = append(left, g)
+				break
+			}
+		}
+	}
+	return strings.Join(left, "\n\n")
 }
 
 // A sandbox that is killed or reset under a session gives the client the

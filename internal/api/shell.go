@@ -255,34 +255,15 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) error {
 		return buf.Flush()
 	}
 
-	// What the program writes. A terminal joins its two outputs into one; a
-	// session without a terminal keeps them apart, so each gets its frames.
-	errsDone := make(chan struct{})
-	var errsBroke atomic.Bool
-	if errs := sh.Errs(); errs != nil {
-		go func() {
-			defer close(errsDone)
-			if _, broke := pour(errs, ShellErr, send); broke {
-				errsBroke.Store(true)
-			}
-		}()
-	} else {
-		close(errsDone)
-	}
+	// What the program writes, in the order it wrote it. A terminal joins
+	// its two outputs into one; a session without a terminal keeps them
+	// apart, so each piece gets a frame of its own kind. One reader
+	// carries both, so the last words of a program are out before anything
+	// says how the program ended, and neither output can hold the other up.
+	//
 	// It ends when the program ends, when the sandbox goes, or when the
 	// connection does.
-	rerr, broke := pour(sh, ShellData, send)
-	if !broke {
-		// The error output is read to its end as well, before anything says
-		// how the program ended: the last words of a program must not come
-		// after its exit code. Both ends come together, because one
-		// goroutine of the engine closes the two.
-		//
-		// Not where the sending broke: there is nothing to tell the client
-		// then, and the reader of the frames ends the stream.
-		<-errsDone
-		broke = errsBroke.Load()
-	}
+	rerr, broke := relay(sh, send)
 
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), shellWait)
 	defer cancel()
@@ -329,14 +310,18 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// pour reads one output of the program and sends it on as frames of one
-// type. It gives the error that ended the reading, and whether the sending
-// is what broke.
-func pour(r io.Reader, typ byte, send func(byte, []byte) error) (rerr error, broke bool) {
+// relay reads what the program writes and sends it on as frames, each of
+// the kind of the output it came from. It gives the error that ended the
+// reading, and whether the sending is what broke.
+func relay(sh *sandbox.Shell, send func(byte, []byte) error) (rerr error, broke bool) {
 	out := make([]byte, 32<<10)
 	for {
-		n, err := r.Read(out)
+		n, stderr, err := sh.Next(out)
 		if n > 0 {
+			typ := ShellData
+			if stderr {
+				typ = ShellErr
+			}
 			if send(typ, out[:n]) != nil {
 				return err, true
 			}

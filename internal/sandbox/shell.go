@@ -384,17 +384,25 @@ func (m *Manager) hangUpWithShell(ctx context.Context, id, mark string) error {
 	return nil
 }
 
-// Read gives what the terminal shows, or what the program writes to its
-// output where it has no terminal. It ends when the program ends or the
-// session is closed.
-func (s *Shell) Read(p []byte) (int, error) { return s.stream.Stdout.Read(p) }
+// Next reads the next piece of what the program wrote into p, and says
+// whether the program wrote it to its error output. A session with a
+// terminal has one output, because a terminal joins the two of a program;
+// one without a terminal keeps them apart and gives the pieces in the
+// order the program wrote them.
+//
+// It is one stream with one reader, so no part of the output can hold the
+// rest of it up, and a session that is closed frees the reader. It ends
+// when the program ends or the session is closed.
+func (s *Shell) Next(p []byte) (n int, stderr bool, err error) {
+	if s.stream.Next == nil {
+		n, err = s.stream.Stdout.Read(p)
+		return n, false, err
+	}
+	return s.stream.Next(p)
+}
 
 // Terminal reports whether the program of the session runs on a terminal.
 func (s *Shell) Terminal() bool { return s.tty }
-
-// Errs gives what the program writes to its error output. It is nil for a
-// session with a terminal, which joins the two outputs into one.
-func (s *Shell) Errs() io.Reader { return s.stream.Errs }
 
 // EndInput says that the program gets no more input, so that one that reads
 // its input sees an end of file. A session with a terminal has no second
@@ -479,4 +487,4 @@ func (s *Shell) Close() error {
 	return s.closeErr
 }
 
-var _ io.ReadWriteCloser = (*Shell)(nil)
+var _ io.WriteCloser = (*Shell)(nil)

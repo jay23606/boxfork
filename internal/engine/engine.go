@@ -135,10 +135,16 @@ type ExecStream struct {
 	// Stderr returns what the process has written to stderr so far. The
 	// sandbox helper writes there only to explain a failure.
 	Stderr func() string
-	// Errs gives what the process writes to its error output, as a stream.
-	// Only ExecPipes fills it in: a terminal joins the two outputs into
-	// Stdout, and Exec keeps stderr aside for an error message instead.
-	Errs io.Reader
+	// Next reads the next piece of what the process wrote into p and says
+	// whether the process wrote it to its error output. The pieces come in
+	// the order the engine sent them.
+	//
+	// It is one stream with one reader, so neither output can hold the
+	// other up, and a stream that is closed frees the reader. Only
+	// ExecPipes fills it in, and it fills in no Stdout: a terminal joins
+	// the two outputs into Stdout, and Exec keeps stderr aside for an
+	// error message instead.
+	Next func(p []byte) (n int, stderr bool, err error)
 	// EndInput says that the process gets no more input, so that a program
 	// that reads its input sees an end of file. Only ExecPipes fills it in:
 	// a terminal has no second stream to close, and the end of the input of
@@ -195,10 +201,10 @@ type Engine interface {
 	ExecTTY(ctx context.Context, id string, spec ExecSpec, cols, rows uint16) (*ExecStream, error)
 	// ExecPipes starts a process without a terminal, for a session whose
 	// client has no terminal either: its input is a pipe or a file. The
-	// stream it returns keeps the two outputs apart, in Stdout and Errs,
-	// and EndInput gives the process an end of file. Wait is set and Resize
-	// is not: a process without a terminal has no size. As Exec, ctx bounds
-	// the start only.
+	// stream it returns gives both outputs in Next, each piece with the
+	// output it came from, and EndInput gives the process an end of file.
+	// Wait is set and Resize is not: a process without a terminal has no
+	// size. As Exec, ctx bounds the start only.
 	//
 	// An engine that cannot hold a session returns an error that wraps
 	// ErrUnsupported, as ExecTTY does.
