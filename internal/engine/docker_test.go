@@ -993,11 +993,23 @@ func TestExecPipesKeepsTheTwoOutputsApart(t *testing.T) {
 	if err := s.EndInput(); err != nil {
 		t.Fatal(err)
 	}
-	for {
-		p := make([]byte, 4096)
-		if _, _, err := s.Next(p); err != nil {
-			break
+	// Reading to the end of the stream, with a deadline: a stream that does
+	// not end must fail this test by name and not time the whole package
+	// out.
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		for {
+			p := make([]byte, 4096)
+			if _, _, err := s.Next(p); err != nil {
+				return
+			}
 		}
+	}()
+	select {
+	case <-ended:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the stream of the exec did not end in 20s after the end of its input")
 	}
 	code, err := s.Wait(context.Background())
 	if err != nil || code != 7 {

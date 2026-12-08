@@ -983,6 +983,25 @@ func TestADaemonThatStopsEndsTheSessionsItKnows(t *testing.T) {
 	}
 }
 
+// A session that ended is not one of the sessions that the stop ends. A job
+// which such a session left in the background carries the mark of that
+// session for as long as it runs, so a hangup at the stop would end work
+// that a user meant to leave running.
+func TestADaemonThatStopsSendsNoHangUpForASessionThatEnded(t *testing.T) {
+	e := setup(t, 0, nil)
+	ctx := context.Background()
+	sb := mustCreate(t, e.m, CreateRequest{})
+	sh, _ := session(t, e.m, sb.ID, ShellRequest{Terminal: true})
+	if err := sh.Close(); err != nil {
+		t.Fatalf("closing the session: %v", err)
+	}
+
+	e.m.EndSessions(ctx)
+	if calls := e.eng.HangUps(); len(calls) != 0 {
+		t.Fatalf("the daemon sent %+v for a session that had ended, want none", calls)
+	}
+}
+
 // A daemon that stops takes no new session. The client of one would get a
 // connection that the daemon ends in the same moment.
 func TestASessionIsRefusedWhileTheDaemonStops(t *testing.T) {
@@ -1127,7 +1146,11 @@ func TestTheEndOfTheInputOfATerminalIsTheEndOfFileCharacter(t *testing.T) {
 	if err := sh.EndInput(); err != nil {
 		t.Fatalf("ending the input of a session with a terminal: %v", err)
 	}
-	code, err := sh.Wait(context.Background())
+	// With a deadline: a session that does not end must fail this test by
+	// name and not time the whole package out.
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	code, err := sh.Wait(ctx)
 	if err != nil || code != 0 {
 		t.Fatalf("the session ended with %d, %v; want 0", code, err)
 	}

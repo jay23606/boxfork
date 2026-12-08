@@ -754,12 +754,20 @@ func TestAShellSessionHoldsUpTheInputOfAProgramThatDoesNotTakeIt(t *testing.T) {
 
 	// The first write waits in the program, so the daemon stops reading.
 	s.typeIn("one")
-	<-held.taken
+	select {
+	case <-held.taken:
+	case <-time.After(frameWait):
+		t.Fatalf("the program was given nothing in %v", frameWait)
+	}
 	s.typeIn("two")
 	s.resize(132, 50)
 	close(held.let)
 
 	want := []string{"one", "two", "resized 132x50"}
+	// One deadline, made once. Two timers in one select would let the short
+	// one win every time, and the long one could never fire: the loop would
+	// then time the whole package out in place of failing by name.
+	deadline := time.After(frameWait)
 	for {
 		if got := held.seen(); len(got) >= len(want) {
 			if !slices.Equal(got, want) {
@@ -768,7 +776,7 @@ func TestAShellSessionHoldsUpTheInputOfAProgramThatDoesNotTakeIt(t *testing.T) {
 			return
 		}
 		select {
-		case <-time.After(frameWait):
+		case <-deadline:
 			t.Fatalf("the program was given %q, want %q", held.seen(), want)
 		case <-time.After(5 * time.Millisecond):
 		}
@@ -961,6 +969,10 @@ func ofSession() string {
 			"boxfork/internal/api.(*Server).readShell",
 			"boxfork/internal/api.relay",
 			"boxfork/internal/engine.(*chunks).next",
+			// The driver of the engine starts no goroutine of its own for a
+			// session, so one that it started and that is still there is a
+			// goroutine of this session that nothing ends.
+			"created by boxfork/internal/engine.",
 		} {
 			if strings.Contains(g, frame) {
 				left = append(left, g)
