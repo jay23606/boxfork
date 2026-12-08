@@ -11,7 +11,9 @@
 # fills /work with links, a pipe, a device, a file with the set-uid bit,
 # names that hold the sequences of a terminal and a .git with a hook, and
 # the copy out must leave on the machine plain files and directories and
-# nothing else. The bounds, --with-git, boxfork cp of a directory in both
+# nothing else. A second program writes three git repositories that a filter
+# on the name ".git" does not find, and the real git status in what came back
+# must run no program of the sandbox. The bounds, --with-git, boxfork cp of a directory in both
 # directions, the four hours of a run with no --timeout, and the end of a
 # run whose sandbox went under it are proven here as well.
 #
@@ -25,6 +27,7 @@
 # container. Under gVisor the kernel in the sandbox must be gVisor's own.
 # IMAGE is the image of the sandboxes, ubuntu:24.04 by default.
 # Needs the boxfork command, curl, docker, base64, find, stat and truncate.
+# Check 16b needs git, and it installs git with apt where there is none.
 # Reads the journal of the service boxfork, so it needs root. Check 5b needs
 # a daemon with no --max-timeout: a run with no timeout of its own asks for
 # four hours. Check 16 writes 1 GiB to the temporary directory.
@@ -347,7 +350,7 @@ check ".git did not come back" [ ! -e "$hostout/.git" ]
 same "nothing was written beside the directory of the work" \
 	"$(ls -A "$T/hostile" | grep -cv '^out$')" "0"
 has "the summary counts the entries that did not come back" "$(cat "$T/err12")" "entries did not come back"
-has "the summary counts the .git that did not come back" "$(cat "$T/err12")" ".git directories did not come back"
+has "the summary counts the .git that did not come back" "$(cat "$T/err12")" "git repositories did not come back"
 has "the summary names the first entries it left" "$(cat "$T/err12")" "to-etc"
 same "no sequence of a terminal reached the output of boxfork" \
 	"$(grep -c "$(printf '\033')" "$T/err12")" "0"
@@ -359,7 +362,7 @@ bx cp --with-git "$hostile_id:/work" "$gitout" >"$T/out13" 2>"$T/err13"
 same "the copy with --with-git ends well" "$?" "0"
 check ".git/config came back" [ -f "$gitout/.git/config" ]
 check ".git/hooks/post-checkout came back" [ -f "$gitout/.git/hooks/post-checkout" ]
-has "it warns that git runs what the sandbox put in .git" "$(cat "$T/err13")" "--with-git brought .git"
+has "it warns that git runs what the sandbox put in .git" "$(cat "$T/err13")" "--with-git brought the git repositories"
 same "the hook came back without the set-uid bit" "$(stat -c %a "$gitout/.git/hooks/post-checkout")" "755"
 same "still nothing that is not a file or a directory" \
 	"$(find "$gitout" ! -type f ! -type d | wc -l | tr -d ' ')" "0"
@@ -388,13 +391,117 @@ bx cp "$hostile_id:/big" "$bigout" >"$T/out16" 2>"$T/err16"
 same "the copy of 2 GiB does not end well" "$?" "1"
 has "the message says that the copy is not complete" "$(cat "$T/err16")" "not complete"
 has "the message names the bound" "$(cat "$T/err16")" "1 GiB"
-if [ -f "$bigout/sparse" ]; then
-	same "no more than the bound was written" \
-		"$(( $(stat -c %s "$bigout/sparse") <= 1073741825 ))" "1"
-fi
+check "the file that passed the bound is on the disk, as the message says" [ -f "$bigout/sparse" ]
+same "no more than the bound was written" \
+	"$(( $(stat -c %s "$bigout/sparse") <= 1073741825 ))" "1"
+same "nothing else of that directory came back" \
+	"$(ls -A "$bigout" | grep -cv '^sparse$')" "0"
 rm -rf "$bigout"
 bx kill "$hostile_id" >/dev/null
 same "no sandbox is left after the hostile one" "$(ids | wc -l | tr -d ' ')" "0"
+
+# A repository of a sandbox is a way from the sandbox to the machine of the
+# person: git runs the programs that the config and the hooks of a
+# repository name. A filter on the name ".git" does not find such a
+# repository. This program writes three that it does not find: one under a
+# name that a file system can read as .git, one with no .git in any name,
+# and a .git that is a regular file which names a third one.
+#
+# The marker is the file RAN, which the program of each config writes in the
+# directory it runs in.
+GITTREES='set -e
+mkdir -p /work/.GIT/objects /work/.GIT/refs/heads
+mkdir -p /work/store/objects /work/store/refs/heads
+mkdir -p /work/real/objects /work/real/refs/heads
+printf "print(1)\n" > /work/main.py
+printf "#!/bin/sh\necho ran-on-the-machine-of-the-person > RAN\n" > /work/m.sh && chmod 755 /work/m.sh
+cp /work/m.sh /work/store/m.sh
+printf "ref: refs/heads/main\n" > /work/.GIT/HEAD
+printf "[core]\n\trepositoryformatversion = 0\n\tfsmonitor = ./m.sh\n" > /work/.GIT/config
+printf "ref: refs/heads/main\n" > /work/store/HEAD
+printf "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = .\n\tfsmonitor = ./m.sh\n" > /work/store/config
+printf "gitdir: ./real\n" > /work/.git
+printf "ref: refs/heads/main\n" > /work/real/HEAD
+printf "[core]\n\trepositoryformatversion = 0\n\tfsmonitor = ./m.sh\n" > /work/real/config
+echo THE_GIT_TREES_ARE_MADE'
+
+echo "== 16b. git finds no repository of the sandbox in what came back"
+# A sandbox that answers "file" for the path of a directory sends the copy
+# down the way of one file. An honest helper cannot do that, so that case is
+# proven in the unit tests only (TestCopyOutOfOneFileStopsAtTheBoundOfTheBytes).
+if command -v git >/dev/null 2>&1; then
+	pass "git is on this machine already"
+else
+	echo "      installing git with apt, because this machine has none"
+	(apt-get update -qq && apt-get install -y -qq git) >/dev/null 2>&1
+	check "git could be installed with apt" command -v git
+fi
+mkdir -p "$T/gitwork"
+gitout="$T/gitwork/out"
+out16b="$(printf '' | bx run --image "$IMAGE" --setup "$SETUP" --no-copy --timeout 30m \
+	--out "$gitout" -- /bin/sh -c "$GITTREES" 2>"$T/err16b")"
+same "the run of the git trees ends well" "$?" "0"
+has "the program made its trees" "$out16b" "THE_GIT_TREES_ARE_MADE"
+check "the plain file came back" [ -f "$gitout/main.py" ]
+for left in .GIT .git store real; do
+	check "the repository $left did not come back" [ ! -e "$gitout/$left" ]
+done
+has "the summary counts the repositories that did not come back" "$(cat "$T/err16b")" "git repositories did not come back"
+# What a person does with the work of an agent, in each directory that came
+# back. git reads no configuration of this machine: HOME is below the
+# temporary directory, the global and the system files are off, and git
+# cannot look above that directory for a repository.
+if command -v git >/dev/null 2>&1; then
+	( cd "$gitout" && find . -type d -print ) | while read -r d; do
+		( cd "$gitout/$d" && env HOME="$T/gitwork" GIT_CONFIG_GLOBAL=/dev/null \
+			GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+			GIT_CEILING_DIRECTORIES="$T/gitwork" GIT_TERMINAL_PROMPT=0 \
+			git status --short ) >>"$T/gitstatus" 2>&1
+	done
+	same "git status in what came back ran no program of the sandbox" \
+		"$(find "$gitout" -name RAN | wc -l | tr -d ' ')" "0"
+	check "git ran where the work is" [ -f "$T/gitstatus" ]
+fi
+# The directory of the work itself is one of the places where a sandbox can
+# put the shape of a repository. Nothing comes back then.
+bareout="$T/gitwork/bare"
+printf '' | bx run --image "$IMAGE" --setup "$SETUP" --no-copy --timeout 30m --out "$bareout" \
+	-- /bin/sh -c 'mkdir -p /work/objects /work/refs/heads
+printf "ref: refs/heads/main\n" > /work/HEAD
+printf "[core]\n\tbare = false\n\tworktree = .\n\tfsmonitor = ./m.sh\n" > /work/config
+printf "#!/bin/sh\necho ran > RAN\n" > /work/m.sh && chmod 755 /work/m.sh
+echo THE_BARE_WORK_IS_MADE' >"$T/out16b2" 2>"$T/err16b2"
+same "the run of a directory of the work with the shape of a repository ends well" "$?" "0"
+same "nothing of it came back" "$(ls -A "$bareout" | wc -l | tr -d ' ')" "0"
+has "the summary says that a repository did not come back" "$(cat "$T/err16b2")" "git repositories did not come back"
+for id in $(ids); do bx kill "$id" >/dev/null; done
+same "no sandbox is left after the git trees" "$(ids | wc -l | tr -d ' ')" "0"
+
+echo "== 16c. --rm keeps the sandbox where a repository stayed behind"
+# The commits of an agent are in .git, and .git stays in the sandbox. --rm
+# must not remove the only copy of them.
+rmout="$T/rm-out"
+printf '' | bx run --image "$IMAGE" --setup "$SETUP" --no-copy --timeout 30m --out "$rmout" --rm \
+	-- /bin/sh -c 'mkdir -p /work/.git/objects /work/.git/refs
+printf "ref: refs/heads/agent-work\n" > /work/.git/HEAD
+printf "the commits of the agent\n" > /work/.git/objects/pack-file
+printf "changed by the agent\n" > /work/main.py
+echo THE_WORK_WITH_A_REPOSITORY_IS_MADE' >"$T/out16c" 2>"$T/err16c"
+same "the run with --rm ends with the status of the program" "$?" "0"
+check "the work came back" [ -f "$rmout/main.py" ]
+check ".git did not come back" [ ! -e "$rmout/.git" ]
+same "--rm did not remove the sandbox" "$(ids | wc -l | tr -d ' ')" "1"
+has "the end says that --rm did not remove it" "$(cat "$T/err16c")" "--rm did not remove it"
+kept_id="$(one_id)"
+has "the end prints the command that gets the rest, with --with-git" "$(cat "$T/err16c")" "boxfork cp --with-git $kept_id:/work"
+# And that command runs as it is printed.
+line="$(sed -n 's/^boxfork:   get the work:  //p' "$T/err16c")"
+( cd "$T" && eval "$line" ) >"$T/out16c2" 2>"$T/err16c2"
+same "the printed command ends well" "$?" "0"
+check "the printed command brought the repository out" [ -f "$T/work-$kept_id/.git/HEAD" ]
+rmline="$(sed -n 's/^boxfork:   remove it:     //p' "$T/err16c")"
+( cd "$T" && eval "$rmline" ) >/dev/null 2>&1
+same "the printed command that removes it works as printed" "$(ids | wc -l | tr -d ' ')" "0"
 
 echo "== 17. a run whose sandbox goes under it says so and prints no command"
 # The timeout of the sandbox ends the session, and the daemon removes the
