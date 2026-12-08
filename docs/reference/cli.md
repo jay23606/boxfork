@@ -388,6 +388,7 @@ boxfork:   remove it:     boxfork kill sbx_k3v7q2mzj5xw4n6a
   A git repository and a symlink are the two things that the copy leaves behind.
   The end then says what stayed, says that the sandbox is kept because of it,
   and prints the command that gets the rest with `--with-git`.
+  It prints that command also for a run with `--no-copy`, because the copy out read `/work`.
   The exit status is the status of the program, as it is for a run that removed its sandbox.
 - A program that does not end by itself keeps the sandbox, whatever `--rm` says, and `--out` does not run.
   These are such cases: the session ended before the program did, or you stopped `boxfork run`.

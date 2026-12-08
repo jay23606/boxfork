@@ -754,3 +754,31 @@ func TestTheHelpOfRunSaysTheTimeoutItAsksFor(t *testing.T) {
 		t.Errorf("the help of --timeout does not say the four hours:\n%s", o.stdout+o.stderr)
 	}
 }
+
+// --no-copy copies no project, so there is no /work to get and the end
+// offers a terminal. A run that gave --out as well is the other case: the
+// copy out read /work, so /work is there, and where something stayed behind
+// the person needs the command that gets it and not a terminal.
+func TestOutWithNoCopyStillPrintsTheCommandThatGetsWhatStayed(t *testing.T) {
+	c, s := newStub(t, func(s *stub) {
+		s.work = map[string]string{
+			"/work/result.json": `{"ok":true}`,
+			"/work/.git/HEAD":   "ref: refs/heads/agent-work\n",
+		}
+	})
+	out := filepath.Join(t.TempDir(), "out")
+	o := c.run("run", "--no-copy", "--out", out, "--rm", "--image", "python:3.12", "--", "the-program")
+	if o.status != 0 {
+		t.Fatalf("the run: %+v", o)
+	}
+	if len(s.kills()) != 0 {
+		t.Fatalf("the sandbox that holds the only repository was removed: %v\n%s", s.kills(), o.stderr)
+	}
+	id := s.ids()[0]
+	if !strings.Contains(o.stderr, "get the work:  boxfork cp --with-git "+id+":/work") {
+		t.Errorf("the end does not print the command that gets what stayed:\n%s", o.stderr)
+	}
+	if strings.Contains(o.stderr, "look inside") {
+		t.Errorf("the end offers a terminal although the work is in /work:\n%s", o.stderr)
+	}
+}

@@ -704,7 +704,12 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 	// removes the sandbox then, whatever --rm says: decision 25 says that
 	// the command never destroys work, and a git repository or a symlink
 	// that the copy left behind is work that only the sandbox holds.
-	stayed, withGit := false, false
+	//
+	// inWork says that /work of the sandbox holds the work, which is what
+	// the command that gets it reads. The project went there, or a copy out
+	// read it: with --no-copy and no copy out, boxfork made no /work, and
+	// the end then offers a terminal in the place of that command.
+	stayed, withGit, inWork := false, false, !opt.noCopy
 	if opt.out != "" {
 		lim := copyBounds()
 		lim.git = opt.withGit
@@ -718,7 +723,8 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 		}
 		fmt.Fprintf(os.Stderr, "boxfork: the work of %s is in %s: %d files, %d KiB\n", sb.ID, opt.out, sum.files, (sum.bytes+1023)/1024)
 		sayCopyOut(os.Stderr, sum, lim)
-		stayed, withGit = sum.git > 0 || sum.skipped > 0, sum.git > 0
+		// The copy read /work, so /work is there whatever --no-copy says.
+		stayed, withGit, inWork = sum.git > 0 || sum.skipped > 0, sum.git > 0, true
 	}
 	if opt.rm && !stayed {
 		// The kill is here, and not in the cleanup above, because a kill
@@ -738,7 +744,7 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 	if stayed {
 		why = "the lines above say what did not come back, so the sandbox is kept and --rm did not remove it"
 	}
-	sayKept(ctx, c, sb, !opt.noCopy, withGit, why, opt.out)
+	sayKept(ctx, c, sb, inWork, withGit, why, opt.out)
 	return ran
 }
 
