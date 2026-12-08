@@ -226,6 +226,11 @@ var ErrNotFound = errors.New("sandbox not found")
 // ErrPaused means the sandbox must be resumed first.
 var ErrPaused = errors.New("sandbox is paused")
 
+// ErrStopping means the daemon is stopping. It ends the terminal sessions
+// it has, so it takes no new one: the client of one would get a connection
+// that the daemon ends in the same moment.
+var ErrStopping = errors.New("the daemon is stopping, so it opens no terminal session; the sandboxes keep running and a session can be opened again once the daemon runs")
+
 // InvalidError is a request the caller got wrong.
 type InvalidError struct{ Msg string }
 
@@ -497,6 +502,9 @@ type Manager struct {
 	// shells are the terminal sessions that are open. A daemon that stops
 	// ends each of them: see EndSessions.
 	shells map[*Shell]struct{}
+	// stopping is set once the daemon ends its sessions. It opens no new
+	// one from then on, and a session it ends is cut short for its client.
+	stopping bool
 
 	// dnsWarned makes the warning about name servers that cannot be set for
 	// any sandbox appear once, not once a sandbox.

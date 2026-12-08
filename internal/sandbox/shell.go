@@ -128,9 +128,15 @@ type Shell struct {
 // program work. Without one the program reads a stream, which is what a
 // client whose own input is a pipe or a file gives it.
 func (m *Manager) Shell(ctx context.Context, id string, req ShellRequest) (*Shell, error) {
-	// Before the sandbox is touched: an engine that holds no session at all
-	// must not wake a suspended sandbox, and start its files again, only to
-	// refuse.
+	// Before the sandbox is touched: a daemon that stops ends the sessions
+	// it has, and an engine that holds no session at all must not wake a
+	// suspended sandbox, and start its files again, only to refuse.
+	m.mu.Lock()
+	stopping := m.stopping
+	m.mu.Unlock()
+	if stopping {
+		return nil, ErrStopping
+	}
 	if no, ok := m.cfg.Engine.(engine.NoSessions); ok {
 		if why := no.NoSessions(); why != "" {
 			return nil, fmt.Errorf("%w: %s", engine.ErrUnsupported, why)
@@ -210,15 +216,20 @@ func (m *Manager) Shell(ctx context.Context, id string, req ShellRequest) (*Shel
 }
 
 // EndSessions ends each session the daemon has open: it closes the session
-// and sends the hangup. A daemon that stops calls it.
+// and sends the hangup. A daemon that stops calls it, and the daemon opens
+// no session from then on.
 //
 // The connection of a session is the client's connection with this daemon,
 // and it goes when the daemon does. The engine keeps the terminal of the
 // exec open all the same, so nothing in the sandbox would see a hangup, and
 // a process of the session would keep its sandbox from being suspended
 // until the sandbox timed out.
+//
+// A client that is connected sees the session cut short, with no exit
+// status: the program did not end by itself, the daemon ended it.
 func (m *Manager) EndSessions(ctx context.Context) {
 	m.mu.Lock()
+	m.stopping = true
 	open := make([]*Shell, 0, len(m.shells))
 	for sh := range m.shells {
 		open = append(open, sh)
@@ -461,10 +472,11 @@ func (s *Shell) Resize(ctx context.Context, cols, rows uint16) error {
 //
 // It is ErrReset for a sandbox that is in another container now, and
 // ErrNotFound for one that is gone: a kill, or the timeout of the sandbox.
-// Neither has an exit status of the program to give, so the caller must not
-// ask the engine for one: the exec went with its container, and a status
-// the engine still answers with is the status of the kill, not of the
-// program.
+// It is ErrStopping when the daemon ended the session itself. None of the
+// three has an exit status of the program to give, so the caller must not
+// ask the engine for one: the exec went with its container, or the hangup
+// of the daemon is what ended the program, and a status the engine still
+// answers with is the status of that and not of the program.
 //
 // Nil means the program on the terminal is what ended, and then it has an
 // exit status of its own.
@@ -476,6 +488,11 @@ func (s *Shell) Ended(rerr error) error {
 	defer s.m.mu.Unlock()
 	rec, ok := s.m.boxes[s.id]
 	switch {
+	case s.m.stopping:
+		// The daemon ended this session, and the hangup is what ended its
+		// program. A status of that is the status of the hangup, not the
+		// status the program chose.
+		return ErrStopping
 	case !ok || rec.hidden():
 		return ErrNotFound
 	case rec.ContainerID != s.container:

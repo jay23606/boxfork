@@ -995,6 +995,37 @@ func TestAShellSessionThatEndsIsNotHeldByUnreadInput(t *testing.T) {
 	awaitNoExtraGoroutine(t, before, "the program ended while input of the client was unread")
 }
 
+// A client that is connected when the daemon stops sees the session cut
+// short, and no exit status: the program did not end by itself, the daemon
+// ended it. A session asked for while the daemon stops is refused.
+func TestAShellSessionIsCutShortWhenTheDaemonStops(t *testing.T) {
+	c := newServer(t, nil)
+	sb := c.create(nil)
+	var waits atomic.Int32
+	p := newScripted(129, nil)
+	st := p.stream()
+	st.Wait = func(context.Context) (int, error) {
+		waits.Add(1)
+		return 129, nil
+	}
+	c.eng.TTYHook = func(string, engine.ExecSpec, uint16, uint16) *engine.ExecStream { return st }
+	s := c.openTerm(sb.ID, nil)
+	p.show("alive")
+	s.awaitShown("alive")
+
+	c.srv.Manager.EndSessions(context.Background())
+	if typ, _, err := s.next("the end of the session"); err == nil {
+		t.Fatalf("the daemon sent a frame of type %d when it stopped; the session is cut short", typ)
+	}
+	if n := waits.Load(); n != 0 {
+		t.Fatalf("the daemon asked the engine for an exit status %d times, want 0", n)
+	}
+	status, body := c.askTerm(sb.ID, nil)
+	if status != http.StatusServiceUnavailable || errCode(t, body) != "daemon_stopping" {
+		t.Fatalf("a session asked for while the daemon stops: status %d (%s)", status, body)
+	}
+}
+
 // broken is a connection whose writes fail once a test breaks it, while its
 // read side stays open: the client is still there and the daemon can no
 // longer write to it.

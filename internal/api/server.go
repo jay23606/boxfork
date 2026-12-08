@@ -211,6 +211,8 @@ func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 		WriteError(w, http.StatusConflict, "sandbox_paused", "the sandbox is paused; resume it first")
 	case errors.Is(err, sandbox.ErrReset):
 		WriteError(w, http.StatusConflict, "sandbox_reset", err.Error())
+	case errors.Is(err, sandbox.ErrStopping):
+		WriteError(w, http.StatusServiceUnavailable, "daemon_stopping", err.Error())
 	case errors.As(err, &inv):
 		WriteError(w, http.StatusBadRequest, "invalid_request", inv.Msg)
 	case errors.As(err, &limit):

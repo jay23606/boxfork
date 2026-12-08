@@ -783,6 +783,23 @@ func TestADaemonThatStopsEndsTheSessionsItKnows(t *testing.T) {
 	}
 }
 
+// A daemon that stops takes no new session. The client of one would get a
+// connection that the daemon ends in the same moment.
+func TestASessionIsRefusedWhileTheDaemonStops(t *testing.T) {
+	e := setup(t, 0, nil)
+	ctx := context.Background()
+	sb := mustCreate(t, e.m, CreateRequest{})
+	e.m.EndSessions(ctx)
+
+	_, err := e.m.Shell(ctx, sb.ID, ShellRequest{Terminal: true})
+	if !errors.Is(err, ErrStopping) {
+		t.Fatalf("a session while the daemon stops: %v, want ErrStopping", err)
+	}
+	if e.eng.TTYs() != 0 {
+		t.Fatal("the daemon asked the engine for a terminal while it was stopping")
+	}
+}
+
 // A session without a terminal keeps the two outputs of the program apart,
 // has no size, and ends the program with an end of file and not with a
 // character. It is what a client whose own input is a pipe asks for.

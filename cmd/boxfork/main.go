@@ -344,7 +344,13 @@ func serve(args []string) error {
 	// program of each session is ended here. The engine keeps the terminal
 	// of the exec open, so nothing in the sandbox sees a hangup otherwise,
 	// and such a program keeps its sandbox from being suspended.
-	mgr.EndSessions(shutCtx)
+	//
+	// With a budget of its own, because each hangup is a command in a
+	// sandbox: a sandbox that answers slowly must not take the grace of the
+	// requests that Shutdown waits for.
+	sessCtx, cancelSessions := context.WithTimeout(context.Background(), 5*time.Second)
+	mgr.EndSessions(sessCtx)
+	cancelSessions()
 	if err := httpSrv.Shutdown(shutCtx); err != nil {
 		httpSrv.Close()
 	}
