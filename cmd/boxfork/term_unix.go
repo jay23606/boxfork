@@ -105,16 +105,37 @@ func onResize(back func()) (stop func()) {
 // it at once, and the terminal then keeps the settings of the session. The
 // person is left with a terminal that does not echo what they type.
 //
-// SIGINT and SIGTERM are not here. The program already catches those to end
-// the session, and it then leaves by its own way out.
+// SIGINT and SIGTERM are here as well, although the program also catches
+// them to close the session. That way out runs in the loop that writes what
+// the program drew, and a reader of that output which is alive and reads
+// nothing holds the loop for as long as it pleases: "boxfork shell sbx |
+// less" is such a reader. The signal must end the program all the same, and
+// put the terminal back first.
+//
+// A signal that the process was started to ignore stays ignored. "nohup
+// boxfork shell" asks for a program that a hangup does not end. Catching it
+// would also leave this program with no way out of its own: the signal it
+// sends itself is ignored too, so the session would go on with a terminal
+// that is no longer raw and with no handler left.
 //
 // SIGPIPE is caught and dropped. The Go runtime ends a program that writes
 // to a closed standard output, which is what "boxfork shell sbx | head -1"
 // does; caught, the write fails with an error instead and the way out of
 // the program runs.
 func onDeath(restore func()) (stop func()) {
-	ch := make(chan os.Signal, 4)
-	signal.Notify(ch, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGPIPE)
+	catch := make([]os.Signal, 0, 5)
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGPIPE} {
+		if !signal.Ignored(sig) {
+			catch = append(catch, sig)
+		}
+	}
+	if len(catch) == 0 {
+		// Notify with no signal at all asks for every signal, which is not
+		// what an empty list means here.
+		return func() {}
+	}
+	ch := make(chan os.Signal, len(catch))
+	signal.Notify(ch, catch...)
 	done := make(chan struct{})
 	go func() {
 		for {

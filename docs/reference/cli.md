@@ -330,8 +330,13 @@ If your own standard input is a terminal **and** the program in the sandbox gets
   The terminal in the sandbox does the echo, the line editing and the signals.
 - It puts the settings of your terminal back on each way out.
   These are the ways out: the end of the program, an error, a lost connection, and a standard output whose reader went away.
-  A signal that the command can catch is also one: `SIGINT`, `SIGTERM`, `SIGHUP` and `SIGQUIT`.
   A signal that it cannot catch, such as `SIGKILL`, leaves your terminal in raw mode. Run `stty sane` then.
+- A signal that the command can catch is also a way out: `SIGINT`, `SIGTERM`, `SIGHUP` and `SIGQUIT`.
+  Such a signal puts your terminal back and then ends the command with that signal.
+  It does so also while the reader of your standard output reads nothing, as `boxfork shell sbx | less` can.
+- It does not catch a signal that it was started to ignore.
+  Thus `nohup boxfork shell sbx` keeps the session when its terminal closes, which is what `nohup` asks for.
+  Your terminal stays in raw mode then, because the session goes on.
 - It sends the size of your terminal at each change of it.
   A size that `--cols` or `--rows` gave is kept: a change of your terminal does not send that value in its place.
 
@@ -356,6 +361,9 @@ The exit status of `boxfork shell`:
 | The program ended with a different code | That exit code | none |
 | The session ended before the program did | 1 | `boxfork: the terminal session ended before the program did` and the reason |
 | The daemon refused the request | 1 | `boxfork:` and the error |
+| A signal ended the command, and the program in the sandbox has a terminal | The end that the signal makes | none |
+| A signal ended the command, and the program has no terminal | 1 | `boxfork: boxfork shell was asked to stop` and what the daemon does |
+| The reader of your standard output went away | 1 | `boxfork: what the program wrote could not be given to the output` and the error |
 
 A session ends before the program in three cases:
 

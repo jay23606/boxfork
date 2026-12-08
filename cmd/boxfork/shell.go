@@ -176,8 +176,13 @@ func runShell(ctx context.Context, c *client.Client, args []string, _ bool) erro
 	}
 	// No exit code: the daemon never said how the program ended. main prints
 	// the error with the name of the program in front of it.
+	if ctx.Err() != nil {
+		// This program is what ended, and it closed the session on its way.
+		// The sandbox is not what went, so the message must not say it was.
+		return errors.New("boxfork shell was asked to stop, so the session is closed; the daemon ends the program of the session in the sandbox")
+	}
 	if writeErr != nil {
-		return writeErr
+		return fmt.Errorf("what the program wrote could not be given to the output of boxfork shell: %w", writeErr)
 	}
 	return readErr
 }

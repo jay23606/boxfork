@@ -3,14 +3,19 @@
 package main
 
 import (
+	"context"
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 	"unsafe"
+
+	"boxfork/internal/engine"
 )
 
 // settings reads the settings of a terminal.
@@ -131,11 +136,28 @@ func awaitEnd(t *testing.T, cmd *exec.Cmd, what string) error {
 	}
 }
 
+// defaultSignals makes this process catch the named signals, so that a
+// child it starts has the default action for each of them.
+//
+// A process that was started with a signal ignored passes that on to every
+// child, and "nohup go test" is such a process. The client under test does
+// not catch a signal it was started to ignore, as nohup asks, so a test
+// that sends it one must say that the signal is not ignored. A signal that
+// this process catches is set to its default action in a child, which is
+// what exec does with every signal that the parent catches.
+func defaultSignals(t *testing.T, sigs ...os.Signal) {
+	t.Helper()
+	ch := make(chan os.Signal, len(sigs))
+	signal.Notify(ch, sigs...)
+	t.Cleanup(func() { signal.Stop(ch) })
+}
+
 // The settings of the terminal go back on each way out that boxfork shell
 // can catch: a signal that would end it, and a closed output.
 func TestTheSettingsOfTheTerminalGoBackOnEachWayOut(t *testing.T) {
 	c := newCLI(t)
 	id := c.ok("create")
+	defaultSignals(t, syscall.SIGHUP)
 
 	for _, sig := range []syscall.Signal{syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGINT, syscall.SIGTERM} {
 		out, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
@@ -237,6 +259,10 @@ func TestASizeFromAFlagIsNotChangedByTheLocalTerminal(t *testing.T) {
 		// The control: with no size of its own, this program follows the
 		// terminal of the person.
 		{"no flag", nil, "resized 120x48"},
+		// One flag keeps one value: the columns are the flag's and the rows
+		// follow the terminal of the person.
+		{"--cols only", []string{"--cols", "133"}, "resized 133x48"},
+		{"--rows only", []string{"--rows", "51"}, "resized 120x51"},
 		{"--cols and --rows", []string{"--cols", "133", "--rows", "51"}, "133x51"},
 	} {
 		reader, writer, err := os.Pipe()
@@ -249,7 +275,7 @@ func TestASizeFromAFlagIsNotChangedByTheLocalTerminal(t *testing.T) {
 		awaitRaw(t, slave)
 
 		resizePTY(t, master, cmd, 120, 48)
-		if tc.want == "resized 120x48" {
+		if strings.HasPrefix(tc.want, "resized ") {
 			awaitWritten(t, reader, tc.want, 1, tc.what)
 			reader.Close()
 			continue
@@ -314,5 +340,239 @@ func TestTheSettingsOfTheTerminalGoBackWhenTheOutputIsClosedUnderAProgramThatWri
 	}
 	if got := settings(t, slave); got != was {
 		t.Fatalf("the settings of the terminal are %+v, want %+v", got, was)
+	}
+}
+
+// drawing is the terminal of a program that draws without stopping. It
+// counts what the daemon took, so a test can see when the daemon stopped
+// taking it: the daemon takes what the program wrote only while its own
+// writes to the client go through.
+type drawing struct {
+	done chan struct{}
+	took atomic.Int64
+}
+
+func (d *drawing) Read(p []byte) (int, error) {
+	select {
+	case <-d.done:
+		return 0, io.EOF
+	default:
+	}
+	for i := range p {
+		p[i] = 'x'
+	}
+	d.took.Add(int64(len(p)))
+	return len(p), nil
+}
+
+func (d *drawing) Write(p []byte) (int, error) { return len(p), nil }
+
+// closeFunc is the daemon's end of a stream of the engine.
+type closeFunc func() error
+
+func (c closeFunc) Close() error { return c() }
+
+// awaitStuck waits until the client no longer takes what the program wrote.
+// The chain from the program to the terminal of the person is then full,
+// which means that the client waits in a write of its own that only its
+// reader can free.
+//
+// Nothing else holds the daemon up here: the program always has more to
+// give. So a stretch in which the daemon took nothing is a client that
+// stopped reading.
+func awaitStuck(t *testing.T, d *drawing) {
+	t.Helper()
+	const still = 25 // half a second of no progress
+	same := 0
+	was := int64(-1)
+	for i := 0; i < 1000; i++ {
+		now := d.took.Load()
+		if now == was && now > 0 {
+			if same++; same == still {
+				return
+			}
+		} else {
+			same, was = 0, now
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("the client kept reading what the program wrote (%d bytes); it is not stuck in a write of its own", d.took.Load())
+}
+
+// A signal ends boxfork shell and puts the settings of the terminal back
+// also while the reader of its output is stuck. The way out that closes the
+// session runs in the loop that writes what the program drew, and a reader
+// that is alive and reads nothing holds that loop for as long as it
+// pleases: "boxfork shell sbx | less" is such a reader.
+func TestTheSettingsOfTheTerminalGoBackOnASignalWhileTheOutputIsStuck(t *testing.T) {
+	c := newCLI(t)
+	id := c.ok("create")
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
+		draw := &drawing{done: make(chan struct{})}
+		c.d.Engine.TTYHook = func(string, engine.ExecSpec, uint16, uint16) *engine.ExecStream {
+			return &engine.ExecStream{
+				Stdin: draw, Stdout: draw, Stderr: func() string { return "" },
+				Resize: func(context.Context, uint16, uint16) error { return nil },
+				Wait:   func(ctx context.Context) (int, error) { <-ctx.Done(); return 0, ctx.Err() },
+				Closer: closeFunc(func() error { return nil }),
+			}
+		}
+		// The reader of the output is there and reads nothing.
+		reader, writer, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		master, slave, cmd := startOnPTY(t, c, id, writer)
+		writer.Close()
+		was := settings(t, slave)
+		awaitRaw(t, slave)
+		awaitStuck(t, draw)
+
+		if err := cmd.Process.Signal(sig); err != nil {
+			t.Fatal(err)
+		}
+		awaitEnd(t, cmd, sig.String()+" while the reader of the output is stuck")
+		if got := settings(t, slave); got != was {
+			t.Fatalf("%v: the settings of the terminal are %+v, want %+v", sig, got, was)
+		}
+		close(draw.done)
+		reader.Close()
+		master.Close()
+	}
+	c.d.Engine.TTYHook = nil
+}
+
+// A signal that the process was started to ignore is not caught: "nohup
+// boxfork shell" asks for a session that a hangup does not end, and the
+// session goes on with the terminal of the person in raw mode.
+//
+// A first build caught the hangup all the same. It put the terminal back,
+// reset the signal, which went back to being ignored, and sent it to
+// itself, where nothing happened. The session then went on with a terminal
+// that was no longer raw and with no handler left for the other signals.
+func TestAHangUpTheProcessIgnoresLeavesTheSessionAsItIs(t *testing.T) {
+	c := newCLI(t)
+	id := c.ok("create")
+	master, name := openPTY(t)
+	slave, err := os.OpenFile(name, os.O_RDWR|syscall.O_NOCTTY, 0)
+	if err != nil {
+		t.Fatalf("opening %s: %v", name, err)
+	}
+	defer slave.Close()
+	// `trap "" HUP` sets the hangup to ignored and exec passes that on to
+	// the program, which is what nohup does.
+	cmd := exec.Command("/bin/sh", "-c", `trap "" HUP; exec "$0" shell "$1"`, os.Args[0], id)
+	cmd.Env = c.env
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cmd.Process.Kill()
+		cmd.Wait()
+	})
+	awaitTTY(t, c.d.Engine)
+	awaitRaw(t, slave)
+
+	if err := cmd.Process.Signal(syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	// The session still carries what is typed, so the client is still there
+	// after the hangup it was started to ignore.
+	if _, err := io.WriteString(master, "size\r"); err != nil {
+		t.Fatal(err)
+	}
+	awaitWritten(t, master, "80x24", 1, "the session after a hangup that is ignored")
+	if got := settings(t, slave); got.Lflag&syscall.ECHO != 0 || got.Lflag&syscall.ICANON != 0 {
+		t.Fatalf("the hangup put the terminal back although the process ignores it: %+v", got)
+	}
+
+	// And the session ends in its own way, with the status of the program.
+	if _, err := io.WriteString(master, "exit 0\r"); err != nil {
+		t.Fatal(err)
+	}
+	if err := awaitEnd(t, cmd, "exit was typed"); err != nil {
+		t.Fatalf("the session ended with %v, want 0", err)
+	}
+}
+
+// The message after a signal does not blame the sandbox. The person stopped
+// boxfork shell themselves, and the sandbox is still there: what ended is
+// the session, and the daemon ends the program of it with the hangup.
+//
+// With --no-tty at a keyboard the line discipline stays, so Ctrl-C ends
+// boxfork shell, as "ssh -T" has it. That is this way out.
+func TestTheMessageAfterASignalDoesNotBlameTheSandbox(t *testing.T) {
+	c := newCLI(t)
+	id := c.ok("create")
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	master, _, cmd := startOnPTY(t, c, id, writer, "--no-tty")
+	writer.Close()
+	defer master.Close()
+	awaitTTY(t, c.d.Engine)
+
+	if err := cmd.Process.Signal(syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	if err := awaitEnd(t, cmd, "Ctrl-C was typed"); err == nil {
+		t.Fatal("boxfork shell ended with 0 after Ctrl-C")
+	}
+	said, err := io.ReadAll(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(said), "may have been killed") {
+		t.Errorf("after the person's own Ctrl-C boxfork shell blamed the sandbox: %q", said)
+	}
+	if !strings.Contains(string(said), "asked to stop") {
+		t.Errorf("after Ctrl-C boxfork shell said %q; it does not say that it was asked to stop", said)
+	}
+}
+
+// The size of the terminal of the person goes to the sandbox when the
+// session starts, and not only when that terminal changes size. A program
+// that draws a screen must fit the terminal from its first line.
+func TestTheSizeOfTheLocalTerminalGoesToTheSandboxAtTheStart(t *testing.T) {
+	c := newCLI(t)
+	id := c.ok("create")
+	master, name := openPTY(t)
+	slave, err := os.OpenFile(name, os.O_RDWR|syscall.O_NOCTTY, 0)
+	if err != nil {
+		t.Fatalf("opening %s: %v", name, err)
+	}
+	defer slave.Close()
+	// The terminal has its size before the client starts, as the terminal
+	// of a person has.
+	ws := struct{ rows, cols, xpixel, ypixel uint16 }{rows: 30, cols: 90}
+	if err := ioctl(slave.Fd(), syscall.TIOCSWINSZ, unsafe.Pointer(&ws)); err != nil {
+		t.Fatalf("setting the size of the pseudo-terminal: %v", err)
+	}
+	cmd := exec.Command(os.Args[0], "shell", id)
+	cmd.Env = c.env
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cmd.Process.Kill()
+		cmd.Wait()
+	})
+	awaitTTY(t, c.d.Engine)
+	awaitRaw(t, slave)
+
+	// No resize was sent, so the size in the sandbox can only be the one
+	// the session started with.
+	if _, err := io.WriteString(master, "size\r"); err != nil {
+		t.Fatal(err)
+	}
+	awaitWritten(t, master, "90x30", 1, "the size of the terminal in the sandbox")
+	if _, err := io.WriteString(master, "exit 0\r"); err != nil {
+		t.Fatal(err)
+	}
+	if err := awaitEnd(t, cmd, "exit was typed"); err != nil {
+		t.Fatalf("the session ended with %v, want 0", err)
 	}
 }

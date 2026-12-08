@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -74,8 +75,17 @@ func runHangUpLine(t *testing.T, dir, mark string) (int, string) {
 }
 
 // sleeper starts a process that waits, and that the hangup ends.
+//
+// The hangup of this test must reach that process, so the process must not
+// have the hangup ignored. A process that was started with a signal ignored
+// passes that on to every child, and "nohup go test" is such a process. A
+// signal that this process catches is set to its default action in a child,
+// which is what exec does with every signal that the parent catches.
 func sleeper(t *testing.T) *exec.Cmd {
 	t.Helper()
+	caught := make(chan os.Signal, 1)
+	signal.Notify(caught, syscall.SIGHUP)
+	t.Cleanup(func() { signal.Stop(caught) })
 	cmd := exec.Command("sleep", "60")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
