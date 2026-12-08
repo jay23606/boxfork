@@ -215,7 +215,7 @@ func TestRunRefusesAVariableThatIsNotSet(t *testing.T) {
 	if strings.Contains(o.stdout+o.stderr, "NOT_SET_HERE") {
 		t.Errorf("the message holds the argument of the flag: %q", o.stderr)
 	}
-	for _, want := range []string{"first --env", "is not set in this environment"} {
+	for _, want := range []string{"first --env", "is not set in this environment", "can hold a secret"} {
 		if !strings.Contains(o.stderr, want) {
 			t.Errorf("the message does not say %q: %q", want, o.stderr)
 		}
@@ -250,6 +250,11 @@ func TestARefusedEnvPrintsNoValue(t *testing.T) {
 		}
 		if !strings.Contains(o.stderr, "--env") {
 			t.Errorf("--env %q does not say which flag was wrong:\n%s", bad, o.stderr)
+		}
+		// The person counts their flags to find the name, so the message
+		// says why the name is not in it.
+		if !strings.Contains(o.stderr, "can hold a secret") {
+			t.Errorf("--env %q does not say why no part of the argument is printed:\n%s", bad, o.stderr)
 		}
 		if len(s.ids()) != 0 {
 			t.Errorf("--env %q started a sandbox: %v", bad, s.ids())
@@ -411,6 +416,9 @@ func TestAnEnvArgumentIsNeverPrinted(t *testing.T) {
 			}
 			if !strings.Contains(o.stderr, "--env") {
 				t.Errorf("the message does not name the flag: %q", o.stderr)
+			}
+			if !strings.Contains(o.stderr, "can hold a secret") {
+				t.Errorf("the message does not say why no part of the argument is printed: %q", o.stderr)
 			}
 			if len(s.ids()) != 0 {
 				t.Errorf("a sandbox was made: %v", s.ids())

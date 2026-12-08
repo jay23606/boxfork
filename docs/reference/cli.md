@@ -146,6 +146,7 @@ The program sends `--timeout` and `--suspend-after` only if you give them.
 The program examines `--env` and `--volume` before it calls the daemon. A wrong value gives status 2.
 A message about `--env` names the flag by its position and prints no part of the argument.
 The argument can hold a secret where the name belongs, which is what `--env $TOKEN` gives.
+The message gives that reason, so you know why it names a position and not the variable.
 
 ```sh
 $ boxfork create --image python:3.12 --timeout 30m --env STAGE=test
@@ -287,6 +288,7 @@ Rules:
 - If `--` comes immediately after the recipe, the command drops it.
 - `--env NAME` needs that variable in your environment.
   Without it the command stops with status 2 and names the flag by its position, for example "the second `--env`".
+  The message says that it prints no part of the argument, because such an argument can hold a secret.
 - **`--env NAME` is the form for a secret.** `--env NAME=value` puts the value in the arguments of `boxfork`.
   Each user of your machine reads the arguments of a process in `ps`, for as long as the session lasts.
   The value is also in the history of your shell. `--env NAME` passes the variable and keeps the value out of both.
@@ -476,7 +478,7 @@ The exit status of `boxfork run`:
 | The session ended before the program did | 1 | The three lines of the end, then `boxfork:` and the reason |
 | The work does not come back with `--out` | 1 | The three lines of the end, then `boxfork:` and the error |
 | The sandbox is gone at the end of the run | 1 | `boxfork:` and the two lines that say that the sandbox and the work are gone |
-| `--env` is not `NAME` or `NAME=value`, or the variable is not set | 2 | `boxfork:`, the position of the flag and the form of the flag. No part of the argument is printed. |
+| `--env` is not `NAME` or `NAME=value`, or the variable is not set | 2 | `boxfork:`, the position of the flag and the form of the flag. No part of the argument is printed, and the message says why. |
 | `--rm` does not remove the sandbox | 1 | `boxfork:` and the error |
 | `--out` left something behind, and `--rm` kept the sandbox | The exit code of the program | The lines of what stayed, then the three lines of the end |
 | A control service or a cluster refused the session | 1 | `boxfork:` and the refusal of the daemon |

@@ -191,7 +191,9 @@ func (s *secrets) Set(v string) error {
 	return nil
 }
 
-// no refuses one --env and names it by its position.
+// no refuses one --env and names it by its position. The message says why it
+// names a position: a person who counts their flags to find the name of the
+// variable reads the reason for the counting.
 //
 // Not a word of the argument is in the message. "--env $KEY" with the name
 // forgotten is the case that matters: a shell then puts the whole value
@@ -203,7 +205,7 @@ func (s *secrets) Set(v string) error {
 // argument in the message it writes. runCommand reads refused and stops the
 // command with the status of a wrong line.
 func (s *secrets) no(format string) error {
-	fmt.Fprintf(os.Stderr, "boxfork: "+format+"; nothing of the argument is printed here\n", ordinal(s.n))
+	fmt.Fprintf(os.Stderr, "boxfork: "+format+"; nothing of the argument is printed here, because such an argument can hold a secret\n", ordinal(s.n))
 	s.refused = true
 	return nil
 }

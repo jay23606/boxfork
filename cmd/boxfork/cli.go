@@ -132,7 +132,7 @@ func (e *envFlag) Set(v string) error {
 	e.n++
 	k, val, ok := strings.Cut(v, "=")
 	if !ok || k == "" {
-		fmt.Fprintf(os.Stderr, "boxfork: the %s %s is not NAME=value; nothing of the argument is printed here\n", ordinal(e.n), e.name)
+		fmt.Fprintf(os.Stderr, "boxfork: the %s %s is not NAME=value; nothing of the argument is printed here, because such an argument can hold a secret\n", ordinal(e.n), e.name)
 		e.refused = true
 		return nil
 	}
