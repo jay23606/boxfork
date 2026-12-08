@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"runtime"
 	"slices"
 	"strconv"
@@ -951,6 +952,141 @@ func ofSession() string {
 		}
 	}
 	return strings.Join(left, "\n\n")
+}
+
+// blockingWriter is an input that takes nothing until the stream of the
+// session is closed, as the full input buffer of a program that reads
+// nothing is.
+type blockingWriter struct{ closed chan struct{} }
+
+func (b blockingWriter) Write(p []byte) (int, error) {
+	<-b.closed
+	return 0, io.ErrClosedPipe
+}
+
+// The end of a session is never held by input that the program did not
+// take. The daemon closes the session first, which frees its reader, and
+// then reads away what the client still sent: a connection that is closed
+// while input on it is unread is a reset on the other side.
+func TestAShellSessionThatEndsIsNotHeldByUnreadInput(t *testing.T) {
+	c := newServer(t, nil)
+	sb := c.create(nil)
+	p := newScripted(9, nil)
+	st := p.stream()
+	st.Stdin = blockingWriter{p.closed}
+	c.eng.TTYHook = func(string, engine.ExecSpec, uint16, uint16) *engine.ExecStream { return st }
+	before := runtime.NumGoroutine()
+	s := c.openTerm(sb.ID, nil)
+	p.show("ready")
+	s.awaitShown("ready")
+
+	// Typing that the program never takes, so the reader of the daemon
+	// waits in the write of it.
+	s.typeIn("nobody reads this")
+	// And then the program ends with a status of its own.
+	p.endProgram()
+
+	if code := s.awaitExit(); code != 9 {
+		t.Fatalf("the session ended with %d, want 9", code)
+	}
+	if _, _, err := s.next("the end of the stream"); err == nil {
+		t.Fatal("the daemon sent a frame after the exit frame")
+	}
+	awaitNoExtraGoroutine(t, before, "the program ended while input of the client was unread")
+}
+
+// strict is a connection that fails every write once a deadline is put on
+// it. It stands for a client that is alive and reads slowly, such as
+// "boxfork shell sbx | less", whose socket stays full for longer than any
+// deadline the daemon could set.
+type strict struct {
+	net.Conn
+	deadlined atomic.Bool
+}
+
+func (c *strict) SetWriteDeadline(time.Time) error {
+	c.deadlined.Store(true)
+	return nil
+}
+
+func (c *strict) Write(p []byte) (int, error) {
+	if c.deadlined.Load() {
+		return 0, os.ErrDeadlineExceeded
+	}
+	return c.Conn.Write(p)
+}
+
+// deadlined hands the connection of a session over as a strict one.
+type deadlined struct{ http.ResponseWriter }
+
+func (d deadlined) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, _, err := d.ResponseWriter.(http.Hijacker).Hijack()
+	if err != nil {
+		return nil, nil, err
+	}
+	c := &strict{Conn: conn}
+	return c, bufio.NewReadWriter(bufio.NewReader(c), bufio.NewWriter(c)), nil
+}
+
+// A client that reads slowly gets all the output and the exit status. The
+// daemon puts no deadline on what it writes to a client: a reader that is
+// slow is not a reader that is gone, and TCP keep-alive is what finds a
+// peer that is really gone.
+func TestAShellSessionGivesASlowReaderItsExitStatus(t *testing.T) {
+	c := newServer(t, nil)
+	sb := c.create(nil)
+	// The same daemon, served on a connection whose writes fail once a
+	// deadline is put on it.
+	api := c.srv.Handler()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		api.ServeHTTP(deadlined{w}, r)
+	}))
+	t.Cleanup(ts.Close)
+	slow := &client{t: t, base: ts.URL, key: c.key, eng: c.eng, srv: c.srv}
+
+	s := slow.openTerm(sb.ID, nil)
+	s.typeIn("exit 7\n")
+	if code := s.awaitExit(); code != 7 {
+		t.Fatalf("the session of a slow reader ended with %d, want 7", code)
+	}
+}
+
+// A program whose exit status the engine does not give soon holds the
+// session for a bounded time only, and what it left is ended. The stream
+// ended, so the program is gone as far as the client is concerned; it can
+// still be running, because a program that closes its outputs keeps its
+// terminal.
+func TestAShellSessionEndsWhenNoExitStatusComes(t *testing.T) {
+	c := newServer(t, nil)
+	sb := c.create(nil)
+	p := newScripted(0, nil)
+	st := p.stream()
+	// An engine that keeps saying that the process still runs.
+	st.Wait = func(ctx context.Context) (int, error) {
+		<-ctx.Done()
+		return 0, ctx.Err()
+	}
+	c.eng.TTYHook = func(string, engine.ExecSpec, uint16, uint16) *engine.ExecStream { return st }
+	s := c.openTerm(sb.ID, nil)
+	p.show("alive")
+	s.awaitShown("alive")
+
+	// The program ends, and the engine has no status for it.
+	p.endProgram()
+	ended := make(chan error, 1)
+	go func() {
+		_, _, err := ReadShellFrame(s.br)
+		ended <- err
+	}()
+	select {
+	case err := <-ended:
+		if err == nil {
+			t.Fatal("the daemon sent a frame although the engine gave no exit status")
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("the session is still open 15s after the program ended with no exit status")
+	}
+	awaitHangUp(c, "the program ended and the engine gave no exit status")
 }
 
 // A sandbox that is killed or reset under a session gives the client the

@@ -137,16 +137,17 @@ func (b shellBody) size() (cols, rows uint16, err error) {
 	return uint16(b.Cols), uint16(b.Rows), nil
 }
 
-// shellWait is how long the daemon waits for the engine to report the exit
-// code once the terminal has ended.
+// shellWait bounds the hangup that the daemon sends for a session whose
+// client is gone.
 const shellWait = 30 * time.Second
 
-// shellWrite bounds the last write of a session, the exit frame. Every
-// other write to the client has no deadline, because a client that reads
-// slowly must slow the program down and not lose its output, as a terminal
-// does. The last one must end: a client that stopped reading would
-// otherwise hold the session, and with it the lease on its sandbox, open.
-const shellWrite = 30 * time.Second
+// shellStatus is how long the daemon waits for the engine to report the
+// exit code once the stream of the session has ended. The engine can still
+// report the process as running for a moment after that, and it is asked
+// again every 20 ms, so this is short: the program is gone as far as the
+// client is concerned, and the lease on the sandbox must not stay open for
+// a status that does not come.
+const shellStatus = 5 * time.Second
 
 // shellLinger is how long the daemon reads away what a client sends after
 // the exit frame, before it closes. See endStream.
@@ -292,21 +293,29 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) error {
 
 	// The stream of a terminal carries no exit status, so the engine is asked
 	// for it.
-	code, err := sh.Wait(ctx)
+	status, cancelStatus := context.WithTimeout(ctx, shellStatus)
+	code, err := sh.Wait(status)
+	cancelStatus()
 	if err != nil {
+		// The program may still be running: it closed its outputs, or the
+		// engine could not be asked. There is no status to send, and what
+		// the session left is ended as it is for a client that went away.
 		s.Log.Info("a terminal session ended without an exit status", "id", id, "error", err)
+		if err := sh.HangUp(ctx); err != nil {
+			s.Log.Warn("what a terminal session left running could not be ended", "id", id, "error", err)
+		}
 		return nil
 	}
-	// With a deadline, because it is the last thing the daemon writes: a
-	// client that stopped reading must not hold the session, and with it the
-	// lease on the sandbox, open.
-	conn.SetWriteDeadline(time.Now().Add(shellWrite))
+	// Without a deadline, as every other write to the client: a reader that
+	// is slow is not a reader that is gone, and it must not lose the exit
+	// status of its program. TCP keep-alive on the connection is what finds
+	// a peer that is really gone.
 	var p [4]byte
 	binary.BigEndian.PutUint32(p[:], uint32(int32(code)))
 	if send(ShellExit, p[:]) != nil {
 		return nil
 	}
-	s.endStream(conn, reader)
+	s.endStream(conn, sh, reader)
 	return nil
 }
 
@@ -338,10 +347,15 @@ func relay(sh *sandbox.Shell, send func(byte, []byte) error) (rerr error, broke 
 // away until the client closes as well, because a close while input is
 // unread is a reset on the other side, and a reset drops what the client
 // has not read yet.
-func (s *Server) endStream(conn net.Conn, reader <-chan struct{}) {
+func (s *Server) endStream(conn net.Conn, sh *sandbox.Shell, reader <-chan struct{}) {
 	if cw, ok := conn.(interface{ CloseWrite() error }); ok {
 		cw.CloseWrite()
 	}
+	// The program has ended and its status is sent, so nothing waits for
+	// what the client still sends. The session is closed first: a reader
+	// that waits in a write to a program that does not take its input is
+	// freed by that, and the read deadline alone would not free it.
+	sh.Close()
 	// The reader is what reads the rest away. The deadline ends it for a
 	// client that neither sends nor closes.
 	conn.SetReadDeadline(time.Now().Add(shellLinger))
