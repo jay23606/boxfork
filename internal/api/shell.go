@@ -287,14 +287,18 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) error {
 		s.Log.Info("a terminal session ended without the program", "id", id, "reason", why)
 		return nil
 	}
-	if rerr != nil && !errors.Is(rerr, io.EOF) {
-		// The stream of the program did not end: the connection to the
-		// engine broke, which it can do in the middle of a chunk. The daemon
-		// thus does not know how the program ended, and it sends no exit
-		// frame: a status the engine still answers with is the status of a
-		// program it lost sight of. The client learns from the end of the
-		// stream that the session was cut short, and the program that can
-		// still be in the sandbox is ended.
+	if errors.Is(rerr, io.ErrUnexpectedEOF) {
+		// The stream of the program did not end: it stopped in the middle of
+		// a chunk. The daemon thus does not know how the program ended, and
+		// it sends no exit frame: a status the engine still answers with is
+		// the status of a program it lost sight of. The client learns from
+		// the end of the stream that the session was cut short, and the
+		// program that can still be in the sandbox is ended.
+		//
+		// Any other error is not a cut. An engine that closes its connection
+		// when the program ends, with input of the client still unread,
+		// gives a reset here, and that program has an exit status: the
+		// engine is asked for it below, as after an end of the stream.
 		s.Log.Info("a terminal session ended with its stream cut short", "id", id, "error", rerr)
 		if err := sh.HangUp(ctx); err != nil {
 			s.Log.Warn("what a terminal session left running could not be ended", "id", id, "error", err)
