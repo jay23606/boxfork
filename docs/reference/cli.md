@@ -10,6 +10,7 @@ Source:
 
 - [cmd/boxfork/cli.go](../../cmd/boxfork/cli.go) has the client commands and `boxfork mcp`.
 - [cmd/boxfork/main.go](../../cmd/boxfork/main.go) has the command selection and `boxfork serve`.
+- [cmd/boxfork/run.go](../../cmd/boxfork/run.go) has `boxfork run`.
 - [internal/client/client.go](../../internal/client/client.go) has the connection to the daemon.
 
 ## Commands
@@ -20,6 +21,7 @@ Source:
 | `boxfork mcp [flags]` | Give the sandbox tools to an agent through MCP. |
 | `boxfork version` | Print the version. |
 | `boxfork help` | Print the list of commands. |
+| `boxfork run [flags] <recipe> [-- arguments...]` | Put a program in a fresh sandbox with a copy of a directory. |
 | `boxfork create [flags]` | Create a sandbox and print its identifier. |
 | `boxfork ls` | List the sandboxes. |
 | `boxfork exec [flags] <sandbox> <command> [args...]` | Run a command in a sandbox. |
@@ -50,8 +52,11 @@ Source:
 - Write the value of a flag after a space or after `=`: `--image python:3.12` or `--image=python:3.12`.
 - A duration has a number and a unit, for example `30s`, `10m` or `1h30m`.
 - Each command accepts `-h`. It prints the syntax and the flags of the command.
-- For all client commands other than `exec`, you can put the flags before, between or after the arguments.
-- For `boxfork exec`, put the flags before the sandbox identifier. See [`boxfork exec`](#boxfork-exec).
+- For all client commands other than `run`, `exec` and `shell`, you can put the flags before, between or after the arguments.
+- For `boxfork run`, put the flags before the recipe. All text after the recipe goes to the program.
+  See [`boxfork run`](#boxfork-run).
+- For `boxfork exec` and `boxfork shell`, put the flags before the sandbox identifier.
+  See [`boxfork exec`](#boxfork-exec) and [`boxfork shell`](#boxfork-shell).
 - The argument `--` stops the flags. The program does not read a flag after it.
 
 ### Flags of all client commands
@@ -66,7 +71,7 @@ Each client command accepts these flags. `boxfork serve`, `boxfork version` and 
 
 `--json` prints the objects of the HTTP API. [http-api.md](http-api.md) describes their fields.
 A list command prints a JSON array of the objects.
-`--json` has no effect on `exec`, `cp`, `kill`, `rmsnapshot`, `rmvolume` and `rmpool`.
+`--json` has no effect on `run`, `exec`, `cp`, `kill`, `rmsnapshot`, `rmvolume` and `rmpool`.
 
 ### Environment variables
 
@@ -213,6 +218,169 @@ sbx_k3v7q2mzj5xw4n6a running
 ```
 
 ## Commands and files
+
+### `boxfork run`
+
+```
+boxfork run [flags] <recipe> [-- arguments...]
+boxfork run [flags] --image <image> [--setup <line>] -- <program> [arguments...]
+```
+
+This command puts a coding agent, or any other program, in a fresh sandbox with a copy of a directory.
+Use it to give an agent your project and not the rest of your machine.
+
+A run adds nothing to the daemon. It is the other commands of this page in one order:
+
+1. Create a sandbox, from the image or from the snapshot of an earlier setup.
+2. Run the setup line, one time for each image and setup line, and keep the result as a snapshot.
+3. Copy the directory to `/work`.
+4. Open a session for the program, in `/work`, with the values of `--env` in its environment.
+5. Copy `/work` back with `--out`, then remove the sandbox with `--rm`.
+
+A run opens its session through the same code as [`boxfork shell`](#boxfork-shell), so each rule of a session is a rule of a run.
+The page [decisions.md](../decisions.md) gives the reason for each part.
+
+#### The recipes
+
+A recipe is a preset of the flags `--image` and `--setup` and of the program on the line.
+
+| Recipe | Program | Image | Setup line | Variable of the program |
+|---|---|---|---|---|
+| `claude` | Claude Code | `node:22` | `npm install -g @anthropic-ai/claude-code@latest` | `ANTHROPIC_API_KEY` |
+| `codex` | the OpenAI Codex CLI | `node:22` | `npm install -g @openai/codex@latest` | `OPENAI_API_KEY` |
+
+Both images hold `git`, `curl` and the certificates of the authorities already.
+For a program that has no recipe, give `--image` and the program after `--`.
+Add `--setup` when the image does not hold the program.
+If a variable of the recipe is not given, the command writes one line on the standard error output and goes on.
+An agent can have a login of its own.
+
+#### Flags of a run
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--image <image>` | The image of the recipe | The image to start from, in the place of a recipe. The program then comes after `--`. |
+| `--setup <line>` | The setup line of the recipe | One line of shell that installs the program in that image. It needs `--image`. |
+| `--fresh` | off | Do the setup again, and keep the result in the place of the snapshot that is there. |
+| `--dir <dir>` | This directory | The directory to copy to `/work`. |
+| `--no-copy` | off | Copy no directory into the sandbox. |
+| `--env NAME`, `--env NAME=value` | none | `NAME` passes that variable of your environment. `NAME=value` passes that value. You can give this flag more than one time. |
+| `--out <dir>` | none | Copy `/work` into this directory when the program ends. The directory must be empty or missing. |
+| `--rm` | off | Remove the sandbox when the program ends. |
+| `--timeout <duration>` | The default timeout of the daemon | The life of the sandbox, for example `2h`. `0` means that the sandbox never ends. |
+| `--gpu <n>` | 0 | The number of full GPUs to attach. |
+| `--cpus <n>` | The default of the daemon | CPU cores. A fraction is permitted. |
+| `--memory-mb <n>` | The default of the daemon | Memory in MiB. |
+| `--no-network` | off | Start the sandbox without networking. An agent that calls a model then cannot work. |
+| `--tty` | A terminal when your own standard input is one | Give the program a terminal. |
+| `--no-tty` | | Give the program no terminal. |
+
+The command has these flags, and `--url`, `--key` and `--json` of each client command. It has no others.
+
+Rules:
+
+- Put all flags before the recipe. This includes `--url` and `--key`.
+- All text after the recipe goes to the program. The command does not read a flag there.
+- If `--` comes immediately after the recipe, the command drops it.
+- `--env NAME` needs that variable in your environment. Without it the command stops with status 2 and names the variable.
+- `--tty` and `--no-tty` are two answers to one question. Give one of them, or neither.
+- The command has no `--cols` and no `--rows`. The size of the terminal comes from your own terminal.
+- The command refuses a directory for `--out` that holds something, and a `--dir` that is not a directory.
+  It does this before a sandbox exists.
+- **The timeout is short.** Without `--timeout`, the sandbox gets the default timeout of the daemon, which is `5m`.
+  The timeout ends the session and the program. Give `--timeout 2h` for a long session.
+- The command writes each line of its own, and the output of the setup, on the standard error output.
+  The output of the program is the output of the command.
+
+#### The snapshot of the setup
+
+The setup line runs one time for each image and setup line.
+The command keeps the result as a snapshot, and each later run of the same image and setup line starts from it.
+
+- The mark is the metadata of the snapshot.
+  `boxfork.run.setup` holds a hash of the image and the setup line, and `boxfork.run.recipe` holds the name of the recipe.
+- The command finds the snapshot by that metadata and never by a name.
+  Thus it never takes a snapshot of your own for this one.
+- The command takes the snapshot before it copies the directory.
+  Thus the snapshot holds the program and nothing of your work.
+- `boxfork snapshots --json` shows the metadata, and `boxfork rmsnapshot <id>` deletes the snapshot.
+  The next run of the recipe does the setup again.
+- `--fresh` ignores the snapshot that is there and keeps a new one. The run after it finds the newest.
+- A setup that ends with a status that is not 0 stops the run. The command keeps nothing of it.
+
+#### The copy into the sandbox
+
+The command copies the directory one file at a time, with the file copy of [`boxfork cp`](#boxfork-cp).
+
+- The bounds are 10000 files and 1 GiB.
+  The command refuses a directory above a bound before the first file goes, and names `--dir` and `--no-copy`.
+- The command does not copy a symlink and does not follow one.
+  Thus a link that points outside the directory does not put that file in the sandbox.
+- A socket, a named pipe and a device also go nowhere. The command says how many entries it left.
+- Each file in the sandbox gets the permission bits of the file on your machine.
+- An empty directory of the project is not in the sandbox, because the helper makes the directories of each file that arrives.
+- The command copies `.git` as it copies any other directory. A large history is thus in the count of the files.
+- `--dir` names a different directory. `--no-copy` copies nothing, and the program then starts in the default directory of the sandbox.
+
+#### The end of a run
+
+The exit status of `boxfork run` is the exit status of the program.
+By default the command keeps the sandbox.
+It then writes three lines: the sandbox, the command that gets the work, and the command that removes it.
+
+```
+boxfork: the sandbox is kept: sbx_k3v7q2mzj5xw4n6a, with the work in /work, and it goes in 1h59m58s
+boxfork:   get the work:  mkdir work-sbx_k3v7q2mzj5xw4n6a && boxfork exec sbx_k3v7q2mzj5xw4n6a -- tar -C /work -cf - . | tar -xf - -C work-sbx_k3v7q2mzj5xw4n6a
+boxfork:   remove it:     boxfork kill sbx_k3v7q2mzj5xw4n6a
+```
+
+- The first line says when the sandbox goes, from its timeout.
+  A sandbox without a timeout never ends by itself, and the line says that.
+- The command that gets the work needs `tar` in the image. The images of the two recipes hold it.
+- `--out <dir>` copies `/work` to that directory with the file copy, which needs nothing in the image.
+  It refuses a directory that holds something at the start of the run.
+- `--rm` removes the sandbox after `--out`.
+- A program that does not end by itself keeps the sandbox, whatever `--rm` says, and `--out` does not run.
+  These are such cases: the session ended before the program did, or you stopped `boxfork run`.
+  The work is in the sandbox, and you decide what to do with it.
+- A copy back that fails keeps the sandbox for the same reason.
+- An interrupt during the setup or the copy removes the sandbox.
+  It leaves no snapshot of a setup that did not finish.
+- A run that fails after the setup keeps the snapshot.
+  The setup finished, so the next run of the recipe starts from it.
+- A control service, and a cluster on Kubernetes, refuse a session.
+  The run then removes the sandbox and the snapshot that it made, and writes the refusal of the daemon.
+
+```sh
+$ boxfork run --env ANTHROPIC_API_KEY --timeout 2h claude
+
+$ boxfork run --env ANTHROPIC_API_KEY --timeout 2h --out ./work --rm claude
+
+$ boxfork run --dir ./service --no-network codex -- --help
+
+$ boxfork run --image python:3.12 --setup 'pip install ipython' -- ipython
+
+$ boxfork run --no-copy --image alpine:3.21 -- sh
+```
+
+The first example keeps the sandbox and says where the work is.
+The second one brings the work to `./work` and removes the sandbox.
+
+The exit status of `boxfork run`:
+
+| Result | Exit status | Message on the standard error output |
+|---|---|---|
+| The program ended with code 0 | 0 | The three lines of the end. With `--rm`, one line that says the sandbox is removed. |
+| The program ended with a different code | That exit code | The three lines of the end. With `--rm`, one line that says the sandbox is removed. |
+| The command line is wrong | 2 | The flag error and the syntax of the command |
+| The recipe is not known, or the line gives no program | 1 | `boxfork:` and what to write |
+| `--out` names a directory that holds something, or `--dir` is not a directory | 1 | `boxfork:` and the reason |
+| The directory to copy is above a bound | 1 | `boxfork:` and the bound |
+| The setup ended with a status that is not 0 | 1 | The output of the setup, then `boxfork:` and the status |
+| The session ended before the program did | 1 | The three lines of the end, then `boxfork:` and the reason |
+| The work does not come back with `--out` | 1 | The three lines of the end, then `boxfork:` and the error |
+| `--rm` does not remove the sandbox | 1 | `boxfork:` and the error |
+| A control service or a cluster refused the session | 1 | `boxfork:` and the refusal of the daemon |
 
 ### `boxfork exec`
 
