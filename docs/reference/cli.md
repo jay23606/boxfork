@@ -369,16 +369,23 @@ The exit status of `boxfork shell`:
 | The program ended with a different code | That exit code | none |
 | The session ended before the program did | 1 | `boxfork: the terminal session ended before the program did` and the reason |
 | The daemon refused the request | 1 | `boxfork:` and the error |
-| A signal ended the command, and the program in the sandbox has a terminal | The end that the signal makes | none |
-| A signal ended the command, and the program has no terminal | 1 | `boxfork: boxfork shell was asked to stop` and what the daemon does |
+| A signal ended the command while your terminal was in raw mode | The end that the signal makes | none |
+| A signal ended the command, and your terminal was not in raw mode | 1 | `boxfork: boxfork shell was asked to stop` and what the daemon does |
 | The reader of your standard output went away | 1 | `boxfork: what the program wrote could not be given to the output` and the error |
 
-A session ends before the program in three cases:
+Your terminal is in raw mode when your standard input is a terminal and the program in the sandbox has a terminal.
+With `--tty` and a pipe for the input, your terminal is not in raw mode.
+In rare cases, a signal in raw mode ends the command with the status 1 and the message of the row below it.
+The settings of your terminal go back in each of these cases.
+
+A session ends before the program in four cases:
 
 - The sandbox goes while the session is open: a kill, a reset, or a timeout.
   The program went with the container of the sandbox, and the engine keeps no status of a program it ended that way.
 - The daemon stops. It ends the program of each session that it has with `SIGHUP`.
 - The program closed its outputs and the engine gives no status for it in five seconds.
+- The stream of the program from the engine stops in the middle of a part.
+  The daemon then does not know how the program ended, and it ends the program with `SIGHUP`.
 
 The daemon gives no exit status in these cases.
 A status that the engine can still answer with is the status of the kill or of the hangup.

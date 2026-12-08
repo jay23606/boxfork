@@ -688,7 +688,7 @@ A connection that is closed while input on it is unread is a reset of the connec
 A reset drops what the client did not read yet, which is the end of the output and the exit frame.
 
 A session can also end with no exit frame. The client then does not know how the program ended.
-This happens in three cases:
+This happens in four cases:
 
 - The sandbox goes while the session is open: a kill, a reset, or the timeout of the sandbox.
   The program went with the container of the sandbox.
@@ -696,6 +696,10 @@ This happens in three cases:
 - The engine gives no exit status in five seconds.
   A program that closes its outputs keeps its terminal, so it can still run.
   The daemon sends the hangup for that session.
+- The stream of the program from the engine stops in the middle of a part.
+  The daemon does not know how the program ended, and it sends the hangup for that session.
+  An engine that closes its connection when the program ends is not this case.
+  The daemon then asks for the exit status and sends the exit frame.
 
 In each case the daemon asks the engine for no exit status, or it does not take one.
 A status that the engine answers with is the status of the kill or of the hangup, and not the status that the program chose.
