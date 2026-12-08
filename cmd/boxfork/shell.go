@@ -147,11 +147,6 @@ func session(ctx context.Context, c *client.Client, id string, opts client.Shell
 	// discipline stays, as "ssh -T" leaves it: it echoes, Enter sends a
 	// newline, Ctrl-D ends the input and Ctrl-C ends this program, which
 	// ends the session.
-	if !at.raw {
-		// A second signal must end this program at once here as well.
-		stopSignals := onStop()
-		defer stopSignals()
-	}
 	if at.raw {
 		restore, err := makeRaw(at.in)
 		if err != nil {
@@ -181,6 +176,11 @@ func session(ctx context.Context, c *client.Client, id string, opts client.Shell
 			})
 			defer stopResize()
 		}
+	} else {
+		// No terminal to put back, and a second signal must end this
+		// program at once here as well.
+		stopSignals := onStop()
+		defer stopSignals()
 	}
 
 	// What the person types. It is left to run: a read of a terminal waits

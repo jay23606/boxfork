@@ -382,6 +382,9 @@ A command such as `boxfork exec <id> -- tar -C /work -cf - . | tar -xf - -C work
 `tar` in the sandbox is whatever the program in it made.
 The `tar` of the person then makes the links and the named pipes that this copy leaves behind.
 As root it also restores owners, set-uid bits and devices.
+
+It also writes each git repository of the sandbox, and it keeps the modes that the sandbox chose.
+It has no bound on the bytes, on the entries or on the time.
 Use `boxfork cp` or `--out`.
 
 ## What the daemon does at its start
