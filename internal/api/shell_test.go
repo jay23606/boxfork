@@ -1358,3 +1358,49 @@ func TestAShellSessionOfAResetSandboxAsksForNoExitStatus(t *testing.T) {
 		t.Fatalf("the daemon asked the engine for an exit status %d times, want 0", n)
 	}
 }
+
+// cutStream is the one stream of a session that gives a piece of what the
+// program wrote and then breaks, as the connection to the engine does when
+// it ends in the middle of a chunk. The engine still answers an exit status
+// for the exec.
+type cutStream struct{ gave bool }
+
+func (s *cutStream) next(p []byte) (int, bool, error) {
+	if !s.gave {
+		s.gave = true
+		return copy(p, "half a line"), false, nil
+	}
+	return 0, false, io.ErrUnexpectedEOF
+}
+
+// A stream of the engine that was cut ends the session as one that was cut
+// short. The daemon does not know how the program ended, so it sends no exit
+// frame, and it ends what the session left in the sandbox.
+//
+// The engine can still answer an exit status for such an exec. That status
+// is the status of a program the engine lost sight of, and not the status
+// that the program chose.
+func TestAShellSessionWhoseStreamIsCutSendsNoExitFrame(t *testing.T) {
+	c := newServer(t, nil)
+	sb := c.create(nil)
+	cut := &cutStream{}
+	c.eng.TTYHook = func(string, engine.ExecSpec, uint16, uint16) *engine.ExecStream {
+		return &engine.ExecStream{
+			Stdin: io.Discard, Next: cut.next,
+			Stderr:   func() string { return "" },
+			EndInput: func() error { return nil },
+			Wait:     func(context.Context) (int, error) { return 0, nil },
+			Closer:   closerFunc(func() error { return nil }),
+		}
+	}
+	s := c.openTerm(sb.ID, map[string]any{"tty": false})
+
+	if got := s.awaitShown("half a line"); !strings.Contains(got, "half a line") {
+		t.Fatalf("the session showed %q, want the piece that arrived", got)
+	}
+	typ, p, err := s.next("the end of a session whose stream was cut")
+	if err == nil {
+		t.Fatalf("the daemon sent a frame of type %d with %d bytes; want the end of the stream", typ, len(p))
+	}
+	awaitHangUp(c, "a session whose stream was cut")
+}

@@ -714,6 +714,13 @@ func (c *chunks) next(p []byte) (int, bool, error) {
 	}
 	n, err := c.r.Read(p)
 	c.remain -= n
+	if err == io.EOF && c.remain > 0 {
+		// The stream ended with bytes of this chunk still owed, so the
+		// connection to the engine broke. It is not the end of the program,
+		// and a caller that took it for one would ask the engine for an exit
+		// status and report it as the status the program chose.
+		err = io.ErrUnexpectedEOF
+	}
 	return n, c.stderr, err
 }
 

@@ -2,6 +2,7 @@ package engine
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/binary"
@@ -1051,5 +1052,62 @@ func TestExecTTYWhoseProgramEndedBeforeTheSizeIsNoFailure(t *testing.T) {
 	code, err := s.Wait(context.Background())
 	if err != nil || code != 7 {
 		t.Fatalf("the exec ended with %d, %v; want 7", code, err)
+	}
+}
+
+// One read of the stream of a session stays inside the chunk it is in, also
+// when the reader's buffer is larger than that chunk. The header of a chunk
+// says which output of the program it came from, so a read that ran on would
+// give the error output of a program as its output.
+func TestOneReadOfTheStreamOfASessionStaysInsideItsChunk(t *testing.T) {
+	var stream []byte
+	stream = append(stream, muxFrame(2, []byte("warning: from stderr\n"))...)
+	stream = append(stream, muxFrame(1, []byte("hello"))...)
+	c := &chunks{r: bufio.NewReader(bytes.NewReader(stream))}
+
+	// A buffer large enough for the whole stream, and every byte of it is
+	// there to be read.
+	p := make([]byte, 4096)
+	n, stderr, err := c.next(p)
+	if err != nil || !stderr || string(p[:n]) != "warning: from stderr\n" {
+		t.Fatalf("the first read gave %q from the error output %v (%v); want the one chunk of the error output", p[:n], stderr, err)
+	}
+	n, stderr, err = c.next(p)
+	if err != nil || stderr || string(p[:n]) != "hello" {
+		t.Fatalf("the second read gave %q from the error output %v (%v); want %q from the output", p[:n], stderr, err, "hello")
+	}
+}
+
+// A stream that ends with bytes of a chunk still owed, or inside a header,
+// is a connection to the engine that broke. It is not the end of the
+// program, and the reader must not take it for one: the caller would then
+// ask the engine for an exit status and report it as the program's own.
+func TestAStreamOfASessionThatIsCutSaysSo(t *testing.T) {
+	whole := muxFrame(1, []byte("this chunk says it is longer than what follows"))
+	for _, tc := range []struct {
+		what string
+		cut  int
+		want string
+	}{
+		{what: "inside the payload of a chunk", cut: 8 + 10, want: "this chun"},
+		{what: "inside the header of a chunk", cut: 3},
+	} {
+		t.Run(tc.what, func(t *testing.T) {
+			c := &chunks{r: bufio.NewReader(bytes.NewReader(whole[:tc.cut]))}
+			var got []byte
+			var err error
+			for err == nil {
+				p := make([]byte, 4096)
+				var n int
+				n, _, err = c.next(p)
+				got = append(got, p[:n]...)
+			}
+			if !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Fatalf("a stream cut %s gave %v after %q; want io.ErrUnexpectedEOF", tc.what, err, got)
+			}
+			if !strings.HasPrefix(string(got), tc.want) {
+				t.Fatalf("the reader gave %q, want it to start with %q", got, tc.want)
+			}
+		})
 	}
 }
