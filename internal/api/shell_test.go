@@ -20,14 +20,18 @@ import (
 
 	"boxfork/internal/engine"
 	"boxfork/internal/engine/enginetest"
+	"boxfork/internal/sandbox"
 )
 
 // term is a terminal session over the connection the daemon handed over.
 type term struct {
-	t    *testing.T
-	rw   io.ReadWriteCloser
-	br   *bufio.Reader
+	t  *testing.T
+	rw io.ReadWriteCloser
+	br *bufio.Reader
+	// left and errs are what each output of the program has carried and the
+	// test has not read yet.
 	left []byte
+	errs []byte
 }
 
 // openTerm asks for a terminal session. It fails the test if the daemon did
@@ -536,7 +540,11 @@ func awaitNoTTY(t *testing.T, eng *enginetest.Fake, what string) {
 type scripted struct {
 	shows  chan []byte
 	closed chan struct{}
-	once   sync.Once
+	// once guards the first write, and shut the close of the stream: a
+	// reset closes the stream of its lease, and the handler closes the
+	// session, so the engine's own Close is called more than once.
+	once sync.Once
+	shut sync.Once
 	// typed is closed when the daemon writes to the terminal.
 	typed chan struct{}
 	// write, when set, is what a write to the terminal gives back.
@@ -595,7 +603,7 @@ func (p *scripted) stream() *engine.ExecStream {
 		Stdin: p, Stdout: p, Stderr: func() string { return "" },
 		Resize: func(context.Context, uint16, uint16) error { return nil },
 		Wait:   func(context.Context) (int, error) { return p.code, nil },
-		Closer: closerFunc(func() error { close(p.closed); return nil }),
+		Closer: closerFunc(func() error { p.shut.Do(func() { close(p.closed) }); return nil }),
 	}
 }
 
@@ -745,26 +753,39 @@ func TestAShellSessionOfAKilledSandboxAsksForNoExitStatus(t *testing.T) {
 	}
 }
 
-// awaitOf reads frames until one of type typ holds want, and gives
-// everything that type carried up to there. The exit frame ends the
-// session, so it is a failure here.
+// kept is what one output of the program has carried and the test has not
+// read yet.
+func (s *term) kept(typ byte) *[]byte {
+	if typ == ShellErr {
+		return &s.errs
+	}
+	return &s.left
+}
+
+// awaitOf reads frames until the output of type typ holds want, and gives
+// what that output carried up to there. What the other output carried
+// meanwhile is kept for the next call: the order between the two is the
+// order in which the program wrote them, and a test must not depend on it.
+//
+// The exit frame ends the session, so it is a failure here.
 func (s *term) awaitOf(typ byte, want string) string {
 	s.t.Helper()
-	var seen []byte
-	for !strings.Contains(string(seen), want) {
+	for !strings.Contains(string(*s.kept(typ)), want) {
 		got, payload, err := s.next("a frame of type " + strconv.Itoa(int(typ)) + " that holds " + want)
 		if err != nil {
-			s.t.Fatalf("the session ended before a frame of type %d held %q; it held %q: %v", typ, want, seen, err)
+			s.t.Fatalf("the session ended before the output of type %d held %q; it held %q: %v", typ, want, *s.kept(typ), err)
 		}
 		if got == ShellExit {
-			s.t.Fatalf("the program ended before a frame of type %d held %q; it held %q", typ, want, seen)
+			s.t.Fatalf("the program ended before the output of type %d held %q; it held %q", typ, want, *s.kept(typ))
 		}
-		if got != typ {
-			continue
+		if got == ShellData || got == ShellErr {
+			b := s.kept(got)
+			*b = append(*b, payload...)
 		}
-		seen = append(seen, payload...)
 	}
-	return string(seen)
+	out := string(*s.kept(typ))
+	*s.kept(typ) = nil
+	return out
 }
 
 // endInput says that nothing more will be typed.
@@ -815,5 +836,39 @@ func TestAnEndOfInputFrameInASessionWithATerminalIsNotAnEnd(t *testing.T) {
 	s.typeIn("exit 0\n")
 	if code := s.awaitExit(); code != 0 {
 		t.Fatalf("the session ended with %d, want 0", code)
+	}
+}
+
+// A sandbox that is reset under a session ends it with no exit frame, and
+// the daemon asks the engine for no status. The program went with the
+// container the sandbox had, and a status the engine still answers with is
+// not the status of the program.
+func TestAShellSessionOfAResetSandboxAsksForNoExitStatus(t *testing.T) {
+	c := newServer(t, nil)
+	sb := c.create(nil)
+	var waits atomic.Int32
+	p := newScripted(137, nil)
+	st := p.stream()
+	st.Wait = func(context.Context) (int, error) {
+		waits.Add(1)
+		return 137, nil
+	}
+	c.eng.TTYHook = func(string, engine.ExecSpec, uint16, uint16) *engine.ExecStream { return st }
+	s := c.openTerm(sb.ID, nil)
+	p.show("alive")
+	s.awaitShown("alive")
+
+	snap := c.want(http.StatusCreated, "POST", "/v1/sandboxes/"+sb.ID+"/snapshot", nil)
+	var made sandbox.Snapshot
+	if err := json.Unmarshal(snap, &made); err != nil {
+		t.Fatal(err)
+	}
+	c.want(http.StatusOK, "POST", "/v1/sandboxes/"+sb.ID+"/reset", map[string]any{"snapshot": made.ID})
+
+	if _, _, err := s.next("the end of the session"); err == nil {
+		t.Fatal("the daemon sent a frame after the sandbox was reset")
+	}
+	if n := waits.Load(); n != 0 {
+		t.Fatalf("the daemon asked the engine for an exit status %d times, want 0", n)
 	}
 }

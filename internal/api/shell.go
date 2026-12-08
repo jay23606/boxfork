@@ -285,11 +285,17 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) error {
 	// It ends when the program ends, when the sandbox goes, or when the
 	// connection does.
 	rerr, broke := pour(sh, ShellData, send)
-	// The error output is read to its end as well, before anything says how
-	// the program ended: the last words of a program must not come after
-	// its exit code.
-	<-errsDone
-	broke = broke || errsBroke.Load()
+	if !broke {
+		// The error output is read to its end as well, before anything says
+		// how the program ended: the last words of a program must not come
+		// after its exit code. Both ends come together, because one
+		// goroutine of the engine closes the two.
+		//
+		// Not where the sending broke: there is nothing to tell the client
+		// then, and the reader of the frames ends the stream.
+		<-errsDone
+		broke = errsBroke.Load()
+	}
 
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), shellWait)
 	defer cancel()

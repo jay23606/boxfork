@@ -19,7 +19,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"boxfork/internal/api"
@@ -38,52 +37,55 @@ type Client struct {
 	HTTP *http.Client
 
 	// upgrade is HTTP for the one request that becomes a terminal session.
-	// It is made once and then kept, so that sessions share one pool of
-	// connections as the other calls do.
-	upgradeOnce sync.Once
-	upgrade     *http.Client
+	// New makes it, so that every session of this client shares one pool of
+	// connections as the other calls do. A Client that was not made by New
+	// gets one for each session.
+	upgrade *http.Client
 }
 
-// upgrading is HTTP for a request that upgrades the connection. HTTP/2
+// upgrading is HTTP for a request that upgrades the connection.
+func (c *Client) upgrading() *http.Client {
+	if c.upgrade != nil {
+		return c.upgrade
+	}
+	return upgradeHTTP(c.HTTP)
+}
+
+// upgradeHTTP makes HTTP for a request that upgrades the connection. HTTP/2
 // carries no upgrade of a connection: its own code refuses the header
 // before the request goes out, and a daemon that serves TLS offers HTTP/2.
-// So this one request goes over HTTP/1.1, and every other call of the same
+// So that one request goes over HTTP/1.1, and every other call of the same
 // client keeps whatever it negotiates.
-func (c *Client) upgrading() *http.Client {
-	c.upgradeOnce.Do(func() {
-		hc := c.HTTP
-		if hc == nil {
-			hc = http.DefaultClient
+func upgradeHTTP(hc *http.Client) *http.Client {
+	if hc == nil {
+		hc = http.DefaultClient
+	}
+	tr, ok := hc.Transport.(*http.Transport)
+	if !ok {
+		if hc.Transport != nil {
+			// A transport of somebody else's: whoever set it decides what
+			// it speaks.
+			return hc
 		}
-		tr, ok := hc.Transport.(*http.Transport)
-		if !ok {
-			if hc.Transport != nil {
-				// A transport of somebody else's: whoever set it decides
-				// what it speaks.
-				c.upgrade = hc
-				return
-			}
-			tr = http.DefaultTransport.(*http.Transport)
-		}
-		up := tr.Clone()
-		// Both of these turn HTTP/2 off: the documented way is a
-		// TLSNextProto that is not nil, and the list of protocols the
-		// handshake offers must not name it either.
-		up.ForceAttemptHTTP2 = false
-		up.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
-		conf := up.TLSClientConfig
-		if conf == nil {
-			conf = &tls.Config{}
-		} else {
-			conf = conf.Clone()
-		}
-		conf.NextProtos = []string{"http/1.1"}
-		up.TLSClientConfig = conf
-		// No timeout of its own: a session lasts as long as the person at
-		// the terminal does.
-		c.upgrade = &http.Client{Transport: up, CheckRedirect: hc.CheckRedirect}
-	})
-	return c.upgrade
+		tr = http.DefaultTransport.(*http.Transport)
+	}
+	up := tr.Clone()
+	// Both of these turn HTTP/2 off: the documented way is a TLSNextProto
+	// that is not nil, and the list of protocols the handshake offers must
+	// not name it either.
+	up.ForceAttemptHTTP2 = false
+	up.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
+	conf := up.TLSClientConfig
+	if conf == nil {
+		conf = &tls.Config{}
+	} else {
+		conf = conf.Clone()
+	}
+	conf.NextProtos = []string{"http/1.1"}
+	up.TLSClientConfig = conf
+	// No timeout of its own: a session lasts as long as the person at the
+	// terminal does.
+	return &http.Client{Transport: up, CheckRedirect: hc.CheckRedirect}
 }
 
 // Error is an error the daemon answered with.
@@ -175,7 +177,7 @@ func New(addr, key string) (*Client, error) {
 		tr.TLSClientConfig = conf
 		hc.Transport = tr
 	}
-	return &Client{URL: addr, Key: key, HTTP: hc}, nil
+	return &Client{URL: addr, Key: key, HTTP: hc, upgrade: upgradeHTTP(hc)}, nil
 }
 
 // PinEnv names a certificate file. With it set, a daemon reached over HTTPS
