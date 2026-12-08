@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -14,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -146,6 +148,39 @@ func TestServeOnWithoutACertificate(t *testing.T) {
 	defer res.Body.Close()
 	if body, _ := io.ReadAll(res.Body); string(body) != "ok" {
 		t.Errorf("over HTTP: %q", body)
+	}
+}
+
+// The stop ends the sessions first and then the API, and each step gets the
+// whole grace. A hangup is a command in a sandbox: a sandbox that answers
+// slowly must not take the time that Shutdown gives the requests which are
+// still running.
+func TestTheStopGivesTheSessionsAndTheRequestsEachTheWholeGrace(t *testing.T) {
+	const grace = 200 * time.Millisecond
+	// A sandbox that never answers: the hangups take the whole grace of the
+	// sessions, as they do when a sandbox is wedged.
+	var order []string
+	var left time.Duration
+	err := stopServing(grace, func(ctx context.Context) {
+		order = append(order, "sessions")
+		<-ctx.Done()
+	}, func(ctx context.Context) error {
+		order = append(order, "shutdown")
+		deadline, ok := ctx.Deadline()
+		if !ok {
+			t.Fatal("Shutdown was given no deadline")
+		}
+		left = time.Until(deadline)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("the stop gave %v", err)
+	}
+	if want := []string{"sessions", "shutdown"}; !slices.Equal(order, want) {
+		t.Fatalf("the stop did %v, want %v", order, want)
+	}
+	if left <= grace/2 {
+		t.Fatalf("Shutdown had %v of its %v left; the hangups spent the grace of the requests", left, grace)
 	}
 }
 

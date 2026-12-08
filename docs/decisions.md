@@ -710,8 +710,15 @@ The first question was thus whether a session goes that way.
   A deadline of 30 seconds on the exit frame was the first build, and `boxfork shell sbx | less` lost the status of its program to it.
 - A daemon that stops ends the sessions it has and opens no new one: the route answers 503 with `daemon_stopping`.
   A client that is connected sees the session cut short, with no exit status, because the program did not end by itself.
-  The stop has five seconds of its own for the hangups.
+  The hangups get five seconds, and the requests that are still running get five seconds after that.
   Thus a sandbox that answers slowly does not take the grace of the ordinary requests.
+  `stopServing` in [../cmd/boxfork/main.go](../cmd/boxfork/main.go) has the two steps in that order.
+  One context for both was the first build: its five seconds ran while the hangups used theirs, so a slow sandbox cut the requests short.
+- The daemon registers a session under the lock that the stop takes for its list of open sessions.
+  A session is thus refused or known, and the stop misses none.
+  A first build read the state of the stop at the start of the request.
+  It registered the session much later, after the engine started the program.
+  A stop in that window took a list without that session, and nothing ended the program.
 - The daemon ends the connection of a session in an order that is not a reset.
   It closes its write half first, and then reads away what the client still sends.
   A connection that is closed while input on it is unread is a reset on the other side.
