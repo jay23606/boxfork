@@ -162,37 +162,59 @@ func readSpec(args []string) (spec, error) {
 type secrets struct {
 	// env is each variable to pass, by its name.
 	env map[string]string
-	// refused says that a flag was not a name of a variable. Set wrote the
-	// message itself and gave the flag package no error of its own, because
-	// that package puts the whole argument in the message it writes and the
-	// argument holds the value. The run stops before anything starts.
+	// n is how many --env flags the line gave so far, so a message can name
+	// one of them without a word of its argument.
+	n int
+	// refused says that a flag was refused. Set wrote the message itself,
+	// and the command stops before anything starts.
 	refused bool
 }
 
 func (s *secrets) String() string { return "" }
 
-// Set reads one --env flag. No message holds a value: a message goes to the
-// error output, which a person copies into a bug report.
+// Set reads one --env flag. No message holds any part of the argument: a
+// message goes to the error output, which a person copies into a bug report.
 func (s *secrets) Set(v string) error {
+	s.n++
 	name, value, given := strings.Cut(v, "=")
-	if !isEnvName(name) {
-		// Not a word of the argument is in this message. "--env $KEY" with
-		// the name forgotten is the case that matters: the whole value is
-		// then where the name belongs.
-		fmt.Fprintln(os.Stderr, "boxfork: --env takes NAME, or NAME=value, and the name must be a letter or _ followed by letters, digits or _; what this one gave is not a name, so nothing of it is printed here")
-		s.refused = true
-		return nil
-	}
-	if !given {
+	switch {
+	case !isEnvName(name):
+		return s.no("the %s --env is not NAME and not NAME=value; a name is a letter or _ and then letters, digits or _")
+	case !given:
 		found, ok := os.LookupEnv(name)
 		if !ok {
-			// The argument is the name alone, so the message can hold it.
-			return fmt.Errorf("%s is not set in this environment; give the value as --env %s=value", name, name)
+			return s.no("the variable that the %s --env names is not set in this environment; give the value as NAME=value, or set the variable")
 		}
 		value = found
 	}
 	s.env[name] = value
 	return nil
+}
+
+// no refuses one --env and names it by its position.
+//
+// Not a word of the argument is in the message. "--env $KEY" with the name
+// forgotten is the case that matters: a shell then puts the whole value
+// where the name belongs. A token of GitHub, of Hugging Face, of npm and of
+// Stripe is letters, digits and _, which is the form of a name, so a check
+// of the form does not tell such a value from a name.
+//
+// The flag package gets no error of its own, because it puts the whole
+// argument in the message it writes. runCommand reads refused and stops the
+// command with the status of a wrong line.
+func (s *secrets) no(format string) error {
+	fmt.Fprintf(os.Stderr, "boxfork: "+format+"; nothing of the argument is printed here\n", ordinal(s.n))
+	s.refused = true
+	return nil
+}
+
+// ordinal names a position in words, for a message about one flag of a line.
+func ordinal(n int) string {
+	words := []string{"first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"}
+	if n >= 1 && n <= len(words) {
+		return words[n-1]
+	}
+	return fmt.Sprintf("number %d", n)
 }
 
 // isEnvName reports whether a name is the name of an environment variable:
@@ -471,12 +493,6 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 	sp, err := readSpec(args)
 	if err != nil {
 		return err
-	}
-	// A --env that was not a name is a mistake on the line, and Set wrote
-	// the message. The status of a wrong line is 2, as it is for each flag
-	// that the flag package itself refuses.
-	if opt.pass.refused {
-		return exitError(2)
 	}
 	// A closed output must not end this command: the clean-up of this
 	// function is what removes the sandbox that the run made, and a sandbox

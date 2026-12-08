@@ -204,15 +204,21 @@ func TestACopyOfARunCarriesNoSecret(t *testing.T) {
 
 // --env NAME takes the value of this environment, and a variable that is
 // not set there is a mistake on the line, not an empty value in the
-// sandbox.
+// sandbox. The message names the flag by its position: the argument can be
+// a secret that a shell put where the name belongs.
 func TestRunRefusesAVariableThatIsNotSet(t *testing.T) {
 	c := newCLI(t)
 	o := c.run("run", "--no-copy", "--image", "python:3.12", "--env", "NOT_SET_HERE", "--", "the-program")
 	if o.status != 2 {
 		t.Fatalf("status %d, want 2\nstderr: %q", o.status, o.stderr)
 	}
-	if !strings.Contains(o.stderr, "NOT_SET_HERE is not set in this environment") {
-		t.Errorf("the message does not say which variable: %q", o.stderr)
+	if strings.Contains(o.stdout+o.stderr, "NOT_SET_HERE") {
+		t.Errorf("the message holds the argument of the flag: %q", o.stderr)
+	}
+	for _, want := range []string{"first --env", "is not set in this environment"} {
+		if !strings.Contains(o.stderr, want) {
+			t.Errorf("the message does not say %q: %q", want, o.stderr)
+		}
 	}
 	if list := c.d.Manager.List(); len(list) != 0 {
 		t.Errorf("a wrong line left a sandbox: %+v", list)
@@ -344,5 +350,71 @@ func TestRunSaysWhatTheRecipesAre(t *testing.T) {
 	}
 	if list := c.d.Manager.List(); len(list) != 0 {
 		t.Errorf("a wrong line left a sandbox: %+v", list)
+	}
+}
+
+// No message of any command holds a part of an --env argument. The case that
+// matters is "--env $GITHUB_TOKEN" with the name forgotten: a shell puts the
+// value where the name belongs, and a token of GitHub, of Hugging Face, of
+// npm and of Stripe is letters, digits and "_", which is the form of a name.
+// So a message names the flag by its position and never by its text.
+func TestAnEnvArgumentIsNeverPrinted(t *testing.T) {
+	// The form of a name, so no check of the form refuses it.
+	const token = "ghp_markedsecretmarkedsecretmarkedsecret"
+
+	t.Run("run, with the name of a variable that is not set", func(t *testing.T) {
+		c, s := newStub(t, nil)
+		o := c.run("run", "--no-copy", "--image", "python:3.12", "--env", "SET_ONE=x", "--env", token, "--", "the-program")
+		if o.status != 2 {
+			t.Fatalf("the run: %+v", o)
+		}
+		if strings.Contains(o.stdout+o.stderr, token) {
+			t.Errorf("the value is on the output: %q", o.stdout+o.stderr)
+		}
+		if !strings.Contains(o.stderr, "second --env") {
+			t.Errorf("the message does not say which --env it was: %q", o.stderr)
+		}
+		if len(s.ids()) != 0 {
+			t.Errorf("a sandbox was made: %v", s.ids())
+		}
+	})
+
+	t.Run("run, with a value that is no name", func(t *testing.T) {
+		c, _ := newStub(t, nil)
+		o := c.run("run", "--no-copy", "--image", "python:3.12", "--env", "sk-"+token, "--", "the-program")
+		if o.status != 2 {
+			t.Fatalf("the run: %+v", o)
+		}
+		if strings.Contains(o.stdout+o.stderr, token) {
+			t.Errorf("the value is on the output: %q", o.stdout+o.stderr)
+		}
+		if !strings.Contains(o.stderr, "first --env") {
+			t.Errorf("the message does not say which --env it was: %q", o.stderr)
+		}
+	})
+
+	// The other commands take --env NAME=value, and the same argument of a
+	// shell reaches them.
+	for _, line := range [][]string{
+		{"exec", "--env", token, "sbx_x", "true"},
+		{"shell", "--env", token, "sbx_x"},
+		{"create", "--env", token},
+	} {
+		t.Run(line[0], func(t *testing.T) {
+			c, s := newStub(t, nil)
+			o := c.run(line...)
+			if o.status != 2 {
+				t.Fatalf("boxfork %s: %+v", line[0], o)
+			}
+			if strings.Contains(o.stdout+o.stderr, token) {
+				t.Errorf("the value is on the output: %q", o.stdout+o.stderr)
+			}
+			if !strings.Contains(o.stderr, "--env") {
+				t.Errorf("the message does not name the flag: %q", o.stderr)
+			}
+			if len(s.ids()) != 0 {
+				t.Errorf("a sandbox was made: %v", s.ids())
+			}
+		})
 	}
 }

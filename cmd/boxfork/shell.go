@@ -45,7 +45,7 @@ func runShell(ctx context.Context, c *client.Client, args []string, _ bool) erro
 	if err := need(args, 1, "a sandbox id"); err != nil {
 		return err
 	}
-	opts := client.ShellOptions{Argv: args[1:], Cwd: opt.cwd, Env: opt.env}
+	opts := client.ShellOptions{Argv: args[1:], Cwd: opt.cwd, Env: opt.env.vars}
 	own, err := askedTerminal(&opts)
 	if err != nil {
 		return err

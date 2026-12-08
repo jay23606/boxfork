@@ -91,7 +91,26 @@ func need(args []string, n int, what string) error {
 	return nil
 }
 
-type envFlag map[string]string
+// envFlag collects the repeated NAME=value flags: --env of the commands
+// that take one, and --placement. A message about such a flag names it by
+// its position and holds no part of its argument: a shell puts the whole
+// value where the name belongs when the name is forgotten, and a token of
+// GitHub, of Hugging Face, of npm or of Stripe has the form of a name.
+//
+// A refused flag writes its own message and gives the flag package no error,
+// because that package puts the whole argument in the message it writes.
+// runCommand reads refused and stops the command with the status of a wrong
+// line.
+type envFlag struct {
+	// name is the flag as a person writes it, for the message.
+	name string
+	vars map[string]string
+	n    int
+
+	refused bool
+}
+
+func newEnvFlag(name string) *envFlag { return &envFlag{name: name, vars: map[string]string{}} }
 
 const placementUsage = "through a control service, a label the cluster must have, such as region=eu-west-1; may be repeated; a daemon ignores it"
 
@@ -108,13 +127,16 @@ func (m *mountFlag) Set(v string) error {
 	return nil
 }
 
-func (e envFlag) String() string { return "" }
-func (e envFlag) Set(v string) error {
+func (e *envFlag) String() string { return "" }
+func (e *envFlag) Set(v string) error {
+	e.n++
 	k, val, ok := strings.Cut(v, "=")
 	if !ok || k == "" {
-		return errors.New("write it as NAME=value")
+		fmt.Fprintf(os.Stderr, "boxfork: the %s %s is not NAME=value; nothing of the argument is printed here\n", ordinal(e.n), e.name)
+		e.refused = true
+		return nil
 	}
-	e[k] = val
+	e.vars[k] = val
 	return nil
 }
 
@@ -129,8 +151,8 @@ var opt struct {
 	noNetwork, stdin     bool
 	tty, noTTY           bool
 	cols, rows           int
-	env                  envFlag
-	placement            envFlag
+	env                  *envFlag
+	placement            *envFlag
 	idle                 time.Duration
 	suspendAfter         time.Duration
 	maxSandboxes         int
@@ -142,6 +164,14 @@ var opt struct {
 	fresh, noCopy, rm bool
 	withGit           bool
 	pass              *secrets
+}
+
+// refusedFlag reports whether a flag of this command refused its argument
+// and wrote the message itself.
+func refusedFlag() bool {
+	return (opt.env != nil && opt.env.refused) ||
+		(opt.placement != nil && opt.placement.refused) ||
+		(opt.pass != nil && opt.pass.refused)
 }
 
 func secondsPtr(fl *flag.FlagSet, name string, d time.Duration) *float64 {
@@ -197,7 +227,7 @@ func init() {
 		usage: "create [flags]", about: "start a sandbox and print its id",
 		flags: func(fl *flag.FlagSet) {
 			keep(fl)
-			opt.env = envFlag{}
+			opt.env = newEnvFlag("--env")
 			fl.StringVar(&opt.image, "image", "", "image to start from (default: the daemon's)")
 			fl.StringVar(&opt.snapshot, "snapshot", "", "snapshot to start from instead of an image")
 			fl.IntVar(&opt.gpu, "gpu", 0, "whole GPUs to attach")
@@ -209,11 +239,11 @@ func init() {
 			fl.Var(opt.env, "env", "environment variable NAME=value; may be repeated")
 			opt.volumes = nil
 			fl.Var(&opt.volumes, "volume", "volume to mount, as name:/path, or name:/path:ro for read-only; may be repeated")
-			opt.placement = envFlag{}
+			opt.placement = newEnvFlag("--placement")
 			fl.Var(opt.placement, "placement", placementUsage)
 		},
 		run: func(ctx context.Context, c *client.Client, _ []string, asJSON bool) error {
-			o := client.CreateOptions{Volumes: opt.volumes, Image: opt.image, Snapshot: opt.snapshot, GPU: opt.gpu, CPUs: opt.cpus, MemoryMB: opt.memoryMB, Env: opt.env, TimeoutSeconds: secondsPtr(parsed, "timeout", opt.timeout), SuspendAfterSeconds: secondsPtr(parsed, "suspend-after", opt.suspendAfter), Placement: opt.placement}
+			o := client.CreateOptions{Volumes: opt.volumes, Image: opt.image, Snapshot: opt.snapshot, GPU: opt.gpu, CPUs: opt.cpus, MemoryMB: opt.memoryMB, Env: opt.env.vars, TimeoutSeconds: secondsPtr(parsed, "timeout", opt.timeout), SuspendAfterSeconds: secondsPtr(parsed, "suspend-after", opt.suspendAfter), Placement: opt.placement.vars}
 			if opt.noNetwork {
 				off := false
 				o.Network = &off
@@ -247,7 +277,7 @@ func init() {
 		usage: "exec [flags] <sandbox> <command> [args...]", most: -1, commandAfter: 1,
 		about: "run a command, with its output and exit status; one argument is run by the shell",
 		flags: func(fl *flag.FlagSet) {
-			opt.env = envFlag{}
+			opt.env = newEnvFlag("--env")
 			fl.StringVar(&opt.cwd, "cwd", "", "directory to run in")
 			fl.DurationVar(&opt.timeout, "timeout", 0, "kill the command after this long")
 			fl.BoolVar(&opt.stdin, "stdin", false, "send this program's standard input to the command")
@@ -257,7 +287,7 @@ func init() {
 			if err := need(args, 2, "the sandbox id and a command"); err != nil {
 				return err
 			}
-			o := client.ExecOptions{Cwd: opt.cwd, Env: opt.env, TimeoutSeconds: opt.timeout.Seconds()}
+			o := client.ExecOptions{Cwd: opt.cwd, Env: opt.env.vars, TimeoutSeconds: opt.timeout.Seconds()}
 			if rest := args[1:]; len(rest) == 1 {
 				o.Cmd = rest[0]
 			} else {
@@ -303,7 +333,7 @@ func init() {
 		usage: "shell [flags] <sandbox> [-- command...]", most: -1, commandAfter: 1,
 		about: "open a terminal in a sandbox; without a command it starts the sandbox's own shell",
 		flags: func(fl *flag.FlagSet) {
-			opt.env = envFlag{}
+			opt.env = newEnvFlag("--env")
 			fl.BoolVar(&opt.tty, "tty", false, "give the program a terminal (default: when this program's input is one)")
 			fl.BoolVar(&opt.noTTY, "no-tty", false, "give the program no terminal; the end of this program's input ends its input")
 			fl.IntVar(&opt.cols, "cols", 0, "columns of the terminal (default: this terminal's)")
@@ -455,14 +485,14 @@ func init() {
 	commands["reset"] = &command{
 		usage: "reset [flags] <sandbox> <snapshot>", most: 2, about: "give a sandbox the files of a snapshot under the same id; its processes stop",
 		flags: func(fl *flag.FlagSet) {
-			opt.env = envFlag{}
+			opt.env = newEnvFlag("--env")
 			fl.Var(opt.env, "env", "environment variable NAME=value for the new container; may be repeated (default: the snapshot's)")
 		},
 		run: func(ctx context.Context, c *client.Client, args []string, asJSON bool) error {
 			if err := need(args, 2, "the sandbox id and the snapshot id"); err != nil {
 				return err
 			}
-			sb, err := c.Reset(ctx, args[0], client.ResetOptions{Snapshot: args[1], Env: opt.env})
+			sb, err := c.Reset(ctx, args[0], client.ResetOptions{Snapshot: args[1], Env: opt.env.vars})
 			if err != nil {
 				return err
 			}
@@ -541,11 +571,11 @@ func init() {
 			fl.Float64Var(&opt.cpus, "cpus", 0, "CPU cores of each")
 			fl.IntVar(&opt.memoryMB, "memory-mb", 0, "memory of each in MiB")
 			fl.BoolVar(&opt.noNetwork, "no-network", false, "keep them without network access")
-			opt.placement = envFlag{}
+			opt.placement = newEnvFlag("--placement")
 			fl.Var(opt.placement, "placement", placementUsage)
 		},
 		run: func(ctx context.Context, c *client.Client, _ []string, asJSON bool) error {
-			o := client.PoolOptions{Image: opt.image, Snapshot: opt.snapshot, Size: opt.size, CPUs: opt.cpus, MemoryMB: opt.memoryMB, Placement: opt.placement}
+			o := client.PoolOptions{Image: opt.image, Snapshot: opt.snapshot, Size: opt.size, CPUs: opt.cpus, MemoryMB: opt.memoryMB, Placement: opt.placement.vars}
 			if opt.noNetwork {
 				off := false
 				o.Network = &off
@@ -799,6 +829,13 @@ func runCommand(name string, args []string) error {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
+		return exitError(2)
+	}
+	// A flag whose argument can hold a secret writes its own message and
+	// gives the flag package no error, because that package puts the whole
+	// argument in the message it writes. The status of a wrong line is 2, as
+	// it is for each flag that the flag package itself refuses.
+	if refusedFlag() {
 		return exitError(2)
 	}
 	if cmd.most >= 0 && len(plain) > cmd.most {

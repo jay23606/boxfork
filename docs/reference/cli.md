@@ -144,6 +144,8 @@ This command creates a sandbox and prints its identifier. It accepts no argument
 
 The program sends `--timeout` and `--suspend-after` only if you give them.
 The program examines `--env` and `--volume` before it calls the daemon. A wrong value gives status 2.
+A message about `--env` names the flag by its position and prints no part of the argument.
+The argument can hold a secret where the name belongs, which is what `--env $TOKEN` gives.
 
 ```sh
 $ boxfork create --image python:3.12 --timeout 30m --env STAGE=test
@@ -283,12 +285,17 @@ Rules:
 - Put all flags before the recipe. This includes `--url` and `--key`.
 - All text after the recipe goes to the program. The command does not read a flag there.
 - If `--` comes immediately after the recipe, the command drops it.
-- `--env NAME` needs that variable in your environment. Without it the command stops with status 2 and names the variable.
+- `--env NAME` needs that variable in your environment.
+  Without it the command stops with status 2 and names the flag by its position, for example "the second `--env`".
 - **`--env NAME` is the form for a secret.** `--env NAME=value` puts the value in the arguments of `boxfork`.
   Each user of your machine reads the arguments of a process in `ps`, for as long as the session lasts.
   The value is also in the history of your shell. `--env NAME` passes the variable and keeps the value out of both.
 - A name must be a letter or `_`, and then letters, digits or `_`.
-  The command refuses each other form with status 2, and it prints no part of the argument: the value can be in it.
+  The command refuses each other form with status 2, and it prints no part of the argument.
+- **No message holds a part of an `--env` argument.** `--env $TOKEN` with the name forgotten is the reason.
+  A shell puts the whole value where the name belongs.
+  A token of GitHub, of npm or of Stripe has the form of a name.
+  So each message names the flag by its position.
 - `--tty` and `--no-tty` are two answers to one question. Give one of them, or neither.
 - The command has no `--cols` and no `--rows`. The size of the terminal comes from your own terminal.
 - The command refuses a directory for `--out` that holds something, and a `--dir` that is not a directory.
@@ -451,7 +458,7 @@ The exit status of `boxfork run`:
 | The session ended before the program did | 1 | The three lines of the end, then `boxfork:` and the reason |
 | The work does not come back with `--out` | 1 | The three lines of the end, then `boxfork:` and the error |
 | The sandbox is gone at the end of the run | 1 | `boxfork:` and the two lines that say that the sandbox and the work are gone |
-| `--env` is not `NAME` or `NAME=value` | 2 | `boxfork:` and the form of the flag. No part of the argument is printed. |
+| `--env` is not `NAME` or `NAME=value`, or the variable is not set | 2 | `boxfork:`, the position of the flag and the form of the flag. No part of the argument is printed. |
 | `--rm` does not remove the sandbox | 1 | `boxfork:` and the error |
 | `--out` left something behind, and `--rm` kept the sandbox | The exit code of the program | The lines of what stayed, then the three lines of the end |
 | A control service or a cluster refused the session | 1 | `boxfork:` and the refusal of the daemon |
