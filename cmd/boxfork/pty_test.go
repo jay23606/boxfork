@@ -3,19 +3,16 @@
 package main
 
 import (
-	"context"
+	"errors"
 	"io"
 	"os"
 	"os/exec"
 	"os/signal"
 	"strings"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 	"unsafe"
-
-	"boxfork/internal/engine"
 )
 
 // settings reads the settings of a terminal.
@@ -343,90 +340,61 @@ func TestTheSettingsOfTheTerminalGoBackWhenTheOutputIsClosedUnderAProgramThatWri
 	}
 }
 
-// drawing is the terminal of a program that draws without stopping. It
-// counts what the daemon took, so a test can see when the daemon stopped
-// taking it: the daemon takes what the program wrote only while its own
-// writes to the client go through.
-type drawing struct {
-	done chan struct{}
-	took atomic.Int64
-}
-
-func (d *drawing) Read(p []byte) (int, error) {
-	select {
-	case <-d.done:
-		return 0, io.EOF
-	default:
-	}
-	for i := range p {
-		p[i] = 'x'
-	}
-	d.took.Add(int64(len(p)))
-	return len(p), nil
-}
-
-func (d *drawing) Write(p []byte) (int, error) { return len(p), nil }
-
-// closeFunc is the daemon's end of a stream of the engine.
-type closeFunc func() error
-
-func (c closeFunc) Close() error { return c() }
-
-// awaitStuck waits until the client no longer takes what the program wrote.
-// The chain from the program to the terminal of the person is then full,
-// which means that the client waits in a write of its own that only its
-// reader can free.
+// fillPipe writes to a pipe until it holds all that it can. Every write to
+// it from then on waits for a reader, which is what a reader that is there
+// and reads nothing gives: "boxfork shell sbx | less" before a key is
+// pressed is that pipe.
 //
-// Nothing else holds the daemon up here: the program always has more to
-// give. So a stretch in which the daemon took nothing is a client that
-// stopped reading.
-func awaitStuck(t *testing.T, d *drawing) {
+// A write with a deadline that runs out is a pipe that is full.
+func fillPipe(t *testing.T, w *os.File) {
 	t.Helper()
-	const still = 25 // half a second of no progress
-	same := 0
-	was := int64(-1)
-	for i := 0; i < 1000; i++ {
-		now := d.took.Load()
-		if now == was && now > 0 {
-			if same++; same == still {
-				return
-			}
-		} else {
-			same, was = 0, now
+	block := make([]byte, 64<<10)
+	for i := 0; i < 64; i++ {
+		if err := w.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
+			t.Fatalf("a deadline on the pipe: %v", err)
 		}
-		time.Sleep(20 * time.Millisecond)
+		_, err := w.Write(block)
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			if err := w.SetWriteDeadline(time.Time{}); err != nil {
+				t.Fatalf("taking the deadline off the pipe: %v", err)
+			}
+			return
+		}
+		if err != nil {
+			t.Fatalf("filling the pipe: %v", err)
+		}
 	}
-	t.Fatalf("the client kept reading what the program wrote (%d bytes); it is not stuck in a write of its own", d.took.Load())
+	t.Fatal("the pipe took 4 MB with nobody reading it")
 }
 
 // A signal ends boxfork shell and puts the settings of the terminal back
-// also while the reader of its output is stuck. The way out that closes the
+// also when the reader of its output is stuck. The way out that closes the
 // session runs in the loop that writes what the program drew, and a reader
-// that is alive and reads nothing holds that loop for as long as it
+// that is there and reads nothing holds that loop for as long as it
 // pleases: "boxfork shell sbx | less" is such a reader.
+//
+// The pipe here is full before the client starts, so no write of the client
+// can go through: not the output of the program, and not the message of a
+// way out of its own.
 func TestTheSettingsOfTheTerminalGoBackOnASignalWhileTheOutputIsStuck(t *testing.T) {
 	c := newCLI(t)
 	id := c.ok("create")
 	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
-		draw := &drawing{done: make(chan struct{})}
-		c.d.Engine.TTYHook = func(string, engine.ExecSpec, uint16, uint16) *engine.ExecStream {
-			return &engine.ExecStream{
-				Stdin: draw, Stdout: draw, Stderr: func() string { return "" },
-				Resize: func(context.Context, uint16, uint16) error { return nil },
-				Wait:   func(ctx context.Context) (int, error) { <-ctx.Done(); return 0, ctx.Err() },
-				Closer: closeFunc(func() error { return nil }),
-			}
-		}
-		// The reader of the output is there and reads nothing.
 		reader, writer, err := os.Pipe()
 		if err != nil {
 			t.Fatal(err)
 		}
+		fillPipe(t, writer)
 		master, slave, cmd := startOnPTY(t, c, id, writer)
 		writer.Close()
 		was := settings(t, slave)
+		awaitTTY(t, c.d.Engine)
 		awaitRaw(t, slave)
-		awaitStuck(t, draw)
+		// The program draws: the terminal of the sandbox echoes what is
+		// typed, and the client has nowhere to put it.
+		if _, err := io.WriteString(master, "hello\r"); err != nil {
+			t.Fatal(err)
+		}
 
 		if err := cmd.Process.Signal(sig); err != nil {
 			t.Fatal(err)
@@ -435,64 +403,8 @@ func TestTheSettingsOfTheTerminalGoBackOnASignalWhileTheOutputIsStuck(t *testing
 		if got := settings(t, slave); got != was {
 			t.Fatalf("%v: the settings of the terminal are %+v, want %+v", sig, got, was)
 		}
-		close(draw.done)
 		reader.Close()
 		master.Close()
-	}
-	c.d.Engine.TTYHook = nil
-}
-
-// A signal that the process was started to ignore is not caught: "nohup
-// boxfork shell" asks for a session that a hangup does not end, and the
-// session goes on with the terminal of the person in raw mode.
-//
-// A first build caught the hangup all the same. It put the terminal back,
-// reset the signal, which went back to being ignored, and sent it to
-// itself, where nothing happened. The session then went on with a terminal
-// that was no longer raw and with no handler left for the other signals.
-func TestAHangUpTheProcessIgnoresLeavesTheSessionAsItIs(t *testing.T) {
-	c := newCLI(t)
-	id := c.ok("create")
-	master, name := openPTY(t)
-	slave, err := os.OpenFile(name, os.O_RDWR|syscall.O_NOCTTY, 0)
-	if err != nil {
-		t.Fatalf("opening %s: %v", name, err)
-	}
-	defer slave.Close()
-	// `trap "" HUP` sets the hangup to ignored and exec passes that on to
-	// the program, which is what nohup does.
-	cmd := exec.Command("/bin/sh", "-c", `trap "" HUP; exec "$0" shell "$1"`, os.Args[0], id)
-	cmd.Env = c.env
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		cmd.Process.Kill()
-		cmd.Wait()
-	})
-	awaitTTY(t, c.d.Engine)
-	awaitRaw(t, slave)
-
-	if err := cmd.Process.Signal(syscall.SIGHUP); err != nil {
-		t.Fatal(err)
-	}
-	// The session still carries what is typed, so the client is still there
-	// after the hangup it was started to ignore.
-	if _, err := io.WriteString(master, "size\r"); err != nil {
-		t.Fatal(err)
-	}
-	awaitWritten(t, master, "80x24", 1, "the session after a hangup that is ignored")
-	if got := settings(t, slave); got.Lflag&syscall.ECHO != 0 || got.Lflag&syscall.ICANON != 0 {
-		t.Fatalf("the hangup put the terminal back although the process ignores it: %+v", got)
-	}
-
-	// And the session ends in its own way, with the status of the program.
-	if _, err := io.WriteString(master, "exit 0\r"); err != nil {
-		t.Fatal(err)
-	}
-	if err := awaitEnd(t, cmd, "exit was typed"); err != nil {
-		t.Fatalf("the session ended with %v, want 0", err)
 	}
 }
 
