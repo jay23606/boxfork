@@ -316,8 +316,12 @@ func init() {
 		run: runShell,
 	}
 	commands["cp"] = &command{
-		usage: "cp <from> <to>", most: 2,
-		about: "copy one file out of or into a sandbox; that side is written <sandbox>:<absolute path>",
+		usage: "cp [flags] <from> <to>", most: 2,
+		about: "copy a file or a directory out of or into a sandbox; that side is written <sandbox>:<absolute path>",
+		flags: func(fl *flag.FlagSet) {
+			keep(fl)
+			fl.BoolVar(&opt.withGit, "with-git", false, "copy .git out of the sandbox as well; git then runs the programs that a config and a hook of the sandbox name")
+		},
 		run: func(ctx context.Context, c *client.Client, args []string, _ bool) error {
 			if len(args) != 2 {
 				return errors.New("cp takes a source and a destination")
@@ -673,13 +677,22 @@ func remote(arg string) (id, path string, ok bool) {
 	return id, path, true
 }
 
+// copyFile copies one file or one directory, in either direction. A
+// directory goes in with the walk that boxfork run uses and comes out with
+// the hardened copy of copyout.go: each command of boxfork that writes what
+// a sandbox gave it writes it that way.
 func copyFile(ctx context.Context, c *client.Client, src, dst string) error {
 	srcID, srcPath, srcRemote := remote(src)
 	dstID, dstPath, dstRemote := remote(dst)
 	switch {
 	case srcRemote == dstRemote:
-		return errors.New("one side of a copy is a file on this machine and the other is <sandbox>:<absolute path>")
+		return errors.New("one side of a copy is a path on this machine and the other is <sandbox>:<absolute path>")
 	case dstRemote:
+		// os.Stat and not os.Lstat: the path that the person gave is the
+		// person's own, so a link they made to a directory is the directory.
+		if st, err := os.Stat(src); err == nil && st.IsDir() {
+			return copyTreeIn(ctx, c, src, dstID, dstPath)
+		}
 		f, err := os.Open(src)
 		if err != nil {
 			return err
@@ -697,6 +710,14 @@ func copyFile(ctx context.Context, c *client.Client, src, dst string) error {
 		}
 		_, err = c.WriteFile(ctx, dstID, dstPath, uint32(st.Mode().Perm()), f)
 		return err
+	}
+	// What the path of the sandbox is decides the copy, and the daemon is
+	// what says it. A read of a directory is an error of its own, and this
+	// asks before it starts to write.
+	if e, err := c.Stat(ctx, srcID, srcPath); err != nil {
+		return err
+	} else if e.Type == "dir" {
+		return copyTreeOut(ctx, c, srcID, srcPath, dst)
 	}
 	body, err := c.ReadFile(ctx, srcID, srcPath)
 	if err != nil {
@@ -733,6 +754,59 @@ func copyFile(ctx context.Context, c *client.Client, src, dst string) error {
 		return fmt.Errorf("the download was cut short: %d of %d bytes arrived", n, body.Size)
 	}
 	return os.Rename(tmpName, dst)
+}
+
+// copyTreeIn copies a directory of this machine into a sandbox, with the
+// walk, the bounds and the rules of boxfork run: the bytes of each file, no
+// link followed and nothing that is not a file.
+//
+// A path of the sandbox that ends with a separator takes the directory with
+// its own name, as it takes a file with its own name. Otherwise what is in
+// the directory goes to that path.
+func copyTreeIn(ctx context.Context, c *client.Client, dir, id, to string) error {
+	from, err := resolvedDir(dir)
+	if err != nil {
+		return err
+	}
+	if strings.HasSuffix(to, "/") {
+		to += filepath.Base(from)
+	}
+	t, err := walkTree(from, maxCopyFiles, maxCopyBytes)
+	if err != nil {
+		return err
+	}
+	// The directory itself, before the files: the helper makes the
+	// directories of a path that arrives, so an empty directory would
+	// otherwise reach no sandbox at all.
+	if err := c.Mkdir(ctx, id, to); err != nil {
+		return fmt.Errorf("making %s in the sandbox: %w", to, err)
+	}
+	if err := copyIn(ctx, c, id, to, t); err != nil {
+		return err
+	}
+	left := ""
+	if t.skipped > 0 {
+		left = fmt.Sprintf("; %d entries are not copied, because a symlink, a device, a pipe and a socket go nowhere", t.skipped)
+	}
+	fmt.Fprintf(os.Stderr, "boxfork: %s is in %s of %s: %d files, %d KiB%s\n",
+		from, to, id, len(t.files), (t.bytes+1023)/1024, left)
+	return nil
+}
+
+// copyTreeOut copies a directory of a sandbox to this machine. The
+// directory of the copy must not exist or must hold nothing, and what comes
+// out is what copyout.go permits: directories and regular files, with the
+// modes of boxfork and the bounds of the whole tree.
+func copyTreeOut(ctx context.Context, c *client.Client, id, from, to string) error {
+	lim := copyBounds()
+	lim.git = opt.withGit
+	sum, err := copyOut(ctx, c, id, from, to, lim)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "boxfork: %s of %s is in %s: %d files, %d KiB\n", from, id, to, sum.files, (sum.bytes+1023)/1024)
+	sayCopyOut(os.Stderr, sum, lim)
+	return nil
 }
 
 // runCommand parses and runs a client subcommand.

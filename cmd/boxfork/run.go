@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"flag"
 	"fmt"
 	"io/fs"
 	"os"
@@ -543,24 +544,86 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 // sandbox. It goes to the error output: the output of the command belongs
 // to the program that ran.
 //
-// The command that gets the work needs tar in the image, which the image of
-// an agent has. --out does the same with the file copy of boxfork, which
-// needs nothing in the image, and boxfork cp gets one file.
+// Each line it writes is a command that runs as it is printed: the person
+// copies it into the shell. So each line carries the address of this run,
+// and each id and each path is quoted for the shell. The key is the one
+// thing that is never printed, because a person reads these lines off a
+// terminal whose output is often kept.
+//
+// The command that gets the work is boxfork cp, which copies the tree with
+// the rules of copyout.go. A tar of the sandbox through a pipe into the tar
+// of the person is not offered: tar in the sandbox is whatever the program
+// made it, and the tar of the person then makes the links, the pipes and
+// the devices that this copy leaves behind.
 func sayKept(sb sandbox.Sandbox, copied bool, why string) {
 	when := "it never ends by itself"
 	if left := expires(sb); left != "never" {
 		when = "it goes " + left
 	}
+	at, needKey := address()
 	if copied {
 		fmt.Fprintf(os.Stderr, "boxfork: %s: %s, with the work in %s, and %s\n", why, sb.ID, workDir, when)
-		fmt.Fprintf(os.Stderr, "boxfork:   get the work:  mkdir work-%s && boxfork exec %s -- tar -C %s -cf - . | tar -xf - -C work-%s\n", sb.ID, sb.ID, workDir, sb.ID)
+		fmt.Fprintf(os.Stderr, "boxfork:   get the work:  boxfork cp%s %s %s\n",
+			at, shellArg(sb.ID+":"+workDir), shellArg("work-"+sb.ID))
 	} else {
 		// Without a copy there is no /work to take, and the command that
 		// reads it would fail as it is printed.
 		fmt.Fprintf(os.Stderr, "boxfork: %s: %s, and %s\n", why, sb.ID, when)
-		fmt.Fprintf(os.Stderr, "boxfork:   look inside:   boxfork shell %s\n", sb.ID)
+		fmt.Fprintf(os.Stderr, "boxfork:   look inside:   boxfork shell%s %s\n", at, shellArg(sb.ID))
 	}
-	fmt.Fprintf(os.Stderr, "boxfork:   remove it:     boxfork kill %s\n", sb.ID)
+	fmt.Fprintf(os.Stderr, "boxfork:   remove it:     boxfork kill%s %s\n", at, shellArg(sb.ID))
+	if needKey {
+		fmt.Fprintln(os.Stderr, "boxfork:   each line needs the same --key as this run, which is not printed here")
+	}
+}
+
+// address is the part of a printed command that sends it to the daemon of
+// this run, and whether that run was given a key of its own.
+//
+// Without --url the lines reach the same daemon as this run does:
+// $BOXFORK_URL, or the daemon of this machine. With --url they must carry
+// it, or they go to another daemon and answer that there is no sandbox with
+// that id.
+func address() (flags string, needsKey bool) {
+	if parsed == nil {
+		return "", false
+	}
+	url := ""
+	parsed.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "url":
+			url = f.Value.String()
+		case "key":
+			needsKey = true
+		}
+	})
+	if url != "" {
+		flags = " --url " + shellArg(url)
+	}
+	return flags, needsKey
+}
+
+// shellArg makes one argument of a printed command safe for a shell. An id
+// of a sandbox needs no quotes, and a path or an address that the person
+// gave can need them.
+func shellArg(s string) string {
+	if s != "" && !strings.ContainsFunc(s, needsQuote) {
+		return s
+	}
+	// One pair of single quotes, with each single quote of the text closed,
+	// escaped and opened again: inside them a shell reads every other byte
+	// as it is.
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func needsQuote(r rune) bool {
+	switch {
+	case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		return false
+	case strings.ContainsRune("_./:=-+@", r):
+		return false
+	}
+	return true
 }
 
 // doSetup runs the setup line and shows its output to the person, as

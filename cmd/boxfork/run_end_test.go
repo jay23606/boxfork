@@ -7,6 +7,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"boxfork/internal/apitest"
 )
 
 // The end of the program is not the end of the command. By default the
@@ -25,7 +27,7 @@ func TestRunKeepsTheSandboxAndSaysWhereTheWorkIs(t *testing.T) {
 	for _, want := range []string{
 		id,
 		"boxfork kill " + id,
-		"boxfork exec " + id + " -- tar -C /work -cf - .",
+		"boxfork cp " + id + ":/work work-" + id,
 		"it goes in ",
 	} {
 		if !strings.Contains(o.stderr, want) {
@@ -39,6 +41,53 @@ func TestRunKeepsTheSandboxAndSaysWhereTheWorkIs(t *testing.T) {
 	// command says of its own is on the error output.
 	if !strings.Contains(o.stdout, "the program ran") {
 		t.Errorf("the output of the program did not reach the output: %q", o.stdout)
+	}
+}
+
+// Each line that the end prints is a command that runs as it is printed:
+// the person copies the line into a shell. The one that gets the work is
+// boxfork cp, which needs nothing in the image of the sandbox, and an
+// address that this run was given is part of every line. The key is never
+// printed, and the lines then say that they need it.
+func TestTheEndPrintsCommandsThatRunAsTheyArePrinted(t *testing.T) {
+	c, s := newStub(t, nil)
+	o := c.run("run", "--dir", project(t), "--image", "python:3.12", "--", "the-program")
+	if o.status != 0 {
+		t.Fatalf("the run: %+v", o)
+	}
+	id := s.ids()[0]
+	for _, want := range []string{
+		"get the work:  boxfork cp " + id + ":/work work-" + id + "\n",
+		"remove it:     boxfork kill " + id + "\n",
+	} {
+		if !strings.Contains(o.stderr, want) {
+			t.Errorf("the end does not say %q:\n%s", want, o.stderr)
+		}
+	}
+	if strings.Contains(o.stderr, "tar") {
+		t.Errorf("the end offers a tar of the sandbox through a pipe:\n%s", o.stderr)
+	}
+
+	// With an address of its own, each line carries that address: without
+	// it the lines go to another daemon and answer that there is no sandbox
+	// with that id.
+	c2, s2 := newStub(t, nil)
+	o = c2.run("run", "--url", s2.url, "--key", apitest.Key, "--no-copy", "--image", "python:3.12", "--", "the-program")
+	if o.status != 0 {
+		t.Fatalf("the run with an address of its own: %+v", o)
+	}
+	id = s2.ids()[0]
+	for _, want := range []string{
+		"look inside:   boxfork shell --url " + s2.url + " " + id + "\n",
+		"remove it:     boxfork kill --url " + s2.url + " " + id + "\n",
+		"needs the same --key",
+	} {
+		if !strings.Contains(o.stderr, want) {
+			t.Errorf("the end does not say %q:\n%s", want, o.stderr)
+		}
+	}
+	if strings.Contains(o.stderr, apitest.Key) {
+		t.Errorf("the end printed the key:\n%s", o.stderr)
 	}
 }
 
