@@ -53,6 +53,8 @@ type stub struct {
 	// goes under a session does.
 	cutShort bool
 	// expires is the life of the sandbox, or zero for one that never ends.
+	// A negative value is a sandbox whose timeout passed and whose record
+	// the sweep of the daemon has not taken away yet.
 	expires time.Duration
 	// maxTimeout is the longest life this daemon permits, as --max-timeout
 	// gives a daemon one. A create that asks for more is refused with the
@@ -208,7 +210,7 @@ func (s *stub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.made = append(s.made, id)
 		s.mu.Unlock()
 		sb := sandbox.Sandbox{ID: id, Image: in.Image, Snapshot: in.Snapshot, State: sandbox.StateRunning, Network: true}
-		if s.expires > 0 {
+		if s.expires != 0 {
 			at := time.Now().Add(s.expires)
 			sb.ExpiresAt = &at
 		}
@@ -219,7 +221,7 @@ func (s *stub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		sb := sandbox.Sandbox{ID: strings.TrimPrefix(r.URL.Path, "/v1/sandboxes/"), State: sandbox.StateRunning, Network: true}
-		if s.expires > 0 {
+		if s.expires != 0 {
 			at := time.Now().Add(s.expires)
 			sb.ExpiresAt = &at
 		}

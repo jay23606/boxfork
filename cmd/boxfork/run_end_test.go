@@ -204,6 +204,29 @@ func TestASandboxThatIsGoneIsNotSaidToBeKept(t *testing.T) {
 	}
 }
 
+// A sandbox whose timeout passed is gone, whether the sweep of the daemon
+// took its record away yet or not: the sweep runs every second, so a command
+// that names it answers "no sandbox with that id" by the time the person
+// reads the line.
+func TestASandboxPastItsTimeoutIsNotSaidToBeKept(t *testing.T) {
+	c, s := newStub(t, func(s *stub) {
+		s.cutShort = true
+		s.expires = -time.Second
+	})
+	o := c.run("run", "--dir", project(t), "--timeout", "15s", "--image", "python:3.12", "--", "the-program")
+	if o.status != 1 {
+		t.Fatalf("the run: %+v", o)
+	}
+	if !strings.Contains(o.stderr, s.ids()[0]+" is gone") {
+		t.Errorf("the end does not say that the sandbox is gone:\n%s", o.stderr)
+	}
+	for _, not := range []string{"is kept", "boxfork kill", "boxfork cp"} {
+		if strings.Contains(o.stderr, not) {
+			t.Errorf("the end still says %q for a sandbox past its timeout:\n%s", not, o.stderr)
+		}
+	}
+}
+
 // A sandbox that is gone after the work came out says where the work is,
 // and not that the work is lost.
 func TestASandboxThatIsGoneAfterTheWorkCameOutSaysWhereItIs(t *testing.T) {

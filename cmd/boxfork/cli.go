@@ -840,12 +840,17 @@ func runCommand(name string, args []string) error {
 	// Each signal that would end this program ends the work of it instead,
 	// so that a command which made something can take it away again.
 	// boxfork run is that command: the sandbox it made holds a copy of the
-	// person's project, and SIGHUP alone is a closed window and a lost ssh
-	// connection.
-	ctx, stop := context.Background(), func() {}
-	if catch := catchable(syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT); len(catch) > 0 {
-		ctx, stop = signal.NotifyContext(ctx, catch...)
-	}
+	// person's project.
+	//
+	// A hangup is the one of the four that a person asks this program to
+	// ignore: that is what nohup does, and a window that closes must then
+	// leave the program alone. The other three are how a person stops a
+	// command. A shell that puts a command in the background ignores the
+	// interrupt and the quit for it, so that the Ctrl-C of the terminal
+	// does not reach it, and a kill that names this process is a request to
+	// stop all the same.
+	catch := append([]os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT}, catchable(syscall.SIGHUP)...)
+	ctx, stop := signal.NotifyContext(context.Background(), catch...)
 	defer stop()
 	return cmd.run(ctx, c, plain, *asJSON)
 }
@@ -856,9 +861,6 @@ func runCommand(name string, args []string) error {
 // child, and "nohup boxfork run" asks for a program that a hangup does not
 // end. A signal that this program catches would also leave it with no way
 // out of its own under nohup: the signal it sends itself is ignored too.
-//
-// signal.NotifyContext with no signal at all catches every signal, so the
-// caller must look at the length of the answer.
 func catchable(sigs ...syscall.Signal) []os.Signal {
 	kept := make([]os.Signal, 0, len(sigs))
 	for _, sig := range sigs {

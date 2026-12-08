@@ -7,6 +7,14 @@
 # prints, an interrupt during the setup, a pipe for the input, and a program
 # that destroys the filesystem of its own sandbox.
 #
+# It also proves what comes back out of a sandbox. A program in the sandbox
+# fills /work with links, a pipe, a device, a file with the set-uid bit,
+# names that hold the sequences of a terminal and a .git with a hook, and
+# the copy out must leave on the machine plain files and directories and
+# nothing else. The bounds, --with-git, boxfork cp of a directory in both
+# directions, the four hours of a run with no --timeout, and the end of a
+# run whose sandbox went under it are proven here as well.
+#
 # The program here is a stand-in for an agent: the setup writes it, so the
 # script needs no key of a model and no package registry. The two real
 # recipes are proven in a job of their own; see docs/testing.md.
@@ -16,9 +24,10 @@
 # ISOLATION is the isolation the daemon must report: gvisor (the default) or
 # container. Under gVisor the kernel in the sandbox must be gVisor's own.
 # IMAGE is the image of the sandboxes, ubuntu:24.04 by default.
-# Needs the boxfork command, curl, docker and base64. Reads the journal of
-# the service boxfork, so it needs root. Check 5b needs the default timeout
-# of the daemon, 5m, which is less than the 30m of the line it reads.
+# Needs the boxfork command, curl, docker, base64, find, stat and truncate.
+# Reads the journal of the service boxfork, so it needs root. Check 5b needs
+# a daemon with no --max-timeout: a run with no timeout of its own asks for
+# four hours. Check 16 writes 1 GiB to the temporary directory.
 # Exits 1 if a check failed.
 set -u
 URL="${URL:-http://127.0.0.1:7070}"
@@ -60,6 +69,9 @@ one_id() { ids | head -n 1; }
 # a_sandbox is for until_true, which takes a command: the value of one_id
 # in its place would be read one time and then tested again and again.
 a_sandbox() { [ -n "$(one_id)" ]; }
+# no_sandbox is for until_true as well: the sweep of the daemon takes a
+# sandbox past its timeout away, and it runs each second.
+no_sandbox() { [ "$(ids | wc -l | tr -d ' ')" = "0" ]; }
 
 # The stand-in for an agent. It says where it runs and what it sees, writes
 # a file as an agent writes one, reads its input as a program that a person
@@ -170,13 +182,21 @@ printf '' | bx run --image "$IMAGE" --setup "$SETUP" --no-copy --timeout 30m --r
 lacks "the run after --fresh did no setup" "$(cat "$T/err4")" "the-setup-ran"
 
 echo "== 5b. a run with no timeout of its own, and one that copies nothing"
-# The timeout of the sandbox ends the session, and the default of a daemon
-# is 5 minutes. A run that asks for no timeout says so before the setup.
+# The timeout of the sandbox ends the session with the program, and the
+# default of a daemon is 5 minutes. A run that was given no --timeout asks
+# for four hours of its own.
 out4="$(printf '' | bx run --image "$IMAGE" --setup "$SETUP" --no-copy -- stand-in 0 2>"$T/err5")"
 same "a run with no timeout of its own ends well" "$?" "0"
-has "it says that its sandbox goes soon" "$(cat "$T/err5")" "which is the timeout of this daemon"
 has "the program ran" "$out4" "AGENT_ARGS=0"
 kept2="$(one_id)"
+exp="$(bx ls --json | sed -n 's/^  *"expires_at": "\([^"]*\)".*/\1/p' | head -n 1)"
+left=$(($(date -u -d "$exp" +%s) - $(date -u +%s)))
+if [ "$left" -gt 14000 ] && [ "$left" -le 14400 ]; then
+	pass "a run with no timeout of its own gets four hours (${left}s left)"
+else
+	bad "a run with no timeout of its own has ${left}s left, want about 14400"
+fi
+lacks "it says nothing about a short timeout of the daemon" "$(cat "$T/err5")" "the timeout of this daemon"
 has "the end of a run that copied nothing offers a terminal" "$(cat "$T/err5")" "boxfork shell $kept2"
 lacks "the end of a run that copied nothing does not name /work" "$(cat "$T/err5")" "the work in /work"
 bx kill "$kept2" >/dev/null
@@ -203,7 +223,11 @@ lacks "the value is not in the state file of the daemon" "$(cat /var/lib/boxfork
 lacks "the value is not in boxfork ls --json" "$(bx ls --json)" "$SECRET"
 lacks "the value is not in the metadata of any snapshot" "$(bx snapshots --json)" "$SECRET"
 lacks "the value is not in the container of the sandbox" "$(docker inspect "$(cid "$withenv")")" "$SECRET"
-lacks "the value is not in the journal of the daemon" "$(journalctl -u boxfork --since "$since" --no-pager 2>/dev/null)" "$SECRET"
+if journal="$(journalctl -u boxfork --since "$since" --no-pager 2>"$T/journalerr")" && [ -n "$journal" ]; then
+	lacks "the value is not in the journal of the daemon" "$journal" "$SECRET"
+else
+	bad "the journal of the daemon could not be read, so nothing was searched in it: $(cat "$T/journalerr")"
+fi
 # The one place it is: the environment of the program, which it printed
 # above. The sandbox itself does not have it, so a command that runs in the
 # same sandbox later does not see it either.
@@ -270,7 +294,120 @@ same "a run from the cache works at once after it" "$?" "0"
 lacks "that run did no setup" "$(cat "$T/err11")" "the-setup-ran"
 has "that run has the project in /work" "$out11" "main.py"
 
-echo "== 12. nothing is left"
+# The hostile tree. A program in the sandbox can write anything in /work,
+# and a copy out of a sandbox must bring back plain files and directories
+# and nothing else. This is that program: links that point out of the tree
+# and up, a named pipe, a device, a file with the set-uid bit, names that
+# hold the sequences of a terminal, a .git with a config and a hook that
+# run a program of the sandbox, and a tree of some depth.
+HOSTILE='set -e
+mkdir -p /work/deep/a/b/c/d/e/f/g /work/.git/hooks
+echo plain > /work/plain.txt
+printf "#!/bin/sh\necho from-the-sandbox\n" > /work/prog.sh && chmod 755 /work/prog.sh
+echo deep > /work/deep/a/b/c/d/e/f/g/file.txt
+ln -s /etc /work/to-etc
+ln -s .. /work/to-parent
+mkfifo /work/a-pipe
+printf "x" > /work/setuid-file && chmod 4755 /work/setuid-file
+printf "x" > "/work/$(printf "esc\033[2J\033[Hboxfork-fake")"
+ln -s /etc/shadow "/work/$(printf "lnk\033[2Jhidden")"
+printf "[core]\n\tfsmonitor = /tmp/owned\n" > /work/.git/config
+printf "#!/bin/sh\necho the-hook-ran\n" > /work/.git/hooks/post-checkout && chmod 755 /work/.git/hooks/post-checkout
+mknod /work/a-device c 1 3 2>/dev/null || true
+echo THE_HOSTILE_TREE_IS_MADE'
+
+echo "== 13. a copy out of a sandbox that filled /work with hostile entries"
+# In a parent of its own, so that the check below reads what the copy
+# wrote beside the directory of the work and nothing of this script.
+mkdir -p "$T/hostile"
+hostout="$T/hostile/out"
+out12="$(printf '' | bx run --image "$IMAGE" --setup "$SETUP" --no-copy --timeout 30m \
+	--out "$hostout" -- /bin/sh -c "$HOSTILE" 2>"$T/err12")"
+same "the run of the hostile program ends well" "$?" "0"
+has "the hostile program made its tree" "$out12" "THE_HOSTILE_TREE_IS_MADE"
+same "the hostile run kept its sandbox and no other" "$(ids | wc -l | tr -d ' ')" "1"
+hostile_id="$(one_id)"
+check "the plain file came back" [ -f "$hostout/plain.txt" ]
+check "the deep file came back" [ -f "$hostout/deep/a/b/c/d/e/f/g/file.txt" ]
+for left in to-etc to-parent a-pipe a-device; do
+	check "the sandbox's $left did not come back" [ ! -e "$hostout/$left" ]
+done
+# Only directories and regular files are there, with the modes of boxfork.
+same "nothing that came back is a link, a pipe, a socket or a device" \
+	"$(find "$hostout" ! -type f ! -type d | wc -l | tr -d ' ')" "0"
+same "no file came back with the set-uid, set-gid or sticky bit" \
+	"$(find "$hostout" -type f -perm /7000 | wc -l | tr -d ' ')" "0"
+same "each file came back as 0644 or 0755" \
+	"$(find "$hostout" -type f ! -perm 644 ! -perm 755 | wc -l | tr -d ' ')" "0"
+same "each directory came back as 0755" \
+	"$(find "$hostout" -type d ! -perm 755 | wc -l | tr -d ' ')" "0"
+same "the file with the set-uid bit came back as a plain program" \
+	"$(stat -c %a "$hostout/setuid-file")" "755"
+check ".git did not come back" [ ! -e "$hostout/.git" ]
+same "nothing was written beside the directory of the work" \
+	"$(ls -A "$T/hostile" | grep -cv '^out$')" "0"
+has "the summary counts the entries that did not come back" "$(cat "$T/err12")" "entries did not come back"
+has "the summary counts the .git that did not come back" "$(cat "$T/err12")" ".git directories did not come back"
+has "the summary names the first entries it left" "$(cat "$T/err12")" "to-etc"
+same "no sequence of a terminal reached the output of boxfork" \
+	"$(grep -c "$(printf '\033')" "$T/err12")" "0"
+has "a name of the sandbox is shown with its escape" "$(cat "$T/err12")" '\x1b[2J'
+
+echo "== 14. --with-git brings .git back, with one line of warning"
+gitout="$T/with-git"
+bx cp --with-git "$hostile_id:/work" "$gitout" >"$T/out13" 2>"$T/err13"
+same "the copy with --with-git ends well" "$?" "0"
+check ".git/config came back" [ -f "$gitout/.git/config" ]
+check ".git/hooks/post-checkout came back" [ -f "$gitout/.git/hooks/post-checkout" ]
+has "it warns that git runs what the sandbox put in .git" "$(cat "$T/err13")" "--with-git brought .git"
+same "the hook came back without the set-uid bit" "$(stat -c %a "$gitout/.git/hooks/post-checkout")" "755"
+same "still nothing that is not a file or a directory" \
+	"$(find "$gitout" ! -type f ! -type d | wc -l | tr -d ' ')" "0"
+
+echo "== 15. boxfork cp copies a directory in both directions"
+bx cp "$T/project" "$hostile_id:/in-the-sandbox" >/dev/null 2>"$T/err14"
+same "the copy of a directory into the sandbox ends well" "$?" "0"
+has "it says what went in" "$(cat "$T/err14")" "3 files"
+same "the files of the project are in the sandbox" \
+	"$(docker exec "$(cid "$hostile_id")" sh -c 'ls -A /in-the-sandbox | tr "\n" ","')" \
+	"main.py,pkg,run.sh,"
+same "a file below a directory of the project went in with it" \
+	"$(docker exec "$(cid "$hostile_id")" cat /in-the-sandbox/pkg/lib.py)" "X = 1"
+same "the link of the project did not go in" \
+	"$(docker exec "$(cid "$hostile_id")" sh -c 'ls -A /in-the-sandbox | grep -c escape')" "0"
+backout="$T/cp-out"
+bx cp "$hostile_id:/in-the-sandbox" "$backout" >/dev/null 2>"$T/err15"
+same "the copy of that directory out again ends well" "$?" "0"
+same "the file that went in came back with its bytes" "$(cat "$backout/pkg/lib.py")" "X = 1"
+same "the program that went in came back runnable" "$(stat -c %a "$backout/run.sh")" "755"
+
+echo "== 16. the bounds stop a copy of a file of 2 GiB"
+docker exec "$(cid "$hostile_id")" sh -c 'mkdir -p /big && truncate -s 2G /big/sparse' 2>/dev/null
+bigout="$T/too-big"
+bx cp "$hostile_id:/big" "$bigout" >"$T/out16" 2>"$T/err16"
+same "the copy of 2 GiB does not end well" "$?" "1"
+has "the message says that the copy is not complete" "$(cat "$T/err16")" "not complete"
+has "the message names the bound" "$(cat "$T/err16")" "1 GiB"
+if [ -f "$bigout/sparse" ]; then
+	same "no more than the bound was written" \
+		"$(( $(stat -c %s "$bigout/sparse") <= 1073741825 ))" "1"
+fi
+rm -rf "$bigout"
+bx kill "$hostile_id" >/dev/null
+same "no sandbox is left after the hostile one" "$(ids | wc -l | tr -d ' ')" "0"
+
+echo "== 17. a run whose sandbox goes under it says so and prints no command"
+# The timeout of the sandbox ends the session, and the daemon removes the
+# sandbox. The end must not say that the sandbox is kept.
+"$BOXFORK" run --image "$IMAGE" --setup "$SETUP" --no-copy --timeout 15s \
+	-- /bin/sh -c 'sleep 600' </dev/null >"$T/out17" 2>"$T/err17"
+same "the run of a sandbox that went does not end well" "$?" "1"
+has "the end says that the sandbox is gone" "$(cat "$T/err17")" "is gone: its timeout passed"
+lacks "the end does not say that the sandbox is kept" "$(cat "$T/err17")" "the sandbox is kept"
+lacks "the end prints no command that cannot work" "$(cat "$T/err17")" "boxfork kill sbx_"
+check "nothing is left of it" until_true 100 no_sandbox
+
+echo "== 18. nothing is left"
 # The caches of this script are the only snapshots it made.
 for id in $(cache_ids "$MARK") $(cache_ids "$SLOWMARK"); do
 	bx rmsnapshot "$id" >/dev/null 2>&1

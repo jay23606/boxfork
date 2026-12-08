@@ -648,17 +648,6 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 // sandbox. It goes to the error output: the output of the command belongs
 // to the program that ran.
 //
-// Each line it writes is a command that runs as it is printed: the person
-// copies it into the shell. So each line carries the address of this run,
-// and each id and each path is quoted for the shell. The key is the one
-// thing that is never printed, because a person reads these lines off a
-// terminal whose output is often kept.
-//
-// The command that gets the work is boxfork cp, which copies the tree with
-// the rules of copyout.go. A tar of the sandbox through a pipe into the tar
-// of the person is not offered: tar in the sandbox is whatever the program
-// made it, and the tar of the person then makes the links, the pipes and
-// the devices that this copy leaves behind.
 // alsoAt is the directory of this machine that already holds the work of a
 // run, or an empty string when the work is in the sandbox only.
 func sayKept(ctx context.Context, c *client.Client, sb sandbox.Sandbox, copied bool, why, alsoAt string) {
@@ -669,20 +658,48 @@ func sayKept(ctx context.Context, c *client.Client, sb sandbox.Sandbox, copied b
 	// answer "no sandbox with that id", is worse than no message.
 	look, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
+	now, err := c.Get(look, sb.ID)
 	var e *client.Error
-	if _, err := c.Get(look, sb.ID); errors.As(err, &e) && e.NotFound() {
-		fmt.Fprintf(os.Stderr, "boxfork: %s is gone: its timeout passed, or somebody removed it\n", sb.ID)
-		if alsoAt != "" {
-			fmt.Fprintf(os.Stderr, "boxfork:   what came out of it is in %s\n", alsoAt)
-			return
+	switch {
+	case errors.As(err, &e) && e.NotFound():
+		// The daemon has no record of it.
+	case err == nil && now.ExpiresAt != nil && !now.ExpiresAt.After(time.Now()):
+		// The record is there and its timeout has passed. The sweep of the
+		// daemon takes such a sandbox away within a second, so a command
+		// that names it would answer that there is no sandbox with that id.
+	default:
+		if err == nil {
+			sb = now
 		}
-		fmt.Fprintf(os.Stderr, "boxfork:   the work that was in %s is gone with the sandbox; --out copies the work out while the sandbox is there\n", workDir)
+		when := "it never ends by itself"
+		if left := expires(sb); left != "never" {
+			when = "it goes " + left
+		}
+		sayWhere(sb, copied, why, when)
 		return
 	}
-	when := "it never ends by itself"
-	if left := expires(sb); left != "never" {
-		when = "it goes " + left
+	fmt.Fprintf(os.Stderr, "boxfork: %s is gone: its timeout passed, or somebody removed it\n", sb.ID)
+	if alsoAt != "" {
+		fmt.Fprintf(os.Stderr, "boxfork:   what came out of it is in %s\n", alsoAt)
+		return
 	}
+	fmt.Fprintf(os.Stderr, "boxfork:   the work that was in %s is gone with the sandbox; --out copies the work out while the sandbox is there\n", workDir)
+}
+
+// sayWhere writes the lines of a sandbox that is there.
+//
+// Each line is a command that runs as it is printed: the person copies it
+// into the shell. So each line carries the address of this run, and each id
+// and each path is quoted for the shell. The key is the one thing that is
+// never printed, because a person reads these lines off a terminal whose
+// output is often kept.
+//
+// The command that gets the work is boxfork cp, which copies the tree with
+// the rules of copyout.go. A tar of the sandbox through a pipe into the tar
+// of the person is not offered: tar in the sandbox is whatever the program
+// made it, and the tar of the person then makes the links, the pipes and
+// the devices that this copy leaves behind.
+func sayWhere(sb sandbox.Sandbox, copied bool, why, when string) {
 	at, needKey := address()
 	if copied {
 		fmt.Fprintf(os.Stderr, "boxfork: %s: %s, with the work in %s, and %s\n", why, sb.ID, workDir, when)
