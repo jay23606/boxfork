@@ -121,7 +121,11 @@ func copyOut(ctx context.Context, c *client.Client, id, from, to string, lim cop
 		return t.sum, err
 	}
 	t.root = root
-	return t.sum, t.dir(ctx, path.Clean(from), "", 0)
+	// The copy first, and the summary after it: the order in which Go reads
+	// the two operands of one return statement is not defined, and the
+	// summary of a copy that stopped is what the caller prints.
+	err = t.dir(ctx, path.Clean(from), "", 0)
+	return t.sum, err
 }
 
 // rootIsEmpty says that the directory of the work holds nothing. It reads
