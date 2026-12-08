@@ -356,6 +356,7 @@ It starts a control service and two test servers, and does its checks through th
 - Access to a registry for the image, `ubuntu:24.04` by default.
 - For `pool.sh`: the default limit `--max-pooled 64`, and snapshots that work on the host.
 - For `run.sh`: the journal of the service, which it reads for a value that must not be there. It also needs `base64`.
+  Its check 5b needs the default timeout of the daemon, `5m`.
 - For `recipes.sh`: access to the npm registry, and about 2 minutes for the two installs.
 
 **Caution:** Use a machine that has no sandboxes that you want to keep. The scripts restart the daemon and kill containers.
@@ -438,6 +439,7 @@ Thus it needs no key of a model and no package registry.
 | 3. The end | The end names the sandbox and says when it goes. The command that gets the work runs as it is printed, and the work comes out with the file that the program wrote. The command that removes the sandbox also runs as it is printed. |
 | 4. The second run | It does no setup, keeps no second cache, and is faster than the first. The difference is the setup and the snapshot. `--rm` leaves no sandbox and no container. |
 | 5. `--fresh` | It does the setup again and keeps a second cache. The run after it uses the newest and does no setup. `--no-copy` copies no project. |
+| 5b. No timeout of its own | A run that gives no `--timeout` says before the setup that its sandbox goes soon. A run that copied nothing offers a terminal at the end, and not a command that reads a `/work` that is not there. |
 | 6. The exit status | The status of the program is the status of the command. |
 | 7. A pipe | A run whose input is a pipe reaches the program and ends. |
 | 8. A value of `--env` | It is in the environment of the program. It is in none of these: the output of the command, the state file of the daemon, `boxfork ls --json`, the metadata of a snapshot, the container of the sandbox, the journal of the daemon, and the environment of the first process of the sandbox. A command that runs in the same sandbox later does not see it. |

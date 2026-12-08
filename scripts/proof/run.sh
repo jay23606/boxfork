@@ -17,7 +17,8 @@
 # container. Under gVisor the kernel in the sandbox must be gVisor's own.
 # IMAGE is the image of the sandboxes, ubuntu:24.04 by default.
 # Needs the boxfork command, curl, docker and base64. Reads the journal of
-# the service boxfork, so it needs root.
+# the service boxfork, so it needs root. Check 5b needs the default timeout
+# of the daemon, 5m, which is less than the 30m of the line it reads.
 # Exits 1 if a check failed.
 set -u
 URL="${URL:-http://127.0.0.1:7070}"
@@ -167,6 +168,19 @@ lacks "--no-copy copied no project" "$out3" "main.py"
 # And the run after it uses the newest cache, with no setup.
 printf '' | bx run --image "$IMAGE" --setup "$SETUP" --no-copy --timeout 30m --rm -- stand-in 0 >/dev/null 2>"$T/err4"
 lacks "the run after --fresh did no setup" "$(cat "$T/err4")" "the-setup-ran"
+
+echo "== 5b. a run with no timeout of its own, and one that copies nothing"
+# The timeout of the sandbox ends the session, and the default of a daemon
+# is 5 minutes. A run that asks for no timeout says so before the setup.
+out4="$(printf '' | bx run --image "$IMAGE" --setup "$SETUP" --no-copy -- stand-in 0 2>"$T/err5")"
+same "a run with no timeout of its own ends well" "$?" "0"
+has "it says that its sandbox goes soon" "$(cat "$T/err5")" "which is the timeout of this daemon"
+has "the program ran" "$out4" "AGENT_ARGS=0"
+kept2="$(one_id)"
+has "the end of a run that copied nothing offers a terminal" "$(cat "$T/err5")" "boxfork shell $kept2"
+lacks "the end of a run that copied nothing does not name /work" "$(cat "$T/err5")" "the work in /work"
+bx kill "$kept2" >/dev/null
+same "no sandbox is left after that one" "$(ids | wc -l | tr -d ' ')" "0"
 
 echo "== 6. the exit status of the program is the status of the command"
 printf '' | bx run --image "$IMAGE" --setup "$SETUP" --no-copy --timeout 30m --rm -- stand-in 23 >/dev/null 2>&1
