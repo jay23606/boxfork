@@ -53,6 +53,12 @@ def main(argv):
     from boxfork import Pool, Sandbox, Snapshot, host_info
 
     cmd, args = argv[0], argv[1:]
+    if cmd == "where" and not args:
+        # The directory of the SDK that this script runs, so that a proof can
+        # see that it ran the SDK of this checkout and not one installed.
+        import boxfork
+        print(os.path.dirname(os.path.realpath(boxfork.__file__)))
+        return 0
     if cmd == "create":
         cpus = option(args, "--cpus")
         suspend = option(args, "--suspend-after")
