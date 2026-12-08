@@ -499,8 +499,9 @@ if command -v ss >/dev/null 2>&1; then
 	"$BOXFORK" shell "$sb" <"$T/in" >"$T/ka" 2>&1 &
 	kapid=$!
 	until_true 300 grep -q KA:open "$T/ka" || bad "the session for the keep-alive check did not start"
-	if ss -tno "sport = :$port" 2>/dev/null | grep -q keepalive; then
-		pass "the connection of a session has TCP keep-alive on"
+	ka="$(ss -tno "sport = :$port" 2>/dev/null | grep keepalive | head -n 1 | sed -n 's/.*timer:(\([^)]*\)).*/\1/p')"
+	if [ -n "$ka" ]; then
+		pass "the connection of a session has TCP keep-alive on (timer $ka)"
 	else
 		bad "the connection of a session has no keep-alive timer: $(ss -tno "sport = :$port" 2>/dev/null | tail -n +2 | head -n 3)"
 	fi
