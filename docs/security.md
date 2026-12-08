@@ -320,8 +320,11 @@ These things cannot happen:
   The directory of the work must not exist, or it must hold nothing.
   The copy reads it through the same handle that each write goes through, immediately before the first write.
 - **A line of boxfork that the sandbox wrote.**
-  A name of the sandbox in a message of boxfork has its control characters shown.
-  Raw, such a name clears the screen of the person and writes a line that reads as a line of boxfork.
+  A name of the sandbox, and the message of an error of the helper, are quoted whole in a message of boxfork.
+  Raw, such text clears the screen of the person and writes a line that reads as a line of boxfork.
+  Each message of `boxfork run` and `boxfork cp` does this, and the first request of a copy does it too.
+  Each other command of the CLI shows what moves the cursor, through `fatal` in
+  [cmd/boxfork/main.go](../cmd/boxfork/main.go), which keeps a line break.
 - **A git repository of the sandbox.**
   git runs the programs that the config and the hooks of a repository name.
   Nothing that git uses as a repository comes back without `--with-git`, at any depth.

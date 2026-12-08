@@ -496,15 +496,6 @@ func modeFor(bits uint32) os.FileMode {
 	return fileMode
 }
 
-// shown makes text that a program in the sandbox chose safe to print. The
-// bytes of a terminal sequence in a name would otherwise clear the screen of
-// the person or write a line that reads as a line of boxfork.
-func shown(s string) string { return strconv.Quote(s) }
-
-// fromSandbox makes an error of the daemon or of the helper safe to print:
-// its text holds a path, and that path came from the sandbox.
-func fromSandbox(err error) string { return shown(err.Error()) }
-
 // inUnits gives a number of bytes in the unit that a person reads.
 func inUnits(n int64) string {
 	switch {

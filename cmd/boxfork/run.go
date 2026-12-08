@@ -601,14 +601,14 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 		defer cancel()
 		if !keepSandbox {
 			if err := c.Kill(away, sb.ID); err != nil {
-				fmt.Fprintf(os.Stderr, "boxfork: the sandbox %s of this run could not be removed and is left to expire: %v\n", sb.ID, err)
+				fmt.Fprintf(os.Stderr, "boxfork: the sandbox %s of this run could not be removed and is left to expire: %s\n", sb.ID, fromSandbox(err))
 			}
 		}
 		// After the sandbox, because the daemon refuses to delete a snapshot
 		// that a sandbox was created from.
 		if snapshot != "" && !keepSnapshot {
 			if err := c.DeleteSnapshot(away, snapshot); err != nil {
-				fmt.Fprintf(os.Stderr, "boxfork: the snapshot %s of this run could not be deleted: %v\n", snapshot, err)
+				fmt.Fprintf(os.Stderr, "boxfork: the snapshot %s of this run could not be deleted: %s\n", snapshot, fromSandbox(err))
 			}
 		}
 	}()
@@ -652,7 +652,7 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 		// arrives, so a project with no file would leave the sandbox with no
 		// /work at all and the session asks to start there.
 		if err := c.Mkdir(ctx, sb.ID, workDir); err != nil {
-			return fmt.Errorf("making %s in the sandbox: %w", workDir, err)
+			return fmt.Errorf("making %s in the sandbox: %s", workDir, fromSandbox(err))
 		}
 		if err := copyIn(ctx, c, sb.ID, workDir, project); err != nil {
 			return err

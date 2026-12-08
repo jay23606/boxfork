@@ -316,12 +316,14 @@ func init() {
 			}
 			switch {
 			case exit.Error != "":
-				return errors.New("the command could not be started: " + exit.Error)
+				// The text of the daemon holds a path, and that path came
+				// from the sandbox.
+				return errors.New("the command could not be started: " + shown(exit.Error))
 			case exit.TimedOut:
 				fmt.Fprintln(os.Stderr, "boxfork: the command was killed when its timeout ran out")
 				return exitError(124)
 			case exit.Signal != "":
-				fmt.Fprintln(os.Stderr, "boxfork: the command was ended by signal", exit.Signal)
+				fmt.Fprintln(os.Stderr, "boxfork: the command was ended by signal", shown(exit.Signal))
 				return exitError(1)
 			case exit.ExitCode != nil && *exit.ExitCode != 0:
 				return exitError(*exit.ExitCode)
@@ -782,7 +784,7 @@ func copyTreeIn(ctx context.Context, c *client.Client, dir, id, to string) error
 	// directories of a path that arrives, so an empty directory would
 	// otherwise reach no sandbox at all.
 	if err := c.Mkdir(ctx, id, to); err != nil {
-		return fmt.Errorf("making %s in the sandbox: %w", to, err)
+		return fmt.Errorf("making %s in the sandbox: %s", to, fromSandbox(err))
 	}
 	if err := copyIn(ctx, c, id, to, t); err != nil {
 		return err
