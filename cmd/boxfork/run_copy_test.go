@@ -77,7 +77,7 @@ func TestCopyInCarriesEachFileWithItsPlaceAndItsMode(t *testing.T) {
 	if len(tr.files) != 4 {
 		t.Fatalf("the walk found %d files: %+v", len(tr.files), tr.files)
 	}
-	if err := copyIn(context.Background(), c, sb.ID, from, to, tr); err != nil {
+	if err := copyIn(context.Background(), c, sb.ID, to, tr); err != nil {
 		t.Fatalf("copying the project in: %v", err)
 	}
 	for _, want := range []struct {
@@ -140,7 +140,7 @@ func TestCopyInLeavesEveryLinkBehind(t *testing.T) {
 		t.Fatal(err)
 	}
 	to := filepath.Join(dir, "work")
-	if err := copyIn(context.Background(), c, sb.ID, from, to, tr); err != nil {
+	if err := copyIn(context.Background(), c, sb.ID, to, tr); err != nil {
 		t.Fatalf("copying the project in: %v", err)
 	}
 	for _, rel := range []string{"escape", "inside-link", "escape-dir"} {

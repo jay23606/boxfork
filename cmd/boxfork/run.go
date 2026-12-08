@@ -299,11 +299,10 @@ func walkTree(dir string, maxFiles int, maxBytes int64) (tree, error) {
 	return t, nil
 }
 
-// copyIn copies a directory of this machine into a sandbox, one file at a
-// time, with the file copy that boxfork cp uses. The helper makes the
-// directories of each path, so an empty directory of the project is not in
-// the sandbox.
-func copyIn(ctx context.Context, c *client.Client, id, dir, to string, t tree) error {
+// copyIn copies the files of a walk into a sandbox, one file at a time,
+// with the file copy that boxfork cp uses. The helper makes the directories
+// of each path, so an empty directory of the project is not in the sandbox.
+func copyIn(ctx context.Context, c *client.Client, id, to string, t tree) error {
 	for _, f := range t.files {
 		src, err := os.Open(f.path)
 		if err != nil {
@@ -494,8 +493,12 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 		// copied: the cache holds the program and nothing of the person's
 		// work. A signal must not leave half of one, so the call keeps a
 		// context of its own and the id is known the moment it answers.
+		marks := map[string]string{cacheKey: mark}
+		if sp.recipe != "" {
+			marks[cacheRecipe] = sp.recipe
+		}
 		away, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
-		snap, serr := c.Snapshot(away, sb.ID, map[string]string{cacheKey: mark, cacheRecipe: sp.recipe})
+		snap, serr := c.Snapshot(away, sb.ID, marks)
 		cancel()
 		if serr != nil {
 			return fmt.Errorf("keeping the setup as a snapshot: %w", serr)
@@ -514,7 +517,7 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 		if project.skipped > 0 {
 			fmt.Fprintf(os.Stderr, "boxfork: %d entries of %s are not copied: a symlink and anything else that is not a file goes nowhere\n", project.skipped, from)
 		}
-		if err := copyIn(ctx, c, sb.ID, from, workDir, project); err != nil {
+		if err := copyIn(ctx, c, sb.ID, workDir, project); err != nil {
 			return err
 		}
 	}
