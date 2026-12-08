@@ -122,6 +122,11 @@ func (s *term) resize(cols, rows uint16) {
 	}
 }
 
+// refuseWait is how long a test waits for a refusal that the daemon
+// answers before it starts anything. It is short, because such an answer
+// takes no work at all.
+const refuseWait = 5 * time.Second
+
 // frameWait is how long a test waits for one frame. A frame that never
 // comes, because the daemon sent another kind or none at all, must fail the
 // test that waits for it and not time the whole package out.
@@ -320,14 +325,25 @@ func TestAShellSessionWithoutTheUpgradeHeadersIsRefused(t *testing.T) {
 		if tc.upgrade != "" {
 			req.Header.Set("Upgrade", tc.upgrade)
 		}
-		resp, err := (&http.Client{Timeout: answerWait}).Do(req)
+		// With a short deadline: this refusal comes before anything
+		// starts, so a request that is answered slowly, or that gets the
+		// connection of a session, must fail this test by name and not
+		// time the whole package out.
+		resp, err := (&http.Client{Timeout: refuseWait}).Do(req)
 		if err != nil {
-			t.Fatalf("%s: %v", tc.what, err)
+			t.Fatalf("%s: the daemon did not refuse the request in %v: %v", tc.what, refuseWait, err)
+		}
+		// The status first, and the body after: the body of an answer
+		// that handed the connection over is that connection, and a read
+		// of it waits for frames that nobody sends.
+		if resp.StatusCode != http.StatusBadRequest {
+			resp.Body.Close()
+			t.Fatalf("%s: status %d, want 400 (upgrade_required); the daemon answered the request instead of refusing it", tc.what, resp.StatusCode)
 		}
 		body, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		if resp.StatusCode != http.StatusBadRequest || errCode(t, body) != "upgrade_required" {
-			t.Errorf("%s: status %d (%s), want 400 (upgrade_required)", tc.what, resp.StatusCode, body)
+		if errCode(t, body) != "upgrade_required" {
+			t.Errorf("%s: the refusal is %s, want the code upgrade_required", tc.what, body)
 		}
 	}
 	if got := c.eng.TTYs(); got != 0 {
