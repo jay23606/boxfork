@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -292,6 +293,145 @@ func TestRunWithNoCopySendsNoFile(t *testing.T) {
 			t.Errorf("--no-copy asked for a directory: %s", r.body)
 		}
 	}
+}
+
+// A project that the person reaches through a symlink is the directory that
+// the link points at. "cd ~/code/current && boxfork run claude" is that
+// case, because the shell keeps the name of the link in $PWD and os.Getwd
+// gives it back, and so is --dir with a link. A link inside the project is
+// still left behind: that rule is a rule of the files of the project, and
+// this one is the project itself.
+func TestAProjectBehindALinkIsTheDirectoryItPointsAt(t *testing.T) {
+	real := project(t)
+	link := filepath.Join(t.TempDir(), "current")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	// On this machine the temporary directory itself can be behind a link
+	// (/var is /private/var on macOS), so the name to compare with is the
+	// resolved name of the real project.
+	if resolved, err := filepath.EvalSymlinks(real); err == nil {
+		real = resolved
+	} else {
+		t.Fatal(err)
+	}
+	// The name is resolved one time, where the directory to copy is chosen,
+	// and the walk then has the directory itself.
+	at, err := resolvedDir(link)
+	if err != nil {
+		t.Fatalf("the project behind a link: %v", err)
+	}
+	if at != real {
+		t.Fatalf("--dir %s is %s, want %s", link, at, real)
+	}
+	tr, err := walkTree(at, maxCopyFiles, maxCopyBytes)
+	if err != nil {
+		t.Fatalf("the walk of a project behind a link: %v", err)
+	}
+	if len(tr.files) != 4 {
+		t.Fatalf("the walk found %d files, want the 4 of the project: %+v", len(tr.files), tr.files)
+	}
+	c, s := newStub(t, nil)
+	o := c.run("run", "--dir", link, "--image", "python:3.12", "--", "the-program")
+	if o.status != 0 {
+		t.Fatalf("the run: %+v", o)
+	}
+	paths := s.paths()
+	sort.Strings(paths)
+	want := []string{"/work/.hidden", "/work/main.py", "/work/pkg/lib.py", "/work/run.sh"}
+	if !reflect.DeepEqual(paths, want) {
+		t.Errorf("the files went to %v, want %v", paths, want)
+	}
+	if !strings.Contains(o.stderr, "4 files") {
+		t.Errorf("the run of a project of 4 files said: %q", o.stderr)
+	}
+
+	// The same through the working directory of the person.
+	cmd := exec.Command(os.Args[0], "run", "--no-copy", "--image", "python:3.12", "--", "the-program")
+	cmd.Env = append(append([]string{}, c.env...), "PWD="+link)
+	cmd.Dir = link
+	if _, err := cmd.CombinedOutput(); err != nil {
+		t.Fatal(err)
+	}
+	here, err := atDir(link, func() (string, error) { return projectDir() })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if here != real {
+		t.Errorf("the project of the working directory %s is %s, want %s", link, here, real)
+	}
+}
+
+// atDir runs a function with the working directory of this process set to
+// dir, as a person who changed into that directory has it.
+func atDir(dir string, f func() (string, error)) (string, error) {
+	was, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	defer os.Chdir(was)
+	if err := os.Chdir(dir); err != nil {
+		return "", err
+	}
+	os.Setenv("PWD", dir)
+	defer os.Unsetenv("PWD")
+	return f()
+}
+
+// A project with no file to copy still gets its /work: the copy is one
+// request for each file, so nothing else would make the directory, and the
+// session asks to start in it.
+func TestAnEmptyProjectStillMakesWork(t *testing.T) {
+	c, s := newStub(t, nil)
+	o := c.run("run", "--dir", t.TempDir(), "--image", "python:3.12", "--", "the-program")
+	if o.status != 0 {
+		t.Fatalf("the run: %+v", o)
+	}
+	made := false
+	for _, r := range s.all() {
+		if r.method == "POST" && strings.HasSuffix(r.path, "/files/mkdir") && strings.Contains(r.body, `"/work"`) {
+			made = true
+		}
+	}
+	if !made {
+		t.Errorf("no request made /work: %v", s.all())
+	}
+	if !strings.Contains(s.body("/shell"), `"cwd":"/work"`) {
+		t.Errorf("the session does not start in /work: %s", s.body("/shell"))
+	}
+	if !strings.Contains(o.stderr, "0 files") {
+		t.Errorf("the person is not told that nothing was copied: %q", o.stderr)
+	}
+}
+
+// The line of the copy says how many files and how many bytes went in, and
+// how many entries went nowhere.
+func TestTheCopyInSaysWhatWentInAndWhatWasLeft(t *testing.T) {
+	from := project(t)
+	if err := os.Symlink("main.py", filepath.Join(from, "inside-link")); err != nil {
+		t.Fatal(err)
+	}
+	c, _ := newStub(t, nil)
+	o := c.run("run", "--dir", from, "--image", "python:3.12", "--", "the-program")
+	if o.status != 0 {
+		t.Fatalf("the run: %+v", o)
+	}
+	line := firstLineWith(o.stderr, "copying")
+	for _, want := range []string{"4 files", "KiB", "1 entries", "not copied"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("the line of the copy %q does not say %q", line, want)
+		}
+	}
+}
+
+// firstLineWith is the first line of some output that holds part.
+func firstLineWith(text, part string) string {
+	for _, line := range strings.Split(text, "\n") {
+		if strings.Contains(line, part) {
+			return line
+		}
+	}
+	return ""
 }
 
 // --dir names another directory, and a path that is not a directory is

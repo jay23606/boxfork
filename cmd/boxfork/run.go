@@ -463,9 +463,18 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 	}
 
 	if !opt.noCopy {
-		fmt.Fprintf(os.Stderr, "boxfork: copying %s to %s of %s: %d files, %d KiB\n", from, workDir, sb.ID, len(project.files), (project.bytes+1023)/1024)
+		left := ""
 		if project.skipped > 0 {
-			fmt.Fprintf(os.Stderr, "boxfork: %d entries of %s are not copied: a symlink and anything else that is not a file goes nowhere\n", project.skipped, from)
+			left = fmt.Sprintf("; %d entries are not copied, because a symlink, a device, a pipe and a socket go nowhere", project.skipped)
+		}
+		fmt.Fprintf(os.Stderr, "boxfork: copying %s to %s of %s: %d files, %d KiB%s\n",
+			from, workDir, sb.ID, len(project.files), (project.bytes+1023)/1024, left)
+		// The directory itself, before the files. The copy is one request
+		// for each file and the helper makes the directories of a path that
+		// arrives, so a project with no file would leave the sandbox with no
+		// /work at all and the session asks to start there.
+		if err := c.Mkdir(ctx, sb.ID, workDir); err != nil {
+			return fmt.Errorf("making %s in the sandbox: %w", workDir, err)
 		}
 		if err := copyIn(ctx, c, sb.ID, workDir, project); err != nil {
 			return err
@@ -590,18 +599,38 @@ func projectDir() (string, error) {
 		}
 		dir = here
 	}
+	return resolvedDir(dir)
+}
+
+// resolvedDir is one directory of this machine, by the name the person gave
+// it, as the directory to copy.
+//
+// The name is resolved one time, at the top: a person who writes --dir
+// link, or who changed into a directory through a link, means the directory
+// that the link points at. os.Getwd gives the name of the link back, because
+// the shell keeps it in $PWD, and filepath.WalkDir does not follow a link at
+// the root of a walk, so without this the walk finds nothing at all.
+//
+// A link inside the project stays a link that is not followed. That rule
+// keeps a file the person did not mean to send out of the sandbox; this one
+// is about the project itself, which the person named.
+func resolvedDir(dir string) (string, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		return "", err
 	}
-	st, err := os.Stat(abs)
+	real, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", err
+	}
+	st, err := os.Stat(real)
 	if err != nil {
 		return "", err
 	}
 	if !st.IsDir() {
 		return "", fmt.Errorf("%s is not a directory; --dir names the project to copy", abs)
 	}
-	return abs, nil
+	return real, nil
 }
 
 // isUnsupported reports whether the daemon said it holds no session at all,

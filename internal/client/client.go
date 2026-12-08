@@ -629,6 +629,18 @@ func (c *Client) ListDir(ctx context.Context, id, path string) ([]Entry, error) 
 	return out.Entries, c.call(ctx, "GET", sb(id)+"/files/list", url.Values{"path": {path}}, nil, &out)
 }
 
+// Stat is one entry of a sandbox, by its path. A link is not followed: the
+// answer is of the link itself.
+func (c *Client) Stat(ctx context.Context, id, path string) (Entry, error) {
+	var out Entry
+	return out, c.call(ctx, "GET", sb(id)+"/files/stat", url.Values{"path": {path}}, nil, &out)
+}
+
+// Mkdir makes a directory of a sandbox, with the directories above it.
+func (c *Client) Mkdir(ctx context.Context, id, path string) error {
+	return c.call(ctx, "POST", sb(id)+"/files/mkdir", nil, map[string]string{"path": path}, nil)
+}
+
 func (c *Client) Remove(ctx context.Context, id, path string) error {
 	return c.call(ctx, "DELETE", sb(id)+"/files", url.Values{"path": {path}}, nil, nil)
 }

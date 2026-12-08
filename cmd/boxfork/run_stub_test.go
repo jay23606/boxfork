@@ -198,6 +198,8 @@ func (s *stub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		stubJSON(w, map[string]int{"size": len(raw)})
+	case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/files/mkdir"):
+		w.WriteHeader(http.StatusNoContent)
 	case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/files/list"):
 		s.list(w, r)
 	case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/files"):
