@@ -152,19 +152,6 @@ const shellWrite = 30 * time.Second
 // the exit frame, before it closes. See endStream.
 const shellLinger = 10 * time.Second
 
-// shellTyped is how many frames of what a client sends wait for a program
-// that does not take them. One, because the daemon must keep reading the
-// connection and because only a program that reads none of its input fills
-// a queue of a whole frame. See readShell.
-const shellTyped = 1
-
-// sentIn is one thing the client sent for the program: bytes of its input,
-// or the end of that input.
-type sentIn struct {
-	data []byte
-	end  bool
-}
-
 // upgraded reports whether a request asks for the connection of a session.
 // The HTTP rules have it that Connection carries a list of tokens and that
 // the case of neither header matters, so a proxy that adds its own token is
@@ -388,50 +375,24 @@ func (s *Server) endSession(r *http.Request, id string, sh *sandbox.Shell) {
 	}
 }
 
-// readShell carries the client's frames to the terminal until the client's
+// readShell carries the client's frames to the program until the client's
 // own side of the connection ends: it closes, it breaks, or it sends
 // something the daemon does not understand.
 //
-// It reads on also once the terminal no longer takes what the client sends.
-// A connection the daemon stops reading fills up, and a close while input
-// is unread is a reset on the other side, which drops what the client has
-// not read yet.
+// The input of the program is a stream and nothing of it is dropped. One
+// goroutine reads the frames and writes them, so a program that does not
+// take its input stops the reading of the connection, the connection fills
+// up, and the client waits, as it does with "ssh". The cost is that a
+// resize waits behind unread input, and that a client which goes away is
+// seen only when the program reads, writes or ends, or at the timeout of
+// the sandbox.
 //
-// What the client sends goes to the program in a goroutine of its own, so
-// that one write that waits holds nothing else up: a resize must reach the
-// sandbox, and a client that goes away must be seen at once.
-//
-// With a terminal, what does not fit in the queue is dropped, as a terminal
-// drops what does not fit in the input buffer of its line discipline: only
-// a program that reads none of its input fills that queue, and the reader
-// must not stop. Without a terminal the input of the program is a stream
-// and every byte of it must arrive, so a frame that does not fit waits.
+// It reads on once the program is gone, because a close while input is
+// unread is a reset on the other side, which drops what the client has not
+// read yet.
 func (s *Server) readShell(r *http.Request, id string, sh *sandbox.Shell, buf io.Reader) {
-	drop := sh.Terminal()
-	typed := make(chan sentIn, shellTyped)
-	defer close(typed)
 	// gone is set once the program no longer takes what is sent.
-	var gone atomic.Bool
-	go func() {
-		for in := range typed {
-			if in.end {
-				if err := sh.EndInput(); err != nil {
-					s.Log.Info("the end of the input of a session could not be sent", "id", id, "error", err)
-				}
-				continue
-			}
-			if _, err := sh.Write(in.data); err != nil {
-				// The program is gone, not the person.
-				gone.Store(true)
-			}
-		}
-	}()
-	dropped := 0
-	defer func() {
-		if dropped > 0 {
-			s.Log.Info("a terminal session dropped what was typed while the program read none of its input", "id", id, "frames", dropped)
-		}
-	}()
+	gone := false
 	for {
 		typ, payload, err := ReadShellFrame(buf)
 		if err != nil {
@@ -443,26 +404,23 @@ func (s *Server) readShell(r *http.Request, id string, sh *sandbox.Shell, buf io
 			}
 			return
 		}
-		if gone.Load() {
+		if gone {
 			// Read and dropped: the connection must not fill up, and there
 			// is no program left to carry this to.
 			continue
 		}
 		switch typ {
 		case ShellData:
-			if !drop {
-				typed <- sentIn{data: payload}
-				continue
-			}
-			select {
-			case typed <- sentIn{data: payload}:
-			default:
-				dropped++
+			if _, err := sh.Write(payload); err != nil {
+				// The program is gone, not the person.
+				gone = true
 			}
 		case ShellEndInput:
 			// After what came before it, so that a program reads every byte
 			// of its input before the end of it.
-			typed <- sentIn{end: true}
+			if err := sh.EndInput(); err != nil {
+				s.Log.Info("the end of the input of a session could not be sent", "id", id, "error", err)
+			}
 		case ShellResize:
 			if len(payload) != 4 {
 				s.Log.Warn("a terminal session sent a size of the wrong length; the session is closed", "id", id, "bytes", len(payload))

@@ -2,6 +2,7 @@ package api
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -671,21 +673,59 @@ func TestAShellSessionEndsTheStreamWithoutAReset(t *testing.T) {
 	}
 }
 
-// A program that does not read its input holds nothing up: a resize still
-// reaches it, and a client that goes away is seen at once. The daemon reads
-// the connection all the while, because a connection nobody reads fills up.
-func TestAShellSessionWithAProgramThatReadsNoInputStillTakesAResize(t *testing.T) {
+// A paste loses nothing. The input of a session is a stream, so every byte
+// that is typed reaches the program however fast the frames arrive. The
+// program echoes what it is given, as a terminal does, so what comes back
+// says what arrived.
+func TestAShellSessionLosesNoneOfALargePaste(t *testing.T) {
 	c := newServer(t, nil)
 	sb := c.create(nil)
-	// A terminal whose input never finishes, as a full input buffer is.
-	stuck := make(chan struct{})
-	t.Cleanup(func() { close(stuck) })
-	resized := make(chan [2]uint16, 4)
+	s := c.openTerm(sb.ID, nil)
+	// One mebibyte, in the frames of a paste on a terminal.
+	const frames, size = 16, 64 << 10
+	go func() {
+		chunk := bytes.Repeat([]byte("a"), size)
+		for i := 0; i < frames; i++ {
+			if err := WriteShellFrame(s.rw, ShellData, chunk); err != nil {
+				return
+			}
+		}
+	}()
+
+	got := 0
+	for got < frames*size {
+		typ, payload, err := s.next("the echo of the paste")
+		if err != nil {
+			t.Fatalf("the session ended with %d of %d bytes echoed: %v", got, frames*size, err)
+		}
+		if typ == ShellExit {
+			t.Fatalf("the program ended with %d of %d bytes echoed", got, frames*size)
+		}
+		got += bytes.Count(payload, []byte("a"))
+	}
+	if got != frames*size {
+		t.Fatalf("the program echoed %d bytes of the %d that were typed", got, frames*size)
+	}
+	s.typeIn("\nexit 0\n")
+	if code := s.awaitExit(); code != 0 {
+		t.Fatalf("the session ended with %d, want 0", code)
+	}
+}
+
+// A program that does not take its input holds the input up; it does not
+// lose it. The daemon stops reading the client, so the client waits, and
+// everything arrives in the order it was sent once the program takes it
+// again. A resize waits behind the unread input, which is the cost of an
+// input that loses nothing.
+func TestAShellSessionHoldsUpTheInputOfAProgramThatDoesNotTakeIt(t *testing.T) {
+	c := newServer(t, nil)
+	sb := c.create(nil)
+	held := &heldWriter{taken: make(chan struct{}), let: make(chan struct{})}
 	p := newScripted(0, nil)
 	st := p.stream()
-	st.Stdin = blockingWriter{stuck}
+	st.Stdin = held
 	st.Resize = func(_ context.Context, cols, rows uint16) error {
-		resized <- [2]uint16{cols, rows}
+		held.log("resized " + strconv.Itoa(int(cols)) + "x" + strconv.Itoa(int(rows)))
 		return nil
 	}
 	c.eng.TTYHook = func(string, engine.ExecSpec, uint16, uint16) *engine.ExecStream { return st }
@@ -693,34 +733,60 @@ func TestAShellSessionWithAProgramThatReadsNoInputStillTakesAResize(t *testing.T
 	p.show("ready")
 	s.awaitShown("ready")
 
-	// Typing that the program will never take.
-	s.typeIn("nobody reads this")
-	s.typeIn("nor this")
-	// The resize must not wait behind it.
+	// The first write waits in the program, so the daemon stops reading.
+	s.typeIn("one")
+	<-held.taken
+	s.typeIn("two")
 	s.resize(132, 50)
-	select {
-	case got := <-resized:
-		if got != [2]uint16{132, 50} {
-			t.Fatalf("the terminal was sized %v, want [132 50]", got)
-		}
-	case <-time.After(frameWait):
-		t.Fatal("a resize did not reach the sandbox while the program read no input")
-	}
+	close(held.let)
 
-	// And a client that goes away is seen: the program is ended.
-	if err := s.rw.Close(); err != nil {
-		t.Fatal(err)
+	want := []string{"one", "two", "resized 132x50"}
+	for {
+		if got := held.seen(); len(got) >= len(want) {
+			if !slices.Equal(got, want) {
+				t.Fatalf("the program was given %q, want %q", got, want)
+			}
+			return
+		}
+		select {
+		case <-time.After(frameWait):
+			t.Fatalf("the program was given %q, want %q", held.seen(), want)
+		case <-time.After(5 * time.Millisecond):
+		}
 	}
-	awaitNoTTY(t, c.eng, "a client that went away while the program read no input")
 }
 
-// blockingWriter is an input that never finishes, as the input buffer of a
-// program that reads nothing is.
-type blockingWriter struct{ stuck chan struct{} }
+// heldWriter is an input that holds the first write until it is let go, as
+// the full input buffer of a program that reads nothing does. It keeps what
+// it was given, in order.
+type heldWriter struct {
+	taken chan struct{}
+	let   chan struct{}
+	once  sync.Once
 
-func (b blockingWriter) Write(p []byte) (int, error) {
-	<-b.stuck
-	return 0, io.ErrClosedPipe
+	mu   sync.Mutex
+	logs []string
+}
+
+func (h *heldWriter) Write(p []byte) (int, error) {
+	h.once.Do(func() {
+		close(h.taken)
+		<-h.let
+	})
+	h.log(string(p))
+	return len(p), nil
+}
+
+func (h *heldWriter) log(s string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.logs = append(h.logs, s)
+}
+
+func (h *heldWriter) seen() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.logs)
 }
 
 // A sandbox that is killed or reset under a session gives the client the
