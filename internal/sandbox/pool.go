@@ -86,13 +86,15 @@ func (p *Pool) source() string {
 
 // setupOf is a mark of everything about this daemon that shapes a sandbox
 // besides what a request says: its build, its helper, the isolation, the
-// name servers, the volumes every sandbox mounts. A sandbox that waits in a
-// pool carries the mark it was started under, and is only handed out while
-// the mark is still the daemon's.
+// name servers of the flag and of the machine, the volumes every sandbox
+// mounts. A sandbox that waits in a pool carries the mark it was started
+// under, and is only handed out while the mark is still the daemon's. So a
+// restart after a change to the machine's resolver files replaces what
+// waits, which still holds the servers of before.
 func (m *Manager) setupOf() string {
 	h := sha256.New()
 	mounts, _ := checkMounts(m.withDefaults(nil))
-	fmt.Fprintf(h, "%q %q %q %q %v %d ", m.cfg.Version, m.cfg.Isolation, m.cfg.Runtime, m.cfg.DNS, mounts, m.cfg.PidsLimit)
+	fmt.Fprintf(h, "%q %q %q %q %q %v %d ", m.cfg.Version, m.cfg.Isolation, m.cfg.Runtime, m.cfg.DNS, m.cfg.HostDNS, mounts, m.cfg.PidsLimit)
 	for _, arch := range []string{"amd64", "arm64"} {
 		if b, err := m.cfg.Helper(arch); err == nil {
 			h.Write(b)

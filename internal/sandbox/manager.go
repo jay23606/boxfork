@@ -308,6 +308,14 @@ type Config struct {
 	// gVisor, where the engine's own resolver cannot be reached and the
 	// servers it forwards to are used in its place.
 	DNS []string
+	// HostDNS are the name servers of the machine itself, which the daemon
+	// reads from the machine's resolver files at its start. A sandbox is
+	// given them when DNS names none and the engine forwards to none the
+	// sandbox can reach: on a machine with systemd-resolved the engine
+	// forwards to the stub at 127.0.0.53, which for a sandbox is the
+	// sandbox itself. Such a sandbox asked these same servers through the
+	// engine's own resolver before, so it reaches no further than it did.
+	HostDNS []string
 
 	Log *slog.Logger
 	// Now is the clock; tests replace it.
@@ -1336,15 +1344,24 @@ func (m *Manager) ask(ctx context.Context, containerID, command string, wait tim
 // over: it reaches the network by address, and the log says what is wrong.
 func (m *Manager) setDNS(ctx context.Context, id, containerID string) {
 	// As root, whoever the image runs as: the file is root's.
-	line, err := m.askAs(ctx, containerID, "0", 30*time.Second, append([]string{"dns"}, m.cfg.DNS...)...)
+	servers := m.cfg.DNS
+	line, err := m.askAs(ctx, containerID, "0", 30*time.Second, append([]string{"dns"}, servers...)...)
 	answer, detail, _ := strings.Cut(line, " ")
+	// The engine named no server this sandbox can reach, so the machine's
+	// own are given to it. The helper cannot find these itself: they are on
+	// the machine and not in the sandbox.
+	if err == nil && answer == guest.DNSNone && len(servers) == 0 && len(m.cfg.HostDNS) > 0 {
+		servers = m.cfg.HostDNS
+		line, err = m.askAs(ctx, containerID, "0", 30*time.Second, append([]string{"dns"}, servers...)...)
+		answer, detail, _ = strings.Cut(line, " ")
+	}
 	switch {
 	case err != nil:
 		m.cfg.Log.Warn("could not set a sandbox's name servers; names may not resolve in it", "sandbox", id, "error", err)
 	case answer == guest.DNSSet || answer == guest.DNSKept:
 	case answer == guest.DNSNone:
 		m.dnsWarned.Do(func() {
-			m.cfg.Log.Warn("names will not resolve in sandboxes: under gVisor the container engine's own name server cannot be reached, and the engine names no other. Start the daemon with --dns <address> for each name server sandboxes should use.")
+			m.cfg.Log.Warn("names will not resolve in sandboxes: under gVisor the container engine's own name server cannot be reached, the engine names no other, and this machine names none a sandbox can reach either. Start the daemon with --dns <address> for each name server sandboxes should use.")
 		})
 	default:
 		m.cfg.Log.Warn("could not set a sandbox's name servers; names may not resolve in it", "sandbox", id, "error", detail)

@@ -248,10 +248,11 @@ func TestTheOldestWaitingSandboxGoesFirstAndTheNewestIsGivenUp(t *testing.T) {
 
 func TestWaitingSandboxesOfAnotherSetupAreReplaced(t *testing.T) {
 	for name, change := range map[string]func(*Config){
-		"other name servers": func(c *Config) { c.DNS = []string{"10.0.0.2"} },
-		"another build":      func(c *Config) { c.Version = "0.2.0" },
-		"another helper":     func(c *Config) { c.Helper = func(string) ([]byte, error) { return []byte("helper 2"), nil } },
-		"another pids limit": func(c *Config) { c.PidsLimit = 512 },
+		"other name servers":                func(c *Config) { c.DNS = []string{"10.0.0.2"} },
+		"other name servers of the machine": func(c *Config) { c.HostDNS = []string{"168.63.129.16"} },
+		"another build":                     func(c *Config) { c.Version = "0.2.0" },
+		"another helper":                    func(c *Config) { c.Helper = func(string) ([]byte, error) { return []byte("helper 2"), nil } },
+		"another pids limit":                func(c *Config) { c.PidsLimit = 512 },
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := setup(t, 0, func(c *Config) { c.DNS = []string{"10.0.0.1"}; c.Version = "0.1.0" })

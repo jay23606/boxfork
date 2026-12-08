@@ -281,6 +281,10 @@ At start, the daemon asks the engine if it blocks traffic between sandboxes on t
 Without `--dns`, a sandbox keeps the name servers that the engine gave it.
 With gVisor, a sandbox cannot connect to the resolver of the engine. The daemon then gives the sandbox the name servers to which the engine sends its requests.
 
+Where the engine sends its requests to a name server that a sandbox cannot reach, the daemon gives the name servers of the machine.
+It reads them at its start from `/etc/resolv.conf`, and from `/run/systemd/resolve/resolv.conf` where the first file names only loopback addresses.
+See [install.md](../install.md#name-servers) for the order of the three sources.
+
 ## Metadata service of the cloud
 
 On a cloud machine, the metadata service at `169.254.169.254` can give the credentials of the machine.
@@ -447,7 +451,7 @@ The daemon keeps these things:
 | The timeout of a sandbox | The record has the time of the end. If that time is in the past, the first sweep kills the sandbox. |
 | A snapshot | Its image is in the engine. |
 | A pool | Its snapshot, if it has one, exists. |
-| A waiting sandbox of a pool | The daemon has the same build, isolation, `--dns` values and default volumes as before. If not, the daemon replaces the waiting sandbox. |
+| A waiting sandbox of a pool | The daemon has the same build, isolation, `--dns` values, name servers of the machine and default volumes as before. If not, the daemon replaces the waiting sandbox. |
 | A volume | Always. The engine keeps the volumes. |
 | The API key | The file `api-key` is in the data directory. |
 
