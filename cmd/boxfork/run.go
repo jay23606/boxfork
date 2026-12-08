@@ -490,6 +490,12 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 			sb, err = c.Create(ctx, create)
 		}
 	}
+	if err != nil && create.Snapshot != "" {
+		// The cache of this setup is there and no sandbox starts from it.
+		// The person has two ways out and must not look for them.
+		return fmt.Errorf("the sandbox could not be started from the cache of this setup, the snapshot %s: %w\nboxfork: --fresh does the setup again and keeps a new cache, and boxfork rmsnapshot %s removes this one",
+			create.Snapshot, err, create.Snapshot)
+	}
 	if err != nil {
 		return err
 	}

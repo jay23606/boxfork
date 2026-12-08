@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"boxfork/internal/apitest"
+	"boxfork/internal/sandbox"
 )
 
 // The end of the program is not the end of the command. By default the
@@ -413,6 +414,33 @@ func TestAClosedOutputDuringTheCopyStillRemovesTheSandbox(t *testing.T) {
 	awaitEnd(t, cmd, "a run whose output nobody reads")
 	if len(s.kills()) != 1 || s.kills()[0] != s.ids()[0] {
 		t.Errorf("the run removed %v, want the one sandbox %v", s.kills(), s.ids())
+	}
+}
+
+// A cache that no sandbox can start from fails the run, and the person must
+// not look for the two ways out of it: --fresh does the setup again, and
+// boxfork rmsnapshot takes the cache away.
+func TestARunSaysWhatToDoWhenNoSandboxStartsFromTheCache(t *testing.T) {
+	const image, setup = "python:3.12", "install it"
+	c, s := newStub(t, func(s *stub) {
+		s.have = []sandbox.Snapshot{{
+			ID:        "snap_old",
+			Metadata:  map[string]string{cacheKey: cacheMark(image, setup)},
+			CreatedAt: time.Now(),
+		}}
+		s.snapshotGone = true
+	})
+	o := c.run("run", "--no-copy", "--image", image, "--setup", setup, "--", "the-program")
+	if o.status != 1 {
+		t.Fatalf("a run whose cache cannot start a sandbox: %+v", o)
+	}
+	for _, want := range []string{"snap_old", "--fresh", "boxfork rmsnapshot snap_old"} {
+		if !strings.Contains(o.stderr, want) {
+			t.Errorf("the message does not say %q:\n%s", want, o.stderr)
+		}
+	}
+	if len(s.ids()) != 0 {
+		t.Errorf("it made a sandbox after all: %v", s.ids())
 	}
 }
 

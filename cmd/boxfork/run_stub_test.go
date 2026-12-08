@@ -61,6 +61,9 @@ type stub struct {
 	// vanished makes the daemon answer that there is no sandbox with that
 	// id, as it answers for a sandbox whose timeout passed.
 	vanished bool
+	// snapshotGone refuses a create from a snapshot, as a daemon refuses
+	// one whose files the engine no longer has.
+	snapshotGone bool
 	// have are the snapshots that GET /v1/snapshots answers with.
 	have []sandbox.Snapshot
 	// work are the files of /work, by path, for a copy back.
@@ -187,6 +190,11 @@ func (s *stub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					fmt.Sprintf("timeout %s is over this host's limit of %s", asked, s.maxTimeout))
 				return
 			}
+		}
+		if s.snapshotGone && in.Snapshot != "" {
+			api.WriteError(w, http.StatusNotFound, "snapshot_not_found",
+				"the snapshot "+in.Snapshot+" is known but its files are gone")
+			return
 		}
 		id := fmt.Sprintf("sbx_stub%d", len(s.made))
 		s.mu.Lock()

@@ -177,7 +177,7 @@ func init() {
 			opt.pass = &secrets{env: map[string]string{}}
 			fl.StringVar(&opt.image, "image", "", "image to start from, in the place of a recipe; needs the program after --")
 			fl.StringVar(&opt.setup, "setup", "", "one line of shell that installs the program in that image")
-			fl.BoolVar(&opt.fresh, "fresh", false, "do the setup again, and keep the result in the place of the snapshot that is there")
+			fl.BoolVar(&opt.fresh, "fresh", false, "do the setup again and keep the result as one more snapshot; the snapshot that is there stays, the next run uses the newest, and boxfork rmsnapshot removes the others")
 			fl.StringVar(&opt.dir, "dir", "", "directory to copy to /work (default: this directory)")
 			fl.BoolVar(&opt.noCopy, "no-copy", false, "copy no directory into the sandbox")
 			fl.Var(opt.pass, "env", "NAME passes that variable of this environment to the program, NAME=value passes that value; may be repeated. Nothing else of this environment reaches the sandbox")
