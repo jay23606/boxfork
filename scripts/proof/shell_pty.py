@@ -357,9 +357,11 @@ def check_closed_output(sandbox):
     read_fd, write_fd = os.pipe()
     set_size(slave, 80, 24)
     before = termios.tcgetattr(slave)
+    # The error output stays on the terminal, as it does for a person who
+    # writes "boxfork shell sbx | head -1": only the output is the pipe.
     proc = subprocess.Popen(
         [BOXFORK, "shell", sandbox],
-        stdin=slave, stdout=write_fd, stderr=write_fd,
+        stdin=slave, stdout=write_fd, stderr=slave,
         close_fds=True, preexec_fn=own_terminal,
     )
     os.close(write_fd)

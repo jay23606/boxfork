@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -244,12 +243,9 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) error {
 		sh.Close()
 	}()
 
-	// One writer of frames, because the error output of a program without a
-	// terminal has frames of its own and they come from another goroutine.
-	var writing sync.Mutex
+	// One goroutine sends the frames of the daemon: relay while the program
+	// writes, and this one for the exit frame once relay has ended.
 	send := func(typ byte, p []byte) error {
-		writing.Lock()
-		defer writing.Unlock()
 		if err := WriteShellFrame(buf, typ, p); err != nil {
 			return err
 		}
@@ -282,12 +278,12 @@ func (s *Server) shell(w http.ResponseWriter, r *http.Request) error {
 		return nil
 	}
 	if why := sh.Ended(rerr); why != nil {
-		// The sandbox is what ended the session: a kill, a reset, or its
-		// timeout. The program of the session went with its container, and
-		// the engine has no exit status of it to give. The client learns
-		// from the end of the stream, with no exit frame, that the session
-		// did not end on its own.
-		s.Log.Info("a terminal session ended with its sandbox", "id", id, "reason", why)
+		// The program is not what ended the session: the sandbox went with a
+		// kill, a reset or its timeout, or the daemon is stopping and hung
+		// the program up itself. Either way the engine has no exit status of
+		// the program to give. The client learns from the end of the stream,
+		// with no exit frame, that the session did not end on its own.
+		s.Log.Info("a terminal session ended without the program", "id", id, "reason", why)
 		return nil
 	}
 
