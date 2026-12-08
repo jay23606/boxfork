@@ -860,13 +860,18 @@ The question is where that one command belongs, and what it is permitted to keep
   The first default, 5 minutes, ends the session of an agent in the middle of the work.
   A command that asks a person to give `--timeout` each time is a command that loses work.
   The cost is one more number in the code, and a run that must ask twice where a daemon permits less.
-- Nothing that git uses as a repository comes out of a sandbox without `--with-git`.
-  A person who wants the history of the work of the agent must give that flag and read `.git/config` and `.git/hooks`.
-  The gain is that `git status` in a directory of the work finds no repository of the sandbox, so it runs no program of one.
-  The rules are the rules of git itself, for the name and for the shape.
-  [security.md](security.md#what-comes-back-from-a-sandbox-is-not-trusted) gives them and their limits.
-  The cost is that each directory which holds `HEAD`, `objects` and `refs` needs `--with-git` to come back.
+- No entry whose name is `.git` or `HEAD` comes out of a sandbox without `--with-git`.
+  A directory needs one of these two names for git to use it as a repository.
+  `is_git_directory` in `setup.c` of git reads the `HEAD` of the directory itself, and each way in which git finds a repository calls it.
+  A `commondir` file moves `objects` and `refs` to another directory, and nothing moves `HEAD`.
+  This is git 2.50.1, and the source of git 2.51.0 holds the same rule.
+  The gain is that a git command in a directory of the work finds no repository of the sandbox.
+- A person who wants the history of the work must give `--with-git`, and then read `.git/config` and `.git/hooks`.
+  The cost is a file of the project that is named `HEAD` or `head`.
+  It stays in the sandbox, and the summary names it.
+  A directory which holds `HEAD`, `objects` and `refs` stays behind whole, as one thing that the summary counts.
   A bare repository that the person gave as the project is one of those directories.
+  [security.md](security.md#what-comes-back-from-a-sandbox-is-not-trusted) gives the two names and their limits.
 - The copy out refuses more than it cleans.
   A file that grows while the copy runs stops the copy.
   Two names that differ only in case stop it as well, on a file system that ignores case.

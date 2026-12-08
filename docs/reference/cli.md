@@ -432,12 +432,16 @@ The page [security.md](../security.md#what-comes-back-from-a-sandbox-is-not-trus
   There is no flag for it, as there is none for the other bounds.
 - A file that sends more bytes than the listing of the sandbox said stops the copy.
   A file that grows while the copy runs is that case too.
-- Nothing that git uses as a repository comes out, at any depth.
+- No entry whose name is `.git` or `HEAD` comes out, at any depth.
   A repository of a sandbox makes git on your machine run the programs that its config and its hooks name.
-  Two rules find one: a name that a file system resolves to `.git`, and a directory that holds `HEAD`, `objects` and `refs`.
-  The second rule applies to the directory of the work as well, and nothing then comes out.
-  The summary counts each repository that stayed behind and names the first few places.
-- `--with-git` brings the repositories out. The summary then carries one line of warning.
+  A directory needs one of these two names for git to use it as a repository.
+  Therefore git finds no repository in what came out.
+  A name that a file system resolves to `.git` or to `HEAD` is such a name.
+  The type of the entry is no part of the rule.
+- A directory that holds `HEAD`, `objects` and `refs` stays behind whole, and this applies to the directory of the work as well.
+  The summary counts each repository and each `HEAD` that stayed behind, and it names the first few places.
+  A file of your project that is named `HEAD` or `head` stays behind for this reason.
+- `--with-git` brings each repository and each `HEAD` out. The summary then carries one line of warning.
 - The directory for the copy must not exist, or it must hold nothing.
 - A name of the sandbox in a message of boxfork has its control characters shown.
 - **The contents of each file are the work of the program in the sandbox.**

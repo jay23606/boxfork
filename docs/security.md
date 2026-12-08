@@ -327,25 +327,50 @@ These things cannot happen:
   [cmd/boxfork/main.go](../cmd/boxfork/main.go), which keeps a line break.
 - **A git repository of the sandbox.**
   git runs the programs that the config and the hooks of a repository name.
-  Nothing that git uses as a repository comes back without `--with-git`, at any depth.
-  Two rules find such a repository, and both follow the source of git:
+  Without `--with-git`, the copy writes no entry whose name is `.git` or `HEAD`, at any depth.
+  A directory needs one of these two names for git to use it as a repository.
+  Therefore git finds no repository inside a tree that the copy wrote.
+  These are the two names, and each one follows the source of git:
   - A name that a file system of a build target resolves to `.git`.
     This covers `.GIT` and each other case, and the code points that HFS+ ignores.
     It covers the short name `git~1` and a run of dots and spaces at the end of the name.
     It covers the name in front of a colon.
-    The rules are `is_hfs_dotgit` in `utf8.c` and `is_ntfs_dotgit` in `path.c` of git 2.51.0.
-  - A directory whose listing holds `HEAD`, `objects` and `refs`, whatever the name of that directory is.
-    `is_git_directory` in `setup.c` of git needs these three, and `safe.bareRepository` is `all` by default.
-    The directory of the work itself is one of the places where a sandbox can put that shape.
-    Nothing then comes back, and the summary says so.
+    The rules are `is_hfs_dotgit` in `utf8.c` and `is_ntfs_dotgit` in `path.c` of git 2.50.1.
+  - A name that such a file system resolves to `HEAD`, whatever the type of the entry is.
+    `is_git_directory` in `setup.c` of git reads the `HEAD` of the directory itself, through `validate_headref`, before it reads anything else.
+    A `commondir` file in the directory moves `objects` and `refs` to another directory.
+    `GIT_COMMON_DIR` and `GIT_OBJECT_DIRECTORY` move them as well, and nothing moves `HEAD`.
+    `HEAD` has no short name of NTFS, because the short form of NTFS holds this name as it is.
 
-  The copy counts each repository that it left and names the first few places.
+  These are the ways in which git finds a repository, and each one calls `is_git_directory`:
+
+  - The walk up for a `.git` directory, and for a directory that is a repository itself.
+  - A `.git` file that names another directory, through `read_gitfile_gently`.
+  - The git directory of a worktree, which a `.git` file of that worktree names.
+  - `GIT_DIR` of the person, through `setup_explicit_git_dir`.
+  - `resolve_gitdir_gently`, which a part of git uses for a path that must be a repository.
+  - `enter_repo` in `path.c`, which the server side of git uses, for example `git daemon`.
+
+  A repository in the reftable format has a `HEAD` as well.
+  `reftable_be_create_on_disk` in `refs/reftable-backend.c` of git writes it, with the contents `ref: refs/heads/.invalid`.
+
+  A directory whose listing holds `HEAD`, `objects` and `refs` stays in the sandbox whole, with each file in it.
+  This is the shape that `is_git_directory` reads out of one directory, and `safe.bareRepository` is `all` by default.
+  The shape is a convenience and not the guarantee.
+  It keeps a repository of one directory in the sandbox as one thing, and not as a tree whose `HEAD` alone stayed behind.
+  The guarantee is the two names above.
+  The directory of the work itself is one of the places where a sandbox can put that shape, and nothing then comes back.
+
+  The copy counts each repository and each `HEAD` that it left, and the summary names the first few places.
+  A file of the project that is named `HEAD` or `head` stays in the sandbox for this reason.
+  The summary names it, and `--with-git` brings it out.
   The rules are the rules of this one mechanism.
   `.gitmodules`, `.gitattributes` and `.mailmap` come back as the files they are,
   because none of them makes git run a program of the sandbox on `git status`.
 
 The list above gives five things: where each file goes, what kind of file it is, its mode, and the bounds of the copy.
-The fifth is that nothing which git uses as a repository comes back without `--with-git`.
+The fifth is that no entry named `.git` or `HEAD` comes back without `--with-git`.
+Therefore git finds no repository in what came back.
 The list does not say that what came back is safe to read with a tool, or safe to run.
 
 These things can still happen. Only the person can stop them:
@@ -353,21 +378,29 @@ These things can still happen. Only the person can stop them:
 - **The contents of each file are the work of the agent.**
   Read a change before you run it.
   A `Makefile`, a script, a `package.json`, an `.envrc` or a test that came back is code that the agent wrote.
-- **`--with-git` brings the repositories back, and git then runs programs of the sandbox.**
+- **`--with-git` brings each repository and each `HEAD` back, and git then runs programs of the sandbox.**
   `git status` in such a directory runs what `.git/config` names, for example `core.fsmonitor`, `core.pager` or an alias.
   It also runs the hooks in `.git/hooks`.
   The copy writes one line of warning for `--with-git`. Read those files before you run git in that directory.
 - **A tool that is not git can run a program of the sandbox.**
-  The two rules above are the rules of git, and git is one tool.
+  The two names above are the names of git, and git is one tool.
   A tool that reads a file of the directory it starts in, and runs what that file names, runs code of the sandbox.
   Such a tool can be an editor, a build tool or a prompt of a shell.
   boxfork knows the rules of git only.
-- **A rule of git that boxfork does not know.**
-  The rules follow git 2.51.0. A later git, or a file system with other rules, can find a repository that these rules do not find.
-- **A tree that you move or rename.**
+- **A later git with another rule.**
+  The two names follow git 2.50.1, and the source of git 2.51.0 holds the same rule.
+  A later git that takes a directory for a repository without a `HEAD` finds a repository that these names do not find.
+  A file system with other rules can do the same.
+- **A tree that you move, rename or edit.**
   The copy applies the rules one time, when the files go to the disk.
-  You can rename a directory of the work to `.git`, or put the tree on a file system with other rules.
+  You can rename a directory of the work to `.git`, or write a `HEAD` in a directory of the work.
+  You can put the tree on a file system with other rules.
   The repository is then your own.
+- **A repository of your own above the directory of the work.**
+  A directory of the work inside a repository of your own is part of that repository.
+  `git status` there reads your own config and your own hooks.
+  It shows the files that came back as changes.
+  The copy writes files into that repository, and it writes no `.git` and no `HEAD`.
 - **A name that holds the bytes of a terminal is on the disk.**
   The copy keeps the name of a regular file as the sandbox gave it.
   The `ls` of the person prints that name, and the terminal of the person reads the bytes in it.
