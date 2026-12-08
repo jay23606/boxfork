@@ -41,9 +41,11 @@ import (
 //   - The bounds are bounds of the whole copy: the bytes, the number of
 //     entries and the depth. At a bound the copy stops, and the message says
 //     that what is in the directory is not the whole work.
-//   - .git does not come back unless --with-git asks for it. A .git of a
-//     sandbox makes git on this machine run the programs that its config and
-//     its hooks name, and a person reads the work of an agent with git.
+//   - Nothing that git uses as a repository comes back unless --with-git
+//     asks for it. git runs the programs that the config and the hooks of a
+//     repository name, and a person reads the work of an agent with git.
+//     gitlike.go gives the two rules: the names that a file system resolves
+//     to .git, and the shape that git uses whatever the name is.
 //   - A name of the sandbox that goes into a message is printed with its
 //     control characters shown. Raw, it would move the cursor of the person
 //     or write a line that reads as a line of boxfork.
@@ -58,8 +60,9 @@ const (
 	maxCopyDepth = 64
 	// sayAtMost is how many names of entries that were left a message gives.
 	sayAtMost = 3
-	// gitDir is the directory that does not come back by default.
-	gitDir = ".git"
+	// atTheTop is the place of the directory of the work itself, for a
+	// message that must name a place.
+	atTheTop = "."
 	// The modes that boxfork gives. A file that the sandbox calls a program
 	// keeps that one bit, and nothing else of its mode arrives.
 	dirMode  = 0o755
@@ -94,10 +97,13 @@ type copySummary struct {
 	// names the first few of them.
 	skipped int
 	left    []string
-	// git is each .git that did not come back, and gitAt names the first few
-	// places of one.
+	// git is each thing that git uses as a repository and that did not come
+	// back, and gitAt names the first few places of one.
 	git   int
 	gitAt []string
+	// gitBack says that --with-git brought at least one repository out. A
+	// copy that met none must not warn about one.
+	gitBack bool
 }
 
 // copyOut copies a directory of a sandbox into a directory of this machine.
@@ -164,7 +170,13 @@ type treeOut struct {
 
 // dir copies one directory of the sandbox. from is its path in the sandbox,
 // at is its place below the directory of the work, and depth is how far
-// below that directory it is.
+// below that directory it is. The directory of the work itself has the place
+// "" and the depth 0.
+//
+// The listing comes before the directory is made, because the listing is
+// what says whether the directory comes back at all: a directory with the
+// shape of a git repository is left behind, and then nothing of it, not even
+// its own name, reaches the disk.
 func (t *treeOut) dir(ctx context.Context, from, at string, depth int) error {
 	if depth > t.lim.depth {
 		return t.stop("%s is more than %d directories deep", shown(from), t.lim.depth)
@@ -172,6 +184,28 @@ func (t *treeOut) dir(ctx context.Context, from, at string, depth int) error {
 	entries, err := t.c.ListDir(ctx, t.id, from)
 	if err != nil {
 		return fmt.Errorf("reading %s of the sandbox: %s", shown(from), fromSandbox(err))
+	}
+	if gitShape(entries) {
+		// git uses this directory as a repository whatever its name is, and
+		// the directory of the work itself is one of the places where a
+		// sandbox can put that shape.
+		t.sum.gitBack = true
+		if !t.lim.git {
+			t.sum.git++
+			place := at
+			if place == "" {
+				place = atTheTop
+			}
+			t.note(&t.sum.gitAt, place)
+			return nil
+		}
+	}
+	if at != "" {
+		// Mkdir makes the name or fails: a name that is there already, a link
+		// included, is never written into.
+		if err := t.root.Mkdir(at, dirMode); err != nil {
+			return t.stop("the directory %s of the sandbox could not be made: %s", shown(at), shown(err.Error()))
+		}
 	}
 	for _, e := range entries {
 		if err := t.entry(ctx, from, at, depth, e); err != nil {
@@ -194,18 +228,20 @@ func (t *treeOut) entry(ctx context.Context, from, at string, depth int, e clien
 	if at != "" {
 		below = at + "/" + e.Name
 	}
-	if e.Name == gitDir && !t.lim.git {
-		t.sum.git++
-		t.note(&t.sum.gitAt, below)
-		return nil
+	if dotGitName(e.Name) {
+		// A file system of a build target resolves this name to .git, so git
+		// finds it under that name. A regular file with such a name is a
+		// gitfile, which names a repository somewhere else, and it is left
+		// behind as well.
+		t.sum.gitBack = true
+		if !t.lim.git {
+			t.sum.git++
+			t.note(&t.sum.gitAt, below)
+			return nil
+		}
 	}
 	switch e.Type {
 	case "dir":
-		// Mkdir makes the name or fails: a name that is there already, a
-		// link included, is never written into.
-		if err := t.root.Mkdir(below, dirMode); err != nil {
-			return t.stop("the directory %s of the sandbox could not be made: %s", shown(below), shown(err.Error()))
-		}
 		return t.dir(ctx, path.Join(from, e.Name), below, depth+1)
 	case "file":
 		return t.file(ctx, path.Join(from, e.Name), below, e)
@@ -338,11 +374,11 @@ func sayCopyOut(w io.Writer, sum copySummary, lim copyLimits) {
 			sum.skipped, named(sum.left))
 	}
 	if sum.git > 0 {
-		fmt.Fprintf(w, "boxfork: %d %s directories did not come back%s: git on this machine runs the programs that a config and a hook of the sandbox name; --with-git brings them out\n",
-			sum.git, gitDir, named(sum.gitAt))
+		fmt.Fprintf(w, "boxfork: %d git repositories did not come back%s: git on this machine runs the programs that a config and a hook of the sandbox name; --with-git brings them out\n",
+			sum.git, named(sum.gitAt))
 	}
-	if lim.git {
-		fmt.Fprintf(w, "boxfork: --with-git brought %s out of the sandbox: read its config and its hooks before you run git in that directory, because git runs the programs they name\n", gitDir)
+	if lim.git && sum.gitBack {
+		fmt.Fprint(w, "boxfork: --with-git brought the git repositories out of the sandbox: read the config and the hooks of each one before you run git in that directory, because git runs the programs they name\n")
 	}
 }
 
