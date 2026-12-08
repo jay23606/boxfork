@@ -495,17 +495,26 @@ Source: [internal/sandbox/shell.go](../internal/sandbox/shell.go), [internal/api
 6. `Docker.ExecTTY` creates the exec with `Tty` and `ConsoleSize`, starts it on a hijacked connection, and then calls `POST /exec/{id}/resize`.
    The resize is necessary: Docker with gVisor gave the terminal no size from the exec alone.
    A resize that fails after the process started gives `engine.ErrSessionStarted`, and `Manager.Shell` then sends the hangup.
-7. `Docker.ExecPipes` creates the exec without `Tty`. The engine then puts the two outputs on one stream, and `splitStream` reads them apart.
+7. `Docker.ExecPipes` creates the exec without `Tty`. The engine then puts the two outputs on one stream, with a header on each chunk.
+   `ExecStream.Next` gives one chunk at a time with the output it came from, in the order the engine sent them.
 8. `lease.attach` ties the stream to the lease. A reset then cuts the session, and the close of the stream ends the lease.
 9. `Server.shell` takes the connection with `http.Hijacker` and writes `101 Switching Protocols`.
    A failure of either sends the hangup: the client cannot learn that the session started.
-10. One goroutine reads the frames of the client. A resize frame calls `Shell.Resize`.
-    A data frame and an end-of-input frame go to a second goroutine.
-    That one writes them to the program, in the order they came.
-11. The handler reads what the program writes and sends it as data frames. A session without a terminal reads its error output as well, in a goroutine, and sends error frames.
-12. At the end of both, `Shell.Ended` says whether the sandbox is what ended the session. If it is, the client gets no exit frame.
-13. Else `Shell.Wait` asks the engine for the exit code, and the handler sends the exit frame.
-14. `endStream` closes the write half of the connection. It then reads away what the client still sends, so that the close is not a reset.
+10. One goroutine reads the frames of the client and writes them to the program, in the order they came.
+    A resize frame calls `Shell.Resize` in that same goroutine.
+    Thus nothing of the input is dropped.
+    A program that does not read its input stops the reading of the connection.
+11. The handler reads what the program writes in one loop.
+    It sends each piece as a data frame or an error frame.
+    One reader carries both outputs, so neither can hold the other up.
+    A session that closes frees that reader.
+12. `Shell.Ended` says whether the sandbox or the daemon is what ended the session. If it is, the client gets no exit frame.
+13. Else `Shell.Wait` asks the engine for the exit code, for a maximum of five seconds.
+    The handler then sends the exit frame.
+    A status that does not come is no end. The handler sends the hangup.
+    A program that closed its outputs can still run.
+14. `endStream` closes the write half of the connection and then the session, which frees the reader.
+    It then reads away what the client still sends, so that the close is not a reset.
 
 A terminal has one stream in each direction, so the engine sends the bytes with no header: `Docker.ExecTTY` does not use `demux`.
 If the client goes away, the handler calls `Shell.HangUp`.
@@ -514,8 +523,14 @@ The engine keeps the terminal of the exec open after the daemon closes its conne
 The helper does that work itself (`guest hangup`), so the image needs no program for it.
 
 
-`Manager.EndSessions` does the same for each open session when the daemon stops.
-`Manager.New` does it for every session that a daemon before it left in a sandbox.
+`Manager.EndSessions` does the same for each open session when the daemon stops, and the daemon opens no session from then on.
+
+The daemon hangs up only the sessions that it knows. A start of the daemon sends no hangup.
+Two limits come with that. After a daemon that was killed, and not stopped, the program of an open session runs on.
+The timeout of the sandbox is what ends it then.
+
+A job that a session left in the background keeps the mark of that session.
+The daemon never signals such a job. It is work that a user meant to leave running.
 
 ### Read a file
 

@@ -288,6 +288,15 @@ This list is as important as the lists above: each item is a gap that boxfork do
 
   The mark is the environment and not a terminal, so the hangup reaches more than the hangup of a real terminal does.
   A process that the session started under `setsid`, or in a pane of `tmux`, carries the mark and gets the signal.
+
+  The daemon hangs up only the sessions that it knows.
+  A daemon that is killed, and not stopped, knows nothing of the sessions that were open.
+  The program of each of them runs on until the timeout of the sandbox.
+
+  A start of the daemon sends no hangup either.
+  A job that a session left in the background carries the mark of that session for as long as it runs.
+  Such a job is work that a user meant to leave running.
+  A timeout on each sandbox is thus the one bound that always holds.
 - **Records of use.** The daemon keeps no audit record of which client did which request. The log has one line for a create and one for a removal.
   The log has one line for each terminal session that opens, with the size of the terminal.
   A session that ends in the usual way adds no line.

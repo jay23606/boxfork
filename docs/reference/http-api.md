@@ -601,7 +601,7 @@ An old daemon does not know the field `tty` and refuses a request that has it.
 | | With a terminal | Without a terminal |
 |---|---|---|
 | The two outputs of the program | The terminal joins them into data frames | Apart: data frames and error frames |
-| The end of the input | The end-of-file character, in a data frame | An end-of-input frame |
+| The end of the input | An end-of-input frame, which the daemon turns into the end-of-file character | An end-of-input frame |
 | The size | `cols` and `rows`, and resize frames | None; the daemon refuses both |
 | A key such as `Ctrl-C` | The terminal in the sandbox makes the signal | A byte of the input, and nothing more |
 
@@ -644,7 +644,16 @@ Rules for the frames:
   The order between the two is the order in which the program wrote them, as far as the engine keeps it.
 - A data frame and an end-of-input frame reach the program in the order in which the client sent them.
   Thus a program reads every byte of its input before the end of it.
-- An end-of-input frame in a session with a terminal changes nothing. A terminal has no second stream to close.
+- The input of the program is a stream and the daemon drops nothing of it.
+  While the program does not read its input, and its input buffer is full, the daemon stops reading the connection.
+  The connection fills up and the client waits, as it does with `ssh`.
+  Two things wait with it: a resize frame that comes after unread input, and the notice that the client went away.
+  The daemon sees that a client went away when the program next reads, writes or ends, or at the timeout of the sandbox.
+- An end-of-input frame in a session with a terminal becomes one end-of-file character in the input of the program.
+  A terminal has no second stream to close, and the end of an input is a character there.
+  The daemon sends that character once.
+  A program on a terminal does not have to take it as the end of its input, as with `ssh -tt`.
+  Thus the input of such a session must end the program itself, for example with `exit`.
 - A resize frame in a session without a terminal changes nothing. Such a program has no size.
 - The data is not base64. A frame carries the bytes as they are.
 
@@ -653,19 +662,31 @@ Rules for the frames:
 The program ends, and then the daemon does these things, in this order:
 
 1. It sends the last of what the program wrote, in data frames and error frames.
-2. It asks the engine for the exit code and sends the exit frame.
+2. It asks the engine for the exit code, for a maximum of five seconds, and sends the exit frame.
 3. It closes its half of the connection, so the client reads the end of the stream after that frame.
 4. It reads away what the client still sends, until the client closes too or ten seconds pass.
+
+The daemon puts no deadline on what it writes to the client.
+A client that reads slowly, such as `boxfork shell sbx | less`, gets all the output and the exit frame.
+TCP keep-alive on the connection is what finds a client that is really gone.
+Go puts keep-alive on each connection that it accepts, with 15 seconds of idle time, and the connection of a session keeps it.
 
 Step 3 and step 4 are in that order for a reason.
 A connection that is closed while input on it is unread is a reset of the connection on the other side.
 A reset drops what the client did not read yet, which is the end of the output and the exit frame.
 
 A session can also end with no exit frame. The client then does not know how the program ended.
-This happens when the sandbox goes while the session is open: a kill, a reset, or the timeout of the sandbox.
-The daemon asks the engine for no exit status then.
-The program went with the container of the sandbox.
-A status that the engine still answers with is the status of the kill, and not the status of the program.
+This happens in three cases:
+
+- The sandbox goes while the session is open: a kill, a reset, or the timeout of the sandbox.
+  The program went with the container of the sandbox.
+- The daemon stops. The daemon ends the program with the hangup.
+- The engine gives no exit status in five seconds.
+  A program that closes its outputs keeps its terminal, so it can still run.
+  The daemon sends the hangup for that session.
+
+In each case the daemon asks the engine for no exit status, or it does not take one.
+A status that the engine answers with is the status of the kill or of the hangup, and not the status that the program chose.
 
 If the client closes the connection, the daemon ends the program in the sandbox.
 
@@ -697,11 +718,16 @@ The daemon also sends the hangup on these ways out, so that no session leaves a 
 | The connection cannot be handed over, or the upgrade cannot be sent on it | One hangup for that session |
 | The engine started the program and could not hand back its stream | One hangup for that session |
 | The daemon stops | One hangup for each session that is open |
-| The daemon starts | One hangup for every session in each sandbox that still runs |
+| The engine gives no exit status for the program | One hangup for that session |
 
-A daemon that starts takes each session that it finds for a leftover of the daemon before it.
-Such a session has no client: its connection went with that daemon.
-The daemon does this before it answers the first request, so no hangup of it reaches a session of its own.
+**The limit:** the daemon hangs up only the sessions that it knows.
+A daemon that was killed, and not stopped, knows nothing of the sessions that were open.
+The program of such a session runs on until the timeout of the sandbox ends it, or until somebody ends it.
+A start of the daemon sends no hangup at all.
+
+A job that a session left in the background carries the mark of that session for as long as it runs.
+The daemon never signals such a job: a session that ends cleanly sends no hangup, and the start of the daemon sends none either.
+Thus `boxfork shell sbx`, then `python train.py > log &`, then `exit` leaves the job running, and a restart of the daemon for an upgrade keeps it.
 
 #### Rules of the sandbox
 
@@ -726,6 +752,7 @@ The daemon answers an error before the upgrade, as an ordinary error with a stat
 | 404 | `sandbox_not_found` | No sandbox has that id. |
 | 409 | `sandbox_paused` | The sandbox is paused. Resume it first. |
 | 501 | `unsupported` | The engine cannot give a program a terminal. Kubernetes answers this. |
+| 503 | `daemon_stopping` | The daemon stops. It ends the sessions that it has, so it opens no new one. The sandboxes keep running. |
 
 A control service also answers 501 with `unsupported`: open the session on the daemon of the cluster of the sandbox.
 See [Through a control service](#through-a-control-service).

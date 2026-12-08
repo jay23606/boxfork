@@ -190,6 +190,19 @@ A session follows the same rules as a command:
   It sends `SIGHUP` to each process of the session, which it finds by a mark in the environment.
   The mark reaches more than the hangup of a real terminal does: also a process under `setsid`, and one in a pane of `tmux`.
   A program that ignores a hangup stays until the sandbox goes.
+- A job that you leave in the background keeps running, and the daemon never ends it:
+
+  ```sh
+  $ boxfork shell "$sb"
+  root@f2c1a9b3d4e5:/# python3 train.py > log &
+  root@f2c1a9b3d4e5:/# exit
+  ```
+
+  The job keeps its sandbox from a suspension while it runs, and a restart of the daemon for an upgrade does not touch it.
+  Read its output with `boxfork exec "$sb" -- cat log`.
+- The daemon ends only the sessions that it knows about.
+  If the daemon is killed, and not stopped, the program of each open session runs on until the timeout of the sandbox ends it.
+  End it yourself with `boxfork exec`, or kill the sandbox.
 
 A session is not available everywhere yet:
 

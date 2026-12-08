@@ -309,7 +309,10 @@ With a terminal in the sandbox:
 - The terminal joins the two outputs of the program. Both go to your standard output.
 - The size of the terminal goes to the sandbox at the start, and again at each change of it.
 - `Ctrl-C` goes to the program in the sandbox, not to `boxfork`. The terminal of the sandbox makes the signal from it.
-- The end of your input goes as the end-of-file character, which is what a person presses to end a shell.
+- The end of your input becomes the end-of-file character, which is what a person presses to end a shell.
+  The daemon sends that character once.
+  A program on a terminal does not have to take it as the end of its input, as with `ssh -tt`.
+  Thus a script that you send into `--tty` must end the program itself, for example with `exit`.
 
 Without a terminal in the sandbox:
 
@@ -317,13 +320,20 @@ Without a terminal in the sandbox:
 - The end of your input is the end of the input of the program. A program that reads its input then reads an end of file and ends.
 - The two outputs of the program stay apart. Its output goes to your standard output and its error output to your standard error output.
 - The program has no terminal, so it has no size, and no key becomes a signal.
+- At a keyboard, which `--no-tty` asks for, your terminal stays as it is.
+  It echoes what you type, `Enter` sends a newline, `Ctrl-D` ends the input and `Ctrl-C` ends `boxfork`, which ends the session.
+  `ssh -T` leaves your terminal alone for the same reason.
 
-If your own standard input is a terminal, the command also does these things, for both kinds of session:
+If your own standard input is a terminal **and** the program in the sandbox gets one, the command also does these things:
 
 - It puts your terminal in raw mode, so that each key goes to the sandbox as it is.
+  The terminal in the sandbox does the echo, the line editing and the signals.
 - It puts the settings of your terminal back on each way out.
   These are the ways out: the end of the program, an error, a lost connection, and a standard output whose reader went away.
   A signal that the command can catch is also one: `SIGINT`, `SIGTERM`, `SIGHUP` and `SIGQUIT`.
+  A signal that it cannot catch, such as `SIGKILL`, leaves your terminal in raw mode. Run `stty sane` then.
+- It sends the size of your terminal at each change of it.
+  A size that `--cols` or `--rows` gave is kept: a change of your terminal does not send that value in its place.
 
 ```sh
 $ boxfork shell sbx_k3v7q2mzj5xw4n6a
@@ -347,9 +357,19 @@ The exit status of `boxfork shell`:
 | The session ended before the program did | 1 | `boxfork: the terminal session ended before the program did` and the reason |
 | The daemon refused the request | 1 | `boxfork:` and the error |
 
-A session ends before the program when the sandbox goes while the session is open: a kill, a reset, or a timeout.
-The daemon then gives no exit status at all.
-The program went with the container of the sandbox, and the engine keeps no status of a program it ended that way.
+A session ends before the program in three cases:
+
+- The sandbox goes while the session is open: a kill, a reset, or a timeout.
+  The program went with the container of the sandbox, and the engine keeps no status of a program it ended that way.
+- The daemon stops. It ends the program of each session that it has with `SIGHUP`.
+- The program closed its outputs and the engine gives no status for it in five seconds.
+
+The daemon gives no exit status in these cases.
+A status that the engine can still answer with is the status of the kill or of the hangup.
+It is not the status that the program chose.
+
+A session that you ask for while the daemon stops is refused with the code `daemon_stopping`.
+The sandboxes keep running, so you can open the session again once the daemon runs.
 
 A control service, and a cluster on Kubernetes, refuse a session.
 `boxfork shell` then prints the reason and gives status 1.
