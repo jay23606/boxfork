@@ -394,9 +394,16 @@ boxfork:   remove it:     boxfork kill sbx_k3v7q2mzj5xw4n6a
   The work is in the sandbox, and you decide what to do with it.
 - A copy back that fails keeps the sandbox for the same reason.
 - `SIGINT`, `SIGTERM`, `SIGHUP` and `SIGQUIT` during the setup or the copy remove the sandbox.
-  They leave no snapshot of a setup that did not finish. An output that nobody reads does the same.
+  They leave no snapshot of a setup that did not finish.
+- **An output that nobody reads does not end the run.** The command ignores `SIGPIPE`.
+  A write with no reader fails, and the run goes on to its end.
+  The clean-up of the command is what removes the sandbox, and a sandbox that is left holds a copy of your project.
+  `boxfork run ... | head -1` is that case.
+  The run does the setup, copies the project, starts the program, and writes its end to a pipe that nobody reads.
 - A signal during the session puts your terminal back and writes the lines of the end.
-  A second signal ends the command at once.
+  A second signal ends the command at once, with a terminal and without one.
+  The clean-up after a signal is the one part that a second signal does not cut.
+  It is what removes the sandbox, and it has 30 seconds of its own.
 - A run that fails after the setup keeps the snapshot.
   The setup finished, so the next run of the recipe starts from it.
 - A session that the daemon refuses is a program that never started, so the sandbox goes.

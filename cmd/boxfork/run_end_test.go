@@ -412,11 +412,12 @@ func TestEachSignalDuringTheSetupLeavesNothing(t *testing.T) {
 	}
 }
 
-// An output that nobody reads any more must not end the command either: the
-// clean-up is what takes the sandbox away. "boxfork run ... 2>&1 | head -1"
-// is that case, and the Go runtime ends a program that writes to a closed
-// standard output or error output.
-func TestAClosedOutputDuringTheCopyStillRemovesTheSandbox(t *testing.T) {
+// A copy into the sandbox that fails removes the sandbox, also where nobody
+// reads the output of the command. The Go runtime ends a program that writes
+// to a closed standard output or error output; the command ignores SIGPIPE,
+// so the write fails instead and the clean-up, which is what takes the
+// sandbox away, still runs. "boxfork run ... 2>&1 | head -1" is that case.
+func TestAFailedCopyWithAClosedOutputStillRemovesTheSandbox(t *testing.T) {
 	c, s := newStub(t, func(s *stub) { s.writeFails = true })
 	reader, writer, err := os.Pipe()
 	if err != nil {
@@ -628,5 +629,128 @@ func TestOutWithRmRemovesTheSandboxWhenEverythingCameBack(t *testing.T) {
 	}
 	if strings.Contains(o.stderr, "did not remove") {
 		t.Errorf("the end says that it kept the sandbox:\n%s", o.stderr)
+	}
+}
+
+// A signal during a session puts the terminal of the person back and lets
+// the command write where the sandbox is. A second signal ends the command
+// at once, and this holds for a session with no terminal as well:
+// signal.NotifyContext keeps its registration after the first signal, so
+// each later signal went nowhere.
+//
+// The clean-up after a signal is the one place that a second signal must not
+// cut: it is what removes the sandbox that the run made.
+func TestASecondSignalEndsARunWithNoTerminalAtOnce(t *testing.T) {
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM} {
+		t.Run(sig.String(), func(t *testing.T) {
+			defaultSignals(t, sig)
+			c, s := newStub(t, func(s *stub) {
+				s.holdSession = make(chan struct{})
+				s.holdEnd = make(chan struct{})
+			})
+			// Before the test server closes, so no handler waits for ever.
+			defer close(s.holdSession)
+			defer close(s.holdEnd)
+
+			said, err := os.CreateTemp(t.TempDir(), "stderr")
+			if err != nil {
+				t.Fatal(err)
+			}
+			// No terminal: the input of this command is a file, so the
+			// session has none and onDeath is not installed.
+			cmd := exec.Command(os.Args[0], "run", "--no-copy", "--image", "python:3.12", "--", "the-program")
+			cmd.Env = c.env
+			cmd.Stdin = strings.NewReader("")
+			cmd.Stdout, cmd.Stderr = said, said
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { cmd.Process.Kill() })
+
+			inSession := func() bool {
+				for _, r := range s.all() {
+					if strings.HasSuffix(r.path, "/shell") {
+						return true
+					}
+				}
+				return false
+			}
+			if !await(t, inSession) {
+				t.Fatal("the session of the program never started")
+			}
+			if err := cmd.Process.Signal(sig); err != nil {
+				t.Fatal(err)
+			}
+			// The command is in its end now, where it asks whether the
+			// sandbox is there. The stub holds that request.
+			atTheEnd := func() bool {
+				for _, r := range s.all() {
+					if r.method == "GET" && oneSandbox(r.path) {
+						return true
+					}
+				}
+				return false
+			}
+			if !await(t, atTheEnd) {
+				t.Fatalf("the command did not reach its end after %v", sig)
+			}
+			if err := cmd.Process.Signal(sig); err != nil {
+				t.Fatal(err)
+			}
+			awaitEnd(t, cmd, "a second "+sig.String()+" in a session with no terminal")
+			st := cmd.ProcessState
+			ws, ok := st.Sys().(syscall.WaitStatus)
+			if !ok || !ws.Signaled() || ws.Signal() != sig {
+				text, _ := os.ReadFile(said.Name())
+				t.Errorf("the second %v left the command with %v, want the end that the signal makes:\n%s", sig, st, text)
+			}
+		})
+	}
+}
+
+// An output that nobody reads does not end the run. The command ignores
+// SIGPIPE, so each write fails and the run goes on to its end: the setup,
+// the snapshot, the copy of the project and the program.
+//
+// The program is what ends such a run: its first write has no reader, so the
+// session ends without a status of the program. The sandbox is kept then,
+// with --rm and without it, because the work of the program is in it. Every
+// line of the end goes to the output that nobody reads.
+func TestAClosedOutputDoesNotEndARunAndTheSandboxIsKept(t *testing.T) {
+	c, s := newStub(t, nil)
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Closed before the command starts: every write of it then finds a pipe
+	// with no reader.
+	reader.Close()
+	cmd := exec.Command(os.Args[0], "run", "--rm", "--dir", project(t), "--image", "python:3.12", "--setup", "install it", "--", "the-program")
+	cmd.Env = c.env
+	cmd.Stdin = strings.NewReader("")
+	cmd.Stdout, cmd.Stderr = writer, writer
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	writer.Close()
+	t.Cleanup(func() { cmd.Process.Kill() })
+	awaitEnd(t, cmd, "a run whose output nobody reads")
+	// The run did every part of its work.
+	if len(s.ids()) != 1 || len(s.setups()) != 1 || len(s.snaps()) != 1 || len(s.paths()) == 0 {
+		t.Fatalf("the run stopped: sandboxes %v, setups %v, snapshots %v, files %v", s.ids(), s.setups(), s.snaps(), s.paths())
+	}
+	// And the sandbox is kept, because the program never ended by itself.
+	if len(s.kills()) != 0 {
+		t.Errorf("the run removed %v, and the work of the program was in it", s.kills())
+	}
+}
+
+// The help of --timeout says the time that the command asks for, which is
+// its own four hours and not the default of the daemon.
+func TestTheHelpOfRunSaysTheTimeoutItAsksFor(t *testing.T) {
+	c, _ := newStub(t, nil)
+	o := c.run("run", "-h")
+	if !strings.Contains(o.stdout+o.stderr, "default: 4h") {
+		t.Errorf("the help of --timeout does not say the four hours:\n%s", o.stdout+o.stderr)
 	}
 }

@@ -800,8 +800,13 @@ The question is where that one command belongs, and what it is permitted to keep
   A session that the daemon refuses is such a failure: the program never started, so the sandbox goes.
   A run that fails after the setup keeps the snapshot of that setup, because the setup finished and the cache is whole.
 - Each signal that ends the command runs the same clean-up.
-  These are the signals: `SIGINT`, `SIGTERM`, `SIGHUP` and `SIGQUIT`. A closed output is one more such end.
+  These are the signals: `SIGINT`, `SIGTERM`, `SIGHUP` and `SIGQUIT`.
   A signal during the session puts the terminal of the person back and lets the command write where the sandbox is.
+  A second signal then ends the command at once, with a terminal and without one.
+  The clean-up is the one part that no second signal cuts, because it is what removes the sandbox.
+- A closed output does not end the command.
+  The command ignores `SIGPIPE`, so a write with no reader fails and each way out of the run still runs.
+  The cost is that a run whose output nobody reads goes on to its end, and writes that end to nobody.
 
 **Reason.**
 

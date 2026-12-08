@@ -103,7 +103,7 @@ func TestTheEndOfACommandOfTheSandboxIsShownWithoutItsEscapes(t *testing.T) {
 	}
 }
 
-// plain keeps a message of boxfork as it is, and it shows only what writes
+// plainText keeps a message of boxfork as it is, and it shows only what writes
 // no character of its own.
 func TestPlainKeepsTheMessageAndShowsTheRest(t *testing.T) {
 	for _, tc := range []struct{ in, want string }{
@@ -116,8 +116,8 @@ func TestPlainKeepsTheMessageAndShowsTheRest(t *testing.T) {
 		{"x\ufeffy", `x\ufeffy`},
 		{"ünïcödé", "ünïcödé"},
 	} {
-		if got := plain(tc.in); got != tc.want {
-			t.Errorf("plain(%q) = %q, want %q", tc.in, got, tc.want)
+		if got := plainText(tc.in); got != tc.want {
+			t.Errorf("plainText(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
 }

@@ -84,6 +84,14 @@ type stub struct {
 	// closes it one time, whether the test did or the cleanup does.
 	hold    chan struct{}
 	release sync.Once
+	// holdSession, when set, keeps a session open: the stub writes the
+	// output of the program and then waits for the test to close it. A test
+	// that must send a signal while the session runs uses it.
+	holdSession chan struct{}
+	// holdEnd, when set, holds the GET of one sandbox, which the end of a
+	// run makes before it says where the sandbox is. A test that must have
+	// the command inside its end uses it.
+	holdEnd chan struct{}
 
 	url string
 }
@@ -217,6 +225,9 @@ func (s *stub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		stubJSON(w, sb)
 	case r.Method == "GET" && oneSandbox(r.URL.Path):
+		if s.holdEnd != nil {
+			<-s.holdEnd
+		}
 		if s.vanished {
 			api.WriteError(w, http.StatusNotFound, "sandbox_not_found", "no sandbox with that id; it may have timed out or been killed")
 			return
@@ -392,6 +403,11 @@ func (s *stub) session(w http.ResponseWriter) {
 	defer conn.Close()
 	buf.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: " + api.ShellUpgrade + "\r\nConnection: Upgrade\r\n\r\n")
 	api.WriteShellFrame(buf, api.ShellData, []byte("the program ran\n"))
+	buf.Flush()
+	if s.holdSession != nil {
+		// The program of the session never ends by itself. The test ends it.
+		<-s.holdSession
+	}
 	if s.cutShort {
 		// No exit frame: the daemon never said how the program ended.
 		buf.Flush()

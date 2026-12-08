@@ -212,7 +212,7 @@ func init() {
 			fl.StringVar(&opt.out, "out", "", "copy /work into this directory when the program ends; it must be empty or missing")
 			fl.BoolVar(&opt.withGit, "with-git", false, "copy .git out of the sandbox as well; git then runs the programs that a config and a hook of the sandbox name")
 			fl.BoolVar(&opt.rm, "rm", false, "remove the sandbox when the program ends (default: keep it)")
-			fl.DurationVar(&opt.timeout, "timeout", 0, "lifetime of the sandbox, such as 2h; 0 never expires (default: the daemon's)")
+			fl.DurationVar(&opt.timeout, "timeout", 0, "lifetime of the sandbox, such as 2h; 0 never expires (default: 4h, or the most this daemon permits)")
 			fl.IntVar(&opt.gpu, "gpu", 0, "whole GPUs to attach")
 			fl.Float64Var(&opt.cpus, "cpus", 0, "CPU cores")
 			fl.IntVar(&opt.memoryMB, "memory-mb", 0, "memory in MiB")

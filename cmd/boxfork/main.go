@@ -65,7 +65,7 @@ func fatal(err error) {
 	// The text of an error can come from a sandbox: a path in the message of
 	// the helper, or a name of a file. plain shows what such text would
 	// otherwise do to the terminal of the person.
-	fmt.Fprintln(os.Stderr, "boxfork:", plain(err.Error()))
+	fmt.Fprintln(os.Stderr, "boxfork:", plainText(err.Error()))
 	os.Exit(1)
 }
 

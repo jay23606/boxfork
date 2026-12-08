@@ -170,3 +170,43 @@ func onDeath(restore func(), report bool) (stop func()) {
 		close(done)
 	}
 }
+
+// onStop gives the default action of each signal back once the first one
+// arrives, so that a second signal ends this program at once.
+//
+// signal.NotifyContext keeps its registration after the first signal, and
+// each later signal is then dropped: a person who presses Ctrl-C a second
+// time would wait for the command to finish what it does. A session with a
+// terminal has this already, through onDeath, which also puts the terminal
+// back. This is the same for a session that has none.
+//
+// The signal is given back and nothing else is done: the context of the
+// command is what ends the session, and the caller then writes where the
+// sandbox is. The clean-up that removes what a run made is not inside this,
+// so a second signal cannot cut that.
+func onStop() (stop func()) {
+	catch := catchable(syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
+	if len(catch) == 0 {
+		// Notify with no signal at all asks for every signal, which is not
+		// what an empty list means here.
+		return func() {}
+	}
+	ch := make(chan os.Signal, len(catch))
+	signal.Notify(ch, catch...)
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-done:
+		case <-ch:
+			// The runtime sends one signal to every channel that asked for
+			// it under one lock, so the context of the command has it by
+			// now, or Reset came first and the signal ended this program.
+			signal.Stop(ch)
+			signal.Reset(catch...)
+		}
+	}()
+	return func() {
+		signal.Stop(ch)
+		close(done)
+	}
+}

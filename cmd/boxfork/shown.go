@@ -21,10 +21,11 @@ import (
 //     sandbox: a name of a file, an error of the helper. They quote the text
 //     whole, so a line break of the sandbox cannot end the line of boxfork
 //     either. boxfork run and boxfork cp use them everywhere.
-//   - plain is the layer below, on every message that the CLI writes for an
-//     error: fatal in main.go. It keeps the message as it was written and
-//     shows only what writes no character of its own, so a command whose
-//     error nobody looked at cannot move the cursor of the person.
+//   - plainText is the layer below, on every message that the CLI writes
+//     for an error: fatal in main.go. It keeps the message as it was
+//     written and shows only what writes no character of its own, so a
+//     command whose error nobody looked at cannot move the cursor of the
+//     person.
 
 // shown makes text that a program in the sandbox chose safe to print. The
 // bytes of a terminal sequence in a name would otherwise clear the screen of
@@ -35,15 +36,15 @@ func shown(s string) string { return strconv.Quote(s) }
 // its text holds a path, and that path came from the sandbox.
 func fromSandbox(err error) string { return shown(err.Error()) }
 
-// plain makes one message of boxfork safe to write to a terminal. Each code
-// point that writes no character of its own becomes the escape that
+// plainText makes one message of boxfork safe to write to a terminal. Each
+// code point that writes no character of its own becomes the escape that
 // strconv.Quote gives it, and every other code point stays as it is: the
 // words of boxfork read as they were written.
 //
 // A line break and a tab stay, because a message of boxfork holds them. A
 // place that knows its text came from a sandbox must use shown, which quotes
 // the text whole and so covers a line break as well.
-func plain(s string) string {
+func plainText(s string) string {
 	if strings.IndexFunc(s, hidden) < 0 {
 		return s
 	}
