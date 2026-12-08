@@ -174,10 +174,8 @@ func TestWalkTreeRefusesADirectoryThatIsTooLarge(t *testing.T) {
 		if err == nil {
 			t.Fatal("a directory of more files than the bound was accepted")
 		}
-		for _, want := range []string{"more than 3 files", "--dir", "--no-copy"} {
-			if !strings.Contains(err.Error(), want) {
-				t.Errorf("the message lacks %q: %v", want, err)
-			}
+		if !strings.Contains(err.Error(), "more than 3 files") {
+			t.Errorf("the message does not give the bound: %v", err)
 		}
 	})
 	t.Run("too many bytes", func(t *testing.T) {
@@ -198,6 +196,32 @@ func TestWalkTreeRefusesADirectoryThatIsTooLarge(t *testing.T) {
 		// it copies the project and does not refuse it.
 		if _, err := walkTree(project(t), maxCopyFiles, maxCopyBytes); err != nil {
 			t.Errorf("a small project was refused: %v", err)
+		}
+	})
+	t.Run("a run names the flags that make the copy smaller", func(t *testing.T) {
+		// One file of a size above the bound, and no byte of it on the
+		// disk: the walk reads the size and refuses before anything starts.
+		dir := project(t)
+		f, err := os.Create(filepath.Join(dir, "model.bin"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Truncate(maxCopyBytes + 1); err != nil {
+			t.Fatal(err)
+		}
+		f.Close()
+		c, s := newStub(t, nil)
+		o := c.run("run", "--dir", dir, "--image", "python:3.12", "--", "the-program")
+		if o.status != 1 {
+			t.Fatalf("a project above the bound of bytes: %+v", o)
+		}
+		for _, want := range []string{"1024 MiB", "--dir", "--no-copy"} {
+			if !strings.Contains(o.stderr, want) {
+				t.Errorf("the refusal of the run does not say %q: %q", want, o.stderr)
+			}
+		}
+		if len(s.ids()) != 0 {
+			t.Errorf("it made a sandbox before it refused: %v", s.ids())
 		}
 	})
 }

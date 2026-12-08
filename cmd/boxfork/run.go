@@ -302,6 +302,13 @@ type tree struct {
 	skipped int
 }
 
+// tooLarge is a directory that is above a bound of the copy. It is a type of
+// its own because each command names other flags for a smaller copy, and a
+// message that names a flag of another command helps nobody.
+type tooLarge struct{ msg string }
+
+func (t *tooLarge) Error() string { return t.msg }
+
 // walkTree lists the files of a directory. It stops at maxFiles and at
 // maxBytes, so that a directory of a million files is a message and not a
 // wait.
@@ -341,10 +348,10 @@ func walkTree(dir string, maxFiles int, maxBytes int64) (tree, error) {
 		t.bytes += info.Size()
 		switch {
 		case len(t.files) > maxFiles:
-			bound = fmt.Errorf("%s holds more than %d files, which is more than boxfork run copies into a sandbox; give a smaller directory with --dir, or --no-copy to copy nothing", dir, maxFiles)
+			bound = &tooLarge{fmt.Sprintf("%s holds more than %d files, which is more than boxfork copies into a sandbox", dir, maxFiles)}
 			return stop
 		case t.bytes > maxBytes:
-			bound = fmt.Errorf("%s holds more than %d MiB, which is more than boxfork run copies into a sandbox; give a smaller directory with --dir, or --no-copy to copy nothing", dir, maxBytes>>20)
+			bound = &tooLarge{fmt.Sprintf("%s holds more than %d MiB, which is more than boxfork copies into a sandbox", dir, maxBytes>>20)}
 			return stop
 		}
 		return nil
@@ -432,6 +439,10 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 			return err
 		}
 		if project, err = walkTree(from, maxCopyFiles, maxCopyBytes); err != nil {
+			var big *tooLarge
+			if errors.As(err, &big) {
+				return fmt.Errorf("%w; give a smaller directory with --dir, or --no-copy to copy nothing", err)
+			}
 			return err
 		}
 	}

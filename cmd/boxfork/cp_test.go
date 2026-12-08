@@ -200,3 +200,29 @@ func TestCpOfOneFileIsUnchanged(t *testing.T) {
 		t.Errorf("the copy has the mode %v (%v), want 0755", st, err)
 	}
 }
+
+// A directory that is above a bound is refused, and the message names no
+// flag of another command: --dir and --no-copy are flags of boxfork run.
+func TestCpRefusesADirectoryThatIsTooLargeWithoutNamingAnotherCommandsFlags(t *testing.T) {
+	c := newCLI(t)
+	id := c.ok("create")
+	from := project(t)
+	o := c.run("cp", from, id+":"+filepath.Join(c.dir, "in"))
+	if o.status != 0 {
+		t.Fatalf("a small directory was refused: %+v", o)
+	}
+	// The bound of a run is 10000 files, so a test cannot reach it in a
+	// reasonable time. The message of the walk is what this test reads.
+	_, err := walkTree(from, 2, maxCopyBytes)
+	if err == nil {
+		t.Fatal("a directory above the bound was accepted")
+	}
+	if !strings.Contains(err.Error(), "more than 2 files") {
+		t.Errorf("the message does not give the bound: %v", err)
+	}
+	for _, flag := range []string{"--dir", "--no-copy"} {
+		if strings.Contains(err.Error(), flag) {
+			t.Errorf("the message of the walk names %s, which is a flag of boxfork run only: %v", flag, err)
+		}
+	}
+}
