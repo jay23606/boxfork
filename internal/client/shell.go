@@ -41,31 +41,28 @@ type ShellOptions struct {
 // connection broke.
 var ErrShellCutShort = errors.New("the terminal session ended before the program did; the sandbox may have been killed, reset or past its timeout")
 
-// Shell is an open session in a sandbox. Read gives what the program wrote
-// to its output, Errs what it wrote to its error output, and Write sends
-// what the person types. The caller closes it.
+// Shell is an open session in a sandbox. Next gives what the program
+// wrote, and Write sends what the person types. The caller closes it.
 //
-// Read and Errs come from one connection, so a caller that reads only one
-// of them stops the other. A caller that wants both reads each in a
-// goroutine of its own.
+// One connection carries both outputs of the program, so Next gives them
+// as the program wrote them, each piece with the output it came from. One
+// caller reads them: Next and ExitCode are not for two goroutines.
 type Shell struct {
 	conn io.ReadWriteCloser
+	// br reads the frames of the daemon. The caller of Next is the only
+	// reader of it.
+	br *bufio.Reader
 
 	// write guards the connection: typing, a resize and the end of the
 	// input come from different places at the same time.
 	write sync.Mutex
 
-	// out and errs are what the program wrote, and what it wrote to its
-	// error output. One goroutine fills both from the frames.
-	out  *io.PipeReader
-	errs *io.PipeReader
-
 	// terminal says whether the program of the session runs on a terminal:
 	// what this client asked the daemon for.
 	terminal bool
 
-	mu sync.Mutex
-	// exit is the program's exit code once the exit frame arrived.
+	// exit is the program's exit code once the exit frame arrived, which is
+	// the last frame of a session.
 	exit *int
 }
 
@@ -101,66 +98,43 @@ func (c *Client) Shell(ctx context.Context, id string, opts ShellOptions) (*Shel
 		res.Body.Close()
 		return nil, errors.New("the daemon answered 101 but did not hand the connection over")
 	}
-	outR, outW := io.Pipe()
-	errR, errW := io.Pipe()
-	s := &Shell{conn: conn, out: outR, errs: errR, terminal: opts.TTY == nil || *opts.TTY}
-	go s.read(bufio.NewReaderSize(conn, 64<<10), outW, errW)
-	return s, nil
+	return &Shell{conn: conn, br: bufio.NewReaderSize(conn, 64<<10), terminal: opts.TTY == nil || *opts.TTY}, nil
 }
 
-// read carries the daemon's frames to the two outputs, until the exit frame
-// or the end of the connection. The pipes have no buffer of their own, so a
-// program that writes faster than the caller reads is slowed down, as it is
-// by a terminal nobody reads.
-func (s *Shell) read(br *bufio.Reader, out, errs *io.PipeWriter) {
+// Next gives the next piece of what the program wrote, and whether the
+// program wrote it to its error output. In a session with a terminal there
+// is one output: a terminal joins the two of a program.
+//
+// It ends with io.EOF once the program has ended and the daemon has said
+// with which code, and with ErrShellCutShort when the session ended before
+// that. The caller does the writing of each piece, so a write of its own
+// that fails ends nothing but its own work.
+func (s *Shell) Next() (p []byte, stderr bool, err error) {
+	if s.exit != nil {
+		// The exit frame is the last frame of a session.
+		return nil, false, io.EOF
+	}
 	for {
-		typ, payload, err := api.ReadShellFrame(br)
+		typ, payload, err := api.ReadShellFrame(s.br)
 		if err != nil {
-			out.CloseWithError(ErrShellCutShort)
-			errs.CloseWithError(ErrShellCutShort)
-			return
+			return nil, false, ErrShellCutShort
 		}
 		switch typ {
 		case api.ShellData:
-			if _, err := out.Write(payload); err != nil {
-				errs.CloseWithError(err)
-				return
-			}
+			return payload, false, nil
 		case api.ShellErr:
-			if _, err := errs.Write(payload); err != nil {
-				out.CloseWithError(err)
-				return
-			}
+			return payload, true, nil
 		case api.ShellExit:
 			if len(payload) != 4 {
-				err := fmt.Errorf("the daemon sent an exit code of %d bytes, not 4", len(payload))
-				out.CloseWithError(err)
-				errs.CloseWithError(err)
-				return
+				return nil, false, fmt.Errorf("the daemon sent an exit code of %d bytes, not 4", len(payload))
 			}
 			code := int(int32(binary.BigEndian.Uint32(payload)))
-			s.mu.Lock()
 			s.exit = &code
-			s.mu.Unlock()
-			// The exit frame is the last one, so both outputs end here.
-			out.Close()
-			errs.Close()
-			return
+			return nil, false, io.EOF
 		}
 		// A frame of a type this build does not know is from a newer daemon.
 	}
 }
-
-// Read gives what the program wrote to its output, and what the terminal
-// shows in a session that has one. It ends with io.EOF once the program has
-// ended and the daemon has said with which code, and with ErrShellCutShort
-// when the session ended before that.
-func (s *Shell) Read(p []byte) (int, error) { return s.out.Read(p) }
-
-// Errs gives what the program wrote to its error output. It ends as Read
-// does. In a session with a terminal it holds nothing: a terminal joins the
-// two outputs of a program into Read.
-func (s *Shell) Errs() io.Reader { return s.errs }
 
 // Write sends what the person typed. The bytes of a key that ends a program,
 // such as Ctrl-C, are among them: the terminal in the sandbox turns them
@@ -219,10 +193,8 @@ func (s *Shell) frame(typ byte, p []byte) error {
 
 // ExitCode is the exit code of the program, and whether the daemon gave one.
 // It gives none for a session that was cut short. The caller reads it once
-// Read has ended.
+// Next has ended.
 func (s *Shell) ExitCode() (int, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.exit == nil {
 		return 0, false
 	}
@@ -232,4 +204,4 @@ func (s *Shell) ExitCode() (int, bool) {
 // Close ends the session. The program in the sandbox ends with it.
 func (s *Shell) Close() error { return s.conn.Close() }
 
-var _ io.ReadWriteCloser = (*Shell)(nil)
+var _ io.WriteCloser = (*Shell)(nil)

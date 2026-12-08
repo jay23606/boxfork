@@ -114,25 +114,35 @@ func runShell(ctx context.Context, c *client.Client, args []string, _ bool) erro
 		}
 	}()
 
-	// What the program wrote to its error output, in a session without a
-	// terminal. A terminal joins the two outputs, and then this carries
-	// nothing.
-	errsDone := make(chan struct{})
-	go func() {
-		defer close(errsDone)
-		io.Copy(os.Stderr, sh.Errs())
-	}()
-
-	// What the terminal shows, until the program ends or the session does.
-	_, copyErr := io.Copy(os.Stdout, sh)
-	if copyErr != nil {
-		// There is nowhere left to put what the program writes, so the
-		// session is over. This ends the reading of the error output too.
-		sh.Close()
+	// What the program wrote, in the order it wrote it. One stream carries
+	// both outputs, and each piece says which one it came from, so the last
+	// words of a program are out before this program says anything of its
+	// own.
+	//
+	// The writing is this program's own work, and a write that fails is the
+	// end of it: there is nowhere left to put what the program writes. It
+	// must not wait for anything then, so that the terminal goes back at
+	// once. "boxfork shell sbx | head -1" is that way out.
+	var writeErr, readErr error
+	for {
+		p, stderr, err := sh.Next()
+		if len(p) > 0 {
+			to := os.Stdout
+			if stderr {
+				to = os.Stderr
+			}
+			if _, err := to.Write(p); err != nil {
+				writeErr = err
+				break
+			}
+		}
+		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				readErr = err
+			}
+			break
+		}
 	}
-	// The error output is read to its end as well, so that the last words
-	// of the program are out before this program says anything of its own.
-	<-errsDone
 	if code, ok := sh.ExitCode(); ok {
 		if code != 0 {
 			return exitError(code)
@@ -146,8 +156,8 @@ func runShell(ctx context.Context, c *client.Client, args []string, _ bool) erro
 	}
 	// No exit code: the daemon never said how the program ended. main prints
 	// the error with the name of the program in front of it.
-	if copyErr == nil {
-		return client.ErrShellCutShort
+	if writeErr != nil {
+		return writeErr
 	}
-	return copyErr
+	return readErr
 }

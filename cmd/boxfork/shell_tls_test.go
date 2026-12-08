@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"io"
 	"math/big"
 	"net"
@@ -119,8 +120,14 @@ func TestAShellSessionOnADaemonThatServesHTTPS(t *testing.T) {
 	if _, err := io.WriteString(sh, "exit 7\n"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := io.ReadAll(sh); err != nil {
-		t.Fatalf("reading to the end of the session: %v", err)
+	for {
+		_, _, err := sh.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("reading to the end of the session: %v", err)
+		}
 	}
 	if code, ok := sh.ExitCode(); !ok || code != 7 {
 		t.Fatalf("the session ended with %d (given: %v), want 7", code, ok)

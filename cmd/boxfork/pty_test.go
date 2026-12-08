@@ -60,6 +60,22 @@ func startOnPTY(t *testing.T, c *cli, id string, stdout *os.File) (*os.File, *os
 	return master, slave, cmd
 }
 
+// awaitEnd waits for boxfork shell to end and gives the error that ended
+// it. A command that does not end must fail the test that waits for it,
+// with the name of that test, and not time the whole package out.
+func awaitEnd(t *testing.T, cmd *exec.Cmd, what string) error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(20 * time.Second):
+		t.Fatalf("%s: boxfork shell still runs 20s later", what)
+		return nil
+	}
+}
+
 // The settings of the terminal go back on each way out that boxfork shell
 // can catch: a signal that would end it, and a closed output.
 func TestTheSettingsOfTheTerminalGoBackOnEachWayOut(t *testing.T) {
@@ -79,7 +95,7 @@ func TestTheSettingsOfTheTerminalGoBackOnEachWayOut(t *testing.T) {
 		if err := cmd.Process.Signal(sig); err != nil {
 			t.Fatal(err)
 		}
-		cmd.Wait()
+		awaitEnd(t, cmd, sig.String())
 		out.Close()
 		if got := settings(t, slave); got != was {
 			t.Fatalf("%v: the settings of the terminal are %+v, want %+v", sig, got, was)
@@ -110,7 +126,54 @@ func TestTheSettingsOfTheTerminalGoBackWhenTheOutputIsClosed(t *testing.T) {
 	if _, err := io.WriteString(master, "hello\r"); err != nil {
 		t.Fatal(err)
 	}
-	if err := cmd.Wait(); err == nil {
+	if err := awaitEnd(t, cmd, "the output was closed"); err == nil {
+		t.Fatal("boxfork shell ended with 0 although its output was closed")
+	}
+	if got := settings(t, slave); got != was {
+		t.Fatalf("the settings of the terminal are %+v, want %+v", got, was)
+	}
+}
+
+// The same way out while the program keeps writing: "boxfork shell sbx |
+// head -1" on a program that draws all the time. The CLI must end there as
+// well, so it must not wait for a write of its own that can never finish.
+func TestTheSettingsOfTheTerminalGoBackWhenTheOutputIsClosedUnderAProgramThatWrites(t *testing.T) {
+	c := newCLI(t)
+	id := c.ok("create")
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	master, slave, cmd := startOnPTY(t, c, id, writer)
+	writer.Close()
+	was := settings(t, slave)
+	awaitTTY(t, c.d.Engine)
+	awaitRaw(t, slave)
+
+	// The program writes all the while: the terminal of the sandbox echoes
+	// what is typed.
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if _, err := io.WriteString(master, "hello\r"); err != nil {
+				return
+			}
+		}
+	}()
+
+	// "head -1": read a little, then go away.
+	if _, err := reader.Read(make([]byte, 64)); err != nil {
+		t.Fatalf("reading what the session showed: %v", err)
+	}
+	reader.Close()
+
+	if err := awaitEnd(t, cmd, "the output was closed under a program that writes"); err == nil {
 		t.Fatal("boxfork shell ended with 0 although its output was closed")
 	}
 	if got := settings(t, slave); got != was {

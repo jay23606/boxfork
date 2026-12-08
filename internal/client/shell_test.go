@@ -1,7 +1,6 @@
 package client_test
 
 import (
-	"bufio"
 	"errors"
 	"io"
 	"strings"
@@ -31,35 +30,56 @@ func within[T any](t *testing.T, what string, read func() T) T {
 	}
 }
 
-// awaitShown reads from a terminal until it has shown want.
-func awaitShown(t *testing.T, r *bufio.Reader, want string) string {
-	t.Helper()
-	var seen []byte
-	for !strings.Contains(string(seen), want) {
-		b := within(t, "the terminal showing "+want, func() byteRead {
-			b, err := r.ReadByte()
-			return byteRead{b, err}
-		})
-		if b.err != nil {
-			t.Fatalf("the terminal ended before it showed %q; it showed %q: %v", want, seen, b.err)
-		}
-		seen = append(seen, b.b)
+// session reads the one stream of a session and keeps the two outputs of
+// the program apart, as a client does.
+type session struct {
+	sh *client.Shell
+	// kept is what each output carried and the test has not read yet.
+	kept [2][]byte
+}
+
+func (s *session) at(stderr bool) *[]byte {
+	if stderr {
+		return &s.kept[1]
 	}
-	return string(seen)
+	return &s.kept[0]
 }
 
-// byteRead is one byte of a terminal, or the error that ended it.
-type byteRead struct {
-	b   byte
-	err error
+// await reads until one output of the program holds want, and gives what
+// that output carried up to there. stderr picks the error output. What the
+// other output carried meanwhile is kept for the next call.
+func (s *session) await(t *testing.T, stderr bool, want string) string {
+	t.Helper()
+	return within(t, "the program writing "+want, func() string {
+		for !strings.Contains(string(*s.at(stderr)), want) {
+			p, isErr, err := s.sh.Next()
+			*s.at(isErr) = append(*s.at(isErr), p...)
+			if err != nil {
+				t.Errorf("the session ended before the output held %q; it held %q and %q: %v", want, s.kept[0], s.kept[1], err)
+				return ""
+			}
+		}
+		got := string(*s.at(stderr))
+		*s.at(stderr) = nil
+		return got
+	})
 }
 
-// awaitEnd reads a session to its end and gives the error that ended it.
-func awaitEnd(t *testing.T, r io.Reader) error {
+// end reads a session to its end and gives the error that ended it. A
+// session that ended with the exit frame ends with no error.
+func (s *session) end(t *testing.T) error {
 	t.Helper()
 	return within(t, "the end of the session", func() error {
-		_, err := io.ReadAll(r)
-		return err
+		for {
+			p, isErr, err := s.sh.Next()
+			*s.at(isErr) = append(*s.at(isErr), p...)
+			if err != nil {
+				if errors.Is(err, io.EOF) {
+					return nil
+				}
+				return err
+			}
+		}
 	})
 }
 
@@ -76,23 +96,23 @@ func TestShellSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sh.Close()
-	r := bufio.NewReader(sh)
+	s := &session{sh: sh}
 
 	if _, err := io.WriteString(sh, "size\n"); err != nil {
 		t.Fatal(err)
 	}
-	if got := awaitShown(t, r, "x40"); !strings.Contains(got, "100x40") {
+	if got := s.await(t, false, "x40"); !strings.Contains(got, "100x40") {
 		t.Fatalf("the terminal is %q, want 100x40", got)
 	}
 	if err := sh.Resize(132, 50); err != nil {
 		t.Fatal(err)
 	}
-	awaitShown(t, r, "resized 132x50")
+	s.await(t, false, "resized 132x50")
 
 	if _, err := io.WriteString(sh, "exit 7\n"); err != nil {
 		t.Fatal(err)
 	}
-	if err := awaitEnd(t, r); err != nil {
+	if err := s.end(t); err != nil {
 		t.Fatalf("reading to the end of the session: %v", err)
 	}
 	code, ok := sh.ExitCode()
@@ -118,7 +138,7 @@ func TestShellSessionEndInput(t *testing.T) {
 	if err := sh.EndInput(); err != nil {
 		t.Fatal(err)
 	}
-	if err := awaitEnd(t, sh); err != nil {
+	if err := (&session{sh: sh}).end(t); err != nil {
 		t.Fatalf("reading to the end of the session: %v", err)
 	}
 	if code, ok := sh.ExitCode(); !ok || code != 0 {
@@ -139,16 +159,16 @@ func TestShellSessionCutShortByAKill(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sh.Close()
-	r := bufio.NewReader(sh)
+	s := &session{sh: sh}
 	if _, err := io.WriteString(sh, "alive\n"); err != nil {
 		t.Fatal(err)
 	}
-	awaitShown(t, r, "alive")
+	s.await(t, false, "alive")
 
 	if err := c.Kill(ctx, sb.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := awaitEnd(t, r); !errors.Is(err, client.ErrShellCutShort) {
+	if err := s.end(t); !errors.Is(err, client.ErrShellCutShort) {
 		t.Fatalf("reading the terminal of a killed sandbox: %v, want ErrShellCutShort", err)
 	}
 	if code, ok := sh.ExitCode(); ok {
@@ -184,36 +204,28 @@ func TestShellSessionWithoutATerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sh.Close()
+	s := &session{sh: sh}
 
-	// The error output is read beside the output: one connection carries
-	// both, so a caller that reads one of them must read the other.
-	errs := make(chan string, 1)
-	go func() {
-		got, _ := io.ReadAll(sh.Errs())
-		errs <- string(got)
-	}()
-
+	// One stream carries both outputs, and each piece says which one it
+	// came from.
 	if _, err := io.WriteString(sh, "to the output\nerr to the error output\n"); err != nil {
 		t.Fatal(err)
 	}
-	r := bufio.NewReader(sh)
-	awaitShown(t, r, "to the output")
+	if got := s.await(t, true, "error: to the error output"); strings.Contains(got, "to the output\n") {
+		t.Fatalf("the error output holds what the output should: %q", got)
+	}
+	if got := s.await(t, false, "to the output"); strings.Contains(got, "error:") {
+		t.Fatalf("the output holds what the error output should: %q", got)
+	}
 
 	// The end of the input ends the program, with no character for it.
 	if err := sh.EndInput(); err != nil {
 		t.Fatal(err)
 	}
-	if err := awaitEnd(t, r); err != nil {
+	if err := s.end(t); err != nil {
 		t.Fatalf("reading to the end of the session: %v", err)
 	}
 	if code, ok := sh.ExitCode(); !ok || code != 0 {
 		t.Fatalf("the session ended with %d (given: %v), want 0", code, ok)
-	}
-	got := within(t, "the error output of the program", func() string { return <-errs })
-	if !strings.Contains(got, "error: to the error output") {
-		t.Fatalf("the error output holds %q", got)
-	}
-	if strings.Contains(got, "to the output\n") {
-		t.Fatalf("the error output holds what the output should: %q", got)
 	}
 }
