@@ -606,12 +606,15 @@ func sayKept(sb sandbox.Sandbox, copied bool, why string) {
 	if left := expires(sb); left != "never" {
 		when = "it goes " + left
 	}
-	work := ""
 	if copied {
-		work = ", with the work in " + workDir
+		fmt.Fprintf(os.Stderr, "boxfork: %s: %s, with the work in %s, and %s\n", why, sb.ID, workDir, when)
+		fmt.Fprintf(os.Stderr, "boxfork:   get the work:  mkdir work-%s && boxfork exec %s -- tar -C %s -cf - . | tar -xf - -C work-%s\n", sb.ID, sb.ID, workDir, sb.ID)
+	} else {
+		// Without a copy there is no /work to take, and the command that
+		// reads it would fail as it is printed.
+		fmt.Fprintf(os.Stderr, "boxfork: %s: %s, and %s\n", why, sb.ID, when)
+		fmt.Fprintf(os.Stderr, "boxfork:   look inside:   boxfork shell %s\n", sb.ID)
 	}
-	fmt.Fprintf(os.Stderr, "boxfork: %s: %s%s, and %s\n", why, sb.ID, work, when)
-	fmt.Fprintf(os.Stderr, "boxfork:   get the work:  mkdir work-%s && boxfork exec %s -- tar -C %s -cf - . | tar -xf - -C work-%s\n", sb.ID, sb.ID, workDir, sb.ID)
 	fmt.Fprintf(os.Stderr, "boxfork:   remove it:     boxfork kill %s\n", sb.ID)
 }
 

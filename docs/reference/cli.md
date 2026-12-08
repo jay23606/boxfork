@@ -339,6 +339,7 @@ boxfork:   remove it:     boxfork kill sbx_k3v7q2mzj5xw4n6a
 - The first line says when the sandbox goes, from its timeout.
   A sandbox without a timeout never ends by itself, and the line says that.
 - The command that gets the work needs `tar` in the image. The images of the two recipes hold it.
+- With `--no-copy` there is no `/work` to take. The second line then gives `boxfork shell <id>`, a terminal in the sandbox.
 - `--out <dir>` copies `/work` to that directory with the file copy, which needs nothing in the image.
   It refuses a directory that holds something at the start of the run.
 - `--rm` removes the sandbox after `--out`.

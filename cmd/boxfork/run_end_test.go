@@ -17,7 +17,7 @@ func TestRunKeepsTheSandboxAndSaysWhereTheWorkIs(t *testing.T) {
 	c, s := newStub(t, func(s *stub) {
 		s.exit = 3
 	})
-	o := c.run("run", "--no-copy", "--image", "python:3.12", "--", "the-program")
+	o := c.run("run", "--dir", project(t), "--image", "python:3.12", "--", "the-program")
 	if o.status != 3 {
 		t.Fatalf("status %d, want the program's 3\nstderr: %q", o.status, o.stderr)
 	}
@@ -66,6 +66,23 @@ func TestRunSaysWhenTheSandboxGoesSoon(t *testing.T) {
 	o = c2.run("run", "--no-copy", "--image", "python:3.12", "--", "the-program")
 	if strings.Contains(o.stderr, "which is the timeout of this daemon") {
 		t.Errorf("a long timeout got a word about it:\n%s", o.stderr)
+	}
+}
+
+// A run that copied no project has no /work to take, so the end offers a
+// terminal in the sandbox and not a command that fails as it is printed.
+func TestRunWithNoCopyOffersATerminalAtTheEnd(t *testing.T) {
+	c, s := newStub(t, nil)
+	o := c.run("run", "--no-copy", "--image", "python:3.12", "--", "the-program")
+	if o.status != 0 {
+		t.Fatalf("the run: %+v", o)
+	}
+	id := s.ids()[0]
+	if strings.Contains(o.stderr, "/work") {
+		t.Errorf("the end names /work although nothing was copied:\n%s", o.stderr)
+	}
+	if !strings.Contains(o.stderr, "boxfork shell "+id) {
+		t.Errorf("the end offers no way into the sandbox:\n%s", o.stderr)
 	}
 }
 
