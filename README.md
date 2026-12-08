@@ -31,6 +31,12 @@ An AI agent writes code, and then it must run that code.
 With boxfork, the agent gets an isolated Linux sandbox for that code, on a machine that you own.
 One binary changes a Linux machine into a sandbox service.
 
+The host is a Linux machine or a Linux VM.
+The installer needs root, and it sets up gVisor.
+On macOS, build from the source with `make build`.
+The sandboxes are then plain containers, and gVisor does not run.
+Run only code that you trust in those containers.
+
 ```sh
 curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install.sh | sudo sh   # on a Linux machine
 pip install boxfork                                                                             # the Python SDK
@@ -39,10 +45,16 @@ pip install boxfork                                                             
 ```python
 from boxfork import Sandbox
 
-with Sandbox.create("python:3.12", gpu=1) as sbx:
-    sbx.files.write("/work/train.py", code)
-    print(sbx.run("python3 /work/train.py").stdout)
-    copies = sbx.fork(4)          # four sandboxes with the same files
+with Sandbox.create("python:3.12") as sbx:
+    sbx.files.write("/work/hello.py", "print('hello')")
+    print(sbx.run("python3 /work/hello.py").stdout)
+    copies = sbx.fork(2)          # two sandboxes with the same files
+```
+
+On a host with one free NVIDIA GPU, the same call takes `gpu=1`:
+
+```python
+with Sandbox.create("python:3.12", gpu=1) as sbx: print(sbx.run("python3 -c 'print(6 * 7)'").stdout)
 ```
 
 > **If boxfork is useful to you, give the repository a star.** A star helps other people to find the project.
@@ -209,8 +221,9 @@ make build              # needs Go 1.26 or later
 On the first start, the daemon prints an API key one time.
 The API listens on `127.0.0.1:7070`.
 
-If gVisor (`runsc`) is installed, the sandboxes run under gVisor.
-If gVisor is not installed, the sandboxes are plain containers, and the daemon tells you this.
+On macOS, gVisor does not run, so each sandbox is a plain container.
+On Linux, the sandboxes run under gVisor when `runsc` is installed.
+When it is not installed, the sandboxes are plain containers, and the daemon tells you this.
 
 **Caution:** Run only code that you trust in plain containers.
 
