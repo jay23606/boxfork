@@ -19,6 +19,7 @@ To report a security problem, read [../SECURITY.md](../SECURITY.md). Do not open
 - gVisor is the boundary between a sandbox and the host kernel. Without gVisor, a sandbox is a plain container.
 - A sandbox gets no path of the host, no published port and no privileged mode.
 - The daemon makes sure that the engine did what it asked. It does not rely on the answer of the engine to the request.
+- With `boxfork run`, the key of the agent is inside the sandbox. The sandbox protects the machine from the agent, not the key.
 - The section "What is not protected" lists the gaps. Read it before you run code from an unknown source.
 
 ## Trusted and not trusted
@@ -238,6 +239,39 @@ The risk is a path that leads out of the sandbox, and these rules stop it:
 
 The CLI command `cp` writes on the computer of the client, at the path that the user gave. A sandbox does not select it.
 
+## An agent in a sandbox
+
+`boxfork run` puts a coding agent in a sandbox with a copy of a directory of the person.
+The page [reference/cli.md](reference/cli.md#boxfork-run) gives the command, and [cmd/boxfork/run.go](../cmd/boxfork/run.go) is its source.
+This section gives what such a run protects and what it does not protect.
+The boundaries above apply to the sandbox of a run as they apply to each other sandbox.
+
+- **The key of the agent is inside the sandbox, with the agent.**
+  `--env` puts the value in the environment of the program, and a program reads its own environment.
+  Thus the agent reads the key, and it can send that key to each address that the sandbox can reach.
+  The sandbox protects the machine from the agent, not the key from the agent.
+  Give a key that you can revoke, and give it the smallest access that the work needs.
+- **A value of `--env` is in one request only.** It is in the request that starts the program.
+  It is not in the request that creates the sandbox, not in the setup, and not in the snapshot or its metadata.
+  It is not in the state file of the daemon, and not in the log of the daemon.
+  The value exists in the memory of the daemon while the session runs, and in the environment of the program.
+- **The network is on by default.** An agent calls its model over the network.
+  The sandbox can also reach each address that the machine can reach, and [Boundary 4](#boundary-4-the-network) gives the rules.
+  `--no-network` takes the network away, and an agent that calls a model then cannot work.
+- **The copy of the project is a copy.** The command copies the files to `/work` of the sandbox.
+  The agent changes the copy, and nothing of the directory of the person changes.
+  Nothing goes back until `--out` copies `/work` to a directory of the machine.
+- **A symlink of the project is not copied.** The copy carries the bytes of each file, and the command does not follow a link.
+  Thus a link that points outside the project does not put that file in the sandbox.
+- **The snapshot of the setup is shared.** The command keeps the result of the setup line as a snapshot.
+  Each later run of the same recipe, or of the same image and setup line, starts from that snapshot.
+  The command takes the snapshot before it copies the project.
+  Thus the snapshot holds the program and nothing of the work of the person.
+
+The gaps of [What is not protected](#what-is-not-protected) apply to a run as well.
+Three of them matter most for an agent.
+These are one API key for all clients, the files of a snapshot, and the terminal of the person.
+
 ## What the daemon does at its start
 
 At its start, the daemon removes the containers that it left from an earlier run.
@@ -335,6 +369,8 @@ This list is as important as the lists above: each item is a gap that boxfork do
 ## Not proven
 
 - Nobody did a security review from outside the project.
+- Nobody ran a real coding agent with a real key in a sandbox.
+  The two recipes of `boxfork run` ran on a real engine under gVisor: the setup line installed the program, and the program gave its version.
 - Nobody ran the GPU checks on a machine with an NVIDIA GPU. They ran only against stand-ins.
 - Nobody ran the daemon on x86_64 or on a real AWS or Google Cloud account.
   Thus the block of the metadata service did not run against a real metadata service.
