@@ -57,10 +57,6 @@ type Shell struct {
 	// input come from different places at the same time.
 	write sync.Mutex
 
-	// terminal says whether the program of the session runs on a terminal:
-	// what this client asked the daemon for.
-	terminal bool
-
 	// exit is the program's exit code once the exit frame arrived, which is
 	// the last frame of a session.
 	exit *int
@@ -98,7 +94,7 @@ func (c *Client) Shell(ctx context.Context, id string, opts ShellOptions) (*Shel
 		res.Body.Close()
 		return nil, errors.New("the daemon answered 101 but did not hand the connection over")
 	}
-	return &Shell{conn: conn, br: bufio.NewReaderSize(conn, 64<<10), terminal: opts.TTY == nil || *opts.TTY}, nil
+	return &Shell{conn: conn, br: bufio.NewReaderSize(conn, 64<<10)}, nil
 }
 
 // Next gives the next piece of what the program wrote, and whether the
@@ -146,22 +142,15 @@ func (s *Shell) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// eof is the end-of-file character, Ctrl-D.
-const eof = 0x04
-
-// EndInput says that nothing more will be typed.
+// EndInput says that nothing more will be typed. It is one frame, and it is
+// sent once.
 //
 // In a session without a terminal the program then reads an end of file, as
 // a program whose input is a pipe does when the pipe reaches its end. In a
-// session with a terminal there is no input to close, so this sends the
-// end-of-file character, which is what a person presses to end a shell: the
-// terminal in the sandbox is what reads it as the end of an input.
-func (s *Shell) EndInput() error {
-	if s.terminal {
-		return s.frame(api.ShellData, []byte{eof})
-	}
-	return s.frame(api.ShellEndInput, nil)
-}
+// session with a terminal there is no input to close, so the daemon turns
+// the frame into the end-of-file character, which is what a person presses
+// to end a shell.
+func (s *Shell) EndInput() error { return s.frame(api.ShellEndInput, nil) }
 
 // Resize tells the daemon the new size of the terminal in characters. The
 // program in the sandbox gets SIGWINCH.

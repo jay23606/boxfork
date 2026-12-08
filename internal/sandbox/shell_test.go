@@ -756,14 +756,21 @@ func TestTheEndOfFileCharacterIsAByteWithoutATerminal(t *testing.T) {
 	}
 }
 
-// A session with a terminal has no input to close: the end of an input is a
-// character there, and the client sends it as what the person typed.
-func TestASessionWithATerminalHasNoInputToClose(t *testing.T) {
+// A session with a terminal has no input to close, so the end of its input
+// is the end-of-file character: the terminal in the sandbox is what reads
+// that character as the end of an input.
+func TestTheEndOfTheInputOfATerminalIsTheEndOfFileCharacter(t *testing.T) {
 	e := setup(t, 0, nil)
 	sb := mustCreate(t, e.m, CreateRequest{})
-	sh, _ := session(t, e.m, sb.ID, ShellRequest{Terminal: true})
-	var inv *InvalidError
-	if err := sh.EndInput(); !errors.As(err, &inv) {
-		t.Fatalf("ending the input of a session with a terminal: %v, want InvalidError", err)
+	sh, r := session(t, e.m, sb.ID, ShellRequest{Terminal: true})
+	typeLine(t, sh, "alive")
+	awaitLine(t, r, "alive")
+
+	if err := sh.EndInput(); err != nil {
+		t.Fatalf("ending the input of a session with a terminal: %v", err)
+	}
+	code, err := sh.Wait(context.Background())
+	if err != nil || code != 0 {
+		t.Fatalf("the session ended with %d, %v; want 0", code, err)
 	}
 }

@@ -238,6 +238,36 @@ func TestShellThroughAPipeEndsTheInputWithAnEndOfFile(t *testing.T) {
 	}
 }
 
+// --tty with a pipe: the end of the pipe says that nothing more will be
+// typed, once, and the daemon turns that into one end-of-file character.
+// The character is not sent again: one that arrives after the session
+// ended is a reset of the connection, and the client then loses the exit
+// status of the program.
+func TestShellWithATerminalEndsTheInputOfAPipeOnce(t *testing.T) {
+	c := newCLI(t)
+	id := c.ok("create")
+	o := c.runWith("size\n", "shell", "--tty", id)
+	if o.status != 0 {
+		t.Fatalf("status %d, want 0\nstdout: %q\nstderr: %q", o.status, o.stdout, o.stderr)
+	}
+	if !strings.Contains(o.stdout, "80x24") {
+		t.Fatalf("stdout = %q; the terminal must have answered its size", o.stdout)
+	}
+}
+
+// A script that a pipe carries into a session with a terminal arrives
+// whole, however large it is, and the command in it ends the session.
+func TestShellWithATerminalCarriesAWholeScriptFromAPipe(t *testing.T) {
+	c := newCLI(t)
+	id := c.ok("create")
+	const n = 300_000
+	o := c.runWith(strings.Repeat("a", n)+"\nexit 3\n", "shell", "--tty", id)
+	if got := strings.Count(o.stdout, "a"); got != n || o.status != 3 {
+		t.Fatalf("%d bytes were typed and %d came back, status %d, want %d and 3\nstderr: %.200q",
+			n, got, o.status, n, o.stderr)
+	}
+}
+
 // Without a terminal the two outputs of the program stay apart: what it
 // writes to its error output is this program's error output.
 func TestShellThroughAPipeKeepsTheTwoOutputsApart(t *testing.T) {

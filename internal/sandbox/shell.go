@@ -393,15 +393,24 @@ func (s *Shell) Next(p []byte) (n int, stderr bool, err error) {
 func (s *Shell) Terminal() bool { return s.tty }
 
 // EndInput says that the program gets no more input, so that one that reads
-// its input sees an end of file. A session with a terminal has no second
-// stream to close: the end of an input is a character there, which the
-// client sends as what the person typed.
+// its input sees an end of file.
+//
+// A session with a terminal has no second stream to close: the end of an
+// input is a character there. So this writes that character, once, as a
+// person presses it. A program on a terminal need not take it as the end,
+// as with "ssh -tt", and it is not sent again: a character that arrives
+// after the session ended is a reset of the connection.
 func (s *Shell) EndInput() error {
 	if s.stream.EndInput == nil {
-		return invalid("the program of this session runs on a terminal, which has no input to close; send the end-of-file character instead")
+		_, err := s.Write([]byte{eof})
+		return err
 	}
 	return s.stream.EndInput()
 }
+
+// eof is the end-of-file character, Ctrl-D, which a terminal reads as the
+// end of an input.
+const eof = 0x04
 
 // Write sends what the person typed to the terminal. The bytes of a key that
 // ends a program, such as Ctrl-C, are among them: the terminal in the

@@ -1053,17 +1053,19 @@ func TestAShellSessionWithoutATerminal(t *testing.T) {
 	}
 }
 
-// A session with a terminal has no end-of-input frame: a terminal has no
-// input to close, and the end of one there is a character among what is
-// typed. The daemon says so and keeps the session.
-func TestAnEndOfInputFrameInASessionWithATerminalIsNotAnEnd(t *testing.T) {
+// A session with a terminal has no input to close: the end of an input is
+// a character there. So the daemon turns the end-of-input frame into one
+// end-of-file character, which is what a person presses, and it sends that
+// character once. A client whose input is a pipe and whose program is on a
+// terminal ends the session that way, as "ssh -tt" does.
+func TestAnEndOfInputFrameInASessionWithATerminalIsAnEndOfFileCharacter(t *testing.T) {
 	c := newServer(t, nil)
 	sb := c.create(nil)
 	s := c.openTerm(sb.ID, nil)
-	s.endInput()
 	s.typeIn("alive\n")
 	s.awaitShown("alive")
-	s.typeIn("exit 0\n")
+
+	s.endInput()
 	if code := s.awaitExit(); code != 0 {
 		t.Fatalf("the session ended with %d, want 0", code)
 	}

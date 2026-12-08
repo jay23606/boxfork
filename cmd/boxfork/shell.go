@@ -30,7 +30,9 @@ import (
 //     the sandbox as it is, and the end of this program's input is the end
 //     of the program's input: it reads an end of file and ends by itself.
 //     The two outputs stay apart, and each goes to the matching output of
-//     this program.
+//     this program. At a keyboard, which --no-tty asks for, the terminal of
+//     the person stays as it is: it echoes, Enter sends a newline, Ctrl-D
+//     ends the input and Ctrl-C ends this program.
 //
 // Either way the status of boxfork is the status of the program in the
 // sandbox.
@@ -40,10 +42,9 @@ func runShell(ctx context.Context, c *client.Client, args []string, _ bool) erro
 		return err
 	}
 	id := args[0]
-	// Two questions, and they are not the same one. own is whether this
-	// program's own input is a terminal, which says what this program does
-	// to it. tty is whether the program in the sandbox gets one, which
-	// follows own unless a flag says otherwise.
+	// Whether this program's own input is a terminal says which kind of
+	// session to ask for, and where the size comes from. The program in the
+	// sandbox gets a terminal exactly then, unless a flag says otherwise.
 	own := isTerminal(os.Stdin)
 	tty := own
 	switch {
@@ -81,7 +82,15 @@ func runShell(ctx context.Context, c *client.Client, args []string, _ bool) erro
 	stop := context.AfterFunc(ctx, func() { sh.Close() })
 	defer stop()
 
-	if own {
+	// This program's own terminal goes into raw mode exactly when the
+	// program in the sandbox has a terminal of its own: that terminal does
+	// the echo, the line editing and the signals, and this program is only
+	// a pipe between the two. With --no-tty at a keyboard the line
+	// discipline stays, as "ssh -T" leaves it: it echoes, Enter sends a
+	// newline, Ctrl-D ends the input and Ctrl-C ends this program, which
+	// ends the session.
+	raw := own && tty
+	if raw {
 		restore, err := makeRaw(os.Stdin)
 		if err != nil {
 			return err
@@ -91,11 +100,22 @@ func runShell(ctx context.Context, c *client.Client, args []string, _ bool) erro
 		defer restore()
 		stopSignals := onDeath(restore)
 		defer stopSignals()
-		if tty {
+		// A size that a flag gave is the size of the session, and a change
+		// of this terminal does not take it away. With both given there is
+		// nothing left to follow.
+		if opt.cols == 0 || opt.rows == 0 {
 			stopResize := onResize(func() {
-				if cols, rows, err := termSize(os.Stdin); err == nil {
-					sh.Resize(cols, rows)
+				cols, rows, err := termSize(os.Stdin)
+				if err != nil {
+					return
 				}
+				if opt.cols != 0 {
+					cols = uint16(opt.cols)
+				}
+				if opt.rows != 0 {
+					rows = uint16(opt.rows)
+				}
+				sh.Resize(cols, rows)
 			})
 			defer stopResize()
 		}
@@ -105,13 +125,13 @@ func runShell(ctx context.Context, c *client.Client, args []string, _ bool) erro
 	// for a key that may never come, and the session is what ends the wait.
 	go func() {
 		io.Copy(sh, os.Stdin)
-		if !own {
-			// This program's input ended, and nothing more will be typed.
-			// A session without a terminal gives the program a real end of
-			// file; one with a terminal gets the character that a terminal
-			// reads as the end of an input.
-			sh.EndInput()
-		}
+		// This program's input ended, and nothing more will be typed. A
+		// session without a terminal gives the program a real end of file;
+		// in one with a terminal the daemon turns this into the character
+		// that a terminal reads as the end of an input. A terminal in raw
+		// mode has no end of its own, so this is for input that is a pipe
+		// or a file.
+		sh.EndInput()
 	}()
 
 	// What the program wrote, in the order it wrote it. One stream carries
@@ -149,7 +169,7 @@ func runShell(ctx context.Context, c *client.Client, args []string, _ bool) erro
 		}
 		return nil
 	}
-	if own {
+	if raw {
 		// The program left the cursor where it pleased, and the line below
 		// belongs at the start of a line.
 		fmt.Fprint(os.Stderr, "\r\n")
