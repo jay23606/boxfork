@@ -40,6 +40,9 @@ type stub struct {
 	// unsupported refuses the session with the code that a control service
 	// and a cluster on Kubernetes answer with.
 	unsupported bool
+	// refuseSession, when set, refuses the session with that message, as a
+	// daemon refuses one for a reserved name or while it stops.
+	refuseSession string
 	// readFails makes each read of a file fail, as a sandbox that went
 	// away makes it fail.
 	readFails bool
@@ -68,8 +71,10 @@ type stub struct {
 	setupOut   string
 	setupExit  int
 	// hold, when set, is closed by the test; the setup waits for it, which
-	// is how a test interrupts a run in the middle of a setup.
-	hold chan struct{}
+	// is how a test interrupts a run in the middle of a setup. release
+	// closes it one time, whether the test did or the cleanup does.
+	hold    chan struct{}
+	release sync.Once
 
 	url string
 }
@@ -86,7 +91,15 @@ func newStub(t *testing.T, set func(*stub)) (*cli, *stub) {
 		set(s)
 	}
 	ts := httptest.NewServer(s)
-	t.Cleanup(ts.Close)
+	// The setup of a stub with a hold waits for the test to let it go, and a
+	// test that ends before it does would hold Close here for as long as the
+	// handler waits. The cleanup lets it go, once, whatever the test did.
+	t.Cleanup(func() {
+		if s.hold != nil {
+			s.release.Do(func() { close(s.hold) })
+		}
+		ts.Close()
+	})
 	s.url = ts.URL
 	c := &cli{t: t, dir: dir, env: []string{
 		"BOXFORK_RUN_AS_CLI=1", "BOXFORK_URL=" + ts.URL, "BOXFORK_API_KEY=" + apitest.Key,
@@ -319,6 +332,10 @@ func (s *stub) session(w http.ResponseWriter) {
 	if s.unsupported {
 		api.WriteError(w, http.StatusNotImplemented, "unsupported",
 			"a terminal session is not available through a control service; open it on the daemon of the sandbox's own cluster")
+		return
+	}
+	if s.refuseSession != "" {
+		api.WriteError(w, http.StatusBadRequest, "invalid_request", s.refuseSession)
 		return
 	}
 	conn, buf, err := w.(http.Hijacker).Hijack()

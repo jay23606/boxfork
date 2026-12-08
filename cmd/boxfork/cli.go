@@ -837,9 +837,36 @@ func runCommand(name string, args []string) error {
 	if err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	// Each signal that would end this program ends the work of it instead,
+	// so that a command which made something can take it away again.
+	// boxfork run is that command: the sandbox it made holds a copy of the
+	// person's project, and SIGHUP alone is a closed window and a lost ssh
+	// connection.
+	ctx, stop := context.Background(), func() {}
+	if catch := catchable(syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT); len(catch) > 0 {
+		ctx, stop = signal.NotifyContext(ctx, catch...)
+	}
 	defer stop()
 	return cmd.run(ctx, c, plain, *asJSON)
+}
+
+// catchable keeps the signals that this process may catch.
+//
+// A process that was started with a signal ignored passes that on to each
+// child, and "nohup boxfork run" asks for a program that a hangup does not
+// end. A signal that this program catches would also leave it with no way
+// out of its own under nohup: the signal it sends itself is ignored too.
+//
+// signal.NotifyContext with no signal at all catches every signal, so the
+// caller must look at the length of the answer.
+func catchable(sigs ...syscall.Signal) []os.Signal {
+	kept := make([]os.Signal, 0, len(sigs))
+	for _, sig := range sigs {
+		if !signal.Ignored(sig) {
+			kept = append(kept, sig)
+		}
+	}
+	return kept
 }
 
 // parseArgs reads flags wherever they stand: before, between or after the

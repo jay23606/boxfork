@@ -9,9 +9,11 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"boxfork/internal/client"
@@ -371,6 +373,14 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 	if err != nil {
 		return err
 	}
+	// A closed output must not end this command: the clean-up of this
+	// function is what removes the sandbox that the run made, and a sandbox
+	// that is left behind holds a copy of the person's project. The Go
+	// runtime ends a program that writes to a closed standard output or
+	// error output, which "boxfork run ... | head -1" makes; ignored, the
+	// write fails with an error instead and each way out of this function
+	// runs.
+	signal.Ignore(syscall.SIGPIPE)
 	// Before anything exists. A directory that holds something, or a project
 	// that cannot be read, must not cost the person a setup first.
 	if opt.out != "" {
@@ -521,15 +531,24 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 	// The program. Its status is the status of this command, and the end of
 	// it is not the end of this command: the work must come back and the
 	// person must learn where the sandbox is.
-	ran := session(ctx, c, sb.ID, shell, attach{in: os.Stdin, raw: own && *shell.TTY})
+	ran := session(ctx, c, sb.ID, shell, attach{in: os.Stdin, raw: own && *shell.TTY, report: true})
 	var status exitError
 	if ran != nil && !errors.As(ran, &status) {
-		if isUnsupported(ran) {
-			// The daemon holds no session at all, so this address can run
-			// nothing. The sandbox and the snapshot that this run made are
-			// of no use here, and both go.
-			keepSnapshot = false
-			return fmt.Errorf("%w\nboxfork: nothing of this run is left here, because a run is a session and this address holds none", ran)
+		var refused notOpened
+		if errors.As(ran, &refused) {
+			// The daemon never opened the session, so the program never
+			// started and nothing of it is in the sandbox. Decision 25: a
+			// run that fails before the program started leaves nothing, so
+			// the sandbox goes, with --rm and without it.
+			if isUnsupported(ran) {
+				// And this address holds no session at all, so no run here
+				// can ever use the snapshot of this setup either.
+				keepSnapshot = false
+				return fmt.Errorf("%w\nboxfork: nothing of this run is left here, because a run is a session and this address holds none", ran)
+			}
+			// The snapshot of a setup that finished is a whole cache, and
+			// the next run of the same setup uses it.
+			return fmt.Errorf("the session of the program was refused: %w", ran)
 		}
 		// The program never ended by itself: the session was cut short, or
 		// this program was asked to stop. The work is in the sandbox, and

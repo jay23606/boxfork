@@ -64,6 +64,24 @@ func (r *running) wait() outcome {
 	return outcome{r.out.String(), r.errs.String(), r.cmd.ProcessState.ExitCode()}
 }
 
+// waitAtMost waits for the command to end, and gives up after the time a
+// command of a test may take. A command that waits for something which
+// never comes must fail its own test, by name, and not time the whole
+// package out.
+func (r *running) waitAtMost(what string) outcome {
+	r.t.Helper()
+	done := make(chan outcome, 1)
+	go func() { done <- r.wait() }()
+	select {
+	case o := <-done:
+		return o
+	case <-time.After(commandWait):
+		r.cmd.Process.Kill()
+		r.t.Fatalf("%s: boxfork still runs %v later", what, commandWait)
+		return outcome{}
+	}
+}
+
 // lockedBuf lets the test read what the command printed while it still runs.
 type lockedBuf struct {
 	buf *bytes.Buffer

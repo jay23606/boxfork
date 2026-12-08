@@ -101,6 +101,14 @@ func onResize(back func()) (stop func()) {
 // lets the signal end the program as it would have. It stops when stop is
 // called.
 //
+// report changes the last part: the signal does not end the program. The
+// terminal goes back and the program carries on, because the caller has the
+// last word and the person needs it. boxfork run is that caller: it says
+// where the sandbox of the run is, and a signal that ended the process
+// inside the session took that line away. The signal goes back to its
+// default action at once, so a second one ends the program as the first one
+// would have.
+//
 // A deferred call is not enough: a signal this program does not catch ends
 // it at once, and the terminal then keeps the settings of the session. The
 // person is left with a terminal that does not echo what they type.
@@ -122,13 +130,8 @@ func onResize(back func()) (stop func()) {
 // to a closed standard output, which is what "boxfork shell sbx | head -1"
 // does; caught, the write fails with an error instead and the way out of
 // the program runs.
-func onDeath(restore func()) (stop func()) {
-	catch := make([]os.Signal, 0, 5)
-	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGPIPE} {
-		if !signal.Ignored(sig) {
-			catch = append(catch, sig)
-		}
-	}
+func onDeath(restore func(), report bool) (stop func()) {
+	catch := catchable(syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGPIPE)
 	if len(catch) == 0 {
 		// Notify with no signal at all asks for every signal, which is not
 		// what an empty list means here.
@@ -148,10 +151,15 @@ func onDeath(restore func()) (stop func()) {
 					continue
 				}
 				restore()
-				// And now the end the signal would have made, with the
-				// status that belongs to it.
 				signal.Stop(ch)
 				signal.Reset(sig)
+				if report {
+					// The caller has the last word. A second signal now
+					// finds the default action and ends the program.
+					return
+				}
+				// And now the end the signal would have made, with the
+				// status that belongs to it.
 				syscall.Kill(syscall.Getpid(), sig)
 				return
 			}

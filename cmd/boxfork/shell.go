@@ -94,6 +94,13 @@ func askedTerminal(opts *client.ShellOptions) (own bool, err error) {
 	return own, nil
 }
 
+// notOpened is a session that the daemon never opened. The program of it
+// did not start, whatever the reason for the refusal was.
+type notOpened struct{ err error }
+
+func (n notOpened) Error() string { return n.err.Error() }
+func (n notOpened) Unwrap() error { return n.err }
+
 // attach says how this program joins a session.
 type attach struct {
 	// in is what the person types. Nil types nothing and says at once that
@@ -105,6 +112,10 @@ type attach struct {
 	// each change of its size. It holds only where in is a terminal and the
 	// session has one of its own.
 	raw bool
+	// report says that a signal must not end this program while the session
+	// runs: the caller has the last word. boxfork run asks for it, because
+	// the person must learn where the sandbox of the run is.
+	report bool
 	// cols and rows are sizes that a flag gave. A change of this terminal
 	// does not send a value in their place.
 	cols, rows int
@@ -117,7 +128,11 @@ type attach struct {
 func session(ctx context.Context, c *client.Client, id string, opts client.ShellOptions, at attach) error {
 	sh, err := c.Shell(ctx, id, opts)
 	if err != nil {
-		return err
+		// The daemon refused the session, so the program of it never
+		// started. boxfork run tells the two apart: a program that never
+		// started left nothing in the sandbox, and a session that ended
+		// without a status left the work of the program in it.
+		return notOpened{err}
 	}
 	defer sh.Close()
 	// A signal, or anything else that ends the wait, closes the session, so
@@ -140,7 +155,7 @@ func session(ctx context.Context, c *client.Client, id string, opts client.Shell
 		// On every way out: the end of the program, a signal, a lost
 		// connection, or an error of this program's own.
 		defer restore()
-		stopSignals := onDeath(restore)
+		stopSignals := onDeath(restore, at.report)
 		defer stopSignals()
 		// A size that a flag gave is the size of the session, and a change
 		// of this terminal does not take it away. With both given there is
@@ -223,10 +238,10 @@ func session(ctx context.Context, c *client.Client, id string, opts client.Shell
 	if ctx.Err() != nil {
 		// This program is what ended, and it closed the session on its way.
 		// The sandbox is not what went, so the message must not say it was.
-		return errors.New("boxfork shell was asked to stop, so the session is closed; the daemon ends the program of the session in the sandbox")
+		return errors.New("this program was asked to stop, so the session is closed; the daemon ends the program of the session in the sandbox")
 	}
 	if writeErr != nil {
-		return fmt.Errorf("what the program wrote could not be given to the output of boxfork shell: %w", writeErr)
+		return fmt.Errorf("what the program wrote could not be given to the output of this program: %w", writeErr)
 	}
 	return readErr
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -352,30 +353,105 @@ func TestRunLeavesNothingWhereASessionIsRefused(t *testing.T) {
 	}
 }
 
-// An interrupt during the setup leaves no sandbox and no half-made cache.
-// A person who presses Ctrl-C must not come back to a snapshot that holds
-// a setup which never finished.
-func TestRunLeavesNothingWhenItIsInterruptedDuringTheSetup(t *testing.T) {
-	c, s := newStub(t, func(s *stub) {
-		s.hold = make(chan struct{})
-		s.setupOut = "installing the program\n"
-	})
-	r := c.start("run", "--no-copy", "--image", "python:3.12", "--setup", "take a long time", "--", "the-program")
-	// The setup is running once the stub has the line. Nothing is waited
-	// for that does not come: the test fails by name in a few seconds.
-	if !await(t, func() bool { return len(s.setups()) > 0 }) {
-		t.Fatal("the setup did not start")
+// Each signal that would end boxfork run during the setup or the copy runs
+// the clean-up instead: the sandbox the run made goes, and no half-made
+// cache stays. SIGHUP alone is a closed window and a lost ssh connection,
+// and SIGQUIT and SIGPIPE ended the command with no word at all.
+func TestEachSignalDuringTheSetupLeavesNothing(t *testing.T) {
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT} {
+		t.Run(sig.String(), func(t *testing.T) {
+			// This process must catch the signal, so that the child has the
+			// default action for it and not the "ignore" of a nohup.
+			defaultSignals(t, sig)
+			c, s := newStub(t, func(s *stub) {
+				s.hold = make(chan struct{})
+				s.setupOut = "installing the program\n"
+			})
+			r := c.start("run", "--no-copy", "--timeout", "0", "--image", "python:3.12", "--setup", "take a long time", "--", "the-program")
+			if !await(t, func() bool { return len(s.setups()) > 0 }) {
+				t.Fatal("the setup did not start")
+			}
+			if err := r.cmd.Process.Signal(sig); err != nil {
+				t.Fatal(err)
+			}
+			o := r.waitAtMost(sig.String() + " during the setup")
+			if o.status == 0 {
+				t.Errorf("the run ended with 0 after %v:\n%s", sig, o.stderr)
+			}
+			if len(s.snaps()) != 0 {
+				t.Errorf("%v during the setup kept a cache: %v", sig, s.snaps())
+			}
+			if len(s.kills()) != 1 || s.kills()[0] != s.ids()[0] {
+				t.Errorf("%v removed %v, want the one sandbox %v", sig, s.kills(), s.ids())
+			}
+		})
 	}
-	if err := r.cmd.Process.Signal(syscall.SIGINT); err != nil {
+}
+
+// An output that nobody reads any more must not end the command either: the
+// clean-up is what takes the sandbox away. "boxfork run ... 2>&1 | head -1"
+// is that case, and the Go runtime ends a program that writes to a closed
+// standard output or error output.
+func TestAClosedOutputDuringTheCopyStillRemovesTheSandbox(t *testing.T) {
+	c, s := newStub(t, func(s *stub) { s.writeFails = true })
+	reader, writer, err := os.Pipe()
+	if err != nil {
 		t.Fatal(err)
 	}
-	o := r.wait()
-	close(s.hold)
-	if o.status == 0 {
-		t.Fatalf("an interrupted run gave status 0\nstderr: %q", o.stderr)
+	// Closed before the command starts: every write of it then finds a pipe
+	// with no reader.
+	reader.Close()
+	cmd := exec.Command(os.Args[0], "run", "--dir", project(t), "--image", "python:3.12", "--", "the-program")
+	cmd.Env = c.env
+	cmd.Stdin = strings.NewReader("")
+	cmd.Stdout, cmd.Stderr = writer, writer
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
 	}
-	if len(s.snaps()) != 0 {
-		t.Errorf("an interrupted setup was kept as a cache: %v", s.snaps())
+	writer.Close()
+	t.Cleanup(func() { cmd.Process.Kill() })
+	awaitEnd(t, cmd, "a run whose output nobody reads")
+	if len(s.kills()) != 1 || s.kills()[0] != s.ids()[0] {
+		t.Errorf("the run removed %v, want the one sandbox %v", s.kills(), s.ids())
+	}
+}
+
+// A session that the daemon refuses is a program that never started, and
+// decision 25 says that such a run leaves nothing. The message must not say
+// that the program did not end by itself, because it never began.
+func TestASessionTheDaemonRefusesLeavesNoSandbox(t *testing.T) {
+	c := newCLI(t)
+	o := c.run("run", "--rm", "--no-copy", "--image", "python:3.12", "--env", "BOXFORK_SESSION=x", "--", "the-program")
+	if o.status != 1 {
+		t.Fatalf("a refused session: %+v", o)
+	}
+	if left := c.d.Manager.List(); len(left) != 0 {
+		t.Errorf("a refused session left %d sandboxes: %+v", len(left), left)
+	}
+	if strings.Contains(o.stderr, "did not end by itself") {
+		t.Errorf("the message says the program did not end although it never started:\n%s", o.stderr)
+	}
+	if !strings.Contains(o.stderr, "refused") {
+		t.Errorf("the message does not say that the session was refused:\n%s", o.stderr)
+	}
+}
+
+// The snapshot of a setup that finished is a whole cache, so a session that
+// the daemon refuses keeps it. Only an address that holds no session at all
+// takes the snapshot away with the sandbox.
+func TestARefusedSessionKeepsTheCacheOfASetupThatFinished(t *testing.T) {
+	c, s := newStub(t, func(s *stub) { s.refuseSession = "the daemon is stopping" })
+	o := c.run("run", "--no-copy", "--image", "python:3.12", "--setup", "install it", "--", "the-program")
+	if o.status != 1 {
+		t.Fatalf("a refused session: %+v", o)
+	}
+	if len(s.snaps()) != 1 {
+		t.Fatalf("snapshots taken: %v", s.snaps())
+	}
+	for _, r := range s.all() {
+		if r.method == "DELETE" && strings.HasPrefix(r.path, "/v1/snapshots/") {
+			t.Error("the cache of a setup that finished was deleted")
+		}
 	}
 	if len(s.kills()) != 1 || s.kills()[0] != s.ids()[0] {
 		t.Errorf("removed %v, want the one sandbox %v", s.kills(), s.ids())
