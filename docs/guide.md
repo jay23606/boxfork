@@ -156,6 +156,8 @@ A terminal is not a command. These are the differences from `boxfork exec`:
 - The program in the sandbox gets a terminal of its own. Thus `vim`, `top` and a shell prompt work.
 - `Ctrl-C` goes to the program in the sandbox and not to `boxfork`.
 - The two outputs of the program come back as one stream, because a terminal joins them.
+  Both go to your standard output, so `2> errors.txt` catches nothing in such a session.
+  Give `--no-tty` to keep the two outputs apart.
 - The size of your terminal goes to the sandbox, also each time you change the size of your window.
 - The exit status of `boxfork shell` is the exit status of the program.
 
@@ -166,8 +168,13 @@ A session also works with a pipe or a file for its input:
 ```sh
 $ printf 'ls /etc | wc -l\n' | boxfork shell "$sb"
 94
-$ boxfork shell "$sb" -- make 2> errors.txt
+$ boxfork shell --no-tty "$sb" -- make 2> errors.txt
 ```
+
+`boxfork shell` asks for a terminal whenever its own standard input is one, and your keyboard is one.
+Where its output goes does not change that, and a command after the two dashes does not change it either.
+Thus the second example gives `--no-tty`.
+A terminal in the sandbox joins the two outputs of the program, so `errors.txt` stays empty without the flag.
 
 The program then gets no terminal, as with `ssh` without `-t`. Thus:
 

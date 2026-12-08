@@ -7,8 +7,8 @@
 #   BOXFORK_URL=http://127.0.0.1:7070 BOXFORK_API_KEY=abx_... \
 #     python3 -I shell_pty.py <check> <sandbox>
 #
-# The checks are size, notty, closedout, resize, winch, interrupt, restore,
-# exitcode and killed. The client runs in a session of its own with the pseudo-terminal
+# The checks are size, notty, errfile, closedout, resize, winch, interrupt,
+# restore, exitcode and killed. The client runs in a session of its own with the pseudo-terminal
 # as its controlling terminal, as it does for a person, so a change of the
 # size gives it SIGWINCH from the kernel.
 #
@@ -20,9 +20,11 @@ import os
 import pty
 import re
 import select
+import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import termios
 import time
 
@@ -346,6 +348,51 @@ def check_notty(sandbox):
         session.close()
 
 
+def check_err_file(sandbox):
+    """The documented example at a keyboard: the error output in a file.
+
+    "boxfork shell --no-tty <sandbox> -- make 2> errors.txt", typed as the
+    guide and the CLI reference print it. The input of the client is a
+    terminal and its error output is a file, so --no-tty is what keeps the
+    two outputs of the program apart. The program here stands for make: it
+    writes one line to each of its two outputs. Without the flag the session
+    has a terminal, that terminal joins the two outputs, and the file stays
+    empty.
+    """
+    work = tempfile.mkdtemp()
+    out_path = os.path.join(work, "out.txt")
+    err_path = os.path.join(work, "errors.txt")
+    master, slave = pty.openpty()
+    set_size(slave, 80, 24)
+    before = termios.tcgetattr(slave)
+    program = 'printf "O:%s\\n" out; printf "E:%s\\n" err >&2; exit 2'
+    with open(out_path, "wb") as out_file, open(err_path, "wb") as err_file:
+        proc = subprocess.Popen(
+            [BOXFORK, "shell", "--no-tty", sandbox, "--", "/bin/sh", "-c", program],
+            stdin=slave, stdout=out_file, stderr=err_file,
+            close_fds=True, preexec_fn=own_terminal,
+        )
+    try:
+        end = time.monotonic() + WAIT
+        while proc.poll() is None:
+            if time.monotonic() > end:
+                raise TimeoutError("boxfork shell did not end")
+            time.sleep(0.1)
+        out("status", proc.returncode)
+        out("raw_at_the_end", "no" if termios.tcgetattr(slave) == before else "yes")
+        with open(err_path) as f:
+            out("err", f.read().replace("\r", "").replace("\n", " ").strip())
+        with open(out_path) as f:
+            out("out", f.read().replace("\r", "").replace("\n", " ").strip())
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        for fd in (master, slave):
+            os.close(fd)
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def check_closed_output(sandbox):
     """The client ends when the reader of its output goes away.
 
@@ -397,6 +444,7 @@ def check_closed_output(sandbox):
 CHECKS = {
     "size": check_size,
     "notty": check_notty,
+    "errfile": check_err_file,
     "closedout": check_closed_output,
     "resize": check_resize,
     "winch": check_winch,

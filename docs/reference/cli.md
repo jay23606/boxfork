@@ -303,10 +303,15 @@ Your own standard input decides, and `--tty` or `--no-tty` decides in its place:
 | A terminal | Gets a terminal |
 | A pipe or a file | Gets no terminal |
 
+Only your standard input decides.
+Where your standard output and your standard error output go does not decide, and a command after the two dashes does not decide either.
+`ssh` gives no terminal when a command is on its line; this command does, unless you give `--no-tty`.
+
 With a terminal in the sandbox:
 
 - The program gets a terminal of its own. Thus a shell prompt, `vim` and `top` work.
 - The terminal joins the two outputs of the program. Both go to your standard output.
+  Thus `2> errors.txt` catches nothing in such a session. Give `--no-tty` to keep the two outputs apart.
 - The size of the terminal goes to the sandbox at the start, and again at each change of it.
 - `Ctrl-C` goes to the program in the sandbox, not to `boxfork`. The terminal of the sandbox makes the signal from it.
 - The end of your input becomes the end-of-file character, which is what a person presses to end a shell.
@@ -350,8 +355,11 @@ $ boxfork shell sbx_k3v7q2mzj5xw4n6a -- python3
 
 $ printf 'ls /etc | wc -l\n' | boxfork shell sbx_k3v7q2mzj5xw4n6a
 
-$ boxfork shell sbx_k3v7q2mzj5xw4n6a -- make 2> errors.txt
+$ boxfork shell --no-tty sbx_k3v7q2mzj5xw4n6a -- make 2> errors.txt
 ```
+
+The last example gives `--no-tty` because it is typed at a keyboard, which is a terminal.
+Without the flag the session has a terminal, that terminal joins the two outputs of `make`, and `errors.txt` stays empty.
 
 The exit status of `boxfork shell`:
 

@@ -555,7 +555,7 @@ It also makes sure that five pages of the site answer with 200.
 | Warm pool | `pool.sh`: all sections. `journey.sh` 9: a create through the SDK gets a container that ran before the request. |
 | Kept connection | `conn.sh`: all sections. |
 | Terminal session | `shell.sh`: all sections. A session through a pipe, a session on a real pseudo-terminal, the size and a change of it, SIGWINCH, Ctrl-C, the settings of the client's terminal, the exit status, a kill under a session, a suspended sandbox that wakes, and a client that goes away. |
-| Session without a terminal | `shell.sh` 1, 1a, 1b and 1c: the two outputs apart, every byte of a binary file, a large output whole, and a pipe that ends while a command still runs. |
+| Session without a terminal | `shell.sh` 1, 1a, 1b and 1c: the two outputs apart, every byte of a binary file, a large output whole, and a pipe that ends while a command still runs. Section 1c also runs the documented example `boxfork shell --no-tty <sandbox> -- make 2> errors.txt` at a keyboard, and reads the file. |
 | The input of a session | `shell.sh` 1d: a paste of one mebibyte arrives whole, with its checksum, and a script of 300 KB on a pipe into `--tty` ends the session. |
 | The terminal of the person | `shell.sh` 5, 5a and 5b: raw mode with a terminal in the sandbox, the line discipline that stays with `--no-tty`, and an output whose reader goes away while the program writes. |
 | The end of a session | `shell.sh` 10, 10a, 10b and 10c: a client that goes away, one that goes away while the program writes to its error output, an image without `tr` and `grep`, and a restart of the daemon. |

@@ -639,7 +639,7 @@ The first question was thus whether a session goes that way.
   That is where the character belongs: the terminal of the sandbox is what reads it as the end of an input.
 - **The two outputs apart, without a terminal.** The engine puts them on one stream with a header on each chunk, and the daemon keeps that one stream.
   `ExecStream.Next` gives one chunk at a time with the output it came from, and one reader of the daemon carries both.
-  A program has two outputs. `boxfork shell sbx -- make 2> errors.txt` must work as it does over `ssh`.
+  A program has two outputs. `boxfork shell --no-tty sbx -- make 2> errors.txt` must keep them apart, as `ssh` without `-t` does.
 
   Two streams were the first build, fed by a goroutine of the engine driver. That goroutine had no way out.
   A client that left while the program wrote to its error output stopped that write for good.
@@ -669,6 +669,12 @@ The first question was thus whether a session goes that way.
 
 **Cost.**
 
+- Only the standard input of the CLI chooses the kind of session.
+  Where its outputs go does not, and neither does a command on its line.
+  `ssh` chooses the other way for the second one: a command on its line gives a session without a terminal.
+  Thus a person at a keyboard gives `--no-tty` to keep the two outputs of a program apart.
+  The same line without the flag has a terminal, which joins the two outputs, and a file for the error output stays empty.
+  The examples in [guide.md](guide.md) and [reference/cli.md](reference/cli.md) give the flag, and a check of [../scripts/proof/shell.sh](../scripts/proof/shell.sh) runs the one with the file.
 - The route is the one route that is not a request and an answer. `curl` cannot drive it, and a proxy in front of the daemon must pass an upgrade through.
 - The SDKs do not have it. A client in a different language must speak the frames.
 - A control service cannot carry it. Each other call there is one request and one answer, which the service forwards or reads whole.

@@ -160,6 +160,20 @@ lacks "and the two do not mix" "$(cat "$T/out")" "E:err"
 # A terminal joins them, as a terminal does.
 out="$(printf 'printf "O:%%s\\n" out; printf "E:%%s\\n" err >&2; exit 0\n' | bx shell --tty "$sb" 2>/dev/null)"
 has "a terminal joins the two outputs into one" "$out" "E:err"
+# The example that the guide and the CLI reference print, run as it is
+# printed and at a keyboard: "boxfork shell --no-tty <sandbox> -- make
+# 2> errors.txt". The defect this proves: the example without the flag
+# opens a session with a terminal, because the client reads only its own
+# standard input, and the file then stays empty.
+if pty errfile "$sb"; then
+	has "the documented example puts the error output in the file" "$(ptyfield err)" "E:err"
+	lacks "and the file holds nothing of the output" "$(ptyfield err)" "O:out"
+	has "the output of the program is the standard output" "$(ptyfield out)" "O:out"
+	same "the status of the program reaches the client" "$(ptyfield status)" 2
+	same "and the terminal of the person is as it was" "$(ptyfield raw_at_the_end)" "no"
+else
+	bad "the documented example with a file for the error output, at a keyboard"
+fi
 
 echo "== 1d. a paste of one mebibyte arrives whole"
 # The defect this proves: the queue to the program held one frame and
