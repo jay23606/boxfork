@@ -170,9 +170,9 @@ type record struct {
 	resetDone chan struct{}
 	// hangUps are the marks of terminal sessions whose processes are still
 	// to be ended in this sandbox. No command runs in a paused sandbox, so
-	// a hangup for one waits here until the sandbox resumes. It does not
-	// outlive the daemon: a daemon that starts takes each session it finds
-	// in a sandbox for a leftover of the daemon before it.
+	// a hangup for a session that lost its client waits here until the
+	// sandbox resumes. Each mark names one session of this daemon, and the
+	// list does not outlive the daemon.
 	hangUps []string
 	// conn is the connection commands are sent down while they follow one
 	// another; see kept.go. connGate is held while it is opened. noConnIn is
@@ -702,63 +702,7 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 	}
 	// Temporary snapshots whose last sandbox went while the daemon was down.
 	m.sweepSnapshots(ctx)
-	m.endLeftoverSessions(ctx)
 	return m, nil
-}
-
-// endLeftoverSessions ends the terminal sessions that a daemon before this
-// one left in the sandboxes that still run. Such a session has no client
-// left: its connection went with that daemon, while the engine kept the
-// terminal of the exec open, so nothing in the sandbox saw a hangup. A
-// process of it would keep its sandbox from being suspended until the
-// sandbox timed out.
-//
-// It runs before the daemon answers a request, so that no hangup of it can
-// reach a session of this daemon. A paused sandbox takes no command, so its
-// hangup waits for the resume.
-func (m *Manager) endLeftoverSessions(ctx context.Context) {
-	type target struct {
-		id     string
-		paused bool
-	}
-	var targets []target
-	m.mu.Lock()
-	for id, rec := range m.boxes {
-		if rec.ContainerID == "" || rec.State == StateSuspended {
-			continue
-		}
-		if rec.State == StatePaused {
-			rec.addHangUp(EverySession)
-			continue
-		}
-		targets = append(targets, target{id: id})
-	}
-	m.mu.Unlock()
-	if len(targets) == 0 {
-		return
-	}
-	// One exec in each sandbox, and several sandboxes at a time: a host with
-	// many sandboxes must not wait for them one after the other.
-	const atOnce = 8
-	var wg sync.WaitGroup
-	room := make(chan struct{}, atOnce)
-	for _, t := range targets {
-		wg.Add(1)
-		room <- struct{}{}
-		go func(id string) {
-			defer wg.Done()
-			defer func() { <-room }()
-			if err := m.HangUp(ctx, id, EverySession); err != nil {
-				m.cfg.Log.Warn("what a terminal session of an earlier daemon left running could not be ended", "sandbox", id, "error", err)
-				m.mu.Lock()
-				if rec, ok := m.boxes[id]; ok {
-					rec.addHangUp(EverySession)
-				}
-				m.mu.Unlock()
-			}
-		}(t.id)
-	}
-	wg.Wait()
 }
 
 // runsOn reports whether a sandbox holds each of the GPUs.

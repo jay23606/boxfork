@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -50,28 +51,23 @@ const (
 // variable. HangUp does that.
 const SessionEnv = "BOXFORK_SESSION"
 
-// EverySession is the mark of every terminal session of a sandbox: the
-// name of the variable with no value. A daemon that starts uses it, because
-// each session it finds in a running sandbox is one a daemon before it
-// left there.
-const EverySession = SessionEnv + "="
-
 // hangUpShell ends what a session left running in a sandbox whose helper
 // does not have the hangup command: one of an earlier build.
 //
 // It reads the environment of each process and sends the hangup to those
 // that carry the mark. It needs tr and grep, which an image does not have
 // to have, so it says when they are missing: a hangup that could not be
-// sent must not be reported as done.
+// sent must not be reported as done. A directory with no process in it is
+// not a process table, and it says that as well.
 //
 // The redirection of the error output comes before the one of the input, so
 // that a process that ends while the loop runs prints nothing.
 const hangUpShell = `for p in tr grep; do command -v $p >/dev/null 2>&1 || ` +
 	`{ echo "this image has no $p, so the hangup of an older helper could not be sent" >&2; exit 1; }; done; ` +
-	`for d in /proc/[0-9]*; do case "$BOXFORK_HANGUP" in ` +
-	`*=) tr '\0' '\n' 2>/dev/null < "$d/environ" | grep -q "^$BOXFORK_HANGUP" && kill -HUP "${d#/proc/}" 2>/dev/null ;; ` +
-	`*) tr '\0' '\n' 2>/dev/null < "$d/environ" | grep -qxF "$BOXFORK_HANGUP" && kill -HUP "${d#/proc/}" 2>/dev/null ;; ` +
-	`esac; done; exit 0`
+	`found=0; for d in /proc/[0-9]*; do [ -d "$d" ] || continue; found=1; ` +
+	`tr '\0' '\n' 2>/dev/null < "$d/environ" | grep -qxF "$BOXFORK_HANGUP" && kill -HUP "${d#/proc/}" 2>/dev/null; ` +
+	`done; [ "$found" = 1 ] || ` +
+	`{ echo "this sandbox lists no processes, so the hangup of an older helper could not be sent" >&2; exit 1; }; exit 0`
 
 // hangUpEnv names the variable that carries the mark to the line of shell.
 // It is not SessionEnv: a process of that line must not match itself.
@@ -256,8 +252,8 @@ func (s *Shell) HangUp(ctx context.Context) error {
 	return s.m.HangUp(ctx, s.id, SessionEnv+"="+s.mark)
 }
 
-// HangUp ends the processes that carry mark in a sandbox. mark is one
-// session, such as "BOXFORK_SESSION=term_abc", or EverySession.
+// HangUp ends the processes that carry mark in a sandbox. mark names one
+// session, such as "BOXFORK_SESSION=term_abc".
 //
 // It is best effort for a program that ignores the hangup, as it is on a
 // real terminal that is closed, and the timeout of the sandbox is what ends
@@ -285,19 +281,12 @@ func (m *Manager) HangUp(ctx context.Context, id, mark string) error {
 	return nil
 }
 
-// addHangUp records a hangup to send once the sandbox can take one. The
-// mark of every session covers each other mark, so it replaces them.
+// addHangUp records a hangup to send once the sandbox can take one.
 //
 // The caller holds the manager's lock.
 func (rec *record) addHangUp(mark string) {
-	if mark == EverySession {
-		rec.hangUps = []string{mark}
+	if slices.Contains(rec.hangUps, mark) {
 		return
-	}
-	for _, had := range rec.hangUps {
-		if had == mark || had == EverySession {
-			return
-		}
 	}
 	rec.hangUps = append(rec.hangUps, mark)
 }
@@ -313,9 +302,8 @@ func (rec *record) takeHangUps() []string {
 }
 
 // sendPendingHangUps ends what the sessions of a sandbox left running, for
-// each hangup that waited for the sandbox to be able to take one. It is
-// called after a resume and after a daemon finds a sandbox that a daemon
-// before it left running.
+// each hangup that waited for the sandbox to be able to take one. A resume
+// calls it: no command runs in a paused sandbox.
 func (m *Manager) sendPendingHangUps(ctx context.Context, id string) {
 	m.mu.Lock()
 	rec, ok := m.boxes[id]

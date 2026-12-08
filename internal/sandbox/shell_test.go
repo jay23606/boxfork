@@ -565,10 +565,11 @@ func TestAHangUpForAPausedSandboxWaitsForTheResume(t *testing.T) {
 	}
 }
 
-// A daemon that starts ends the sessions that a daemon before it left in a
-// sandbox that still runs. Such a session has no client left, and a process
-// of it would keep its sandbox from being suspended.
-func TestADaemonThatStartsEndsTheSessionsOfTheDaemonBeforeIt(t *testing.T) {
+// A daemon that starts sends no hangup, and neither does the resume of a
+// sandbox that no hangup waits for. A job that a session left in the
+// background carries the mark of that session for as long as it runs, so a
+// hangup at the start would end work that a user meant to leave running.
+func TestADaemonThatStartsSendsNoHangUp(t *testing.T) {
 	e := setup(t, 0, nil)
 	ctx := context.Background()
 	runs := mustCreate(t, e.m, CreateRequest{})
@@ -587,20 +588,55 @@ func TestADaemonThatStartsEndsTheSessionsOfTheDaemonBeforeIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	calls := e.eng.HangUps()
-	if len(calls) != 1 || calls[0].Container != containerOf(t, e, runs.ID) || calls[0].Mark != EverySession {
-		t.Fatalf("the daemon sent %+v, want one hangup of %s in %s", calls, EverySession, runs.ID)
+	if calls := e.eng.HangUps(); len(calls) != 0 {
+		t.Fatalf("a daemon that started sent %+v, want none", calls)
 	}
-	if open := e.eng.TTYsOpen(); open != 1 {
-		t.Fatalf("%d terminals are open after the daemon started, want 1", open)
+	if open := e.eng.TTYsOpen(); open != 2 {
+		t.Fatalf("%d terminals are open after the daemon started, want 2", open)
 	}
 
-	// The paused sandbox takes no command. Its resume ends what was left.
-	if _, err := m2.Resume(ctx, paused.ID); err != nil {
-		t.Fatal(err)
+	// And a resume sends none: no session of these sandboxes lost its
+	// client while the sandbox was paused.
+	for _, id := range []string{paused.ID, runs.ID} {
+		if _, err := m2.Resume(ctx, id); err != nil {
+			t.Fatalf("resuming %s: %v", id, err)
+		}
 	}
-	if open := e.eng.TTYsOpen(); open != 0 {
-		t.Fatalf("%d terminals are open after the resume, want 0", open)
+	if calls := e.eng.HangUps(); len(calls) != 0 {
+		t.Fatalf("a resume sent %+v, want none", calls)
+	}
+	if open := e.eng.TTYsOpen(); open != 2 {
+		t.Fatalf("%d terminals are open after the resumes, want 2", open)
+	}
+}
+
+// A daemon that starts makes no call to the engine for each sandbox it
+// finds. One sandbox whose exec the engine does not start must not hold the
+// whole API down, and a cluster on Kubernetes must not pay one exec a pod.
+func TestADaemonThatStartsMakesNoCallInEachSandbox(t *testing.T) {
+	e := setup(t, 0, nil)
+	mustCreate(t, e.m, CreateRequest{})
+	execs := e.eng.Execs()
+	// An exec that the engine never starts, as a container with a hung
+	// shim gives.
+	e.eng.BeforeExec = func(ctx context.Context, _ engine.ExecSpec) error {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	started := make(chan struct{})
+	go func() {
+		New(ctx, e.cfg)
+		close(started)
+	}()
+	select {
+	case <-started:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the daemon has not started 20s after one sandbox's exec hung")
+	}
+	if got := e.eng.Execs(); got != execs {
+		t.Fatalf("a daemon that started made %d execs, want none", got-execs)
 	}
 }
 

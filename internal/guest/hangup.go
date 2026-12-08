@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -23,9 +24,8 @@ import (
 // answered that it had ended a session when it had ended nothing.
 //
 // The daemon says which processes with one environment entry, such as
-// "BOXFORK_SESSION=term_abc". An entry with no value, "BOXFORK_SESSION=",
-// is every session of the sandbox, which is how a daemon ends the sessions
-// that a daemon before it left there.
+// "BOXFORK_SESSION=term_abc". One hangup is for one session: the daemon
+// sends it when that session ends and its program does not.
 
 // The first word of the answer of the hangup command.
 const (
@@ -52,11 +52,11 @@ func runHangUp(args []string, out, errOut io.Writer) int {
 		fmt.Fprintln(errOut, "usage: guest hangup <NAME>=<value>")
 		return 2
 	}
-	name, _, ok := strings.Cut(args[0], "=")
-	if !ok || name == "" {
-		// A mark that is not an entry could match every process of the
+	name, value, ok := strings.Cut(args[0], "=")
+	if !ok || name == "" || value == "" {
+		// A mark that names no session could match every process of the
 		// sandbox, and the hangup would end the sandbox's own work.
-		fmt.Fprintf(errOut, "guest: %q is not an environment entry; it must be <NAME>=<value>\n", args[0])
+		fmt.Fprintf(errOut, "guest: %q is not the environment entry of one session; it must be <NAME>=<value>\n", args[0])
 		return 2
 	}
 	n, err := hangUpProcs(args[0])
@@ -69,8 +69,7 @@ func runHangUp(args []string, out, errOut io.Writer) int {
 }
 
 // hangUpIn sends the hangup to each process under dir whose environment has
-// the entry mark, and reports how many got it. A mark with no value, such as
-// "BOXFORK_SESSION=", matches any value of that name.
+// the entry mark, and reports how many got it.
 //
 // The first process is left alone, because the sandbox ends with it, and so
 // is the caller, which carries the mark when the daemon runs this for a
@@ -125,23 +124,9 @@ func environOf(raw []byte) []string {
 // each session a mark such as "BOXFORK_SESSION=term_abc", and the program
 // of the session carries it, as does every process that program starts.
 //
-// A mark with no value, such as "BOXFORK_SESSION=", is every session.
-//
 // The helper matches the environment of a process with this, and the test
 // engine matches the environment of a session with it as well, so that the
 // two agree on what one hangup ends.
 func MarkedBy(env []string, mark string) bool {
-	name, value, _ := strings.Cut(mark, "=")
-	for _, entry := range env {
-		if value == "" {
-			if strings.HasPrefix(entry, name+"=") {
-				return true
-			}
-			continue
-		}
-		if entry == mark {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(env, mark)
 }

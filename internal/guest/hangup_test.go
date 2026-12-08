@@ -65,31 +65,6 @@ func TestHangUpFindsTheProcessesOfOneSession(t *testing.T) {
 	}
 }
 
-// A mark with no value stands for every session: it is how a daemon ends
-// the sessions that a daemon before it left in a sandbox.
-func TestHangUpWithoutAValueFindsEverySession(t *testing.T) {
-	procs := map[string][]string{
-		"1":  {"PATH=/usr/bin"},
-		"42": {"PATH=/usr/bin"},
-		"17": {mark},
-		"19": {"MARK=term_two"},
-		"20": {"MARKED=term_three"},
-		"21": {"MARK="},
-	}
-	var killed []int
-	n, err := hangUpIn(environs(t, procs), 42, "MARK=", func(pid int) error {
-		killed = append(killed, pid)
-		return nil
-	})
-	if err != nil || n != 3 {
-		t.Fatalf("it reported %d processes (%v), want 3", n, err)
-	}
-	sort.Ints(killed)
-	if len(killed) != 3 || killed[0] != 17 || killed[1] != 19 || killed[2] != 21 {
-		t.Fatalf("the hangup went to %v, want [17 19 21]", killed)
-	}
-}
-
 // The first process of a sandbox and the helper itself never get the
 // hangup: the sandbox would go with its first process.
 func TestHangUpLeavesTheFirstProcessAndItself(t *testing.T) {
@@ -185,7 +160,8 @@ func TestTheHangUpCommandRefusesAMarkItCannotUse(t *testing.T) {
 	hangUpProcs = func(string) (int, error) { tried++; return 0, nil }
 
 	var out, errOut bytes.Buffer
-	for _, args := range [][]string{{"hangup"}, {"hangup", ""}, {"hangup", "no-equals-sign"}, {"hangup", "=a"}, {"hangup", "a", "b"}} {
+	// A mark with no value would match every session of the sandbox.
+	for _, args := range [][]string{{"hangup"}, {"hangup", ""}, {"hangup", "no-equals-sign"}, {"hangup", "=a"}, {"hangup", "MARK="}, {"hangup", "a", "b"}} {
 		out.Reset()
 		errOut.Reset()
 		if code := Main(args, nil, &out, &errOut); code != 2 {
