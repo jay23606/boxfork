@@ -289,6 +289,8 @@ Rules:
   It does this before a sandbox exists.
 - **The timeout is short.** Without `--timeout`, the sandbox gets the default timeout of the daemon, which is `5m`.
   The timeout ends the session and the program. Give `--timeout 2h` for a long session.
+  Without `--timeout`, and where the new sandbox goes in less than 30 minutes, the command writes one line about it.
+  That line comes before the setup, so you can stop the command with `Ctrl-C` and give a timeout.
 - The command writes each line of its own, and the output of the setup, on the standard error output.
   The output of the program is the output of the command.
 

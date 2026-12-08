@@ -212,6 +212,11 @@ func findCache(ctx context.Context, c *client.Client, mark string) (string, erro
 // where the project goes in the sandbox, and where the program starts.
 const workDir = "/work"
 
+// shortRun is the life of a sandbox below which the command says so at the
+// start. A person who talks to an agent needs hours, and the default of a
+// daemon is five minutes.
+const shortRun = 30 * time.Minute
+
 // Copying a project is one request for each file, as boxfork cp is. A very
 // large directory is thus slow, and a person who gave the wrong directory
 // must not wait for it with no end in sight. These bounds refuse such a
@@ -457,6 +462,16 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 	sb, err := c.Create(ctx, create)
 	if err != nil {
 		return err
+	}
+	// The timeout of the sandbox ends the session and the program with it,
+	// and the default of a daemon is five minutes, which is nothing for a
+	// person who talks to an agent. The person learns it here, before the
+	// setup, while a Ctrl-C still costs nothing.
+	if create.TimeoutSeconds == nil && sb.ExpiresAt != nil {
+		if left := time.Until(*sb.ExpiresAt); left < shortRun {
+			fmt.Fprintf(os.Stderr, "boxfork: %s goes in %v, which is the timeout of this daemon; give --timeout 2h for a session that lasts\n",
+				sb.ID, left.Round(time.Second))
+		}
 	}
 	// From here a sandbox exists. keepSandbox and keepSnapshot say what this
 	// run leaves behind, and both start false: a run that fails before the

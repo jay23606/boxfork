@@ -175,6 +175,7 @@ What to expect:
   Without the key the command writes one line and goes on, so an agent can ask for a login of its own.
 - **Give `--timeout`.** Without it the sandbox gets the default timeout of the daemon, which is 5 minutes.
   That is short for an agent, and the timeout ends the session. `--timeout 2h` gives a long session.
+  The command writes one line at the start when the sandbox goes soon, before it installs anything.
 - **The work is in the sandbox at the end.** The command keeps the sandbox and writes the command that gets the work.
   `--out ./work` copies `/work` to a directory of your machine instead, and `--rm` then removes the sandbox.
 - **The copy is a copy.** The command copies this directory, `.git` included, to `/work`.

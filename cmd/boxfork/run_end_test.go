@@ -42,6 +42,33 @@ func TestRunKeepsTheSandboxAndSaysWhereTheWorkIs(t *testing.T) {
 	}
 }
 
+// The timeout of the daemon ends the session of an agent with it, and five
+// minutes is the default of a daemon. A run that did not ask for a timeout
+// says so at the start, before the setup, and not only at the end.
+func TestRunSaysWhenTheSandboxGoesSoon(t *testing.T) {
+	c, _ := newStub(t, func(s *stub) { s.expires = 5 * time.Minute })
+	o := c.run("run", "--no-copy", "--image", "python:3.12", "--", "the-program")
+	if o.status != 0 {
+		t.Fatalf("the run: %+v", o)
+	}
+	for _, want := range []string{"goes in 5m", "--timeout"} {
+		if !strings.Contains(o.stderr, want) {
+			t.Errorf("the start does not say %q:\n%s", want, o.stderr)
+		}
+	}
+	// A timeout that the person gave is the person's own choice, and a long
+	// one needs no word either.
+	o = c.run("run", "--no-copy", "--timeout", "5m", "--image", "python:3.12", "--", "the-program")
+	if strings.Contains(o.stderr, "which is the timeout of this daemon") {
+		t.Errorf("a timeout that was given got a word about it:\n%s", o.stderr)
+	}
+	c2, _ := newStub(t, func(s *stub) { s.expires = 4 * time.Hour })
+	o = c2.run("run", "--no-copy", "--image", "python:3.12", "--", "the-program")
+	if strings.Contains(o.stderr, "which is the timeout of this daemon") {
+		t.Errorf("a long timeout got a word about it:\n%s", o.stderr)
+	}
+}
+
 // A sandbox with no timeout is said to have none.
 func TestRunSaysWhenASandboxNeverEnds(t *testing.T) {
 	c, _ := newStub(t, func(s *stub) {
