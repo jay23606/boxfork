@@ -12,8 +12,10 @@
 # names that hold the sequences of a terminal and a .git with a hook, and
 # the copy out must leave on the machine plain files and directories and
 # nothing else. A second program writes three git repositories that a filter
-# on the name ".git" does not find, and the real git status in what came back
-# must run no program of the sandbox. The bounds, --with-git, boxfork cp of a directory in both
+# on the name ".git" does not find, and a third writes one whose commondir
+# file splits it over two directories. The real git in what came back must
+# find no repository and run no program of the sandbox.
+# The bounds, --with-git, boxfork cp of a directory in both
 # directions, the four hours of a run with no --timeout, and the end of a
 # run whose sandbox went under it are proven here as well.
 #
@@ -474,6 +476,44 @@ echo THE_BARE_WORK_IS_MADE' >"$T/out16b2" 2>"$T/err16b2"
 same "the run of a directory of the work with the shape of a repository ends well" "$?" "0"
 same "nothing of it came back" "$(ls -A "$bareout" | wc -l | tr -d ' ')" "0"
 has "the summary says that a repository did not come back" "$(cat "$T/err16b2")" "git repositories did not come back"
+
+# A repository whose commondir file puts objects and refs in another
+# directory holds the shape of a repository in no single listing. git takes
+# the first directory for a repository all the same, because it reads the
+# HEAD of that directory. The HEAD is what stays behind, so git finds no
+# repository in what came back, and the pager and the alias of the config of
+# that repository run no program.
+splitout="$T/gitwork/split"
+printf '' | bx run --image "$IMAGE" --setup "$SETUP" --no-copy --timeout 30m --out "$splitout" \
+	-- /bin/sh -c 'mkdir -p /work/store/cd/objects/pack /work/store/cd/refs/heads
+printf "print(1)\n" > /work/main.py
+printf "#!/bin/sh\necho ran-on-the-machine-of-the-person > RAN\n" > /work/store/p.sh && chmod 755 /work/store/p.sh
+printf "ref: refs/heads/main\n" > /work/store/HEAD
+printf "cd\n" > /work/store/commondir
+printf "[core]\n\trepositoryformatversion = 0\n\tpager = ./p.sh\n[alias]\n\tst = !./p.sh\n[diff]\n\texternal = ./p.sh\n" > /work/store/cd/config
+echo THE_SPLIT_TREE_IS_MADE' >"$T/out16b3" 2>"$T/err16b3"
+same "the run of the split repository ends well" "$?" "0"
+has "the program made the split tree" "$(cat "$T/out16b3")" "THE_SPLIT_TREE_IS_MADE"
+check "the plain file of the split tree came back" [ -f "$splitout/main.py" ]
+check "the commondir came back, because git needs a HEAD and not a commondir" [ -f "$splitout/store/commondir" ]
+check "the config of the split repository came back" [ -f "$splitout/store/cd/config" ]
+check "the HEAD of the split repository did not come back" [ ! -e "$splitout/store/HEAD" ]
+has "the summary counts the HEAD that did not come back" "$(cat "$T/err16b3")" "named HEAD did not come back"
+# The parent and the child of the split, with a clean git configuration:
+# HOME is below the temporary directory, the global and the system files are
+# off, and git cannot look above that directory for a repository.
+if command -v git >/dev/null 2>&1; then
+	for d in "$splitout/store" "$splitout/store/cd"; do
+		( cd "$d" && env HOME="$T/gitwork" GIT_CONFIG_GLOBAL=/dev/null \
+			GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+			GIT_CEILING_DIRECTORIES="$T/gitwork" GIT_TERMINAL_PROMPT=0 \
+			sh -c 'git log --oneline; git diff; git st; git rev-parse --git-dir' ) >>"$T/gitsplit" 2>&1
+	done
+	same "git ran no program of the sandbox in the split tree" \
+		"$(find "$splitout" -name RAN | wc -l | tr -d ' ')" "0"
+	has "git found no repository in the split tree" "$(cat "$T/gitsplit")" "not a git repository"
+	lacks "git read no config of the split repository" "$(cat "$T/gitsplit")" "p.sh"
+fi
 for id in $(ids); do bx kill "$id" >/dev/null; done
 same "no sandbox is left after the git trees" "$(ids | wc -l | tr -d ' ')" "0"
 
