@@ -222,10 +222,14 @@ func TestRunSaysWhatTheRecipesAre(t *testing.T) {
 			t.Errorf("%v does not say what the recipes are: %q", args, o.stderr)
 		}
 	}
-	// --image with no program is the other mistake of the same kind.
+	// --image with no program is the other mistake of the same kind, and
+	// --setup without an image says which flag is missing.
 	o := c.run("run", "--image", "python:3.12")
 	if o.status != 1 || !strings.Contains(o.stderr, "after --") {
 		t.Errorf("--image with no program: %+v", o)
+	}
+	if o = c.run("run", "--setup", "install it"); o.status != 1 || !strings.Contains(o.stderr, "--setup needs --image") {
+		t.Errorf("--setup without an image: %+v", o)
 	}
 	if list := c.d.Manager.List(); len(list) != 0 {
 		t.Errorf("a wrong line left a sandbox: %+v", list)

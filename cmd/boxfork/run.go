@@ -127,12 +127,11 @@ type spec struct {
 func readSpec(args []string) (spec, error) {
 	byFlags := opt.image != "" || opt.setup != ""
 	switch {
+	case byFlags && opt.image == "":
+		return spec{}, errors.New("--setup needs --image: the image the setup line runs in")
 	case byFlags && len(args) == 0:
 		return spec{}, errors.New("--image and --setup have no program to run; write the program after --, as in: boxfork run --image python:3.12 -- python3")
 	case byFlags:
-		if opt.image == "" {
-			return spec{}, errors.New("--setup needs --image: the image the setup line runs in")
-		}
 		return spec{image: opt.image, setup: opt.setup, argv: args}, nil
 	case len(args) == 0:
 		return spec{}, fmt.Errorf("missing the recipe to run (%s), or --image with the program after --", recipeNames())
