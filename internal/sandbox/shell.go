@@ -204,6 +204,23 @@ func (m *Manager) Shell(ctx context.Context, id string, req ShellRequest) (*Shel
 	l.attach(stream)
 	sh := &Shell{m: m, id: id, container: l.containerID, stream: stream, mark: mark}
 	m.mu.Lock()
+	if m.stopping {
+		// The daemon stopped while the engine started this program, so
+		// EndSessions took its list without this session in it and nothing
+		// would ever end it. The check at the top of Shell cannot see this
+		// one: the stop came after it. The registration below and the list
+		// of EndSessions take the same lock, so a session is either refused
+		// here or known there.
+		m.mu.Unlock()
+		sh.Close()
+		hctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), hangUpWait)
+		herr := sh.HangUp(hctx)
+		cancel()
+		if herr != nil {
+			m.cfg.Log.Warn("a session that opened while the daemon stopped left a program running", "sandbox", id, "error", herr)
+		}
+		return nil, ErrStopping
+	}
 	if m.shells == nil {
 		m.shells = map[*Shell]struct{}{}
 	}

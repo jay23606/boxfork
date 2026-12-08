@@ -800,6 +800,49 @@ func TestASessionIsRefusedWhileTheDaemonStops(t *testing.T) {
 	}
 }
 
+// A session whose request was already past the check at the top of Shell
+// when the daemon stopped is ended all the same. EndSessions takes its list
+// under the lock that registers a session, so such a session is either
+// refused or known, and never a program that nobody ends.
+func TestASessionThatOpensWhileTheDaemonStopsIsEndedAtOnce(t *testing.T) {
+	e := setup(t, 0, nil)
+	ctx := context.Background()
+	sb := mustCreate(t, e.m, CreateRequest{})
+	// The engine is starting the program when the stop comes, which is the
+	// one moment the check at the top of Shell cannot see.
+	starting := make(chan struct{})
+	release := make(chan struct{})
+	e.eng.TTYHook = func(string, engine.ExecSpec, uint16, uint16) *engine.ExecStream {
+		close(starting)
+		<-release
+		// The scripted terminal of the test engine starts after all.
+		return nil
+	}
+	type opened struct {
+		sh  *Shell
+		err error
+	}
+	done := make(chan opened, 1)
+	go func() {
+		sh, err := e.m.Shell(ctx, sb.ID, ShellRequest{Terminal: true})
+		done <- opened{sh, err}
+	}()
+	<-starting
+	e.m.EndSessions(ctx)
+	close(release)
+
+	got := <-done
+	if got.sh != nil {
+		t.Cleanup(func() { got.sh.Close() })
+	}
+	if !errors.Is(got.err, ErrStopping) {
+		t.Fatalf("the session opened while the daemon stopped gave %v, want ErrStopping", got.err)
+	}
+	if open := e.eng.TTYsOpen(); open != 0 {
+		t.Fatalf("%d terminals are open after the stop, want 0; the daemon sent %d hangups", open, len(e.eng.HangUps()))
+	}
+}
+
 // A session without a terminal keeps the two outputs of the program apart,
 // has no size, and ends the program with an end of file and not with a
 // character. It is what a client whose own input is a pipe asks for.
