@@ -24,7 +24,7 @@ type requests struct {
 }
 
 type sentRequest struct {
-	method, path, body string
+	method, path, query, body string
 }
 
 func (q *requests) all() []sentRequest {
@@ -41,7 +41,7 @@ func (c *cli) record() *requests {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		q.mu.Lock()
-		q.sent = append(q.sent, sentRequest{r.Method, r.URL.Path, string(raw)})
+		q.sent = append(q.sent, sentRequest{r.Method, r.URL.Path, r.URL.RawQuery, string(raw)})
 		q.mu.Unlock()
 		r.Body = io.NopCloser(bytes.NewReader(raw))
 		c.d.Server.Handler().ServeHTTP(w, r)

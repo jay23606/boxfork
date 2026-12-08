@@ -1,0 +1,260 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// The end of the program is not the end of the command. By default the
+// sandbox is kept, and the command says where the work is, how to get it
+// and how to get rid of the sandbox. The commands it prints are commands:
+// a person copies the line and it runs.
+func TestRunKeepsTheSandboxAndSaysWhereTheWorkIs(t *testing.T) {
+	c, s := newStub(t, func(s *stub) {
+		s.exit = 3
+	})
+	o := c.run("run", "--no-copy", "--image", "python:3.12", "--", "the-program")
+	if o.status != 3 {
+		t.Fatalf("status %d, want the program's 3\nstderr: %q", o.status, o.stderr)
+	}
+	id := s.ids()[0]
+	for _, want := range []string{
+		id,
+		"boxfork kill " + id,
+		"boxfork exec " + id + " -- tar -C /work -cf - .",
+		"it goes in ",
+	} {
+		if !strings.Contains(o.stderr, want) {
+			t.Errorf("the end does not say %q:\n%s", want, o.stderr)
+		}
+	}
+	if len(s.kills()) != 0 {
+		t.Errorf("the sandbox was removed although nothing asked for it: %v", s.kills())
+	}
+	// What the program wrote is the output of the command; everything the
+	// command says of its own is on the error output.
+	if !strings.Contains(o.stdout, "the program ran") {
+		t.Errorf("the output of the program did not reach the output: %q", o.stdout)
+	}
+}
+
+// A sandbox with no timeout is said to have none.
+func TestRunSaysWhenASandboxNeverEnds(t *testing.T) {
+	c, _ := newStub(t, func(s *stub) {
+		s.expires = 0
+	})
+	o := c.run("run", "--no-copy", "--timeout", "0", "--image", "python:3.12", "--", "the-program")
+	if o.status != 0 {
+		t.Fatalf("the run: %+v", o)
+	}
+	if !strings.Contains(o.stderr, "never ends by itself") {
+		t.Errorf("the end does not say that the sandbox stays: %q", o.stderr)
+	}
+}
+
+// --rm removes the sandbox when the program ends, and the status of the
+// program is still the status of the command.
+func TestRunWithRmLeavesNoSandbox(t *testing.T) {
+	c, s := newStub(t, func(s *stub) {
+		s.exit = 5
+	})
+	o := c.run("run", "--rm", "--no-copy", "--image", "python:3.12", "--", "the-program")
+	if o.status != 5 {
+		t.Fatalf("status %d, want 5\nstderr: %q", o.status, o.stderr)
+	}
+	if len(s.kills()) != 1 || s.kills()[0] != s.ids()[0] {
+		t.Fatalf("removed %v, want the one sandbox %v", s.kills(), s.ids())
+	}
+	if strings.Contains(o.stderr, "boxfork kill") {
+		t.Errorf("--rm printed the command that removes the sandbox: %q", o.stderr)
+	}
+}
+
+// --out copies /work into a directory of this machine when the program
+// ends. With --rm as well the work comes out first and the sandbox goes
+// after it.
+func TestRunOutBringsTheWorkBackBeforeRm(t *testing.T) {
+	c, s := newStub(t, func(s *stub) {
+		s.work = map[string]string{
+			"/work/result.json":  `{"ok":true}`,
+			"/work/pkg/made.txt": "new\n",
+		}
+	})
+	out := filepath.Join(t.TempDir(), "out")
+	o := c.run("run", "--out", out, "--rm", "--no-copy", "--image", "python:3.12", "--", "the-program")
+	if o.status != 0 {
+		t.Fatalf("the run: %+v", o)
+	}
+	if got, err := os.ReadFile(filepath.Join(out, "result.json")); err != nil || string(got) != `{"ok":true}` {
+		t.Errorf("result.json came back as %q (%v)", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(out, "pkg", "made.txt")); err != nil || string(got) != "new\n" {
+		t.Errorf("pkg/made.txt came back as %q (%v)", got, err)
+	}
+	if len(s.kills()) != 1 {
+		t.Errorf("removed %v, want the one sandbox", s.kills())
+	}
+	if !strings.Contains(o.stderr, "2 files") {
+		t.Errorf("the person is not told what came back: %q", o.stderr)
+	}
+}
+
+// A directory for --out that holds something is refused at the start, not
+// after the program spent an hour in the sandbox.
+func TestRunRefusesAnOutDirectoryThatHoldsSomething(t *testing.T) {
+	c, s := newStub(t, nil)
+	out := t.TempDir()
+	if err := os.WriteFile(filepath.Join(out, "mine.txt"), []byte("keep me"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	o := c.run("run", "--out", out, "--no-copy", "--image", "python:3.12", "--", "the-program")
+	if o.status != 1 || !strings.Contains(o.stderr, "not empty") {
+		t.Fatalf("--out with a directory that holds something: %+v", o)
+	}
+	if len(s.ids()) != 0 {
+		t.Errorf("it created %v before it refused", s.ids())
+	}
+	if got, err := os.ReadFile(filepath.Join(out, "mine.txt")); err != nil || string(got) != "keep me" {
+		t.Errorf("the file of the person is %q (%v)", got, err)
+	}
+}
+
+// The work must not be lost. A copy back that fails keeps the sandbox,
+// whatever --rm says, and says where the work still is.
+func TestRunKeepsTheSandboxWhenTheWorkCannotComeBack(t *testing.T) {
+	c, s := newStub(t, func(s *stub) {
+		s.work = map[string]string{"/work/result.json": "{}"}
+		s.readFails = true
+	})
+	out := filepath.Join(t.TempDir(), "out")
+	o := c.run("run", "--out", out, "--rm", "--no-copy", "--image", "python:3.12", "--", "the-program")
+	if o.status != 1 {
+		t.Fatalf("status %d, want 1\nstderr: %q", o.status, o.stderr)
+	}
+	if len(s.kills()) != 0 {
+		t.Errorf("the sandbox with the work was removed: %v", s.kills())
+	}
+	if !strings.Contains(o.stderr, "the sandbox") || !strings.Contains(o.stderr, "boxfork kill "+s.ids()[0]) {
+		t.Errorf("the end does not say where the work is: %q", o.stderr)
+	}
+}
+
+// Through a control service, and on a cluster on Kubernetes, a session is
+// refused. A run must leave nothing there: the sandbox it made goes, the
+// snapshot it made goes, and the refusal of the daemon is what the person
+// reads.
+func TestRunLeavesNothingWhereASessionIsRefused(t *testing.T) {
+	c, s := newStub(t, func(s *stub) {
+		s.unsupported = true
+	})
+	o := c.run("run", "--no-copy", "--image", "python:3.12", "--setup", "install it", "--", "the-program")
+	if o.status != 1 {
+		t.Fatalf("status %d, want 1\nstderr: %q", o.status, o.stderr)
+	}
+	if !strings.Contains(o.stderr, "not available through a control service") {
+		t.Errorf("the refusal of the daemon is not what the person reads: %q", o.stderr)
+	}
+	if len(s.kills()) != 1 || s.kills()[0] != s.ids()[0] {
+		t.Errorf("removed %v, want the one sandbox %v", s.kills(), s.ids())
+	}
+	gone := false
+	for _, r := range s.all() {
+		if r.method == "DELETE" && strings.HasPrefix(r.path, "/v1/snapshots/") {
+			gone = true
+		}
+	}
+	if !gone {
+		t.Error("the snapshot that the run made was left behind")
+	}
+}
+
+// An interrupt during the setup leaves no sandbox and no half-made cache.
+// A person who presses Ctrl-C must not come back to a snapshot that holds
+// a setup which never finished.
+func TestRunLeavesNothingWhenItIsInterruptedDuringTheSetup(t *testing.T) {
+	c, s := newStub(t, func(s *stub) {
+		s.hold = make(chan struct{})
+		s.setupOut = "installing the program\n"
+	})
+	r := c.start("run", "--no-copy", "--image", "python:3.12", "--setup", "take a long time", "--", "the-program")
+	// The setup is running once the stub has the line. Nothing is waited
+	// for that does not come: the test fails by name in a few seconds.
+	if !await(t, func() bool { return len(s.setups()) > 0 }) {
+		t.Fatal("the setup did not start")
+	}
+	if err := r.cmd.Process.Signal(syscall.SIGINT); err != nil {
+		t.Fatal(err)
+	}
+	o := r.wait()
+	close(s.hold)
+	if o.status == 0 {
+		t.Fatalf("an interrupted run gave status 0\nstderr: %q", o.stderr)
+	}
+	if len(s.snaps()) != 0 {
+		t.Errorf("an interrupted setup was kept as a cache: %v", s.snaps())
+	}
+	if len(s.kills()) != 1 || s.kills()[0] != s.ids()[0] {
+		t.Errorf("removed %v, want the one sandbox %v", s.kills(), s.ids())
+	}
+}
+
+// A run that fails after the setup keeps the snapshot of the setup. The
+// setup finished, so the cache is whole: the next run of the same recipe
+// uses it and installs nothing again. The sandbox of the run that failed
+// goes.
+func TestRunKeepsTheCacheWhenTheCopyFails(t *testing.T) {
+	c, s := newStub(t, func(s *stub) { s.writeFails = true })
+	from := project(t)
+	o := c.run("run", "--dir", from, "--image", "python:3.12", "--setup", "install it", "--", "the-program")
+	if o.status != 1 {
+		t.Fatalf("status %d, want 1\nstderr: %q", o.status, o.stderr)
+	}
+	if len(s.snaps()) != 1 {
+		t.Fatalf("snapshots taken: %v", s.snaps())
+	}
+	for _, r := range s.all() {
+		if r.method == "DELETE" && strings.HasPrefix(r.path, "/v1/snapshots/") {
+			t.Error("the cache of a setup that finished was deleted")
+		}
+	}
+	if len(s.kills()) != 1 || s.kills()[0] != s.ids()[0] {
+		t.Errorf("removed %v, want the one sandbox %v", s.kills(), s.ids())
+	}
+}
+
+// A session that ends without a status leaves the work in the sandbox. The
+// sandbox is kept, whatever --rm and --out say: the work is what matters,
+// and the person decides what to do with it.
+func TestRunKeepsTheSandboxWhenTheSessionIsCutShort(t *testing.T) {
+	c, s := newStub(t, func(s *stub) { s.cutShort = true })
+	out := filepath.Join(t.TempDir(), "out")
+	o := c.run("run", "--rm", "--out", out, "--no-copy", "--image", "python:3.12", "--", "the-program")
+	if o.status != 1 {
+		t.Fatalf("status %d, want 1\nstderr: %q", o.status, o.stderr)
+	}
+	if len(s.kills()) != 0 {
+		t.Errorf("--rm removed the sandbox of a session that was cut short: %v", s.kills())
+	}
+	if _, err := os.Stat(out); err == nil {
+		t.Error("--out wrote a directory for a program that did not end")
+	}
+	if !strings.Contains(o.stderr, "did not end by itself") || !strings.Contains(o.stderr, "boxfork kill "+s.ids()[0]) {
+		t.Errorf("the end does not say where the work is: %q", o.stderr)
+	}
+}
+
+// await waits for a condition of the stub, and says whether it came.
+func await(t *testing.T, ok func() bool) bool {
+	t.Helper()
+	for i := 0; i < 500; i++ {
+		if ok() {
+			return true
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return false
+}

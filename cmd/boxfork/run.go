@@ -240,15 +240,16 @@ type tree struct {
 	skipped int
 }
 
-// walkTree lists the files of a directory. It stops at the bounds above, so
-// that a directory of a million files is a message and not a wait.
+// walkTree lists the files of a directory. It stops at maxFiles and at
+// maxBytes, so that a directory of a million files is a message and not a
+// wait.
 //
 // A symlink is not followed and not copied. The copy of boxfork carries the
 // bytes of a file, and a link that points outside the directory is also the
 // way a file the person did not mean to send gets in: a link to
 // ~/.ssh/id_rsa in the project would put that key in the sandbox. So the
 // link is left behind and counted, and the file it names stays where it is.
-func walkTree(dir string) (tree, error) {
+func walkTree(dir string, maxFiles int, maxBytes int64) (tree, error) {
 	var t tree
 	stop := errors.New("stop")
 	var bound error
@@ -277,11 +278,11 @@ func walkTree(dir string) (tree, error) {
 		t.files = append(t.files, treeFile{path: path, rel: filepath.ToSlash(rel), mode: uint32(info.Mode().Perm()), size: info.Size()})
 		t.bytes += info.Size()
 		switch {
-		case len(t.files) > maxCopyFiles:
-			bound = fmt.Errorf("%s holds more than %d files, which is more than boxfork run copies into a sandbox; give a smaller directory with --dir, or --no-copy to copy nothing", dir, maxCopyFiles)
+		case len(t.files) > maxFiles:
+			bound = fmt.Errorf("%s holds more than %d files, which is more than boxfork run copies into a sandbox; give a smaller directory with --dir, or --no-copy to copy nothing", dir, maxFiles)
 			return stop
-		case t.bytes > maxCopyBytes:
-			bound = fmt.Errorf("%s holds more than %d MiB, which is more than boxfork run copies into a sandbox; give a smaller directory with --dir, or --no-copy to copy nothing", dir, maxCopyBytes>>20)
+		case t.bytes > maxBytes:
+			bound = fmt.Errorf("%s holds more than %d MiB, which is more than boxfork run copies into a sandbox; give a smaller directory with --dir, or --no-copy to copy nothing", dir, maxBytes>>20)
 			return stop
 		}
 		return nil
@@ -418,7 +419,7 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 		if from, err = projectDir(); err != nil {
 			return err
 		}
-		if project, err = walkTree(from); err != nil {
+		if project, err = walkTree(from, maxCopyFiles, maxCopyBytes); err != nil {
 			return err
 		}
 	}
@@ -459,25 +460,28 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 	if err != nil {
 		return err
 	}
-	// From here a sandbox exists, and every way out that is not the program
-	// itself removes it and what it made. A signal is one of those ways, and
-	// its context is already done, so the cleanup gets one of its own.
-	kept := false
-	madeSnapshot := ""
+	// From here a sandbox exists. keepSandbox and keepSnapshot say what this
+	// run leaves behind, and both start false: a run that fails before the
+	// program started leaves nothing at all. A signal is one of those
+	// failures, and its context is already done, so the cleanup gets one of
+	// its own.
+	keepSandbox, keepSnapshot, snapshot := false, false, ""
 	defer func() {
-		if kept {
+		if keepSandbox && (keepSnapshot || snapshot == "") {
 			return
 		}
 		away, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
-		if err := c.Kill(away, sb.ID); err != nil {
-			fmt.Fprintf(os.Stderr, "boxfork: the sandbox %s of this run could not be removed and is left to expire: %v\n", sb.ID, err)
+		if !keepSandbox {
+			if err := c.Kill(away, sb.ID); err != nil {
+				fmt.Fprintf(os.Stderr, "boxfork: the sandbox %s of this run could not be removed and is left to expire: %v\n", sb.ID, err)
+			}
 		}
 		// After the sandbox, because the daemon refuses to delete a snapshot
 		// that a sandbox was created from.
-		if madeSnapshot != "" {
-			if err := c.DeleteSnapshot(away, madeSnapshot); err != nil {
-				fmt.Fprintf(os.Stderr, "boxfork: the snapshot %s of this run could not be deleted: %v\n", madeSnapshot, err)
+		if snapshot != "" && !keepSnapshot {
+			if err := c.DeleteSnapshot(away, snapshot); err != nil {
+				fmt.Fprintf(os.Stderr, "boxfork: the snapshot %s of this run could not be deleted: %v\n", snapshot, err)
 			}
 		}
 	}()
@@ -488,15 +492,18 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 		}
 		// The snapshot is the cache, and it is taken before the project is
 		// copied: the cache holds the program and nothing of the person's
-		// work. A signal must not leave half of it, so the call keeps its
-		// own context and the id is known the moment it answers.
+		// work. A signal must not leave half of one, so the call keeps a
+		// context of its own and the id is known the moment it answers.
 		away, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 		snap, serr := c.Snapshot(away, sb.ID, map[string]string{cacheKey: mark, cacheRecipe: sp.recipe})
 		cancel()
 		if serr != nil {
 			return fmt.Errorf("keeping the setup as a snapshot: %w", serr)
 		}
-		madeSnapshot = snap.ID
+		// The setup finished, so the cache is whole and the next run of this
+		// recipe uses it. It stays even where the rest of this run fails.
+		snapshot, keepSnapshot = snap.ID, true
+		fmt.Fprintf(os.Stderr, "boxfork: the setup is kept as the snapshot %s, which the next run of it starts from\n", snap.ID)
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -513,14 +520,24 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 	}
 
 	// The program. Its status is the status of this command, and the end of
-	// it is not the end of this command: the work must be given back and the
+	// it is not the end of this command: the work must come back and the
 	// person must learn where the sandbox is.
 	ran := session(ctx, c, sb.ID, shell, attach{in: os.Stdin, raw: own && *shell.TTY})
 	var status exitError
 	if ran != nil && !errors.As(ran, &status) {
 		if isUnsupported(ran) {
-			return fmt.Errorf("%w\nboxfork: the sandbox of this run is removed, because a run is a session and this address holds none", ran)
+			// The daemon holds no session at all, so this address can run
+			// nothing. The sandbox and the snapshot that this run made are
+			// of no use here, and both go.
+			keepSnapshot = false
+			return fmt.Errorf("%w\nboxfork: nothing of this run is left here, because a run is a session and this address holds none", ran)
 		}
+		// The program never ended by itself: the session was cut short, or
+		// this program was asked to stop. The work is in the sandbox, and
+		// the work is what matters, so the sandbox is kept and neither
+		// --out nor --rm runs. The person decides what to do with it.
+		keepSandbox = true
+		sayKept(sb, !opt.noCopy, "the program did not end by itself, so the sandbox is kept")
 		return ran
 	}
 	if own && *shell.TTY {
@@ -531,41 +548,54 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 	if opt.out != "" {
 		files, skipped, err := copyBack(ctx, c, sb.ID, workDir, opt.out)
 		if err != nil {
-			kept = true
-			sayKept(sb, "the work could not be copied back, so the sandbox is kept")
+			// The work did not come out, so it is in the sandbox only:
+			// --rm must not take it away now.
+			keepSandbox = true
+			sayKept(sb, !opt.noCopy, "the work could not come back, so the sandbox is kept")
 			return err
 		}
 		fmt.Fprintf(os.Stderr, "boxfork: the work of %s is in %s: %d files\n", sb.ID, opt.out, files)
 		if skipped > 0 {
-			fmt.Fprintf(os.Stderr, "boxfork: %d entries of %s are not copied back: a symlink and anything else that is not a file goes nowhere\n", skipped, workDir)
+			fmt.Fprintf(os.Stderr, "boxfork: %d entries of %s did not come back: a symlink and anything else that is not a file goes nowhere\n", skipped, workDir)
 		}
 	}
 	if opt.rm {
+		// The kill is here, and not in the cleanup above, because a kill
+		// that the person asked for is a failure of the command when it
+		// does not work.
+		keepSandbox = true
 		away, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 		defer cancel()
-		kept = true
 		if err := c.Kill(away, sb.ID); err != nil {
 			return fmt.Errorf("removing the sandbox %s: %w", sb.ID, err)
 		}
 		fmt.Fprintf(os.Stderr, "boxfork: the sandbox %s is removed\n", sb.ID)
 		return ran
 	}
-	kept = true
-	sayKept(sb, "the sandbox is kept")
+	keepSandbox = true
+	sayKept(sb, !opt.noCopy, "the sandbox is kept")
 	return ran
 }
 
-// sayKept says where the work is, how to get it and how to get rid of it.
-// It goes to the error output: the output of the command belongs to the
-// program that ran.
-func sayKept(sb sandbox.Sandbox, why string) {
+// sayKept says where the work is, how to get it and how to get rid of the
+// sandbox. It goes to the error output: the output of the command belongs
+// to the program that ran.
+//
+// The command that gets the work needs tar in the image, which the image of
+// an agent has. --out does the same with the file copy of boxfork, which
+// needs nothing in the image, and boxfork cp gets one file.
+func sayKept(sb sandbox.Sandbox, copied bool, why string) {
 	when := "it never ends by itself"
 	if left := expires(sb); left != "never" {
 		when = "it goes " + left
 	}
-	fmt.Fprintf(os.Stderr, "boxfork: %s with the work in %s of %s, and %s\n", why, workDir, sb.ID, when)
-	fmt.Fprintf(os.Stderr, "boxfork:   get the work:      mkdir work-%s && boxfork exec %s -- tar -C %s -cf - . | tar -xf - -C work-%s\n", sb.ID, sb.ID, workDir, sb.ID)
-	fmt.Fprintf(os.Stderr, "boxfork:   remove it:         boxfork kill %s\n", sb.ID)
+	work := ""
+	if copied {
+		work = ", with the work in " + workDir
+	}
+	fmt.Fprintf(os.Stderr, "boxfork: %s: %s%s, and %s\n", why, sb.ID, work, when)
+	fmt.Fprintf(os.Stderr, "boxfork:   get the work:  mkdir work-%s && boxfork exec %s -- tar -C %s -cf - . | tar -xf - -C work-%s\n", sb.ID, sb.ID, workDir, sb.ID)
+	fmt.Fprintf(os.Stderr, "boxfork:   remove it:     boxfork kill %s\n", sb.ID)
 }
 
 // doSetup runs the setup line and shows its output to the person, as

@@ -1,0 +1,316 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sort"
+	"strings"
+	"testing"
+
+	"boxfork/internal/apitest"
+	"boxfork/internal/client"
+)
+
+// local is the test daemon with a client of its own, for the parts of a run
+// that a test drives call by call: the copy of a directory into a sandbox
+// and the copy of the work back.
+//
+// A sandbox of the test daemon has the paths of this machine, so the tests
+// below copy into a directory of their own and not into /work. The run of
+// the whole command keeps /work, and TestRunCopiesTheProjectToWork reads
+// the requests to prove it.
+func local(t *testing.T) (*client.Client, *apitest.Daemon, string) {
+	t.Helper()
+	dir := t.TempDir()
+	d, err := apitest.New(dir, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(d.Server.Handler())
+	t.Cleanup(ts.Close)
+	c, err := client.New(ts.URL, apitest.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c, d, dir
+}
+
+// project writes a small project of its own and gives its directory.
+func project(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	write := func(rel, body string, mode os.FileMode) {
+		t.Helper()
+		at := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(at), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(at, []byte(body), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("main.py", "print('hello')\n", 0o644)
+	write("run.sh", "#!/bin/sh\necho hi\n", 0o755)
+	write("pkg/lib.py", "X = 1\n", 0o644)
+	write(".hidden", "kept\n", 0o644)
+	return dir
+}
+
+// A project arrives in the sandbox with its own shape: each file in its own
+// directory below the destination, with its own permission bits.
+func TestCopyInCarriesEachFileWithItsPlaceAndItsMode(t *testing.T) {
+	c, _, dir := local(t)
+	from := project(t)
+	sb, err := c.Create(context.Background(), client.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	to := filepath.Join(dir, "work")
+	tr, err := walkTree(from, maxCopyFiles, maxCopyBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tr.files) != 4 {
+		t.Fatalf("the walk found %d files: %+v", len(tr.files), tr.files)
+	}
+	if err := copyIn(context.Background(), c, sb.ID, from, to, tr); err != nil {
+		t.Fatalf("copying the project in: %v", err)
+	}
+	for _, want := range []struct {
+		rel, body string
+		mode      os.FileMode
+	}{
+		{"main.py", "print('hello')\n", 0o644},
+		{"run.sh", "#!/bin/sh\necho hi\n", 0o755},
+		{"pkg/lib.py", "X = 1\n", 0o644},
+		{".hidden", "kept\n", 0o644},
+	} {
+		at := filepath.Join(to, want.rel)
+		got, err := os.ReadFile(at)
+		if err != nil {
+			t.Errorf("%s did not arrive: %v", want.rel, err)
+			continue
+		}
+		if string(got) != want.body {
+			t.Errorf("%s holds %q, want %q", want.rel, got, want.body)
+		}
+		st, err := os.Stat(at)
+		if err != nil || st.Mode().Perm() != want.mode {
+			t.Errorf("%s has the mode %v (%v), want %v", want.rel, st.Mode().Perm(), err, want.mode)
+		}
+	}
+}
+
+// A symlink is not followed and not copied, whether it points inside the
+// project or outside it. A link to a file outside is how a file that the
+// person did not mean to send gets into a sandbox, so the rule is one rule
+// for both: the link stays behind and the count says how many there were.
+func TestCopyInLeavesEveryLinkBehind(t *testing.T) {
+	c, _, dir := local(t)
+	from := project(t)
+	outside := filepath.Join(dir, "outside")
+	if err := os.WriteFile(outside, []byte("marked-outside-secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(from, "escape")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("main.py", filepath.Join(from, "inside-link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dir, filepath.Join(from, "escape-dir")); err != nil {
+		t.Fatal(err)
+	}
+	tr, err := walkTree(from, maxCopyFiles, maxCopyBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tr.skipped != 3 {
+		t.Errorf("the walk left %d entries, want the 3 links", tr.skipped)
+	}
+	if len(tr.files) != 4 {
+		t.Fatalf("the walk found %d files, want the 4 of the project: %+v", len(tr.files), tr.files)
+	}
+	sb, err := c.Create(context.Background(), client.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	to := filepath.Join(dir, "work")
+	if err := copyIn(context.Background(), c, sb.ID, from, to, tr); err != nil {
+		t.Fatalf("copying the project in: %v", err)
+	}
+	for _, rel := range []string{"escape", "inside-link", "escape-dir"} {
+		if _, err := os.Lstat(filepath.Join(to, rel)); err == nil {
+			t.Errorf("%s reached the sandbox", rel)
+		}
+	}
+	// And nothing of the file outside the project is in the sandbox.
+	var found []string
+	filepath.Walk(to, func(path string, info os.FileInfo, err error) error {
+		if err == nil && !info.IsDir() {
+			body, _ := os.ReadFile(path)
+			if strings.Contains(string(body), "marked-outside-secret") {
+				found = append(found, path)
+			}
+		}
+		return nil
+	})
+	if len(found) > 0 {
+		t.Errorf("the file outside the project arrived as %v", found)
+	}
+}
+
+// A directory of very many files, or of very many bytes, is refused before
+// the first file goes, and the message says what to do.
+func TestWalkTreeRefusesADirectoryThatIsTooLarge(t *testing.T) {
+	t.Run("too many files", func(t *testing.T) {
+		dir := project(t)
+		_, err := walkTree(dir, 3, maxCopyBytes)
+		if err == nil {
+			t.Fatal("a directory of more files than the bound was accepted")
+		}
+		for _, want := range []string{"more than 3 files", "--dir", "--no-copy"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("the message lacks %q: %v", want, err)
+			}
+		}
+	})
+	t.Run("too many bytes", func(t *testing.T) {
+		dir := project(t)
+		if err := os.WriteFile(filepath.Join(dir, "model.bin"), make([]byte, 3<<20), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		_, err := walkTree(dir, maxCopyFiles, 2<<20)
+		if err == nil {
+			t.Fatal("a directory of more bytes than the bound was accepted")
+		}
+		if !strings.Contains(err.Error(), "2 MiB") {
+			t.Errorf("the message does not give the size: %v", err)
+		}
+	})
+	t.Run("the bounds of a run", func(t *testing.T) {
+		// The directory of this test is far below both bounds, so a run of
+		// it copies the project and does not refuse it.
+		if _, err := walkTree(project(t), maxCopyFiles, maxCopyBytes); err != nil {
+			t.Errorf("a small project was refused: %v", err)
+		}
+	})
+}
+
+// The work of the sandbox comes back with its shape, and a path of the
+// sandbox that is not a file is left.
+func TestCopyBackBringsTheWorkOut(t *testing.T) {
+	c, _, dir := local(t)
+	sb, err := c.Create(context.Background(), client.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	work := filepath.Join(dir, "in-the-sandbox")
+	if err := os.MkdirAll(filepath.Join(work, "pkg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, "result.json"), []byte(`{"ok":true}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(work, "pkg", "new.py"), []byte("Y = 2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("result.json", filepath.Join(work, "link")); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "out")
+	files, skipped, err := copyBack(context.Background(), c, sb.ID, work, out)
+	if err != nil {
+		t.Fatalf("copying the work back: %v", err)
+	}
+	if files != 2 || skipped != 1 {
+		t.Errorf("copied %d files and left %d, want 2 and 1", files, skipped)
+	}
+	if got, err := os.ReadFile(filepath.Join(out, "result.json")); err != nil || string(got) != `{"ok":true}` {
+		t.Errorf("result.json came back as %q (%v)", got, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(out, "pkg", "new.py")); err != nil || string(got) != "Y = 2\n" {
+		t.Errorf("pkg/new.py came back as %q (%v)", got, err)
+	}
+	if _, err := os.Lstat(filepath.Join(out, "link")); err == nil {
+		t.Error("a link of the sandbox came back")
+	}
+}
+
+// The whole command copies this directory to /work and starts the program
+// there. The requests say so: each file goes to a path below /work, and
+// the session asks for /work.
+func TestRunCopiesTheProjectToWork(t *testing.T) {
+	c, s := newStub(t, nil)
+	from := project(t)
+	o := c.run("run", "--dir", from, "--image", "python:3.12", "--", "the-program")
+	if o.status != 0 {
+		t.Fatalf("the run: %+v", o)
+	}
+	var body struct {
+		Cwd  string   `json:"cwd"`
+		Argv []string `json:"argv"`
+	}
+	if err := json.Unmarshal([]byte(s.body("/shell")), &body); err != nil {
+		t.Fatal(err)
+	}
+	cwd := body.Cwd
+	if !reflect.DeepEqual(body.Argv, []string{"the-program"}) {
+		t.Errorf("the session starts %v, want the program on the line", body.Argv)
+	}
+	paths := s.paths()
+	sort.Strings(paths)
+	want := []string{"/work/.hidden", "/work/main.py", "/work/pkg/lib.py", "/work/run.sh"}
+	if !reflect.DeepEqual(paths, want) {
+		t.Errorf("the files went to %v, want %v", paths, want)
+	}
+	if cwd != "/work" {
+		t.Errorf("the program starts in %q, want /work", cwd)
+	}
+	if !strings.Contains(o.stderr, "4 files") {
+		t.Errorf("the person is not told what is copied: %q", o.stderr)
+	}
+}
+
+// --no-copy copies nothing, and the program then starts where its image
+// starts it.
+func TestRunWithNoCopySendsNoFile(t *testing.T) {
+	c, s := newStub(t, nil)
+	o := c.run("run", "--no-copy", "--image", "python:3.12", "--", "the-program")
+	if o.status != 0 {
+		t.Fatalf("the run: %+v", o)
+	}
+	for _, r := range s.all() {
+		if r.method == "PUT" {
+			t.Errorf("--no-copy sent a file: %s %s?%s", r.method, r.path, r.query)
+		}
+		if strings.HasSuffix(r.path, "/shell") && strings.Contains(r.body, "cwd") {
+			t.Errorf("--no-copy asked for a directory: %s", r.body)
+		}
+	}
+}
+
+// --dir names another directory, and a path that is not a directory is
+// refused before anything starts.
+func TestRunRefusesADirThatIsNotADirectory(t *testing.T) {
+	c := newCLI(t)
+	file := filepath.Join(t.TempDir(), "a-file")
+	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	o := c.run("run", "--dir", file, "--image", "python:3.12", "--", "the-program")
+	if o.status != 1 || !strings.Contains(o.stderr, "not a directory") {
+		t.Fatalf("--dir with a file: %+v", o)
+	}
+	o = c.run("run", "--dir", filepath.Join(t.TempDir(), "nope"), "--image", "python:3.12", "--", "the-program")
+	if o.status != 1 {
+		t.Fatalf("--dir with a path that is not there: %+v", o)
+	}
+	if list := c.d.Manager.List(); len(list) != 0 {
+		t.Errorf("a wrong --dir left a sandbox: %+v", list)
+	}
+}
