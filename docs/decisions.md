@@ -854,7 +854,8 @@ The question is where that one command belongs, and what it is permitted to keep
   A `tar` of the sandbox through a pipe into the `tar` of the person is not offered.
   `tar` in the sandbox is whatever the program in it made.
   The `tar` of the person then makes the links and the named pipes that the copy leaves behind.
-  A run with `--no-copy` has no `/work`, so its end offers `boxfork shell` in the place of that command.
+  A run with `--no-copy` and no `--out` has no `/work`, so its end offers `boxfork shell` in the place of that command.
+  A run that gave `--out` has one, because the copy out read it.
 - The timeout of a run is four hours, which is a second default for one thing (decision 15).
   The first default, 5 minutes, ends the session of an agent in the middle of the work.
   A command that asks a person to give `--timeout` each time is a command that loses work.
@@ -862,10 +863,10 @@ The question is where that one command belongs, and what it is permitted to keep
 - Nothing that git uses as a repository comes out of a sandbox without `--with-git`.
   A person who wants the history of the work of the agent must give that flag and read `.git/config` and `.git/hooks`.
   The gain is that `git status` in a directory of the work finds no repository of the sandbox, so it runs no program of one.
-  The rules are the rules of git itself, for the name and for the shape, and
+  The rules are the rules of git itself, for the name and for the shape.
   [security.md](security.md#what-comes-back-from-a-sandbox-is-not-trusted) gives them and their limits.
-  The cost is that a bare repository, which the person gave as the project, needs `--with-git` to come back.
-  A tool that is not git, and a rule of a later git, are not covered.
+  The cost is that each directory which holds `HEAD`, `objects` and `refs` needs `--with-git` to come back.
+  A bare repository that the person gave as the project is one of those directories.
 - The copy out refuses more than it cleans.
   A file that grows while the copy runs stops the copy.
   Two names that differ only in case stop it as well, on a file system that ignores case.

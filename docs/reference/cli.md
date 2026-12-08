@@ -375,7 +375,9 @@ boxfork:   remove it:     boxfork kill sbx_k3v7q2mzj5xw4n6a
   It carries the `--url` of this run, and each identifier and each path in it is quoted for a shell.
   The key is never printed. A run that gave `--key` gets one more line, which says that each command needs that key.
 - The command that gets the work is [`boxfork cp`](#boxfork-cp), which needs nothing in the image of the sandbox.
-- With `--no-copy` there is no `/work` to take. The second line then gives `boxfork shell <id>`, a terminal in the sandbox.
+- With `--no-copy` and no `--out` there is no `/work` to take.
+  The second line then gives `boxfork shell <id>`, a terminal in the sandbox.
+  A run that gave `--out` has a `/work`, because the copy out read it.
 - **The command looks at the sandbox before it says that the sandbox is kept.**
   A session that ends without a status of the program most often ends because the timeout of the sandbox passed.
   The daemon removes such a sandbox within a second.
@@ -424,6 +426,10 @@ The page [security.md](../security.md#what-comes-back-from-a-sandbox-is-not-trus
   No set-uid bit, no set-gid bit and no sticky bit come out.
 - The bounds are bounds of the whole tree: 1 GiB, 10000 entries, and 64 directories of depth.
   At a bound the copy stops. What is on the disk stays, and the message says that the copy is not complete.
+- One request of the copy waits a maximum of 2 minutes with nothing arriving.
+  A sandbox that answers no listing, or that sends one byte each minute, does not hold the command for its life.
+  The message then names the path and the time, and it says that the copy is not complete.
+  There is no flag for it, as there is none for the other bounds.
 - A file that sends more bytes than the listing of the sandbox said stops the copy.
   A file that grows while the copy runs is that case too.
 - Nothing that git uses as a repository comes out, at any depth.
