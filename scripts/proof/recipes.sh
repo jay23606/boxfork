@@ -67,11 +67,11 @@ recipe() {
 	bx kill "$id" >/dev/null
 	# The snapshot of the setup stays for the next run; this script removes
 	# it, so that a later run of the script proves the install again.
-	for snap in $(bx snapshots --json | awk '
+	for snap in $(bx snapshots --json | awk -v n="$name" '
 		/^  \{/ { s = "" }
 		/"id":/ && s == "" { gsub(/[",]/, ""); s = $2 }
 		$0 ~ "\"boxfork.run.recipe\": \"" n "\"" { print s }
-	' n="$name"); do
+	'); do
 		bx rmsnapshot "$snap" >/dev/null
 	done
 }
