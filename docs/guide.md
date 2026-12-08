@@ -146,14 +146,14 @@ The agent changes the copy, so your own directory does not change.
 ```sh
 $ export ANTHROPIC_API_KEY=...
 $ cd ~/projects/service
-$ boxfork run --env ANTHROPIC_API_KEY --timeout 2h claude
+$ boxfork run --env ANTHROPIC_API_KEY claude
 boxfork: setting sbx_k3v7q2mzj5xw4n6a up, one time for this image and setup line
 ...
 boxfork: the setup is kept as the snapshot snap_p4c6w2yzr7mq3b5d, which the next run of it starts from
 boxfork: copying /home/you/projects/service to /work of sbx_k3v7q2mzj5xw4n6a: 212 files, 884 KiB
 ...
-boxfork: the sandbox is kept: sbx_k3v7q2mzj5xw4n6a, with the work in /work, and it goes in 1h58m02s
-boxfork:   get the work:  mkdir work-sbx_k3v7q2mzj5xw4n6a && boxfork exec sbx_k3v7q2mzj5xw4n6a -- tar -C /work -cf - . | tar -xf - -C work-sbx_k3v7q2mzj5xw4n6a
+boxfork: the sandbox is kept: sbx_k3v7q2mzj5xw4n6a, with the work in /work, and it goes in 3h58m02s
+boxfork:   get the work:  boxfork cp sbx_k3v7q2mzj5xw4n6a:/work work-sbx_k3v7q2mzj5xw4n6a
 boxfork:   remove it:     boxfork kill sbx_k3v7q2mzj5xw4n6a
 ```
 
@@ -171,16 +171,22 @@ What to expect:
   Each run after it starts from that snapshot and installs nothing.
   `--fresh` does the setup again, for a newer version of the program.
 - **The key goes to the agent only with `--env`.** Nothing else of your environment reaches the sandbox.
-  `--env ANTHROPIC_API_KEY` passes the variable of your environment, and `--env NAME=value` passes a value.
+  `--env ANTHROPIC_API_KEY` passes the variable of your environment.
+  Use that form for a secret: `--env NAME=value` puts the value in the arguments of `boxfork`, which each user of your machine reads in `ps`.
   Without the key the command writes one line and goes on, so an agent can ask for a login of its own.
-- **Give `--timeout`.** Without it the sandbox gets the default timeout of the daemon, which is 5 minutes.
-  That is short for an agent, and the timeout ends the session. `--timeout 2h` gives a long session.
-  The command writes one line at the start when the sandbox goes soon, before it installs anything.
+- **The sandbox lives four hours.** The timeout of the sandbox ends the session, and four hours is what this command asks for.
+  `--timeout 8h` asks for more, and `--timeout 0` asks for a sandbox that never ends.
+  A daemon that permits less gives the most it permits, and the command says so in one line.
 - **The work is in the sandbox at the end.** The command keeps the sandbox and writes the command that gets the work.
   `--out ./work` copies `/work` to a directory of your machine instead, and `--rm` then removes the sandbox.
+  The command looks at the sandbox first: where the sandbox is gone, it says so and prints no command.
 - **The copy is a copy.** The command copies this directory, `.git` included, to `/work`.
   It does not copy a symlink, so a link that points outside the directory puts no file in the sandbox.
   The bounds are 10000 files and 1 GiB. `--dir` gives a different directory, and `--no-copy` copies nothing.
+- **What comes back is the work of the agent.** `--out`, and `boxfork cp <id>:/work ./work`, bring the tree back.
+  They make directories and regular files only, with the modes of boxfork, and they leave `.git` behind.
+  The contents are still the code of the agent: read a change before you run it.
+  The page [security.md](security.md#what-comes-back-from-a-sandbox-is-not-trusted) gives each guarantee and each gap.
 - **The network is on.** The agent calls its model over it, and `--no-network` takes that away.
   The page [security.md](security.md#an-agent-in-a-sandbox) gives what the sandbox protects in such a run.
 

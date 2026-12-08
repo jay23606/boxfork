@@ -779,12 +779,26 @@ The question is where that one command belongs, and what it is permitted to keep
   It is not in the state file of the daemon, and not in the log of the daemon.
   Nothing of the environment of the person reaches the sandbox unless `--env` names it.
 - The sandbox is kept when the program ends.
-  The command writes the identifier of the sandbox, the command that gets the work, and the command that removes it.
+  The command asks the daemon whether the sandbox is there, and it then writes the identifier of the sandbox.
+  It writes the command that gets the work and the command that removes it.
+  A sandbox that is gone, or one whose timeout passed, gets two lines instead and no command.
   `--out` copies `/work` to a directory of the machine, and `--rm` removes the sandbox.
+- A run that was given no `--timeout` asks for four hours.
+  A daemon that permits less gives the most it permits, and the command says so in one line.
+- One copy brings a directory of a sandbox to the machine, and `--out` and `boxfork cp` both use it.
+  Each answer of the sandbox is the answer of an attacker.
+  So the copy writes through `os.Root`, and it refuses each name that is not the name of one file.
+  It makes directories and regular files only.
+  The modes are boxfork's own, the bounds are bounds of the whole tree, and `.git` needs `--with-git`.
+  [security.md](security.md#what-comes-back-from-a-sandbox-is-not-trusted) gives each guarantee and each gap.
 - The command never destroys work.
   A program that does not end by itself, and a copy back that fails, keep the sandbox whatever `--rm` says.
 - A run that fails before the program started leaves nothing.
+  A session that the daemon refuses is such a failure: the program never started, so the sandbox goes.
   A run that fails after the setup keeps the snapshot of that setup, because the setup finished and the cache is whole.
+- Each signal that ends the command runs the same clean-up.
+  These are the signals: `SIGINT`, `SIGTERM`, `SIGHUP` and `SIGQUIT`. A closed output is one more such end.
+  A signal during the session puts the terminal of the person back and lets the command write where the sandbox is.
 
 **Reason.**
 
@@ -821,18 +835,31 @@ The question is where that one command belongs, and what it is permitted to keep
 - The copy is one request for each file, as `boxfork cp` is.
   A directory of 10000 files or of 1 GiB is thus refused before the first file goes, and the message names `--dir` and `--no-copy`.
   A directory of a million files is a message and not a wait.
-- An empty directory of the project is not in the sandbox. The helper makes the directories of each file that arrives, and nothing makes the others.
+- The command makes `/work` itself, and the helper makes the directories of each file that arrives.
+  An empty directory below the project is thus not in the sandbox, and a project with no file in it still gets its `/work`.
 - A symlink is not copied and not followed, inward and outward.
   A project that needs a link does not work in the sandbox.
   The gain is that a link to a key of the person puts no key in the sandbox.
-- The command that the end prints needs `tar` in the image.
-  The two images of the recipes hold it, and `--out` copies the work with the file copy of boxfork, which needs nothing in the image.
-  `boxfork cp` gets one file, and no command of boxfork copies a directory out of a sandbox.
+  The directory of the project itself is the one link that the command follows, one time, because the person named it.
+- The command that the end prints is `boxfork cp`, and it needs nothing in the image.
+  A `tar` of the sandbox through a pipe into the `tar` of the person is not offered.
+  `tar` in the sandbox is whatever the program in it made.
+  The `tar` of the person then makes the links and the named pipes that the copy leaves behind.
   A run with `--no-copy` has no `/work`, so its end offers `boxfork shell` in the place of that command.
-- The timeout of the sandbox is the default of the daemon, which is 5 minutes.
-  That is short for an agent, and the person must give `--timeout`.
-  A default of its own for this command is a second default for one thing (decision 15).
-  So the command writes one line about it instead, before the setup, where a sandbox goes in less than 30 minutes.
+- The timeout of a run is four hours, which is a second default for one thing (decision 15).
+  The first default, 5 minutes, ends the session of an agent in the middle of the work.
+  A command that asks a person to give `--timeout` each time is a command that loses work.
+  The cost is one more number in the code, and a run that must ask twice where a daemon permits less.
+- `.git` does not come out of a sandbox without `--with-git`.
+  A person who wants the history of the work of the agent must give that flag and read `.git/config` and `.git/hooks`.
+  The gain is that `git status` in the directory of the work runs no program of the sandbox.
+- The copy out refuses more than it cleans.
+  A file that grows while the copy runs stops the copy.
+  Two names that differ only in case stop it as well, on a file system that ignores case.
+  The message names the file, and what is on the disk stays.
+- No field of `GET /v1/info` gives the longest life that a daemon permits.
+  The command reads it out of the refusal of the daemon, which names it.
+  A daemon whose message changes costs a run its four hours and nothing else.
 - A control service, and a cluster on Kubernetes, hold no session (decision 24).
   The command learns this only when it opens the session, which is after the setup.
   It then removes the sandbox and the snapshot that it made and writes the refusal of the daemon.

@@ -237,7 +237,9 @@ The risk is a path that leads out of the sandbox, and these rules stop it:
 - `read` opens only regular files, and it does not block on a named pipe. For a file that reports no size, the limit is 16 MiB.
 - `write` writes a temporary file and then renames it, so a reader does not see half of a file.
 
-The CLI command `cp` writes on the computer of the client, at the path that the user gave. A sandbox does not select it.
+The CLI command `cp` writes on the computer of the client, below the path that the user gave.
+For one file the sandbox selects nothing.
+For a directory the sandbox selects each name below that path, and the next section gives the rules that hold then.
 
 ## An agent in a sandbox
 
@@ -271,6 +273,69 @@ The boundaries above apply to the sandbox of a run as they apply to each other s
 The gaps of [What is not protected](#what-is-not-protected) apply to a run as well.
 Three of them matter most for an agent.
 These are one API key for all clients, the files of a snapshot, and the terminal of the person.
+
+## What comes back from a sandbox is not trusted
+
+`boxfork run --out <dir>` and `boxfork cp <sandbox>:<dir> <dir>` copy a directory of a sandbox to the machine of the person.
+Each byte of that copy comes from the sandbox: the names, the types, the sizes, the modes, the number of entries and the contents.
+A program in the sandbox selects all of them.
+The helper is not trusted ([Boundary 7](#boundary-7-paths-in-file-operations)).
+[cmd/boxfork/copyout.go](../cmd/boxfork/copyout.go) is the one copy that both commands use.
+
+These things cannot happen:
+
+- **A write outside the directory that the user gave.**
+  Each write goes through `os.Root`, which is open on that directory.
+  A name that leads out of the root is an error of the standard library and not a write.
+- **A name that is not the name of one file.**
+  The copy refuses a name that is empty, `.`, `..`, or that holds a path separator or a NUL.
+  Such a name stops the copy, and the copy never makes a bad name into a good one.
+- **A symlink, a device, a named pipe or a socket on the machine of the person.**
+  The copy makes directories and regular files only.
+  It counts each other entry, and the summary gives the first few names.
+- **A write through a link in the directory of the work.**
+  The copy creates each file with `O_CREATE` and `O_EXCL`, and each directory with `mkdir`.
+  A name that exists is an error, so a link that arrives after the check of the directory is not followed.
+- **A mode of the sandbox.**
+  A file is `0644`, or `0755` when the sandbox says that the file is a program. A directory is `0755`.
+  No set-uid bit, no set-gid bit and no sticky bit arrive, and no owner and no time of the sandbox arrive.
+- **A copy with no end.**
+  The bounds are bounds of the whole tree: 1 GiB, 10000 entries and 64 directories of depth.
+  The copy counts the bytes of a file as they arrive, and not as the listing of the sandbox said.
+  At a bound the copy stops, what is on the disk stays, and the message says that the copy is not complete.
+- **A copy into a directory that holds something.**
+  The directory of the work must not exist, or it must hold nothing.
+  The copy reads it through the same handle that each write goes through, immediately before the first write.
+- **A line of boxfork that the sandbox wrote.**
+  A name of the sandbox in a message of boxfork has its control characters shown.
+  Raw, such a name clears the screen of the person and writes a line that reads as a line of boxfork.
+- **A `.git` of the sandbox.**
+  `.git` does not come back, at any depth. The copy counts what it left and names the first few places.
+
+These things can still happen. Only the person can stop them:
+
+- **The contents of each file are the work of the agent.**
+  Read a change before you run it.
+  A `Makefile`, a script, a `package.json`, an `.envrc` or a test that came back is code that the agent wrote.
+- **`--with-git` brings `.git` back, and git then runs programs of the sandbox.**
+  `git status` in such a directory runs what `.git/config` names, for example `core.fsmonitor`, `core.pager` or an alias.
+  It also runs the hooks in `.git/hooks`.
+  The copy writes one line of warning for `--with-git`. Read those files before you run git in that directory.
+- **A name that holds the bytes of a terminal is on the disk.**
+  The copy keeps the name of a regular file as the sandbox gave it.
+  The `ls` of the person prints that name, and the terminal of the person reads the bytes in it.
+  Use `ls -b`, or `cat -v`, for a directory that came out of a sandbox.
+- **A full disk.** The bound is 1 GiB for one copy. Ten copies write ten times as much.
+- **A name that differs from another name only in case.**
+  On a file system that ignores case, `A` and `a` of the sandbox are one name.
+  The second one is then a name that exists, so the copy stops and says so.
+
+A `tar` of the sandbox is not a way to get the work.
+A command such as `boxfork exec <id> -- tar -C /work -cf - . | tar -xf - -C work` gives a stream of the sandbox to the `tar` of the person.
+`tar` in the sandbox is whatever the program in it made.
+The `tar` of the person then makes the links and the named pipes that this copy leaves behind.
+As root it also restores owners, set-uid bits and devices.
+Use `boxfork cp` or `--out`.
 
 ## What the daemon does at its start
 

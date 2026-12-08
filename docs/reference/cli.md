@@ -26,7 +26,7 @@ Source:
 | `boxfork ls` | List the sandboxes. |
 | `boxfork exec [flags] <sandbox> <command> [args...]` | Run a command in a sandbox. |
 | `boxfork shell [flags] <sandbox> [-- command...]` | Open a terminal in a sandbox. |
-| `boxfork cp <from> <to>` | Copy one file into a sandbox or out of a sandbox. |
+| `boxfork cp [flags] <from> <to>` | Copy one file, or one directory, into a sandbox or out of a sandbox. |
 | `boxfork kill <sandbox>...` | Kill sandboxes. |
 | `boxfork pause <sandbox>` | Pause a sandbox. |
 | `boxfork resume <sandbox>` | Resume a paused sandbox. |
@@ -261,13 +261,14 @@ An agent can have a login of its own.
 |---|---|---|
 | `--image <image>` | The image of the recipe | The image to start from, in the place of a recipe. The program then comes after `--`. |
 | `--setup <line>` | The setup line of the recipe | One line of shell that installs the program in that image. It needs `--image`. |
-| `--fresh` | off | Do the setup again, and keep the result in the place of the snapshot that is there. |
+| `--fresh` | off | Do the setup again and keep the result as one more snapshot. The snapshot that is there stays, the next run uses the newest, and `boxfork rmsnapshot` removes the others. |
 | `--dir <dir>` | This directory | The directory to copy to `/work`. |
 | `--no-copy` | off | Copy no directory into the sandbox. |
-| `--env NAME`, `--env NAME=value` | none | `NAME` passes that variable of your environment. `NAME=value` passes that value. You can give this flag more than one time. |
+| `--env NAME`, `--env NAME=value` | none | `NAME` passes that variable of your environment. `NAME=value` passes that value. You can give this flag more than one time. Use `NAME` for a secret: see the rules below. |
 | `--out <dir>` | none | Copy `/work` into this directory when the program ends. The directory must be empty or missing. |
+| `--with-git` | off | Copy `.git` out of the sandbox as well. git then runs the programs that a config and a hook of the sandbox name. |
 | `--rm` | off | Remove the sandbox when the program ends. |
-| `--timeout <duration>` | The default timeout of the daemon | The life of the sandbox, for example `2h`. `0` means that the sandbox never ends. |
+| `--timeout <duration>` | 4 hours | The life of the sandbox, for example `2h`. `0` means that the sandbox never ends. |
 | `--gpu <n>` | 0 | The number of full GPUs to attach. |
 | `--cpus <n>` | The default of the daemon | CPU cores. A fraction is permitted. |
 | `--memory-mb <n>` | The default of the daemon | Memory in MiB. |
@@ -283,14 +284,22 @@ Rules:
 - All text after the recipe goes to the program. The command does not read a flag there.
 - If `--` comes immediately after the recipe, the command drops it.
 - `--env NAME` needs that variable in your environment. Without it the command stops with status 2 and names the variable.
+- **`--env NAME` is the form for a secret.** `--env NAME=value` puts the value in the arguments of `boxfork`.
+  Each user of your machine reads the arguments of a process in `ps`, for as long as the session lasts.
+  The value is also in the history of your shell. `--env NAME` passes the variable and keeps the value out of both.
+- A name must be a letter or `_`, and then letters, digits or `_`.
+  The command refuses each other form with status 2, and it prints no part of the argument: the value can be in it.
 - `--tty` and `--no-tty` are two answers to one question. Give one of them, or neither.
 - The command has no `--cols` and no `--rows`. The size of the terminal comes from your own terminal.
 - The command refuses a directory for `--out` that holds something, and a `--dir` that is not a directory.
   It does this before a sandbox exists.
-- **The timeout is short.** Without `--timeout`, the sandbox gets the default timeout of the daemon, which is `5m`.
-  The timeout ends the session and the program. Give `--timeout 2h` for a long session.
-  Without `--timeout`, and where the new sandbox goes in less than 30 minutes, the command writes one line about it.
-  That line comes before the setup, so you can stop the command with `Ctrl-C` and give a timeout.
+- **The timeout is four hours.** The timeout of the sandbox ends the session and the program with it.
+  A person who talks to an agent needs hours, and the default of a daemon is 5 minutes.
+  So this command asks for four hours of its own.
+  `--timeout` asks for another time, and `--timeout 0` asks for a sandbox that never ends.
+- **A daemon can permit less.** A daemon with `--max-timeout` refuses a sandbox of four hours.
+  The command then asks for the most that daemon permits, and it writes one line about it.
+  A `--timeout` that you gave is never made smaller: the daemon refuses it, and the command stops.
 - The command writes each line of its own, and the output of the setup, on the standard error output.
   The output of the program is the output of the command.
 
@@ -323,6 +332,11 @@ The command copies the directory one file at a time, with the file copy of [`box
 - An empty directory of the project is not in the sandbox, because the helper makes the directories of each file that arrives.
 - The command copies `.git` as it copies any other directory. A large history is thus in the count of the files.
 - `--dir` names a different directory. `--no-copy` copies nothing, and the program then starts in the default directory of the sandbox.
+- A directory that you reach through a symlink is the directory that the link points at.
+  `--dir link` and a working directory that is a link are both that case.
+  A link inside the project stays a link that the command does not follow.
+- The command makes `/work` before the files. A project with no file in it thus gets its `/work`, and the program starts there.
+- The line of the copy says how many files went in, how many bytes went in, and how many entries went nowhere.
 
 #### The end of a run
 
@@ -331,28 +345,63 @@ By default the command keeps the sandbox.
 It then writes three lines: the sandbox, the command that gets the work, and the command that removes it.
 
 ```
-boxfork: the sandbox is kept: sbx_k3v7q2mzj5xw4n6a, with the work in /work, and it goes in 1h59m58s
-boxfork:   get the work:  mkdir work-sbx_k3v7q2mzj5xw4n6a && boxfork exec sbx_k3v7q2mzj5xw4n6a -- tar -C /work -cf - . | tar -xf - -C work-sbx_k3v7q2mzj5xw4n6a
+boxfork: the sandbox is kept: sbx_k3v7q2mzj5xw4n6a, with the work in /work, and it goes in 3h59m58s
+boxfork:   get the work:  boxfork cp sbx_k3v7q2mzj5xw4n6a:/work work-sbx_k3v7q2mzj5xw4n6a
 boxfork:   remove it:     boxfork kill sbx_k3v7q2mzj5xw4n6a
 ```
 
 - The first line says when the sandbox goes, from its timeout.
   A sandbox without a timeout never ends by itself, and the line says that.
-- The command that gets the work needs `tar` in the image. The images of the two recipes hold it.
+- Each line is a command that runs as it is printed.
+  It carries the `--url` of this run, and each identifier and each path in it is quoted for a shell.
+  The key is never printed. A run that gave `--key` gets one more line, which says that each command needs that key.
+- The command that gets the work is [`boxfork cp`](#boxfork-cp), which needs nothing in the image of the sandbox.
 - With `--no-copy` there is no `/work` to take. The second line then gives `boxfork shell <id>`, a terminal in the sandbox.
-- `--out <dir>` copies `/work` to that directory with the file copy, which needs nothing in the image.
-  It refuses a directory that holds something at the start of the run.
+- **The command looks at the sandbox before it says that the sandbox is kept.**
+  A session that ends without a status of the program most often ends because the timeout of the sandbox passed.
+  The daemon removes such a sandbox within a second.
+  The end then says that the sandbox is gone, says that the work went with it, and prints no command.
+  Where `--out` already brought the work out, it names the directory that holds the work.
+- `--out <dir>` copies `/work` to that directory with the copy of [What comes out of a sandbox](#what-comes-out-of-a-sandbox).
+  It refuses a directory that holds something at the start of the run, and again before the first file.
 - `--rm` removes the sandbox after `--out`.
 - A program that does not end by itself keeps the sandbox, whatever `--rm` says, and `--out` does not run.
   These are such cases: the session ended before the program did, or you stopped `boxfork run`.
   The work is in the sandbox, and you decide what to do with it.
 - A copy back that fails keeps the sandbox for the same reason.
-- An interrupt during the setup or the copy removes the sandbox.
-  It leaves no snapshot of a setup that did not finish.
+- `SIGINT`, `SIGTERM`, `SIGHUP` and `SIGQUIT` during the setup or the copy remove the sandbox.
+  They leave no snapshot of a setup that did not finish. An output that nobody reads does the same.
+- A signal during the session puts your terminal back and writes the lines of the end.
+  A second signal ends the command at once.
 - A run that fails after the setup keeps the snapshot.
   The setup finished, so the next run of the recipe starts from it.
-- A control service, and a cluster on Kubernetes, refuse a session.
+- A session that the daemon refuses is a program that never started, so the sandbox goes.
+  A control service, and a cluster on Kubernetes, refuse each session.
   The run then removes the sandbox and the snapshot that it made, and writes the refusal of the daemon.
+
+#### What comes out of a sandbox
+
+`--out` and [`boxfork cp`](#boxfork-cp) use the same copy for a directory of a sandbox.
+Each name, each type, each size and each mode in that copy comes from the sandbox.
+The page [security.md](../security.md#what-comes-back-from-a-sandbox-is-not-trusted) gives the threat model and the guarantees.
+
+- The command makes directories and regular files only.
+  A symlink, a device, a named pipe and a socket stay in the sandbox.
+  The summary counts them and names the first few.
+- A file is `0644`, or `0755` where the sandbox says that the file is a program. A directory is `0755`.
+  No set-uid bit, no set-gid bit and no sticky bit come out.
+- The bounds are bounds of the whole tree: 1 GiB, 10000 entries, and 64 directories of depth.
+  At a bound the copy stops. What is on the disk stays, and the message says that the copy is not complete.
+- A file that sends more bytes than the listing of the sandbox said stops the copy.
+  A file that grows while the copy runs is that case too.
+- `.git` does not come out, at any depth.
+  A `.git` of a sandbox makes git on your machine run the programs that its config and its hooks name.
+  The summary counts each `.git` that stayed behind and names the first few places.
+- `--with-git` brings `.git` out. The summary then carries one line of warning.
+- The directory for the copy must not exist, or it must hold nothing.
+- A name of the sandbox in a message of boxfork has its control characters shown.
+- **The contents of each file are the work of the program in the sandbox.**
+  Read a change before you run it, and read `.git/config` and `.git/hooks` before you run git in such a directory.
 
 ```sh
 $ boxfork run --env ANTHROPIC_API_KEY --timeout 2h claude
@@ -382,6 +431,8 @@ The exit status of `boxfork run`:
 | The setup ended with a status that is not 0 | 1 | The output of the setup, then `boxfork:` and the status |
 | The session ended before the program did | 1 | The three lines of the end, then `boxfork:` and the reason |
 | The work does not come back with `--out` | 1 | The three lines of the end, then `boxfork:` and the error |
+| The sandbox is gone at the end of the run | 1 | `boxfork:` and the two lines that say that the sandbox and the work are gone |
+| `--env` is not `NAME` or `NAME=value` | 2 | `boxfork:` and the form of the flag. No part of the argument is printed. |
 | `--rm` does not remove the sandbox | 1 | `boxfork:` and the error |
 | A control service or a cluster refused the session | 1 | `boxfork:` and the refusal of the daemon |
 
@@ -571,33 +622,58 @@ A control service, and a cluster on Kubernetes, refuse a session.
 ### `boxfork cp`
 
 ```
-boxfork cp <from> <to>
+boxfork cp [flags] <from> <to>
 ```
 
-This command copies one file. One side is a file on your machine. The other side is a file in a sandbox.
-Write the sandbox side as `<sandbox>:<absolute path>`.
+This command copies one file, or one directory. One side is a path on your machine.
+The other side is a path in a sandbox, written `<sandbox>:<absolute path>`.
+The daemon says what the path in the sandbox is, and the command then copies a file or a tree.
 
-Into a sandbox:
+| Flag | Default | Meaning |
+|---|---|---|
+| `--with-git` | off | Copy `.git` out of the sandbox as well. git then runs the programs that a config and a hook of the sandbox name. |
 
-- The source must be a file. The command does not copy a directory.
+One file into a sandbox:
+
 - If the target path ends with `/`, the command adds the name of the source file.
 - The file in the sandbox gets the permission bits of the source file.
 - The helper creates the directories of the target path if they do not exist.
 
-Out of a sandbox:
+One file out of a sandbox:
 
 - If the target is a directory on your machine, the file goes into it with its own name.
 - The copy gets the permission bits of the file in the sandbox, less your umask.
 - The command writes a temporary file adjacent to the target and then renames it.
 - If the download stops before the end, the command leaves the target as it was and gives status 1.
 
+A directory into a sandbox:
+
+- The command copies what is in the directory, and not the directory itself.
+  A target path that ends with `/` takes the directory with its own name.
+- It uses the walk of [`boxfork run`](#the-copy-into-the-sandbox): the bounds are 10000 files and 1 GiB.
+  It copies the bytes of each file, it follows no link, and it copies nothing that is not a file.
+- A directory that you reach through a symlink is the directory that the link points at.
+- It makes the target directory first, so an empty directory also arrives.
+- It writes one line that says what went in and what went nowhere.
+
+A directory out of a sandbox:
+
+- The command copies what is in the directory of the sandbox into the directory that you gave.
+- That directory must not exist, or it must hold nothing.
+- The rules are the rules of [What comes out of a sandbox](#what-comes-out-of-a-sandbox): the types, the modes, the bounds and `.git`.
+- It writes one line that says what came out, and one line for each kind of entry that did not.
+
 ```sh
 $ boxfork cp ./data.csv sbx_k3v7q2mzj5xw4n6a:/work/data.csv
 $ boxfork cp ./run.sh sbx_k3v7q2mzj5xw4n6a:/work/
 $ boxfork cp sbx_k3v7q2mzj5xw4n6a:/work/result.json ./out/
+$ boxfork cp ./service sbx_k3v7q2mzj5xw4n6a:/work
+$ boxfork cp sbx_k3v7q2mzj5xw4n6a:/work ./work-out
+$ boxfork cp --with-git sbx_k3v7q2mzj5xw4n6a:/work ./work-with-git
 ```
 
-The command prints nothing when it is successful.
+A copy of one file prints nothing when it is successful.
+A copy of a directory writes its lines on the standard error output.
 
 ## Snapshots and forks
 
@@ -937,7 +1013,6 @@ The CLI does not have a command for each route of the HTTP API. These operations
 - get one sandbox by its identifier
 - set a new timeout for a sandbox
 - list, describe, remove or rename files, and make a directory
-- copy a directory
 - give metadata to a sandbox, a snapshot or a fork
 - ask for a GPU by model or by memory
 

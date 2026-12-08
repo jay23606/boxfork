@@ -178,11 +178,13 @@ One command puts a coding agent in a sandbox with a copy of this directory:
 
 ```sh
 export ANTHROPIC_API_KEY=...
-boxfork run --env ANTHROPIC_API_KEY --timeout 2h claude
+boxfork run --env ANTHROPIC_API_KEY claude
 ```
 
 The agent works in `/work` of the sandbox, so your own directory does not change.
+The sandbox lives four hours, and `--timeout` asks for another time.
 At the end the command says where the work is, and `--out ./work` brings it back.
+The copy out makes directories and regular files only, and it leaves `.git` of the sandbox behind.
 The recipe `codex` does the same for the OpenAI Codex CLI, with `OPENAI_API_KEY`.
 The [user guide](docs/guide.md#run-a-coding-agent-in-a-sandbox) gives the recipes and each rule.
 

@@ -334,7 +334,7 @@ Other scripts do checks only, through a client:
 |---|---|---|
 | [scripts/proof/journey.sh](../scripts/proof/journey.sh) | The CLI and the Python SDK, through [scripts/proof/sdk_cli.py](../scripts/proof/sdk_cli.py) | The features that a user meets first. See [What CI runs](#what-ci-runs). |
 | [scripts/proof/shell.sh](../scripts/proof/shell.sh) | The CLI, through a pipe and through a real pseudo-terminal ([scripts/proof/shell_pty.py](../scripts/proof/shell_pty.py)) | A session in a sandbox, with a terminal and without one. See [What CI runs](#what-ci-runs). |
-| [scripts/proof/run.sh](../scripts/proof/run.sh) | The CLI, with a stand-in for an agent that the setup line writes | `boxfork run`: the setup, its snapshot as the cache, the project in `/work`, a value of `--env`, `--out`, `--rm` and an interrupt. See [What `run.sh` proves](#what-runsh-proves). |
+| [scripts/proof/run.sh](../scripts/proof/run.sh) | The CLI, with a stand-in for an agent that the setup line writes | `boxfork run`: the setup, its snapshot as the cache, the project in `/work`, a value of `--env`, `--out`, `--rm`, an interrupt, and what comes back out of a sandbox that a hostile program filled. See [What `run.sh` proves](#what-runsh-proves). |
 | [scripts/proof/recipes.sh](../scripts/proof/recipes.sh) | The CLI, with the recipes `claude` and `codex` | Each recipe installs its program from a real package registry, and the program then gives its version. The image holds `git` and the certificates of the authorities. |
 | [scripts/proof/mcp_e2e.py](../scripts/proof/mcp_e2e.py) | `boxfork mcp` over its standard input and output | The ten MCP tools, as an agent uses them. |
 | [scripts/proof/toolkit_e2e.py](../scripts/proof/toolkit_e2e.py) | `boxfork.Toolkit`, with a scripted model | The tool kit for any LLM. No model API and no API key. |
@@ -355,7 +355,9 @@ It starts a control service and two test servers, and does its checks through th
 - No sandbox and no pool at the start. The first check of each script fails if a container of boxfork runs.
 - Access to a registry for the image, `ubuntu:24.04` by default.
 - For `pool.sh`: the default limit `--max-pooled 64`, and snapshots that work on the host.
-- For `run.sh`: the journal of the service, which it reads for a value that must not be there. It also needs `base64`.
+- For `run.sh`: the journal of the service, which it reads for a value that must not be there.
+  It also needs `base64`, `find`, `stat` and `truncate`. Check 16 writes 1 GiB to the temporary directory.
+  Check 5b needs a daemon without `--max-timeout`: a run with no timeout of its own asks for four hours.
   Its check 5b needs the default timeout of the daemon, `5m`.
 - For `recipes.sh`: access to the npm registry, and about 2 minutes for the two installs.
 
@@ -439,14 +441,19 @@ Thus it needs no key of a model and no package registry.
 | 3. The end | The end names the sandbox and says when it goes. The command that gets the work runs as it is printed, and the work comes out with the file that the program wrote. The command that removes the sandbox also runs as it is printed. |
 | 4. The second run | It does no setup, keeps no second cache, and is faster than the first. The difference is the setup and the snapshot. `--rm` leaves no sandbox and no container. |
 | 5. `--fresh` | It does the setup again and keeps a second cache. The run after it uses the newest and does no setup. `--no-copy` copies no project. |
-| 5b. No timeout of its own | A run that gives no `--timeout` says before the setup that its sandbox goes soon. A run that copied nothing offers a terminal at the end, and not a command that reads a `/work` that is not there. |
+| 5b. No timeout of its own | A run that gives no `--timeout` gets a sandbox of four hours, read from `boxfork ls --json`, and it says nothing about a short timeout. A run that copied nothing offers a terminal at the end, and not a command that reads a `/work` that is not there. |
 | 6. The exit status | The status of the program is the status of the command. |
 | 7. A pipe | A run whose input is a pipe reaches the program and ends. |
 | 8. A value of `--env` | It is in the environment of the program. It is in none of these: the output of the command, the state file of the daemon, `boxfork ls --json`, the metadata of a snapshot, the container of the sandbox, the journal of the daemon, and the environment of the first process of the sandbox. A command that runs in the same sandbox later does not see it. |
 | 9. `--out` | The file that the program wrote and the files of the project come back. A directory that holds something is refused, and the refusal starts nothing. |
 | 10. An interrupt | A run that gets `SIGINT` during the setup leaves no sandbox, no container and no cache of that setup. |
+| 13. A hostile `/work` | A program in the sandbox fills `/work` with links out of the tree and up, a named pipe, a device, a file with the set-uid bit, names that hold the sequences of a terminal, a `.git` with a hook, and a tree of some depth. The copy out leaves plain files and directories with the modes of boxfork and nothing else. It writes nothing beside the directory of the work, it counts what it left, and no sequence of a terminal reaches the output of boxfork. |
+| 14. `--with-git` | `.git/config` and the hook come back, with one line of warning, and still nothing that is not a file or a directory. |
+| 15. `boxfork cp` of a directory | A directory goes into the sandbox with its files and its modes, and the link in it stays behind. The same directory comes out again with its bytes and its modes. |
+| 16. The bounds | A copy of a sparse file of 2 GiB stops. The message says that the copy is not complete and names the bound of 1 GiB. |
+| 17. A sandbox that goes | A run whose sandbox passed its timeout says that the sandbox is gone. It does not say that the sandbox is kept, and it prints no command that cannot work. |
 | 11. A program that destroys its own filesystem | A program that removes the whole filesystem of its sandbox ends. The daemon runs, the machine has its files, and the engine answers. A run from the cache works at once after it. |
-| 12. The end | No sandbox, no container and no cache of the script are left. |
+| 18. The end | No sandbox, no container and no cache of the script are left. |
 
 ### When you write a proof script
 
@@ -589,6 +596,7 @@ It also makes sure that five pages of the site answer with 200.
 | Warm pool | `pool.sh`: all sections. `journey.sh` 9: a create through the SDK gets a container that ran before the request. |
 | Kept connection | `conn.sh`: all sections. |
 | A program in a fresh sandbox (`boxfork run`) | `run.sh`: all sections. The setup that runs one time, the snapshot that is the cache, `--fresh`, the project in `/work`, the exit status, a value of `--env` that is in no place that boxfork keeps, `--out`, `--rm`, the commands that the end prints, an interrupt during the setup, and a program that destroys the filesystem of its own sandbox. `make test-go`: the tests of `cmd/boxfork` for the order of the calls, the bounds of the copy, the links it leaves and each way out. |
+| What comes back out of a sandbox | `run.sh` sections 13 to 16: a hostile `/work`, `--with-git`, `boxfork cp` of a directory in both directions, and the bounds against a file of 2 GiB. `make test-go`: the table of `cmd/boxfork/copyout_test.go`, which answers each listing and each read as a hostile helper would. |
 | The recipes of `boxfork run` | `recipes.sh`, in a job that is not required: each recipe installs its program and the program gives its version. |
 | Terminal session | `shell.sh`: all sections. A session through a pipe, a session on a real pseudo-terminal, the size and a change of it, SIGWINCH, Ctrl-C, the settings of the client's terminal, the exit status, a kill under a session, a suspended sandbox that wakes, and a client that goes away. |
 | Session without a terminal | `shell.sh` 1, 1a, 1b and 1c: the two outputs apart, every byte of a binary file, a large output whole, and a pipe that ends while a command still runs. Section 1c also runs the documented example `boxfork shell --no-tty <sandbox> -- make 2> errors.txt` at a keyboard, and reads the file. |
