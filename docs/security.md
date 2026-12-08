@@ -297,6 +297,34 @@ This list is as important as the lists above: each item is a gap that boxfork do
   A job that a session left in the background carries the mark of that session for as long as it runs.
   Such a job is work that a user meant to leave running.
   A timeout on each sandbox is thus the one bound that always holds.
+
+  A paused sandbox takes no command, so a hangup for one waits for the resume of that sandbox.
+  Two limits come with that wait:
+
+  - A clean stop of the daemon cannot send the hangup to a paused sandbox, and the daemon keeps the record of it in memory only.
+    The next daemon resumes the sandbox and sends nothing.
+    The program of that session stays until the timeout of the sandbox.
+  - A hangup that fails at a resume is kept, and only a later pause and resume of that sandbox sends it again.
+    The daemon does not resume a sandbox that runs, so such a hangup can stay unsent until the sandbox goes.
+
+  A resume sends the hangups that the sandbox owes, one after the other, with 30 seconds for each.
+  The whole resume has one minute, so a sandbox whose helper does not answer holds the resume call for that minute.
+- **How long a client that is gone holds a session.** The daemon puts no deadline on what it writes to a client.
+  A client that reads slowly must keep its output and its exit status.
+  TCP is thus what finds a client that is really gone, and the time it takes is the time of the host.
+  These are the numbers with the defaults of Linux:
+
+  - A connection with nothing left to send: 150 seconds.
+    Go puts keep-alive on each connection that it accepts, with 15 seconds of idle time, 15 seconds between the probes, and 9 probes.
+  - A connection with output that the client did not acknowledge: about 15 minutes.
+    Linux sends no keep-alive probe while output waits for its acknowledgement, and the retransmission timer is what ends the connection.
+    `net.ipv4.tcp_retries2` bounds that timer, and its default of 15 gives a timeout of 924.6 seconds.
+    A client that lost power while its program drew thus holds the lease on its sandbox for that time.
+  - Input that the program does not read, and a program that writes nothing: the timeout of the sandbox.
+    The daemon sees that the client is gone when the program next reads, writes or ends.
+
+  A session is use of its sandbox for as long as it is open, so the sandbox is not suspended in that time.
+  Give each sandbox a timeout. It is the one bound that always holds.
 - **Records of use.** The daemon keeps no audit record of which client did which request. The log has one line for a create and one for a removal.
   The log has one line for each terminal session that opens, with the size of the terminal.
   A session that ends in the usual way adds no line.

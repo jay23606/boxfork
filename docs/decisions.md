@@ -604,7 +604,8 @@ The first question was thus whether a session goes that way.
   The CLI asks for a terminal exactly when its own input is one, and `--tty` or `--no-tty` says it outright.
 - The route is `POST /v1/sandboxes/{id}/shell`. It answers `101 Switching Protocols` with `Upgrade: boxfork-shell`, and the connection becomes a stream of frames in both directions.
   One frame is a type byte, the length of the payload as four bytes with the biggest byte first, and the payload.
-  The types are data, resize, exit, error output and end of input. The last two are for a session without a terminal.
+  The types are data, resize, exit, error output and end of input.
+  The error output is for a session without a terminal. The end of input is for both kinds of session.
 - A request without the headers of the upgrade gets 400 with the code `upgrade_required`, and the daemon starts nothing.
 - The CLI puts the terminal of the person in raw mode exactly when the program in the sandbox has a terminal.
   With `--no-tty` at a keyboard the line discipline stays, as `ssh -T` leaves it.
@@ -711,9 +712,14 @@ The first question was thus whether a session goes that way.
   The search also ran on Kubernetes, where no session can exist, at one exec for each running pod.
 - A client that reads slowly keeps its output and its exit status. The daemon puts no deadline on what it writes to a client.
   TCP keep-alive on the connection is what finds a client that is really gone.
-  Go puts it on each connection that it accepts, with 15 seconds of idle time.
+  Go puts it on each connection that it accepts, with 15 seconds of idle time, 15 seconds between the probes, and 9 probes.
   The connection of a session keeps it after the hijack.
   A deadline of 30 seconds on the exit frame was the first build, and `boxfork shell sbx | less` lost the status of its program to it.
+- The cost of no deadline is the time that a client which is gone holds a session.
+  It is 150 seconds with nothing left to send, and about 15 minutes while output waits for its acknowledgement.
+  Linux sends no keep-alive probe in the second case. `net.ipv4.tcp_retries2` bounds the retransmission timer instead.
+  `TCP_USER_TIMEOUT` for that case is not selected: it also ends the connection of a slow reader.
+  [security.md](security.md) and [reference/http-api.md](reference/http-api.md) give the numbers.
 - A daemon that stops ends the sessions it has and opens no new one: the route answers 503 with `daemon_stopping`.
   A client that is connected sees the session cut short, with no exit status, because the program did not end by itself.
   The hangups get five seconds, and the requests that are still running get five seconds after that.

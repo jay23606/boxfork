@@ -56,10 +56,11 @@ const (
 	// the two outputs of a program into one stream.
 	ShellErr byte = 3
 	// ShellEndInput says that nothing more will be typed, so that a program
-	// that reads its input sees an end of file. It goes up only, and only
-	// in a session without a terminal: a terminal has no input to close,
-	// and the end of one there is a character among what is typed. Its
-	// payload is empty.
+	// that reads its input sees an end of file. It goes up only, and it is
+	// valid in both kinds of session. Without a terminal the daemon closes
+	// the write half of its connection to the program. With a terminal
+	// there is no input to close, so the daemon writes the character that a
+	// terminal reads as the end of an input, once. Its payload is empty.
 	ShellEndInput byte = 4
 )
 

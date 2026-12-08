@@ -1577,3 +1577,36 @@ func TestASessionThatEndsInTheUsualWayAddsNoLineToTheLog(t *testing.T) {
 		t.Fatalf("a session that ended in the usual way added this line to the log:\n%s", line)
 	}
 }
+
+// A client that closes the half it writes on is a client that left, and not
+// a client whose input ended. The daemon ends the program of the session and
+// sends no exit frame.
+//
+// The end of the input is a frame of its own, in both kinds of session, so a
+// client that has more to read must not close a half of its connection.
+// http-api.md says so.
+func TestAShellSessionTakesAHalfCloseForAClientThatLeft(t *testing.T) {
+	c := newServer(t, nil)
+	sb := c.create(nil)
+	s := c.openTerm(sb.ID, map[string]any{"tty": false})
+	s.typeIn("alive\n")
+	s.awaitShown("alive")
+
+	cw, ok := s.rw.(interface{ CloseWrite() error })
+	if !ok {
+		t.Fatalf("the connection of the test client cannot be half-closed: %T", s.rw)
+	}
+	if err := cw.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		typ, payload, err := s.next("the end of the session")
+		if err != nil {
+			break
+		}
+		if typ == ShellExit {
+			t.Fatalf("a half-close ended the session with an exit frame of %d bytes", len(payload))
+		}
+	}
+	awaitHangUp(c, "a client that closed the half it writes on")
+}

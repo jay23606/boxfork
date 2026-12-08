@@ -631,7 +631,7 @@ One frame is three parts, one after the other:
 | 1 | Resize | To the daemon | Four bytes: the columns and then the rows, each as two bytes with the biggest byte first. |
 | 2 | Exit | From the daemon | Four bytes: the exit code of the program, with the biggest byte first. This is the last frame. |
 | 3 | Error output | From the daemon | What the program wrote to its error output. Only in a session without a terminal. |
-| 4 | End of input | To the daemon | Empty. It says that nothing more comes. Only in a session without a terminal. |
+| 4 | End of input | To the daemon | Empty. It says that nothing more comes. In both kinds of session. |
 
 Rules for the frames:
 
@@ -671,6 +671,18 @@ A client that reads slowly, such as `boxfork shell sbx | less`, gets all the out
 TCP keep-alive on the connection is what finds a client that is really gone.
 Go puts keep-alive on each connection that it accepts, with 15 seconds of idle time, and the connection of a session keeps it.
 
+How long a client that is gone holds a session is thus the time of the host.
+These are the numbers with the defaults of Linux:
+
+| The connection | How long |
+|---|---|
+| Nothing left to send | 150 seconds: 15 seconds of idle time, then 9 probes 15 seconds apart |
+| Output that the client did not acknowledge | About 15 minutes: Linux sends no probe then, and `net.ipv4.tcp_retries2` of 15 gives 924.6 seconds for the retransmission timer |
+| Input that the program does not read, and a program that writes nothing | The timeout of the sandbox |
+
+A session is use of its sandbox for as long as it is open.
+Give each sandbox a timeout, which is the one bound that always holds.
+
 Step 3 and step 4 are in that order for a reason.
 A connection that is closed while input on it is unread is a reset of the connection on the other side.
 A reset drops what the client did not read yet, which is the end of the output and the exit frame.
@@ -689,6 +701,8 @@ In each case the daemon asks the engine for no exit status, or it does not take 
 A status that the engine answers with is the status of the kill or of the hangup, and not the status that the program chose.
 
 If the client closes the connection, the daemon ends the program in the sandbox.
+A client that closes only the half it writes on is also a client that left.
+The daemon ends the program of such a session and sends no exit frame: use an end-of-input frame to say that nothing more comes.
 
 The daemon sends the hangup itself, and it does not wait for the engine.
 The engine keeps the terminal of the exec open after the daemon closes its connection to it.
