@@ -7,8 +7,8 @@
 #   BOXFORK_URL=http://127.0.0.1:7070 BOXFORK_API_KEY=abx_... \
 #     python3 -I shell_pty.py <check> <sandbox>
 #
-# The checks are size, resize, winch, interrupt, restore, exitcode and
-# killed. The client runs in a session of its own with the pseudo-terminal
+# The checks are size, notty, closedout, resize, winch, interrupt, restore,
+# exitcode and killed. The client runs in a session of its own with the pseudo-terminal
 # as its controlling terminal, as it does for a person, so a change of the
 # size gives it SIGWINCH from the kernel.
 #
@@ -320,8 +320,82 @@ def check_killed(sandbox):
         session.close()
 
 
+def check_notty(sandbox):
+    """--no-tty at a keyboard leaves the terminal of the person alone.
+
+    The program in the sandbox has no terminal, so the line discipline of
+    the person must stay: it echoes what is typed, and Ctrl-D ends the
+    input. "ssh -T" leaves the terminal alone for the same reason.
+    """
+    session = Session(["--no-tty", sandbox], 80, 24, keep_slave=True)
+    try:
+        before = termios.tcgetattr(session.slave)
+        # A command of the shell that prints nothing. What the terminal
+        # shows of it is thus the echo of the line discipline.
+        session.send(": marker9\n")
+        session.read_until("marker9", wait=20)
+        during = termios.tcgetattr(session.slave)
+        out("echo_during", "yes" if during[3] & termios.ECHO else "no")
+        out("cooked_during", "yes" if during == before else "no")
+        # Ctrl-D at the start of a line is the end of the input, which the
+        # shell in the sandbox reads as the end of its own.
+        session.send("\x04")
+        out("status", session.wait(wait=30))
+        out("restored", "yes" if termios.tcgetattr(session.slave) == before else "no")
+    finally:
+        session.close()
+
+
+def check_closed_output(sandbox):
+    """The client ends when the reader of its output goes away.
+
+    "boxfork shell sbx | head -1" on a program that draws all the time. The
+    client must put the settings of the terminal back and end: it must not
+    wait for a write of its own that can never finish.
+    """
+    master, slave = pty.openpty()
+    read_fd, write_fd = os.pipe()
+    set_size(slave, 80, 24)
+    before = termios.tcgetattr(slave)
+    proc = subprocess.Popen(
+        [BOXFORK, "shell", sandbox],
+        stdin=slave, stdout=write_fd, stderr=write_fd,
+        close_fds=True, preexec_fn=own_terminal,
+    )
+    os.close(write_fd)
+    try:
+        seen = ""
+        end = time.monotonic() + WAIT
+        while not re.search(PROMPT, seen):
+            if time.monotonic() > end:
+                raise TimeoutError("no prompt on the output; it showed %r" % seen[-800:])
+            seen += os.read(read_fd, 65536).decode("utf-8", "replace").replace("\r\n", "\n")
+        # The program writes all the time from here.
+        os.write(master, b"yes\n")
+        os.read(read_fd, 65536)
+        # And the reader of the output goes away, as "head -1" does.
+        os.close(read_fd)
+        read_fd = -1
+        ended = time.monotonic() + 15
+        while proc.poll() is None:
+            if time.monotonic() > ended:
+                raise TimeoutError("boxfork shell still runs 15s after its output was closed")
+            time.sleep(0.1)
+        out("status", proc.returncode)
+        out("restored", "yes" if termios.tcgetattr(slave) == before else "no")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        for fd in (master, slave, read_fd):
+            if fd >= 0:
+                os.close(fd)
+
+
 CHECKS = {
     "size": check_size,
+    "notty": check_notty,
+    "closedout": check_closed_output,
     "resize": check_resize,
     "winch": check_winch,
     "interrupt": check_interrupt,

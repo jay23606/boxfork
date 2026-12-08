@@ -7,10 +7,13 @@
 # that wakes for one, and more than one session of one sandbox.
 #
 # It also proves the end of a session: a client that goes away leaves no
-# program, an image without tr and without grep gets the hangup all the
-# same, a restart of the daemon leaves no program, and a large output
-# reaches the client whole. Each check reads what a user sees. The docker
-# command then makes sure of the state from the outside.
+# program, also while the program writes to its error output; an image
+# without tr and without grep gets the hangup all the same; a restart of
+# the daemon leaves no program of a session, and keeps a job that a session
+# left in the background; a paste of one mebibyte arrives whole; and a
+# client that reads slowly keeps its output and its exit status. Each check
+# reads what a user sees. The docker command then makes sure of the state
+# from the outside.
 #
 #   URL=http://127.0.0.1:7070 KEY=abx_... ISOLATION=gvisor sh shell.sh
 #
@@ -158,6 +161,24 @@ lacks "and the two do not mix" "$(cat "$T/out")" "E:err"
 out="$(printf 'printf "O:%%s\\n" out; printf "E:%%s\\n" err >&2; exit 0\n' | bx shell --tty "$sb" 2>/dev/null)"
 has "a terminal joins the two outputs into one" "$out" "E:err"
 
+echo "== 1d. a paste of one mebibyte arrives whole"
+# The defect this proves: the queue to the program held one frame and
+# dropped what did not fit, so a paste lost about a third of its bytes and
+# a script of 300 KB on a pipe hung for good.
+head -c 3000000 /dev/urandom | base64 | head -c 1048576 >"$T/paste"
+want="$(cksum <"$T/paste" | tr -s " " | cut -d" " -f1,2)"
+out="$(bx shell --tty "$sb" -- /bin/sh -c \
+	'head -c 1048576 >/tmp/paste; printf "\nSUM:%s\n" "$(cksum </tmp/paste | tr -s " " | cut -d" " -f1,2)"' \
+	<"$T/paste" 2>"$T/paste.err")"
+status=$?
+same "a session that takes a paste of one mebibyte exits 0" "$status" 0
+has "every byte of the paste reaches the program ($want)" "$out" "SUM:$want"
+lacks "and the client reports no cut session" "$(cat "$T/paste.err")" "ended before the program"
+# The same on a pipe, where the script must end the program itself.
+out="$(printf '%s\nexit 3\n' "$(head -c 300000 /dev/urandom | base64 | head -c 300000 | tr -d '\n')" | bx shell --tty "$sb" 2>/dev/null)"
+status=$?
+same "a script of 300 KB on a pipe into --tty ends the session" "$status" 3
+
 echo "== 2. a session on a real pseudo-terminal"
 if pty size "$sb"; then
 	has "tty in the sandbox names a terminal" "$(ptyfield tty)" "/dev/pts/"
@@ -210,6 +231,29 @@ if pty exitcode "$sb"; then
 	same "the status of the client is the status of the program" "$(ptyfield status)" "42"
 else
 	bad "the exit status could not be read"
+fi
+
+echo "== 5a. --no-tty at a keyboard leaves the terminal of the person alone"
+# The defect this proves: the client put the terminal of the person into
+# raw mode although the program in the sandbox had no terminal. Nothing
+# echoed, and no key ended the session.
+if pty notty "$sb"; then
+	same "the echo of the person's terminal is still on" "$(ptyfield echo_during)" "yes"
+	same "the settings of that terminal are untouched" "$(ptyfield cooked_during)" "yes"
+	same "Ctrl-D ends the input, and the client exits 0" "$(ptyfield status)" "0"
+	same "the settings are still the same afterwards" "$(ptyfield restored)" "yes"
+else
+	bad "a session with --no-tty on a pseudo-terminal could not be driven"
+fi
+
+echo "== 5b. a client whose output is closed while the program keeps writing"
+# The defect this proves: "boxfork shell sbx | head -1" on a program that
+# draws all the time left the client running with the terminal still raw.
+if pty closedout "$sb"; then
+	check "the client ends when its output is closed (status $(ptyfield status))" [ "$(ptyfield status)" != 0 ]
+	same "and the settings of the terminal are back" "$(ptyfield restored)" "yes"
+else
+	bad "the client did not end when its output was closed"
 fi
 
 echo "== 6. more than one session of one sandbox"
@@ -292,7 +336,28 @@ else
 fi
 bx kill "$gone" >/dev/null
 
-echo "== 10a. an image without tr and without grep gets the hangup too"
+echo "== 10a. a client that goes away while the program writes to its error output"
+# The defect this proves: the driver of the engine fed two streams from one
+# goroutine. A client that left while the program wrote to its error
+# output stopped that goroutine for good: no hangup was sent, the program
+# kept running, and the handler of the daemon leaked.
+noisy="$(bx create --timeout 15m)"
+ncid="$(cid "$noisy")"
+printf 'printf "NOISY:%%s\n" open >&2\nwhile :; do printf "noise\n" >&2; done\n' >"$T/in"
+"$BOXFORK" shell --no-tty "$noisy" <"$T/in" >/dev/null 2>"$T/noisy" &
+noisypid=$!
+until_true 300 grep -q NOISY:open "$T/noisy" || bad "the session that writes to its error output did not start"
+kill -9 "$noisypid" 2>/dev/null
+wait "$noisypid" 2>/dev/null
+if until_true 600 no_proc "$ncid" "/bin/bash"; then
+	pass "the program of the session is ended although it wrote to its error output"
+else
+	bad "the shell of the session is still running after its client went away"
+fi
+check "and the daemon still answers" sh -c "curl -sfS -H 'Authorization: Bearer $KEY' '$URL/v1/info' >/dev/null"
+bx kill "$noisy" >/dev/null
+
+echo "== 10b. an image without tr and without grep gets the hangup too"
 # The hangup was a line of shell that needed tr and grep. An image without
 # them answered that the hangup was done when it had done nothing. The
 # helper does the work itself now.
@@ -317,7 +382,7 @@ else
 fi
 bx kill "$bare" >/dev/null
 
-echo "== 10b. a restart of the daemon leaves no program of a session"
+echo "== 10c. a restart of the daemon leaves no program of a session"
 if [ -n "$RESTART" ]; then
 	# The connection of a session is the client's connection with this
 	# daemon, and it goes when the daemon does. The engine keeps the
@@ -344,6 +409,37 @@ if [ -n "$RESTART" ]; then
 	bx kill "$rs" >/dev/null
 else
 	echo "SKIP  a restart of the daemon: give RESTART, such as RESTART=\"systemctl restart boxfork\""
+fi
+
+echo "== 10d. a job left in the background survives a restart of the daemon"
+# The defect this proves: the start of the daemon sent one hangup for every
+# process with a BOXFORK_SESSION in each running sandbox. A job that a
+# session left in the background carries that mark for as long as it runs,
+# so an upgrade of the daemon killed the work of a user.
+if [ -n "$RESTART" ]; then
+	jb="$(bx create --timeout 15m)"
+	jcid="$(cid "$jb")"
+	printf 'sleep 900 &\nprintf "JOB:%%s\\n" started\nexit 0\n' | bx shell "$jb" >"$T/job" 2>&1
+	same "the session that left a job in the background exits 0" "$?" 0
+	has "and it says that the job started" "$(cat "$T/job")" "JOB:started"
+	until_true 300 has_proc "$jcid" "sleep 900" || bad "the job does not run in the sandbox"
+	# The job carries the mark of the session that started it, which is
+	# what the start of the daemon used to look for.
+	marked="$(docker exec "$jcid" sh -c 'for d in /proc/[0-9]*; do [ -d "$d" ] || continue; grep -q sleep "$d/cmdline" 2>/dev/null || continue; tr "\0" "\n" <"$d/environ" 2>/dev/null | grep "^BOXFORK_SESSION=" && break; done' 2>/dev/null)"
+	has "the job carries the mark of its session" "$marked" "BOXFORK_SESSION=term_"
+	$RESTART >/dev/null 2>&1 || bad "the daemon could not be restarted with: $RESTART"
+	until_true 600 sh -c "curl -sfS -H 'Authorization: Bearer $KEY' '$URL/v1/info' >/dev/null" \
+		&& pass "the daemon answers again after the restart" \
+		|| bad "the daemon does not answer after the restart"
+	if has_proc "$jcid" "sleep 900"; then
+		pass "the job that the session left is still running after the restart"
+	else
+		bad "the restart of the daemon killed a job that a session left in the background"
+	fi
+	same "and the sandbox keeps running" "$(state "$jb")" "running"
+	bx kill "$jb" >/dev/null
+else
+	echo "SKIP  a job in the background across a restart: give RESTART"
 fi
 
 echo "== 11. what the daemon refuses"
@@ -377,6 +473,42 @@ else
 fi
 curl -sS -o "$T/body" -w '%{http_code}' -X POST "$URL/v1/sandboxes/$sb/shell" >"$T/status"
 same "a session with no API key is a 401" "$(cat "$T/status")" "401"
+
+echo "== 12. a client that reads slowly keeps its output and its exit status"
+# The defect this proves: the exit frame had a write deadline of 30
+# seconds, so a reader such as "boxfork shell sbx | less" lost the exit
+# status of its program.
+mkfifo "$T/slow"
+( exec 3<"$T/slow"; sleep 40; cat <&3 >"$T/slow.out" ) &
+slowpid=$!
+start="$(date +%s)"
+bx shell "$sb" -- /bin/sh -c 'head -c 2000000 /dev/urandom | base64; exit 5' </dev/null >"$T/slow" 2>"$T/slow.err"
+status=$?
+took=$(( $(date +%s) - start ))
+wait "$slowpid"
+same "the client that read nothing for 40s still gets the exit status" "$status" 5
+check "and it waited for that reader (${took}s)" awk "BEGIN { exit !($took >= 35) }"
+slow=$(wc -c <"$T/slow.out" | tr -d " ")
+check "the whole output reaches it ($slow bytes)" awk "BEGIN { exit !($slow > 2500000) }"
+lacks "and nothing says the session was cut short" "$(cat "$T/slow.err")" "ended before the program"
+# A peer that is really gone is found by TCP keep-alive, which Go puts on
+# each connection that it accepts.
+if command -v ss >/dev/null 2>&1; then
+	port="${URL##*:}"
+	printf 'printf "KA:%%s\n" open\nsleep 30\n' >"$T/in"
+	"$BOXFORK" shell "$sb" <"$T/in" >"$T/ka" 2>&1 &
+	kapid=$!
+	until_true 300 grep -q KA:open "$T/ka" || bad "the session for the keep-alive check did not start"
+	if ss -tno "sport = :$port" 2>/dev/null | grep -q keepalive; then
+		pass "the connection of a session has TCP keep-alive on"
+	else
+		bad "the connection of a session has no keep-alive timer: $(ss -tno "sport = :$port" 2>/dev/null | tail -n +2 | head -n 3)"
+	fi
+	kill -9 "$kapid" 2>/dev/null
+	wait "$kapid" 2>/dev/null
+else
+	echo "SKIP  the keep-alive of the connection: this machine has no ss"
+fi
 
 echo "== end"
 bx kill "$sb" >/dev/null

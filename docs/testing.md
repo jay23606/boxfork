@@ -556,7 +556,11 @@ It also makes sure that five pages of the site answer with 200.
 | Kept connection | `conn.sh`: all sections. |
 | Terminal session | `shell.sh`: all sections. A session through a pipe, a session on a real pseudo-terminal, the size and a change of it, SIGWINCH, Ctrl-C, the settings of the client's terminal, the exit status, a kill under a session, a suspended sandbox that wakes, and a client that goes away. |
 | Session without a terminal | `shell.sh` 1, 1a, 1b and 1c: the two outputs apart, every byte of a binary file, a large output whole, and a pipe that ends while a command still runs. |
-| The end of a session | `shell.sh` 10, 10a and 10b: a client that goes away, an image without `tr` and `grep`, and a restart of the daemon. |
+| The input of a session | `shell.sh` 1d: a paste of one mebibyte arrives whole, with its checksum, and a script of 300 KB on a pipe into `--tty` ends the session. |
+| The terminal of the person | `shell.sh` 5, 5a and 5b: raw mode with a terminal in the sandbox, the line discipline that stays with `--no-tty`, and an output whose reader goes away while the program writes. |
+| The end of a session | `shell.sh` 10, 10a, 10b and 10c: a client that goes away, one that goes away while the program writes to its error output, an image without `tr` and `grep`, and a restart of the daemon. |
+| The limits of the hangup | `shell.sh` 10d: a job that a session left in the background carries the mark of that session, and a restart of the daemon keeps it. |
+| A client that reads slowly | `shell.sh` 12: a reader that reads nothing for 40 seconds gets all the output and the exit status, and the connection of a session has TCP keep-alive. |
 | Suspend and wake | `journey.sh` 8: the container of an idle sandbox goes, and a command wakes it with its files. `conn.sh` 9. |
 | Volumes | `journey.sh` 7: a file outlives its sandbox, and a read-only mount refuses a write. `reset.sh`: the volumes stay through a reset. |
 | Reset | `reset.sh` and `reset-faults.sh`: all sections. `journey.sh` 5, `mcp_e2e.py` and `toolkit_e2e.py`: the files of the snapshot under the same id. |
