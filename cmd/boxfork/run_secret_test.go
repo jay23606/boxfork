@@ -140,6 +140,38 @@ func TestRunRefusesAVariableThatIsNotSet(t *testing.T) {
 	}
 }
 
+// A --env that boxfork refuses must not print the value. The flag package
+// puts the whole argument in the message that it writes, so the value of a
+// NAME=value that was written wrongly went to the error output, which is
+// what a person copies into a bug report.
+func TestARefusedEnvPrintsNoValue(t *testing.T) {
+	const value = "sk-marked-secret-9999"
+	for _, bad := range []string{
+		"=" + value,       // the name forgotten
+		value,             // --env "$KEY", the name forgotten
+		"MY KEY=" + value, // a space in the name
+		"1KEY=" + value,   // a digit first
+		"MY-KEY=" + value, // a hyphen
+		"MY.KEY=" + value, // a dot
+		"my key",          // not a name, and no value given
+	} {
+		c, s := newStub(t, nil)
+		o := c.run("run", "--no-copy", "--image", "python:3.12", "--env", bad, "--", "the-program")
+		if o.status != 2 {
+			t.Errorf("--env %q gave status %d, want 2:\n%s", bad, o.status, o.stderr)
+		}
+		if strings.Contains(o.stdout+o.stderr, value) {
+			t.Errorf("--env %q put the value on the output:\n%s", bad, o.stdout+o.stderr)
+		}
+		if !strings.Contains(o.stderr, "--env") {
+			t.Errorf("--env %q does not say which flag was wrong:\n%s", bad, o.stderr)
+		}
+		if len(s.ids()) != 0 {
+			t.Errorf("--env %q started a sandbox: %v", bad, s.ids())
+		}
+	}
+}
+
 // A recipe says which variables its program usually needs. One that the
 // person did not give is one line on the error output, and the run goes on:
 // an agent can have a login of its own.

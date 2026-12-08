@@ -143,7 +143,7 @@ var opt struct {
 	setup, dir, out   string
 	fresh, noCopy, rm bool
 	withGit           bool
-	pass              secrets
+	pass              *secrets
 }
 
 func secondsPtr(fl *flag.FlagSet, name string, d time.Duration) *float64 {
@@ -174,7 +174,7 @@ func init() {
 		about: "put a coding agent (claude, codex) or any program in a fresh sandbox with a copy of this directory",
 		flags: func(fl *flag.FlagSet) {
 			keep(fl)
-			opt.pass = secrets{}
+			opt.pass = &secrets{env: map[string]string{}}
 			fl.StringVar(&opt.image, "image", "", "image to start from, in the place of a recipe; needs the program after --")
 			fl.StringVar(&opt.setup, "setup", "", "one line of shell that installs the program in that image")
 			fl.BoolVar(&opt.fresh, "fresh", false, "do the setup again, and keep the result in the place of the snapshot that is there")

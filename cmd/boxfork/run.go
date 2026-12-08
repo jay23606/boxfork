@@ -159,30 +159,61 @@ func readSpec(args []string) (spec, error) {
 // both are written where a person can read them. A value that is only in the
 // session is in the memory of one process of the daemon and in the
 // environment of one program.
-type secrets map[string]string
+type secrets struct {
+	// env is each variable to pass, by its name.
+	env map[string]string
+	// refused says that a flag was not a name of a variable. Set wrote the
+	// message itself and gave the flag package no error of its own, because
+	// that package puts the whole argument in the message it writes and the
+	// argument holds the value. The run stops before anything starts.
+	refused bool
+}
 
-func (s secrets) String() string { return "" }
+func (s *secrets) String() string { return "" }
 
-// Set reads one --env flag. No message of an error holds a value: a message
-// goes to the error output, which a person copies into a bug report.
-func (s secrets) Set(v string) error {
+// Set reads one --env flag. No message holds a value: a message goes to the
+// error output, which a person copies into a bug report.
+func (s *secrets) Set(v string) error {
 	name, value, given := strings.Cut(v, "=")
-	if name == "" || strings.ContainsAny(name, "\x00") {
-		return errors.New("write it as NAME to pass that variable of this environment, or as NAME=value")
+	if !isEnvName(name) {
+		// Not a word of the argument is in this message. "--env $KEY" with
+		// the name forgotten is the case that matters: the whole value is
+		// then where the name belongs.
+		fmt.Fprintln(os.Stderr, "boxfork: --env takes NAME, or NAME=value, and the name must be a letter or _ followed by letters, digits or _; what this one gave is not a name, so nothing of it is printed here")
+		s.refused = true
+		return nil
 	}
 	if !given {
 		found, ok := os.LookupEnv(name)
 		if !ok {
+			// The argument is the name alone, so the message can hold it.
 			return fmt.Errorf("%s is not set in this environment; give the value as --env %s=value", name, name)
 		}
 		value = found
 	}
-	s[name] = value
+	s.env[name] = value
 	return nil
 }
 
+// isEnvName reports whether a name is the name of an environment variable:
+// a letter or _ followed by letters, digits or _, as a shell has it.
+func isEnvName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i, r := range name {
+		switch {
+		case r == '_', r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z':
+		case i > 0 && r >= '0' && r <= '9':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // missingKeys are the variables of a recipe that the person did not give.
-func missingKeys(sp spec, env secrets) []string {
+func missingKeys(sp spec, env map[string]string) []string {
 	var missing []string
 	for _, k := range sp.keys {
 		if _, ok := env[k]; !ok {
@@ -373,6 +404,12 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 	if err != nil {
 		return err
 	}
+	// A --env that was not a name is a mistake on the line, and Set wrote
+	// the message. The status of a wrong line is 2, as it is for each flag
+	// that the flag package itself refuses.
+	if opt.pass.refused {
+		return exitError(2)
+	}
 	// A closed output must not end this command: the clean-up of this
 	// function is what removes the sandbox that the run made, and a sandbox
 	// that is left behind holds a copy of the person's project. The Go
@@ -399,7 +436,7 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 		}
 	}
 	// The kind of session, which also says what a flag must not ask for.
-	shell := client.ShellOptions{Argv: sp.argv, Env: opt.pass}
+	shell := client.ShellOptions{Argv: sp.argv, Env: opt.pass.env}
 	if !opt.noCopy {
 		shell.Cwd = workDir
 	}
@@ -407,7 +444,7 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 	if err != nil {
 		return err
 	}
-	if missing := missingKeys(sp, opt.pass); len(missing) > 0 {
+	if missing := missingKeys(sp, opt.pass.env); len(missing) > 0 {
 		fmt.Fprintf(os.Stderr, "boxfork: %s is not given to the sandbox; pass it with --env %s if %s needs it, or let the program ask for its own login\n",
 			strings.Join(missing, " and "), missing[0], sp.about())
 	}
