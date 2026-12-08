@@ -45,11 +45,11 @@ import (
 //   - The bounds are bounds of the whole copy: the bytes, the number of
 //     entries and the depth. At a bound the copy stops, and the message says
 //     that what is in the directory is not the whole work.
-//   - Nothing that git uses as a repository comes back unless --with-git
-//     asks for it. git runs the programs that the config and the hooks of a
-//     repository name, and a person reads the work of an agent with git.
-//     gitlike.go gives the two rules: the names that a file system resolves
-//     to .git, and the shape that git uses whatever the name is.
+//   - No entry whose name is .git or HEAD comes back unless --with-git asks
+//     for it, so git finds no repository in what came back. git runs the
+//     programs that the config and the hooks of a repository name, and a
+//     person reads the work of an agent with git. gitlike.go gives the two
+//     names and says why git needs one of them for every repository.
 //   - A name of the sandbox that goes into a message is printed with its
 //     control characters shown. Raw, it would move the cursor of the person
 //     or write a line that reads as a line of boxfork.
@@ -165,14 +165,24 @@ type copySummary struct {
 	// names the first few of them.
 	skipped int
 	left    []string
-	// git is each thing that git uses as a repository and that did not come
-	// back, and gitAt names the first few places of one.
+	// git is each directory that git uses as a repository and that did not
+	// come back, and gitAt names the first few places of one.
 	git   int
 	gitAt []string
+	// head is each entry whose name is a HEAD name and that did not come
+	// back, and headAt names the first few of them. Such an entry is what
+	// git needs to use a directory as a repository.
+	head   int
+	headAt []string
 	// gitBack says that --with-git brought at least one repository out. A
 	// copy that met none must not warn about one.
 	gitBack bool
 }
+
+// gitStayed says that something that git uses stayed in the sandbox. The
+// work on this machine is then not the whole work, nothing removes the
+// sandbox, and the command that gets the rest needs --with-git.
+func (s copySummary) gitStayed() bool { return s.git > 0 || s.head > 0 }
 
 // copyOut copies a directory of a sandbox into a directory of this machine.
 //
@@ -310,6 +320,19 @@ func (t *treeOut) entry(ctx context.Context, from, at string, depth int, e clien
 		if !t.lim.git {
 			t.sum.git++
 			t.note(&t.sum.gitAt, below)
+			return nil
+		}
+	}
+	if headName(e.Name) {
+		// git takes a directory for a repository only when that directory
+		// holds a HEAD, and it reads that name in the directory itself. The
+		// entry stays in the sandbox whatever its type is: the copy makes
+		// files and directories, and a rule with no condition on the type
+		// has no condition to get wrong.
+		t.sum.gitBack = true
+		if !t.lim.git {
+			t.sum.head++
+			t.note(&t.sum.headAt, below)
 			return nil
 		}
 	}
@@ -520,6 +543,10 @@ func sayCopyOut(w io.Writer, sum copySummary, lim copyLimits) {
 	if sum.git > 0 {
 		fmt.Fprintf(w, "boxfork: %d git repositories did not come back%s: git on this machine runs the programs that a config and a hook of the sandbox name; --with-git brings them out\n",
 			sum.git, named(sum.gitAt))
+	}
+	if sum.head > 0 {
+		fmt.Fprintf(w, "boxfork: %d entries named HEAD did not come back%s: git takes a directory that holds a HEAD for a repository, and it runs the programs that the config of one names; --with-git brings them out\n",
+			sum.head, named(sum.headAt))
 	}
 	if lim.git && sum.gitBack {
 		fmt.Fprint(w, "boxfork: --with-git brought the git repositories out of the sandbox: read the config and the hooks of each one before you run git in that directory, because git runs the programs they name\n")

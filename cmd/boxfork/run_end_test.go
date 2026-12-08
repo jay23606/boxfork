@@ -613,6 +613,56 @@ func TestOutWithRmKeepsTheSandboxWhenSomethingStayedBehind(t *testing.T) {
 	}
 }
 
+// A repository with no .git in any name is the same case. The commondir file
+// of this one puts objects and refs in a child, so no listing of it holds
+// the shape of a repository, and the HEAD is what stays behind. --rm must
+// keep the sandbox, the end must say what stayed, and the command that it
+// prints must bring the HEAD out.
+func TestOutWithRmKeepsTheSandboxWhenOnlyAHeadStayedBehind(t *testing.T) {
+	c, s := newStub(t, func(s *stub) {
+		s.work = map[string]string{
+			"/work/main.py":            "print('changed by the agent')\n",
+			"/work/store/HEAD":         "ref: refs/heads/agent-work\n",
+			"/work/store/commondir":    "cd\n",
+			"/work/store/cd/config":    "[core]\n\tpager = ./p.sh\n",
+			"/work/store/cd/objects/x": "the commits of the agent",
+			"/work/store/cd/refs/x":    "the branch of the agent",
+		}
+	})
+	out := filepath.Join(t.TempDir(), "out")
+	o := c.run("run", "--dir", project(t), "--out", out, "--rm", "--image", "python:3.12", "--", "the-program")
+	if o.status != 0 {
+		t.Fatalf("the run: %+v", o)
+	}
+	if len(s.kills()) != 0 {
+		t.Fatalf("the sandbox that holds the only HEAD was removed: %v\n%s", s.kills(), o.stderr)
+	}
+	if _, err := os.Lstat(filepath.Join(out, "store", "HEAD")); err == nil {
+		t.Error("the HEAD came back, and git uses a directory that holds one")
+	}
+	id := s.ids()[0]
+	for _, want := range []string{
+		"entries named HEAD did not come back",
+		"store/HEAD",
+		"--rm did not remove it",
+		"get the work:  boxfork cp --with-git " + id + ":/work work-" + id + "\n",
+	} {
+		if !strings.Contains(o.stderr, want) {
+			t.Errorf("the end does not say %q:\n%s", want, o.stderr)
+		}
+	}
+	// And the command that it printed runs as it is printed.
+	line := firstLineWith(o.stderr, "get the work:")
+	words := strings.Fields(strings.SplitN(line, "get the work:", 2)[1])
+	again := filepath.Join(t.TempDir(), "again")
+	if got := c.run(append(words[1:len(words)-1], again)...); got.status != 0 {
+		t.Fatalf("the printed command: %+v", got)
+	}
+	if body, err := os.ReadFile(filepath.Join(again, "store", "HEAD")); err != nil || string(body) != "ref: refs/heads/agent-work\n" {
+		t.Errorf("the printed command did not bring the HEAD out: %q (%v)", body, err)
+	}
+}
+
 // Where nothing stayed behind, --rm removes the sandbox as it says: the work
 // is on the disk of the person, whole.
 func TestOutWithRmRemovesTheSandboxWhenEverythingCameBack(t *testing.T) {

@@ -702,8 +702,8 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 
 	// stayed says that work of the agent is in the sandbox only. Nothing
 	// removes the sandbox then, whatever --rm says: decision 25 says that
-	// the command never destroys work, and a git repository or a symlink
-	// that the copy left behind is work that only the sandbox holds.
+	// the command never destroys work, and a git repository, a HEAD or a
+	// symlink that the copy left behind is work that only the sandbox holds.
 	//
 	// inWork says that /work of the sandbox holds the work, which is what
 	// the command that gets it reads. The project went there, or a copy out
@@ -718,13 +718,13 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 			// The work did not come out, or not all of it, so it is in the
 			// sandbox: --rm must not take it away now.
 			keepSandbox = true
-			sayKept(ctx, c, sb, !opt.noCopy, sum.git > 0, "the work could not come back, so the sandbox is kept", opt.out)
+			sayKept(ctx, c, sb, !opt.noCopy, sum.gitStayed(), "the work could not come back, so the sandbox is kept", opt.out)
 			return err
 		}
 		fmt.Fprintf(os.Stderr, "boxfork: the work of %s is in %s: %d files, %d KiB\n", sb.ID, opt.out, sum.files, (sum.bytes+1023)/1024)
 		sayCopyOut(os.Stderr, sum, lim)
 		// The copy read /work, so /work is there whatever --no-copy says.
-		stayed, withGit, inWork = sum.git > 0 || sum.skipped > 0, sum.git > 0, true
+		stayed, withGit, inWork = sum.gitStayed() || sum.skipped > 0, sum.gitStayed(), true
 	}
 	if opt.rm && !stayed {
 		// The kill is here, and not in the cleanup above, because a kill
