@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"boxfork/internal/api"
 )
 
 // The resolver files of a machine with systemd-resolved, as a GitHub-hosted
@@ -144,6 +146,41 @@ func TestTheNameServersOfTheMachine(t *testing.T) {
 			}
 			if from != wantFrom {
 				t.Errorf("from %q, want %q", from, wantFrom)
+			}
+		})
+	}
+}
+
+// What `boxfork info` says about the name servers of a sandbox.
+func TestWhatInfoSaysAboutNameServers(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		info api.Info
+		want string
+	}{{
+		name: "the addresses and the file they come from",
+		info: api.Info{NameServers: []string{"168.63.129.16", "9.9.9.9"}, NameServersFrom: "/run/systemd/resolve/resolv.conf"},
+		want: "168.63.129.16 9.9.9.9 (from /run/systemd/resolve/resolv.conf)",
+	}, {
+		name: "the addresses of the flag",
+		info: api.Info{NameServers: []string{"1.1.1.1"}, NameServersFrom: fromFlag},
+		want: "1.1.1.1 (from --dns)",
+	}, {
+		name: "the sandbox keeps what the engine gave it",
+		info: api.Info{NameServersFrom: fromEngine},
+		want: fromEngine,
+	}, {
+		name: "nothing names one",
+		info: api.Info{NameServersFrom: fromNone},
+		want: fromNone,
+	}, {
+		name: "a daemon of an earlier build, which does not say",
+		info: api.Info{},
+		want: "unknown (the daemon is of an earlier build)",
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := nameServerLine(tc.info); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
 			}
 		})
 	}

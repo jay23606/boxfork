@@ -274,6 +274,7 @@ After a change to a file, a restart of the daemon is necessary.
 `Config.HostDNS` is a part of `Manager.setupOf`, thus the restart also replaces the waiting sandboxes of each pool.
 
 The daemon writes one line at its start that gives the result: the addresses and the file that they come from.
+`Info.NameServers` and `Info.NameServersFrom` give the same two values to a client, and `boxfork info` shows them.
 The daemon copies no `search` line and no `options` line from the files of the machine.
 The engine writes the lines of the machine in the file of the sandbox, and `fixResolv` keeps them.
 

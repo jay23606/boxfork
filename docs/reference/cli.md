@@ -707,6 +707,7 @@ This command shows the properties of the daemon. With `--json`, it prints the ob
 | `isolation` | `gvisor` or `container`. |
 | `sandboxes kept apart on the network` | `yes` if the engine blocks traffic between sandboxes. |
 | `sandboxes kept from the cloud metadata service` | `yes` if the firewall rule is in position. |
+| `name servers for sandboxes` | The name servers that a new sandbox gets, and where they come from. |
 | `snapshot and fork` | `yes` if snapshots work on this host. |
 | `GPUs` | The number of GPUs on the host. |
 | `sandboxes` | The number of sandboxes. |

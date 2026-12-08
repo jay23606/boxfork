@@ -691,6 +691,10 @@ export interface HostInfo {
   engine_version: string;
   gpus: number;
   sandboxes: number;
+  /** The name servers a new sandbox gets where the engine names none it can reach. */
+  name_servers?: string[];
+  /** Where those name servers come from: `--dns`, a resolver file of the machine, the engine, or `none`. */
+  name_servers_from?: string;
 }
 
 export async function hostInfo(options: ConnectionOptions = {}): Promise<HostInfo> {

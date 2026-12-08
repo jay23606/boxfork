@@ -451,6 +451,10 @@ The first line is `# Written by boxfork.` when the daemon set the name servers.
 A file that names `127.0.0.11` is the file of Docker, which the daemon left as it is.
 A sandbox without gVisor keeps that file, and the name server of Docker answers in it.
 
+To see which name servers the daemon gives to a new sandbox, run `boxfork info`.
+The line `name servers for sandboxes` gives the addresses and the file that they come from.
+The same two values are the fields `name_servers` and `name_servers_from` of `GET /v1/info`.
+
 To see what the daemon found at its start, read its log:
 
 ```sh

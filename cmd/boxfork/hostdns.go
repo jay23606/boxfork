@@ -4,6 +4,7 @@ import (
 	"os"
 	"strings"
 
+	"boxfork/internal/api"
 	"boxfork/internal/guest"
 )
 
@@ -25,6 +26,19 @@ const (
 	fromEngine = "the container engine"
 	fromNone   = "none"
 )
+
+// nameServerLine is what boxfork info shows for the name servers a sandbox
+// is given. A daemon of a build before those two fields says nothing, and
+// then neither does the line.
+func nameServerLine(info api.Info) string {
+	switch {
+	case len(info.NameServers) > 0:
+		return strings.Join(info.NameServers, " ") + " (from " + info.NameServersFrom + ")"
+	case info.NameServersFrom == "":
+		return "unknown (the daemon is of an earlier build)"
+	}
+	return info.NameServersFrom
+}
 
 // nameServers says which name servers sandboxes are given, and where they
 // come from. The order of preference is the flag, then the servers the
