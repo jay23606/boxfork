@@ -226,3 +226,49 @@ func TestCpRefusesADirectoryThatIsTooLargeWithoutNamingAnotherCommandsFlags(t *t
 		}
 	}
 }
+
+// The shape of a directory of the sandbox decides, and that shape is the
+// shape a program in the sandbox gave it. So the rule holds for the
+// directory that the person named on the line as well: without --with-git a
+// copy of a repository writes nothing and says so. It must hold there,
+// because a sandbox that gives /work itself the shape of a repository would
+// otherwise reach the machine of the person through boxfork cp <id>:/work.
+func TestCpOutOfARepositoryCopiesNothingWithoutWithGit(t *testing.T) {
+	c := newCLI(t)
+	id := c.ok("create")
+	repo := filepath.Join(c.dir, "the-repo")
+	for _, d := range []string{"objects/pack", "refs/heads"} {
+		if err := os.MkdirAll(filepath.Join(repo, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, body := range map[string]string{
+		"HEAD":   "ref: refs/heads/main\n",
+		"config": "[core]\n\tfsmonitor = ./m.sh\n",
+	} {
+		if err := os.WriteFile(filepath.Join(repo, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := filepath.Join(t.TempDir(), "out")
+	o := c.run("cp", id+":"+repo, out)
+	if o.status != 0 {
+		t.Fatalf("the copy of a repository: %+v", o)
+	}
+	if got := entriesOf(t, out); len(got) != 0 {
+		t.Errorf("the directory of the work holds %v, want nothing of the repository", got)
+	}
+	for _, want := range []string{"git repositories did not come back", "--with-git"} {
+		if !strings.Contains(o.stderr, want) {
+			t.Errorf("the summary does not say %q: %q", want, o.stderr)
+		}
+	}
+	// And with the flag the whole repository comes back.
+	with := filepath.Join(t.TempDir(), "with")
+	if o := c.run("cp", "--with-git", id+":"+repo, with); o.status != 0 {
+		t.Fatalf("cp --with-git of a repository: %+v", o)
+	}
+	if got, err := os.ReadFile(filepath.Join(with, "HEAD")); err != nil || string(got) != "ref: refs/heads/main\n" {
+		t.Errorf("HEAD came back as %q (%v)", got, err)
+	}
+}

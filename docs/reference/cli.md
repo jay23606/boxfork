@@ -714,6 +714,9 @@ A directory out of a sandbox:
 - The command copies what is in the directory of the sandbox into the directory that you gave.
 - That directory must not exist, or it must hold nothing.
 - The rules are the rules of [What comes out of a sandbox](#what-comes-out-of-a-sandbox): the types, the modes, the bounds and the git repositories.
+- The rule of a git repository holds for the directory that you named as well.
+  `boxfork cp <id>:/work/.git ./out` without `--with-git` thus writes nothing, and it says so.
+  A program in the sandbox gives a directory its shape, also the shape of the directory that you ask for.
 - It writes one line that says what came out, and one line for each kind of entry that did not.
 
 ```sh
