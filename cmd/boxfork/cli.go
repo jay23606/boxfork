@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -320,13 +318,15 @@ func init() {
 		about: "copy a file or a directory out of or into a sandbox; that side is written <sandbox>:<absolute path>",
 		flags: func(fl *flag.FlagSet) {
 			keep(fl)
-			fl.BoolVar(&opt.withGit, "with-git", false, "copy .git out of the sandbox as well; git then runs the programs that a config and a hook of the sandbox name")
+			fl.BoolVar(&opt.withGit, "with-git", false, "copy a git repository out of the sandbox as well; git then runs the programs that a config and a hook of the sandbox name")
 		},
 		run: func(ctx context.Context, c *client.Client, args []string, _ bool) error {
 			if len(args) != 2 {
 				return errors.New("cp takes a source and a destination")
 			}
-			return copyFile(ctx, c, args[0], args[1])
+			lim := copyBounds()
+			lim.git = opt.withGit
+			return copyFile(ctx, c, args[0], args[1], lim)
 		},
 	}
 	commands["kill"] = &command{
@@ -681,7 +681,7 @@ func remote(arg string) (id, path string, ok bool) {
 // directory goes in with the walk that boxfork run uses and comes out with
 // the hardened copy of copyout.go: each command of boxfork that writes what
 // a sandbox gave it writes it that way.
-func copyFile(ctx context.Context, c *client.Client, src, dst string) error {
+func copyFile(ctx context.Context, c *client.Client, src, dst string, lim copyLimits) error {
 	srcID, srcPath, srcRemote := remote(src)
 	dstID, dstPath, dstRemote := remote(dst)
 	switch {
@@ -711,49 +711,22 @@ func copyFile(ctx context.Context, c *client.Client, src, dst string) error {
 		_, err = c.WriteFile(ctx, dstID, dstPath, uint32(st.Mode().Perm()), f)
 		return err
 	}
-	// What the path of the sandbox is decides the copy, and the daemon is
-	// what says it. A read of a directory is an error of its own, and this
-	// asks before it starts to write.
-	if e, err := c.Stat(ctx, srcID, srcPath); err != nil {
-		return err
-	} else if e.Type == "dir" {
-		return copyTreeOut(ctx, c, srcID, srcPath, dst)
+	// What the path of the sandbox is decides which copy runs, and the helper
+	// is what says it: the type of this answer is the answer of the sandbox,
+	// as a listing is. So the two copies have the same bounds and the same
+	// modes, and neither of them is a way around the other (copyout.go).
+	one, p := pace(ctx, lim.stall)
+	e, err := c.Stat(one, srcID, srcPath)
+	p.done()
+	switch {
+	case p.late.Load():
+		return fmt.Errorf("the sandbox said nothing about %s for %v", shown(srcPath), lim.stall)
+	case err != nil:
+		return fmt.Errorf("reading %s of the sandbox: %s", shown(srcPath), fromSandbox(err))
+	case e.Type == "dir":
+		return copyTreeOut(ctx, c, srcID, srcPath, dst, lim)
 	}
-	body, err := c.ReadFile(ctx, srcID, srcPath)
-	if err != nil {
-		return err
-	}
-	defer body.Close()
-	if st, err := os.Stat(dst); err == nil && st.IsDir() {
-		dst = filepath.Join(dst, filepath.Base(srcPath))
-	}
-	// The copy gets the file's own permission bits, less this user's umask,
-	// as cp gives it: a script stays runnable.
-	perm := os.FileMode(body.Mode).Perm()
-	if perm == 0 {
-		perm = 0o666
-	}
-	// Written beside the destination and moved into place, so a download
-	// that is cut short never leaves half a file under the real name.
-	var name [8]byte
-	rand.Read(name[:])
-	tmpName := filepath.Join(filepath.Dir(dst), ".boxfork-cp-"+hex.EncodeToString(name[:]))
-	tmp, err := os.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmpName)
-	n, err := io.Copy(tmp, body)
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		return err
-	}
-	if body.Size >= 0 && n != body.Size {
-		return fmt.Errorf("the download was cut short: %d of %d bytes arrived", n, body.Size)
-	}
-	return os.Rename(tmpName, dst)
+	return oneFileOut(ctx, c, srcID, srcPath, dst, lim)
 }
 
 // copyTreeIn copies a directory of this machine into a sandbox, with the
@@ -797,9 +770,7 @@ func copyTreeIn(ctx context.Context, c *client.Client, dir, id, to string) error
 // directory of the copy must not exist or must hold nothing, and what comes
 // out is what copyout.go permits: directories and regular files, with the
 // modes of boxfork and the bounds of the whole tree.
-func copyTreeOut(ctx context.Context, c *client.Client, id, from, to string) error {
-	lim := copyBounds()
-	lim.git = opt.withGit
+func copyTreeOut(ctx context.Context, c *client.Client, id, from, to string, lim copyLimits) error {
 	sum, err := copyOut(ctx, c, id, from, to, lim)
 	if err != nil {
 		return err

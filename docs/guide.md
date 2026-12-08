@@ -184,7 +184,8 @@ What to expect:
   It does not copy a symlink, so a link that points outside the directory puts no file in the sandbox.
   The bounds are 10000 files and 1 GiB. `--dir` gives a different directory, and `--no-copy` copies nothing.
 - **What comes back is the work of the agent.** `--out`, and `boxfork cp <id>:/work ./work`, bring the tree back.
-  They make directories and regular files only, with the modes of boxfork, and they leave `.git` behind.
+  They make directories and regular files only, with the modes of boxfork.
+  They leave each git repository of the sandbox behind, and `--with-git` brings those out.
   The contents are still the code of the agent: read a change before you run it.
   The page [security.md](security.md#what-comes-back-from-a-sandbox-is-not-trusted) gives each guarantee and each gap.
 - **The network is on.** The agent calls its model over it, and `--no-network` takes that away.

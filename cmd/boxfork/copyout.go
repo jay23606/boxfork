@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +12,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"boxfork/internal/client"
 )
@@ -60,6 +64,13 @@ const (
 	maxCopyDepth = 64
 	// sayAtMost is how many names of entries that were left a message gives.
 	sayAtMost = 3
+	// maxCopyStall is how long one request of the copy waits with nothing
+	// arriving. A helper that answers no listing, or that sends one byte each
+	// minute, would otherwise hold the command for as long as the sandbox
+	// lives: four hours by default, and for ever with --timeout 0. There is
+	// no flag for it, because no command of boxfork has a flag for the time
+	// of a copy; the other bounds have no flag either.
+	maxCopyStall = 2 * time.Minute
 	// atTheTop is the place of the directory of the work itself, for a
 	// message that must name a place.
 	atTheTop = "."
@@ -79,13 +90,70 @@ type copyLimits struct {
 	bytes int64
 	// depth is how far below the directory of the work the copy goes.
 	depth int
+	// stall is how long one request waits with nothing arriving. Zero is no
+	// bound on the time at all.
+	stall time.Duration
 	// git copies .git as well. The caller then warns the person.
 	git bool
 }
 
 // copyBounds are the bounds of a copy that no flag changed.
 func copyBounds() copyLimits {
-	return copyLimits{files: maxCopyFiles, bytes: maxCopyBytes, depth: maxCopyDepth}
+	return copyLimits{files: maxCopyFiles, bytes: maxCopyBytes, depth: maxCopyDepth, stall: maxCopyStall}
+}
+
+// paced bounds the time that one request of a copy waits with no progress.
+// The context it carries ends when nothing arrives for the whole of after,
+// and late then says that this bound is what ended the request and not the
+// person who pressed Ctrl-C.
+type paced struct {
+	after  time.Duration
+	timer  *time.Timer
+	cancel context.CancelFunc
+	late   atomic.Bool
+}
+
+// pace gives the context of one request of a copy. The caller must call done.
+func pace(ctx context.Context, after time.Duration) (context.Context, *paced) {
+	ctx, cancel := context.WithCancel(ctx)
+	p := &paced{after: after, cancel: cancel}
+	if after > 0 {
+		p.timer = time.AfterFunc(after, func() {
+			p.late.Store(true)
+			cancel()
+		})
+	}
+	return ctx, p
+}
+
+// beat says that something of this request arrived.
+func (p *paced) beat() {
+	if p.timer != nil {
+		p.timer.Reset(p.after)
+	}
+}
+
+// done ends the bound and the request.
+func (p *paced) done() {
+	if p.timer != nil {
+		p.timer.Stop()
+	}
+	p.cancel()
+}
+
+// ticking is a body of a sandbox that says when bytes arrive, so that a body
+// which comes in slowly is progress and a body that stops is not.
+type ticking struct {
+	r    io.Reader
+	beat func()
+}
+
+func (t ticking) Read(p []byte) (int, error) {
+	n, err := t.r.Read(p)
+	if n > 0 {
+		t.beat()
+	}
+	return n, err
 }
 
 // copySummary is what one copy did. The counts are of the whole tree.
@@ -181,8 +249,13 @@ func (t *treeOut) dir(ctx context.Context, from, at string, depth int) error {
 	if depth > t.lim.depth {
 		return t.stop("%s is more than %d directories deep", shown(from), t.lim.depth)
 	}
-	entries, err := t.c.ListDir(ctx, t.id, from)
+	one, p := pace(ctx, t.lim.stall)
+	entries, err := t.c.ListDir(one, t.id, from)
+	p.done()
 	if err != nil {
+		if p.late.Load() {
+			return t.stop("nothing of the listing of %s arrived for %v", shown(from), t.lim.stall)
+		}
 		return fmt.Errorf("reading %s of the sandbox: %s", shown(from), fromSandbox(err))
 	}
 	if gitShape(entries) {
@@ -256,8 +329,13 @@ func (t *treeOut) entry(ctx context.Context, from, at string, depth int, e clien
 
 // file copies one regular file of the sandbox.
 func (t *treeOut) file(ctx context.Context, from, below string, e client.Entry) error {
-	body, err := t.c.ReadFile(ctx, t.id, from)
+	one, p := pace(ctx, t.lim.stall)
+	defer p.done()
+	body, err := t.c.ReadFile(one, t.id, from)
 	if err != nil {
+		if p.late.Load() {
+			return t.stop("nothing of %s arrived for %v", shown(from), t.lim.stall)
+		}
 		return t.stop("%s could not be read: %s", shown(from), fromSandbox(err))
 	}
 	defer body.Close()
@@ -274,12 +352,14 @@ func (t *treeOut) file(ctx context.Context, from, below string, e client.Entry) 
 	// One byte past what is left of the bound is read, and no more: a stream
 	// with no end does not fill the disk of the person.
 	left := t.lim.bytes - t.used
-	n, cerr := io.Copy(f, io.LimitReader(body, left+1))
+	n, cerr := io.Copy(f, io.LimitReader(ticking{body, p.beat}, left+1))
 	if err := f.Close(); cerr == nil {
 		cerr = err
 	}
 	t.used += n
 	switch {
+	case cerr != nil && p.late.Load():
+		return t.stop("%s stopped after %d bytes, and nothing more arrived for %v", shown(from), n, t.lim.stall)
 	case cerr != nil:
 		return t.stop("%s could not be copied: %s", shown(from), shown(cerr.Error()))
 	case n > left:
@@ -294,6 +374,70 @@ func (t *treeOut) file(ctx context.Context, from, below string, e client.Entry) 
 	t.sum.files++
 	t.sum.bytes += n
 	return nil
+}
+
+// oneFileOut copies one file of a sandbox to a path of this machine.
+//
+// Whatever the helper says a path is, the bytes that reach the disk of the
+// person go through the rules of this file: the same bound on the bytes,
+// the modes of boxfork and not the mode bits of the sandbox, the bound on
+// the time, and every message with its control characters shown. The helper
+// chooses which of the two copies runs, because the type that Stat answers
+// with is an answer of the helper; so neither of the two may be a way around
+// a bound.
+//
+// What the person sees is the behaviour of cp:
+//
+//   - A destination that is a directory, or a link to one, takes the file
+//     under the last name of the path that the person typed. No name of the
+//     sandbox is used.
+//   - A destination that is a file is replaced, whole or not at all.
+//   - A destination that is a link, dangling or not, is replaced by the file
+//     itself. The copy is written beside the destination and renamed over
+//     it, so nothing is written through the link.
+func oneFileOut(ctx context.Context, c *client.Client, id, from, to string, lim copyLimits) error {
+	one, p := pace(ctx, lim.stall)
+	defer p.done()
+	body, err := c.ReadFile(one, id, from)
+	if err != nil {
+		if p.late.Load() {
+			return fmt.Errorf("nothing of %s of the sandbox arrived for %v", shown(from), lim.stall)
+		}
+		return fmt.Errorf("reading %s of the sandbox: %s", shown(from), fromSandbox(err))
+	}
+	defer body.Close()
+	// The last name of the path that the person typed, for a destination
+	// that is a directory. os.Stat and not os.Lstat: a link that the person
+	// made to a directory is that directory.
+	if st, serr := os.Stat(to); serr == nil && st.IsDir() {
+		to = filepath.Join(to, filepath.Base(from))
+	}
+	// Beside the destination and then renamed, so a copy that is cut short
+	// never leaves half a file under the real name, and a link that is there
+	// is replaced and not written through.
+	var name [8]byte
+	rand.Read(name[:])
+	tmpName := filepath.Join(filepath.Dir(to), ".boxfork-cp-"+hex.EncodeToString(name[:]))
+	tmp, err := os.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, modeFor(body.Mode))
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmpName)
+	n, cerr := io.Copy(tmp, io.LimitReader(ticking{body, p.beat}, lim.bytes+1))
+	if err := tmp.Close(); cerr == nil {
+		cerr = err
+	}
+	switch {
+	case cerr != nil && p.late.Load():
+		return fmt.Errorf("%s of the sandbox stopped after %d bytes, and nothing more arrived for %v", shown(from), n, lim.stall)
+	case cerr != nil:
+		return fmt.Errorf("copying %s of the sandbox: %s", shown(from), shown(cerr.Error()))
+	case n > lim.bytes:
+		return fmt.Errorf("%s of the sandbox is above %s, which is the most that one copy writes", shown(from), inUnits(lim.bytes))
+	case body.Size >= 0 && n != body.Size:
+		return fmt.Errorf("the copy of %s was cut short: %d of %d bytes arrived", shown(from), n, body.Size)
+	}
+	return os.Rename(tmpName, to)
 }
 
 // stop ends the copy. What was written stays where it is, and the message
@@ -337,7 +481,16 @@ func oneName(name string) bool {
 // set-uid bit, no set-gid bit and no sticky bit can arrive, and no owner and
 // no time of the sandbox is used.
 func modeOf(mode string) os.FileMode {
-	if m, err := strconv.ParseUint(mode, 8, 32); err == nil && m&0o111 != 0 {
+	if m, err := strconv.ParseUint(mode, 8, 32); err == nil {
+		return modeFor(uint32(m))
+	}
+	return fileMode
+}
+
+// modeFor is the same choice, from the permission bits that the daemon
+// reported for one file.
+func modeFor(bits uint32) os.FileMode {
+	if bits&0o111 != 0 {
 		return exeMode
 	}
 	return fileMode

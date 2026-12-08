@@ -238,8 +238,10 @@ The risk is a path that leads out of the sandbox, and these rules stop it:
 - `write` writes a temporary file and then renames it, so a reader does not see half of a file.
 
 The CLI command `cp` writes on the computer of the client, below the path that the user gave.
-For one file the sandbox selects nothing.
-For a directory the sandbox selects each name below that path, and the next section gives the rules that hold then.
+The helper says whether that path is a file or a directory, and this answer selects which copy runs.
+For one file the sandbox selects the bytes, and the one bit of the mode that makes a file a program.
+For a directory the sandbox selects each name below that path as well.
+The next section gives the rules, and they hold for both copies.
 
 ## An agent in a sandbox
 
@@ -299,28 +301,64 @@ These things cannot happen:
 - **A mode of the sandbox.**
   A file is `0644`, or `0755` when the sandbox says that the file is a program. A directory is `0755`.
   No set-uid bit, no set-gid bit and no sticky bit arrive, and no owner and no time of the sandbox arrive.
+  This holds for one file and for each file of a directory.
 - **A copy with no end.**
-  The bounds are bounds of the whole tree: 1 GiB, 10000 entries and 64 directories of depth.
+  The bounds are bounds of the whole copy: 1 GiB, 10000 entries and 64 directories of depth.
+  One request of the copy waits a maximum of 2 minutes with nothing arriving.
   The copy counts the bytes of a file as they arrive, and not as the listing of the sandbox said.
   At a bound the copy stops, what is on the disk stays, and the message says that the copy is not complete.
+
+  The bound on the bytes and the bound on the time hold for one file as well.
+  The number of entries and the depth are bounds of a tree.
 - **A copy into a directory that holds something.**
   The directory of the work must not exist, or it must hold nothing.
   The copy reads it through the same handle that each write goes through, immediately before the first write.
 - **A line of boxfork that the sandbox wrote.**
   A name of the sandbox in a message of boxfork has its control characters shown.
   Raw, such a name clears the screen of the person and writes a line that reads as a line of boxfork.
-- **A `.git` of the sandbox.**
-  `.git` does not come back, at any depth. The copy counts what it left and names the first few places.
+- **A git repository of the sandbox.**
+  git runs the programs that the config and the hooks of a repository name.
+  Nothing that git uses as a repository comes back without `--with-git`, at any depth.
+  Two rules find such a repository, and both follow the source of git:
+  - A name that a file system of a build target resolves to `.git`.
+    This covers `.GIT` and each other case, and the code points that HFS+ ignores.
+    It covers the short name `git~1` and a run of dots and spaces at the end of the name.
+    It covers the name in front of a colon.
+    The rules are `is_hfs_dotgit` in `utf8.c` and `is_ntfs_dotgit` in `path.c` of git 2.51.0.
+  - A directory whose listing holds `HEAD`, `objects` and `refs`, whatever the name of that directory is.
+    `is_git_directory` in `setup.c` of git needs these three, and `safe.bareRepository` is `all` by default.
+    The directory of the work itself is one of the places where a sandbox can put that shape.
+    Nothing then comes back, and the summary says so.
+
+  The copy counts each repository that it left and names the first few places.
+  The rules are the rules of this one mechanism.
+  `.gitmodules`, `.gitattributes` and `.mailmap` come back as the files they are,
+  because none of them makes git run a program of the sandbox on `git status`.
+
+The list above gives five things: where each file goes, what kind of file it is, its mode, and the bounds of the copy.
+The fifth is that nothing which git uses as a repository comes back without `--with-git`.
+The list does not say that what came back is safe to read with a tool, or safe to run.
 
 These things can still happen. Only the person can stop them:
 
 - **The contents of each file are the work of the agent.**
   Read a change before you run it.
   A `Makefile`, a script, a `package.json`, an `.envrc` or a test that came back is code that the agent wrote.
-- **`--with-git` brings `.git` back, and git then runs programs of the sandbox.**
+- **`--with-git` brings the repositories back, and git then runs programs of the sandbox.**
   `git status` in such a directory runs what `.git/config` names, for example `core.fsmonitor`, `core.pager` or an alias.
   It also runs the hooks in `.git/hooks`.
   The copy writes one line of warning for `--with-git`. Read those files before you run git in that directory.
+- **A tool that is not git can run a program of the sandbox.**
+  The two rules above are the rules of git, and git is one tool.
+  A tool that reads a file of the directory it starts in, and runs what that file names, runs code of the sandbox.
+  Such a tool can be an editor, a build tool or a prompt of a shell.
+  boxfork knows the rules of git only.
+- **A rule of git that boxfork does not know.**
+  The rules follow git 2.51.0. A later git, or a file system with other rules, can find a repository that these rules do not find.
+- **A tree that you move or rename.**
+  The copy applies the rules one time, when the files go to the disk.
+  You can rename a directory of the work to `.git`, or put the tree on a file system with other rules.
+  The repository is then your own.
 - **A name that holds the bytes of a terminal is on the disk.**
   The copy keeps the name of a regular file as the sandbox gave it.
   The `ls` of the person prints that name, and the terminal of the person reads the bytes in it.

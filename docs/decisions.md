@@ -789,7 +789,8 @@ The question is where that one command belongs, and what it is permitted to keep
   Each answer of the sandbox is the answer of an attacker.
   So the copy writes through `os.Root`, and it refuses each name that is not the name of one file.
   It makes directories and regular files only.
-  The modes are boxfork's own, the bounds are bounds of the whole tree, and `.git` needs `--with-git`.
+  The modes are boxfork's own, and the bounds are bounds of the whole tree.
+  A git repository needs `--with-git`.
   [security.md](security.md#what-comes-back-from-a-sandbox-is-not-trusted) gives each guarantee and each gap.
 - The command never destroys work.
   A program that does not end by itself, and a copy back that fails, keep the sandbox whatever `--rm` says.
@@ -850,9 +851,13 @@ The question is where that one command belongs, and what it is permitted to keep
   The first default, 5 minutes, ends the session of an agent in the middle of the work.
   A command that asks a person to give `--timeout` each time is a command that loses work.
   The cost is one more number in the code, and a run that must ask twice where a daemon permits less.
-- `.git` does not come out of a sandbox without `--with-git`.
+- Nothing that git uses as a repository comes out of a sandbox without `--with-git`.
   A person who wants the history of the work of the agent must give that flag and read `.git/config` and `.git/hooks`.
-  The gain is that `git status` in the directory of the work runs no program of the sandbox.
+  The gain is that `git status` in a directory of the work finds no repository of the sandbox, so it runs no program of one.
+  The rules are the rules of git itself, for the name and for the shape, and
+  [security.md](security.md#what-comes-back-from-a-sandbox-is-not-trusted) gives them and their limits.
+  The cost is that a bare repository, which the person gave as the project, needs `--with-git` to come back.
+  A tool that is not git, and a rule of a later git, are not covered.
 - The copy out refuses more than it cleans.
   A file that grows while the copy runs stops the copy.
   Two names that differ only in case stop it as well, on a file system that ignores case.

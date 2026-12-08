@@ -266,7 +266,7 @@ An agent can have a login of its own.
 | `--no-copy` | off | Copy no directory into the sandbox. |
 | `--env NAME`, `--env NAME=value` | none | `NAME` passes that variable of your environment. `NAME=value` passes that value. You can give this flag more than one time. Use `NAME` for a secret: see the rules below. |
 | `--out <dir>` | none | Copy `/work` into this directory when the program ends. The directory must be empty or missing. |
-| `--with-git` | off | Copy `.git` out of the sandbox as well. git then runs the programs that a config and a hook of the sandbox name. |
+| `--with-git` | off | Copy each git repository out of the sandbox as well. git then runs the programs that a config and a hook of the sandbox name. |
 | `--rm` | off | Remove the sandbox when the program ends. |
 | `--timeout <duration>` | 4 hours | The life of the sandbox, for example `2h`. `0` means that the sandbox never ends. |
 | `--gpu <n>` | 0 | The number of full GPUs to attach. |
@@ -403,10 +403,12 @@ The page [security.md](../security.md#what-comes-back-from-a-sandbox-is-not-trus
   At a bound the copy stops. What is on the disk stays, and the message says that the copy is not complete.
 - A file that sends more bytes than the listing of the sandbox said stops the copy.
   A file that grows while the copy runs is that case too.
-- `.git` does not come out, at any depth.
-  A `.git` of a sandbox makes git on your machine run the programs that its config and its hooks name.
-  The summary counts each `.git` that stayed behind and names the first few places.
-- `--with-git` brings `.git` out. The summary then carries one line of warning.
+- Nothing that git uses as a repository comes out, at any depth.
+  A repository of a sandbox makes git on your machine run the programs that its config and its hooks name.
+  Two rules find one: a name that a file system resolves to `.git`, and a directory that holds `HEAD`, `objects` and `refs`.
+  The second rule applies to the directory of the work as well, and nothing then comes out.
+  The summary counts each repository that stayed behind and names the first few places.
+- `--with-git` brings the repositories out. The summary then carries one line of warning.
 - The directory for the copy must not exist, or it must hold nothing.
 - A name of the sandbox in a message of boxfork has its control characters shown.
 - **The contents of each file are the work of the program in the sandbox.**
@@ -640,7 +642,7 @@ The daemon says what the path in the sandbox is, and the command then copies a f
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--with-git` | off | Copy `.git` out of the sandbox as well. git then runs the programs that a config and a hook of the sandbox name. |
+| `--with-git` | off | Copy each git repository out of the sandbox as well. git then runs the programs that a config and a hook of the sandbox name. |
 
 One file into a sandbox:
 
@@ -650,10 +652,22 @@ One file into a sandbox:
 
 One file out of a sandbox:
 
-- If the target is a directory on your machine, the file goes into it with its own name.
-- The copy gets the permission bits of the file in the sandbox, less your umask.
+The helper says whether the path in the sandbox is a file or a directory.
+That answer comes from the sandbox.
+So the copy of one file has the bounds and the modes of the copy of a tree.
+
+- If the target is a directory, or a link to a directory, the file goes into it.
+  Its name is then the last name of the path that you gave. No name of the sandbox is used.
+- The file is `0644`, or `0755` where the sandbox says that the file is a program.
+  **This changed.** The copy of one file took the permission bits of the sandbox before, less your umask.
+  It now takes the mode that each file of a directory gets, and no set-uid bit of the sandbox arrives.
+- The bound of 1 GiB holds for one file, and so does the bound of 2 minutes with nothing arriving.
+  **This changed.** One file had no bound of its own before.
 - The command writes a temporary file adjacent to the target and then renames it.
-- If the download stops before the end, the command leaves the target as it was and gives status 1.
+  A target that is a link, dangling or not, is replaced by the file itself.
+  Nothing is written through the link.
+- A target that is a file is replaced, whole or not at all.
+- If the copy stops before the end, the command leaves the target as it was and gives status 1.
 
 A directory into a sandbox:
 
@@ -669,7 +683,7 @@ A directory out of a sandbox:
 
 - The command copies what is in the directory of the sandbox into the directory that you gave.
 - That directory must not exist, or it must hold nothing.
-- The rules are the rules of [What comes out of a sandbox](#what-comes-out-of-a-sandbox): the types, the modes, the bounds and `.git`.
+- The rules are the rules of [What comes out of a sandbox](#what-comes-out-of-a-sandbox): the types, the modes, the bounds and the git repositories.
 - It writes one line that says what came out, and one line for each kind of entry that did not.
 
 ```sh
