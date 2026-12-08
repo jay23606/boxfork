@@ -124,7 +124,7 @@ took=$(( $(date +%s) - start ))
 same "a pipe that ends while sleep 10 runs still ends the session" "$status" 0
 check "and it ends when the command ends (${took}s)" awk "BEGIN { exit !($took >= 9 && $took < 40) }"
 # The same with a command of its own, and input that is already at its end.
-out="$(bx shell "$sb" -- /bin/sh -c 'sleep 10; printf "SLEPT:%%s\\n" done; exit 3' </dev/null 2>&1)"
+out="$(bx shell "$sb" -- /bin/sh -c 'sleep 10; printf "SLEPT:%s\\n" done; exit 3' </dev/null 2>&1)"
 status=$?
 has "a command of its own that sleeps still reports its output" "$out" "SLEPT:done"
 same "and its exit status reaches the client" "$status" 3
@@ -139,14 +139,15 @@ same "a session whose program writes megabytes exits 0" "$status" 0
 big=$(wc -c <"$T/big" | tr -d " ")
 check "the whole output arrives ($big bytes)" awk "BEGIN { exit !($big > 5000000) }"
 lacks "and the client reports no cut session" "$(cat "$T/big.err")" "ended before the program"
-# The same through a file, byte for byte.
-bx exec "$sb" 'head -c 3000000 /dev/urandom > /tmp/blob; md5sum /tmp/blob' >"$T/sum" 2>&1
-want="$(awk '{print $1}' <"$T/sum")"
+# The same through a file, byte for byte. cksum is in POSIX, and it gives
+# the sum and the length of what it read.
+sum_of() { cksum | tr -s " " | cut -d" " -f1,2; }
+want="$(bx exec "$sb" 'head -c 3000000 /dev/urandom > /tmp/blob; cksum < /tmp/blob' | tr -s " " | cut -d" " -f1,2)"
 bx shell "$sb" -- /bin/cat /tmp/blob </dev/null >"$T/blob" 2>"$T/blob.err"
 status=$?
 same "a session that writes a file of 3 MB exits 0" "$status" 0
-got="$($PY -c 'import hashlib,sys; print(hashlib.md5(open(sys.argv[1],"rb").read()).hexdigest())' "$T/blob")"
-same "every byte of a binary file comes through a session unchanged" "$got" "$want"
+got="$(sum_of <"$T/blob")"
+same "every byte of a binary file comes through a session unchanged ($want)" "$got" "$want"
 
 echo "== 1c. the two outputs of a program without a terminal stay apart"
 printf 'printf "O:%%s\\n" out; printf "E:%%s\\n" err >&2; exit 0\n' | bx shell "$sb" >"$T/out" 2>"$T/err"
