@@ -173,8 +173,12 @@ func (s *stub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// The body of a session is read before the connection is taken over,
 	// as the daemon reads it.
 	raw := readBody(r)
+	var head strings.Builder
+	for name, values := range r.Header {
+		fmt.Fprintf(&head, "%s: %s\n", name, strings.Join(values, ", "))
+	}
 	s.mu.Lock()
-	s.sent = append(s.sent, sentRequest{r.Method, r.URL.Path, r.URL.RawQuery, raw})
+	s.sent = append(s.sent, sentRequest{method: r.Method, path: r.URL.Path, query: r.URL.RawQuery, body: raw, header: head.String()})
 	s.mu.Unlock()
 
 	switch {

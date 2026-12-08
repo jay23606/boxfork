@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -25,6 +26,16 @@ type requests struct {
 
 type sentRequest struct {
 	method, path, query, body string
+	// header is each header of the request, as one text: a value that went
+	// into a header would be in no other field.
+	header string
+}
+
+// everything is each part of a request as one text, for a test that looks
+// for a value in all of it: the path, the query string, the headers and the
+// body.
+func (r sentRequest) everything() string {
+	return r.method + " " + r.path + "?" + r.query + "\n" + r.header + "\n" + r.body
 }
 
 func (q *requests) all() []sentRequest {
@@ -40,8 +51,12 @@ func (c *cli) record() *requests {
 	q := &requests{}
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
+		var head strings.Builder
+		for name, values := range r.Header {
+			fmt.Fprintf(&head, "%s: %s\n", name, strings.Join(values, ", "))
+		}
 		q.mu.Lock()
-		q.sent = append(q.sent, sentRequest{r.Method, r.URL.Path, r.URL.RawQuery, string(raw)})
+		q.sent = append(q.sent, sentRequest{r.Method, r.URL.Path, r.URL.RawQuery, string(raw), head.String()})
 		q.mu.Unlock()
 		r.Body = io.NopCloser(bytes.NewReader(raw))
 		c.d.Server.Handler().ServeHTTP(w, r)
@@ -53,14 +68,21 @@ func (c *cli) record() *requests {
 
 // A value that --env gives goes into the request that starts the program,
 // and into nothing else: not the request that creates the sandbox, not the
-// setup, not the snapshot that is the cache or its metadata, not the state
-// file of the daemon, and not the output of the command.
+// setup, not the file copy, not the snapshot that is the cache or its
+// metadata, not the state file of the daemon, and not the output of the
+// command.
+//
+// Each part of each request is searched, and not the body alone: a value in
+// a query string or in a header of a request would be in no body.
 func TestRunPutsASecretInTheSessionAndNowhereElse(t *testing.T) {
 	c := newCLI(t)
 	q := c.record()
 	const secret = "sk-marked-secret-aaaa0000"
 	const fromEnv = "marked-secret-bbbb1111"
 	c.env = append(c.env, "PASSED_ON="+fromEnv)
+	// A sandbox of the test daemon has the paths of this machine, and /work
+	// of this machine is not a directory a test may make, so this run copies
+	// nothing. The run with a copy is against the stub, below.
 	o := c.runWith("exit 0\n", "run", "--no-copy", "--image", "python:3.12",
 		"--setup", "echo set-up", "--env", "MARKED="+secret, "--env", "PASSED_ON",
 		"--", "the-program")
@@ -83,14 +105,15 @@ func TestRunPutsASecretInTheSessionAndNowhereElse(t *testing.T) {
 	if sessions != 1 {
 		t.Fatalf("%d requests of a session, want 1", sessions)
 	}
-	// And nowhere else that boxfork sent.
+	// And nowhere else that boxfork sent: not in a path, a query string, a
+	// header or a body.
 	for _, r := range q.all() {
 		if strings.HasSuffix(r.path, "/shell") {
 			continue
 		}
 		for _, bad := range []string{secret, fromEnv} {
-			if strings.Contains(r.body, bad) {
-				t.Errorf("%s %s carried a value of --env: %s", r.method, r.path, r.body)
+			if strings.Contains(r.everything(), bad) {
+				t.Errorf("%s %s carried a value of --env: %s", r.method, r.path, r.everything())
 			}
 		}
 	}
@@ -112,14 +135,70 @@ func TestRunPutsASecretInTheSessionAndNowhereElse(t *testing.T) {
 			}
 		}
 	}
-	// The metadata of the cache names the recipe and the setup, and nothing
-	// of the person's environment.
+	// The metadata of the cache names the setup and the recipe, and nothing
+	// of the person's environment: no name of a variable and no value.
 	snaps := c.d.Manager.ListSnapshots()
 	if len(snaps) != 1 {
 		t.Fatalf("snapshots: %+v", snaps)
 	}
-	if _, named := snaps[0].Metadata["MARKED"]; named {
-		t.Errorf("the metadata of the cache names a variable: %v", snaps[0].Metadata)
+	for name, value := range snaps[0].Metadata {
+		if name != cacheKey && name != cacheRecipe {
+			t.Errorf("the metadata of the cache holds %s=%s, want the two marks of a run", name, value)
+		}
+		for _, bad := range []string{secret, fromEnv, "MARKED", "PASSED_ON"} {
+			if strings.Contains(name+"="+value, bad) {
+				t.Errorf("the metadata of the cache holds %q: %s=%s", bad, name, value)
+			}
+		}
+	}
+}
+
+// The same for a run that copies a project in and the work out: no part of
+// a request of the copy carries a value of --env, and the work that comes
+// back holds none either.
+func TestACopyOfARunCarriesNoSecret(t *testing.T) {
+	const secret = "sk-marked-secret-cccc2222"
+	out := filepath.Join(t.TempDir(), "out")
+	c, s := newStub(t, func(s *stub) {
+		s.work = map[string]string{"/work/made-by-agent.txt": "agent was here\n"}
+	})
+	o := c.run("run", "--dir", project(t), "--out", out, "--image", "python:3.12",
+		"--setup", "install it", "--env", "MARKED="+secret, "--", "the-program")
+	if o.status != 0 {
+		t.Fatalf("the run: %+v", o)
+	}
+	copies := 0
+	for _, r := range s.all() {
+		if r.method == "PUT" && strings.HasSuffix(r.path, "/files") {
+			copies++
+		}
+		if strings.HasSuffix(r.path, "/shell") {
+			continue
+		}
+		if strings.Contains(r.everything(), secret) {
+			t.Errorf("%s %s carried the value of --env: %s", r.method, r.path, r.everything())
+		}
+	}
+	if copies != 4 {
+		t.Fatalf("%d files went into the sandbox, want the 4 of the project", copies)
+	}
+	if !strings.Contains(s.body("/shell"), secret) {
+		t.Error("the request of the session does not carry the value of --env")
+	}
+	if err := filepath.WalkDir(out, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		body, err := os.ReadFile(path)
+		if err == nil && strings.Contains(string(body), secret) {
+			t.Errorf("%s of the work holds the value of --env", path)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if o.stderr == "" || strings.Contains(o.stderr+o.stdout, secret) {
+		t.Errorf("the output of the command holds the value of --env:\n%s", o.stderr)
 	}
 }
 
