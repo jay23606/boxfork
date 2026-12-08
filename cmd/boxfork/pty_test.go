@@ -488,3 +488,52 @@ func TestTheSizeOfTheLocalTerminalGoesToTheSandboxAtTheStart(t *testing.T) {
 		t.Fatalf("the session ended with %v, want 0", err)
 	}
 }
+
+// "nohup boxfork shell" asks for a session that a hangup does not end. The
+// command does not catch a hangup that it was started to ignore: the session
+// goes on, the terminal stays raw, and the session ends in its own way.
+func TestAHangUpTheProcessIgnoresLeavesTheSessionAsItIs(t *testing.T) {
+	c := newCLI(t)
+	id := c.ok("create")
+	master, name := openPTY(t)
+	slave, err := os.OpenFile(name, os.O_RDWR|syscall.O_NOCTTY, 0)
+	if err != nil {
+		t.Fatalf("opening %s: %v", name, err)
+	}
+	defer slave.Close()
+	// `trap "" HUP` sets the hangup to ignored and exec passes that on to
+	// the program, which is what nohup does.
+	cmd := exec.Command("/bin/sh", "-c", `trap "" HUP; exec "$0" shell "$1"`, os.Args[0], id)
+	cmd.Env = c.env
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		cmd.Process.Kill()
+		cmd.Wait()
+	})
+	awaitTTY(t, c.d.Engine)
+	awaitRaw(t, slave)
+
+	if err := cmd.Process.Signal(syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	// The session still carries what is typed, so the client is still there
+	// after the hangup it was started to ignore.
+	if _, err := io.WriteString(master, "size\r"); err != nil {
+		t.Fatal(err)
+	}
+	awaitWritten(t, master, "80x24", 1, "the session after a hangup that is ignored")
+	if got := settings(t, slave); got.Lflag&syscall.ECHO != 0 || got.Lflag&syscall.ICANON != 0 {
+		t.Fatalf("the hangup put the terminal back although the process ignores it: %+v", got)
+	}
+
+	// And the session ends in its own way, with the status of the program.
+	if _, err := io.WriteString(master, "exit 0\r"); err != nil {
+		t.Fatal(err)
+	}
+	if err := awaitEnd(t, cmd, "exit was typed"); err != nil {
+		t.Fatalf("the session ended with %v, want 0", err)
+	}
+}
