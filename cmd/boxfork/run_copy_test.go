@@ -371,12 +371,21 @@ func TestAProjectBehindALinkIsTheDirectoryItPointsAt(t *testing.T) {
 		t.Errorf("the run of a project of 4 files said: %q", o.stderr)
 	}
 
-	// The same through the working directory of the person.
-	cmd := exec.Command(os.Args[0], "run", "--no-copy", "--image", "python:3.12", "--", "the-program")
-	cmd.Env = append(append([]string{}, c.env...), "PWD="+link)
+	// The same through the working directory of the person: a run with no
+	// --dir copies the directory that the person is in, which is the
+	// directory the link points at. The run must copy, so that projectDir
+	// runs inside it.
+	c2, s2 := newStub(t, nil)
+	cmd := exec.Command(os.Args[0], "run", "--image", "python:3.12", "--", "the-program")
+	cmd.Env = append(append([]string{}, c2.env...), "PWD="+link)
 	cmd.Dir = link
-	if _, err := cmd.CombinedOutput(); err != nil {
-		t.Fatal(err)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the run in the directory behind the link: %v\n%s", err, out)
+	}
+	paths = s2.paths()
+	sort.Strings(paths)
+	if !reflect.DeepEqual(paths, want) {
+		t.Errorf("the files of the working directory behind the link went to %v, want %v", paths, want)
 	}
 	here, err := atDir(link, func() (string, error) { return projectDir() })
 	if err != nil {

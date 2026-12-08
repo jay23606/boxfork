@@ -448,8 +448,9 @@ func TestCopyOutStopsAtTheBoundsOfTheWholeTree(t *testing.T) {
 				return quarter, int64(len(quarter)), "0644", true
 			},
 		}
-		sum, err := copyOut(context.Background(), bad.client(t), "sbx_x", "/work", h.out,
-			copyLimits{files: maxCopyFiles, bytes: 64 << 10, depth: maxCopyDepth})
+		small := copyBounds()
+		small.bytes = 64 << 10
+		sum, err := copyOut(context.Background(), bad.client(t), "sbx_x", "/work", h.out, small)
 		if err == nil {
 			t.Fatalf("a copy of more than its bound of bytes was done: %+v", sum)
 		}
@@ -475,13 +476,25 @@ func TestCopyOutStopsAtTheBoundsOfTheWholeTree(t *testing.T) {
 		h.untouched(t)
 	})
 
+	// A tree with no end, and the bound on the depth that stops it. The
+	// sandbox answers nothing once it is far past that bound: a copy that
+	// does not stop by itself must then fail this test by name, in seconds,
+	// and not run until go test ends the whole package.
+	noEnd := func(t *testing.T, name string) *hostile {
+		t.Helper()
+		bad := &hostile{}
+		bad.list = func(string) []map[string]any {
+			if bad.lists.Load() > maxCopyDepth+5 {
+				return nil
+			}
+			return []map[string]any{ent(name, "dir", 0, "0755")}
+		}
+		return bad
+	}
+
 	t.Run("the depth of the tree", func(t *testing.T) {
 		h := newHome(t)
-		bad := &hostile{
-			list: func(path string) []map[string]any {
-				return []map[string]any{ent("deeper", "dir", 0, "0755")}
-			},
-		}
+		bad := noEnd(t, "deeper")
 		sum, err := outTree(bad.client(t), "/work", h.out)
 		if err == nil {
 			t.Fatalf("a tree with no end was copied: %+v", sum)
@@ -494,6 +507,9 @@ func TestCopyOutStopsAtTheBoundsOfTheWholeTree(t *testing.T) {
 		if n := bad.lists.Load(); n > maxCopyDepth+2 {
 			t.Errorf("the copy made %d listings for a tree of no end", n)
 		}
+		if got := inside(t, h.out); len(got) > maxCopyDepth {
+			t.Errorf("the copy made %d directories, which is past the bound of %d", len(got), maxCopyDepth)
+		}
 		h.untouched(t)
 	})
 
@@ -502,11 +518,7 @@ func TestCopyOutStopsAtTheBoundsOfTheWholeTree(t *testing.T) {
 		// The same name at each level: the name of a directory is never the
 		// name of the directory itself, so this is a tree that grows and not
 		// a loop, and the bound on the depth is what stops it.
-		bad := &hostile{
-			list: func(path string) []map[string]any {
-				return []map[string]any{ent("sub", "dir", 0, "0755")}
-			},
-		}
+		bad := noEnd(t, "sub")
 		sum, err := outTree(bad.client(t), "/work", h.out)
 		if err == nil {
 			t.Fatalf("a directory that lists itself was copied: %+v", sum)
@@ -727,4 +739,69 @@ func TestCopyOutBringsAnHonestTreeOut(t *testing.T) {
 		t.Errorf("pkg/lib.py came back as %q (%v)", got, err)
 	}
 	h.untouched(t)
+}
+
+// os.Root is the layer under the check of the names, and this is its test.
+// The copy makes a directory and then writes what is in it, and another
+// program of the person can put a link in the place of that directory
+// between the two. With a path that is joined by hand, and the same check of
+// the names, the copy then writes outside the directory of the work. Through
+// the handle of os.Root it is an error: the path leads out of the root.
+//
+// The moment of the swap is explicit here: the sandbox does it while it
+// answers the request that comes between the two writes.
+func TestCopyOutWritesNothingThroughALinkThatTakesThePlaceOfADirectory(t *testing.T) {
+	// swapAt is the path of the sandbox whose answer the sandbox uses to put
+	// the link in the place of the directory "a" that the copy made.
+	for _, tc := range []struct {
+		what, swapOnRead, swapOnList string
+		inside                       []map[string]any
+	}{{
+		what:       "before a file of that directory is written",
+		swapOnRead: "/work/a/planted",
+		inside:     []map[string]any{ent("planted", "file", 14, "0755")},
+	}, {
+		what:       "before a directory below it is made",
+		swapOnList: "/work/a/sub",
+		inside:     []map[string]any{ent("sub", "dir", 0, "0755")},
+	}} {
+		t.Run(tc.what, func(t *testing.T) {
+			h := newHome(t)
+			outside := filepath.Join(h.dir, "projects", "outside-the-work")
+			if err := os.MkdirAll(outside, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			// What another program of the person does: the directory that
+			// the copy made is a link that points out of the work now.
+			swap := func() {
+				os.Remove(filepath.Join(h.out, "a"))
+				os.Symlink(outside, filepath.Join(h.out, "a"))
+			}
+			bad := &hostile{}
+			bad.list = func(path string) []map[string]any {
+				if path == tc.swapOnList {
+					swap()
+				}
+				switch path {
+				case "/work":
+					return []map[string]any{ent("a", "dir", 0, "0755")}
+				case "/work/a":
+					return tc.inside
+				}
+				return nil
+			}
+			bad.read = func(path string) ([]byte, int64, string, bool) {
+				if path == tc.swapOnRead {
+					swap()
+				}
+				return []byte("by the sandbox"), 14, "0755", true
+			}
+			if _, err := outTree(bad.client(t), "/work", h.out); err == nil {
+				t.Error("the copy wrote through a link that points out of the directory of the work")
+			}
+			if got := entriesOf(t, outside); len(got) != 0 {
+				t.Errorf("the directory outside the work holds %v", got)
+			}
+		})
+	}
 }
