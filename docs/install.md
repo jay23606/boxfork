@@ -329,7 +329,7 @@ sudo sh install.sh --engine-only
 sudo docker run -d --name boxfork --restart unless-stopped \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -v /var/lib/boxfork:/var/lib/boxfork \
-  -p 127.0.0.1:7070:7070 ghcr.io/mvplab-ai/boxfork:0.1.1
+  -p 127.0.0.1:7070:7070 ghcr.io/mvplab-ai/boxfork:0.2.0
 sudo cat /var/lib/boxfork/api-key
 ```
 

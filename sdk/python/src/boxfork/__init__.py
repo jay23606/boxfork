@@ -25,4 +25,4 @@ __all__ = [
     "BoxforkError", "APIError", "NotFound", "Unauthorized", "GPUUnavailable", "SandboxReset", "DaemonUnreachable",
     "CommandError",
 ]
-__version__ = "0.1.1"
+__version__ = "0.2.0"
