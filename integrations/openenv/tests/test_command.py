@@ -9,7 +9,10 @@ as /app/env/openenv.yaml is a path of the machine that runs the tests.
 import inspect
 import os
 import shlex
+import socket
+import struct
 import sys
+import threading
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -586,6 +589,58 @@ class TestTheOutputOfTheServer(bound.TestCase):
         self.assertIn("the last line", got)
         self.assertIn("the start is left out", got)
         self.assertLess(len(got), 2600)
+
+
+class TestWhatThePollOfHealthReadsAsNotReady(bound.TestCase):
+    """A poll that does not get an answer of 200 is a server that is not
+    ready, whatever the reason, and it raises nothing into the wait.
+
+    The forward of the SDK gives the poll three of these. A port with
+    nothing on it yet closes the local connection, because the daemon
+    answers `port_closed` before it hands any connection over. A bridge
+    that the sandbox ended reaches the local client as a **reset**, so that
+    a client which reads to the end of a stream does not take a part of an
+    answer for the whole of it. And a forward resets a local connection
+    that it cannot carry, for example one whose second thread cannot start.
+    """
+
+    def serving(self, answer):
+        """A local server that gives `answer` to one connection and stops.
+
+        `answer` takes the socket. The address of the server comes back.
+        """
+        listener = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(listener.close)
+
+        def serve():
+            try:
+                taken, _ = listener.accept()
+            except OSError:
+                return
+            with taken:
+                answer(taken)
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        return "http://127.0.0.1:%d/health" % listener.getsockname()[1]
+
+    def test_a_connection_that_is_reset_is_a_server_that_is_not_ready(self):
+        def reset(taken):
+            # SO_LINGER with a time of 0 makes the close a reset.
+            taken.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER,
+                             struct.pack("ii", 1, 0))
+
+        self.assertFalse(bo.answers_200(self.serving(reset), timeout=5))
+
+    def test_a_connection_that_ends_with_no_answer_is_not_ready_either(self):
+        self.assertFalse(bo.answers_200(self.serving(lambda taken: None), timeout=5))
+
+    def test_a_port_that_nothing_listens_on_is_not_ready(self):
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            port = free.getsockname()[1]
+        self.assertFalse(bo.answers_200("http://127.0.0.1:%d/health" % port, timeout=5))
 
 
 class TestThePollsGetFurtherApart(bound.TestCase):
