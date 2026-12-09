@@ -11,7 +11,7 @@ import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Iterable, Mapping, Optional, Tuple, Union
+from typing import Any, Dict, Iterable, Mapping, Optional, Tuple, Union
 
 from ._api import (MAX_HEAD, PORT_PIECE, REDIRECTS, Request, api_error, content_length, cut_answer, head_read,
                    is_local, parse_head, port_opened, port_path, ports_need_no_proxy, redirect_refused, sandbox_path,
@@ -53,6 +53,19 @@ def settings(url: Optional[str], api_key: Optional[str]) -> Tuple[str, str]:
             "no API key: pass api_key, or set BOXFORK_API_KEY "
             "(the daemon keeps its key in the api-key file of its data directory)")
     return url, key
+
+
+_tls_contexts: Dict[Tuple[str, str], ssl.SSLContext] = {}
+
+
+def tls_context() -> ssl.SSLContext:
+    """The context of the sync client's urllib, made once: it reads the
+    system's certificates. Both clients use this one, so both trust the
+    same authorities and both read SSL_CERT_FILE and SSL_CERT_DIR."""
+    where = (os.environ.get("SSL_CERT_FILE", ""), os.environ.get("SSL_CERT_DIR", ""))
+    if where not in _tls_contexts:
+        _tls_contexts[where] = ssl.create_default_context()
+    return _tls_contexts[where]
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -150,7 +163,7 @@ class Connection:
             raise DaemonUnreachable(unreachable_message(self.url, e)) from None
         try:
             if parts.scheme == "https":
-                sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
+                sock = tls_context().wrap_socket(sock, server_hostname=host)
             sock.sendall(head)
             status, reason, headers, length = parse_head(self.url, _read_head(sock))
             body = _read_body(sock, length) if status != 101 else b""

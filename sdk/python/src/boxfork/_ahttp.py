@@ -26,7 +26,6 @@ import http.client
 import json
 import os
 import socket
-import ssl
 import urllib.parse
 import urllib.request
 import weakref
@@ -34,7 +33,7 @@ from typing import Any, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Opt
 
 from ._api import (REDIRECTS, Request, api_error, content_length, cut_answer, head_read, not_the_daemon, parse_head,
                    port_opened, port_path, ports_need_no_proxy, redirect_refused, unreachable_message, upgrade_head)
-from ._http import is_local, settings
+from ._http import is_local, settings, tls_context
 from .errors import BoxforkError, DaemonUnreachable
 
 #: How many connections to one address one event loop keeps open at most.
@@ -115,17 +114,6 @@ class _Link:
         self.writer.transport.abort()
 
 
-_tls_contexts: Dict[Tuple[str, str], ssl.SSLContext] = {}
-
-
-def _tls_context() -> ssl.SSLContext:
-    """The context of the sync client's urllib, made once: it reads the system's certificates."""
-    where = (os.environ.get("SSL_CERT_FILE", ""), os.environ.get("SSL_CERT_DIR", ""))
-    if where not in _tls_contexts:
-        _tls_contexts[where] = ssl.create_default_context()
-    return _tls_contexts[where]
-
-
 class _Pool:
     """The connections of one event loop to one address, while calls to it are under way.
 
@@ -140,7 +128,7 @@ class _Pool:
         self._idle: List[_Link] = []
         # Calls that hold a connection or wait for one.
         self._users = 0
-        self._tls = _tls_context() if origin.scheme == "https" else None
+        self._tls = tls_context() if origin.scheme == "https" else None
 
     async def get(self, level: int) -> _Link:
         self._users += 1
@@ -481,7 +469,7 @@ class AsyncConnection:
         o = self.origin
         try:
             reader, writer = await asyncio.open_connection(o.host, o.port,
-                                                           ssl=_tls_context() if o.scheme == "https" else None)
+                                                           ssl=tls_context() if o.scheme == "https" else None)
         except (OSError, asyncio.TimeoutError) as e:  # not an OSError before Python 3.11
             raise DaemonUnreachable(unreachable_message(self.url, e)) from None
         try:
