@@ -5,11 +5,13 @@
 #
 # It checks what a user sees: an HTTP page of the sandbox through
 # "boxfork port-forward" and through the Python SDK, a WebSocket round trip,
-# one mebibyte each way with a checksum, 32 connections at once, a port with
-# nothing on it, a sandbox with no network, a client that goes away, a kill
-# under open connections, a suspended sandbox that wakes, what the route
-# refuses, and the time of one small request. The docker command then makes
-# sure of the state from the outside.
+# one mebibyte each way with a checksum, eight mebibytes up through the
+# async forward, 32 connections at once, a port with nothing on it, a
+# sandbox with no network, a client that goes away, a kill under open
+# connections, a program that resets its connection, the wait for a port of
+# the examples of the documentation, a suspended sandbox that wakes, what
+# the route refuses, and the time of one small request. The docker command
+# then makes sure of the state from the outside.
 #
 #   URL=http://127.0.0.1:7070 KEY=abx_... ISOLATION=gvisor sh ports.sh
 #
@@ -35,7 +37,8 @@ FAILS=0
 pfpid=""
 pf2pid=""
 pf3pid=""
-forwards_gone() { for p in $pfpid $pf2pid $pf3pid; do kill "$p" 2>/dev/null; done; }
+pf4pid=""
+forwards_gone() { for p in $pfpid $pf2pid $pf3pid $pf4pid; do kill "$p" 2>/dev/null; done; }
 trap forwards_gone EXIT HUP INT TERM
 pass() { echo "PASS  $*"; }
 bad() { echo "FAIL  $*"; FAILS=$((FAILS + 1)); }
@@ -199,6 +202,17 @@ else
 	bad "one mebibyte each way"
 fi
 
+echo "== 4b. eight mebibytes up through the async forward, with a checksum"
+# The shape that loses bytes if a client ends its input while the layer of
+# TLS still holds records of it. The checksum of what the program read is
+# the proof: one byte that the bridge dropped gives another checksum.
+if sdk abytes "$sb" "$HTTP" 8388608; then
+	same "the eight mebibytes arrived whole" "$(sdkfield up)" "$(sdkfield up_want)"
+	same "and no connection of the forward failed" "$(sdkfield last_error)" "None"
+else
+	bad "eight mebibytes up through the async forward"
+fi
+
 echo "== 5. thirty-two connections at once to one sandbox"
 if sdk many "$sb" "$HTTP" 32; then
 	same "32 connections open at once" "$(sdkfield opened)" "32"
@@ -253,16 +267,88 @@ check "the local port of the killed command is gone" until_true 300 sh -c "! cur
 check "and no helper of a bridge is left after it" until_true 600 no_proc "$c" "guest bridge"
 same "the sandbox is still there after its bridges" "$(state "$sb")" "running"
 
-echo "== 9. a kill under open connections ends each of them"
+echo "== 9. a kill under open connections ends each of them, with a reset"
 victim="$(bx create --image "$IMAGE" --timeout 10m)"
 if sdk serve "$victim" "$HTTP" && sdk killed "$victim" "$HTTP"; then
 	same "three connections were open and answering" "$(sdkfield alive)" "3"
-	same "and the kill ended each of them" "$(sdkfield ended)" "$(sdkfield of)"
+	# A kill is not the end of the stream of the program in the sandbox. The
+	# daemon resets each connection, so a client that read a part of an
+	# answer does not read it as a whole answer.
+	same "the kill ended each of them with a reset" "$(sdkfield cut)" "$(sdkfield of)"
+	same "and none of them read a clean end of its stream" "$(sdkfield clean)" "0"
+	same "and the SDK named each reset, with no error of its own" "$(sdkfield other)" ""
 else
 	bad "a kill under open connections"
 	bx kill "$victim" >/dev/null 2>&1
 fi
 same "the killed sandbox is gone" "$(api GET "/v1/sandboxes/$victim" >/dev/null; cat "$T/status")" "404"
+
+echo "== 9b. the same kill under a connection of boxfork port-forward"
+cut="$(bx create --image "$IMAGE" --timeout 10m)"
+cutaddr=""
+if sdk serve "$cut" "$HTTP"; then
+	"$BOXFORK" port-forward "$cut" "$HTTP" >"$T/pf4" 2>"$T/pf4.err" &
+	pf4pid=$!
+	until_true 600 test -s "$T/pf4" || bad "port-forward of the kill printed no address"
+	cutaddr="$(head -n 1 "$T/pf4" | tr -d ' \r')"
+fi
+if [ -n "$cutaddr" ] && sdk cutcli "$cut" "$HTTP" "$cutaddr"; then
+	same "the local client got the page before the kill" "$(sdkfield answered)" "yes"
+	same "and the kill reached it as a reset of its connection" "$(sdkfield end)" "a reset"
+	check "the command says why the bridge ended" until_true 300 grep -q "not a whole answer" "$T/pf4.err"
+else
+	bad "a kill under a connection of port-forward"
+	bx kill "$cut" >/dev/null 2>&1
+fi
+kill "$pf4pid" 2>/dev/null
+wait "$pf4pid" 2>/dev/null
+
+echo "== 9c. a forward that closes with a connection open"
+closer="$(bx create --image "$IMAGE" --timeout 10m)"
+if sdk serve "$closer" "$HTTP"; then
+	if sdk closes "$closer" "$HTTP"; then
+		same "the local client got the page" "$(sdkfield answered)" "yes"
+		lacks "close() ended the connection that was open" "$(sdkfield end)" "open"
+		check "and it came back at once ($(sdkfield closed_in) s)" awk "BEGIN{exit !($(sdkfield closed_in) < 5)}"
+	else
+		bad "close() of a forward with a connection open"
+	fi
+	if sdk acloses "$closer" "$HTTP"; then
+		same "the local client of the async forward got the page" "$(sdkfield answered)" "yes"
+		lacks "the async close() ended the connection that was open" "$(sdkfield end)" "open"
+		check "and the async one came back at once ($(sdkfield closed_in) s)" awk "BEGIN{exit !($(sdkfield closed_in) < 5)}"
+	else
+		bad "close() of an async forward with a connection open"
+	fi
+	check "no helper of a bridge is left after the closes" until_true 600 no_proc "$(cid "$closer")" "guest bridge"
+else
+	bad "the servers of the closes"
+fi
+bx kill "$closer" >/dev/null
+
+echo "== 9d. a program in the sandbox that resets its connection is a cut"
+# The program did not close its side, so the answer is not whole. The
+# record of the sandbox says nothing about this end: the daemon killed
+# nothing, so the exit status of the helper is what says it.
+if sdk reset "$sb" "$((HTTP + 2))"; then
+	same "the client got the part of the answer" "$(sdkfield part)" "yes"
+	same "and the reset of the program reached it as a cut" "$(sdkfield end)" "a cut"
+	same "the async client got the part as well" "$(sdkfield apart)" "yes"
+	same "and it reads the same cut" "$(sdkfield aend)" "a cut"
+else
+	bad "a program in the sandbox that resets its connection"
+fi
+check "no helper of a bridge is left after the resets" until_true 600 no_proc "$c" "guest bridge"
+
+echo "== 9e. the wait for a port of the examples of the documentation"
+docport="$((HTTP + 3))"
+docout="$(bx exec "$sb" "nohup python3 -u -m http.server $docport >/tmp/doclog 2>&1 & until grep -q 'Serving HTTP' /tmp/doclog; do sleep 0.1; done; echo READY" 2>&1)"
+same "the wait of the examples ends" "$docout" "READY"
+if sdk listens "$sb" "$docport"; then
+	same "and the first connection after it gets an answer" "$(sdkfield line)" "HTTP/1.0 200 OK"
+else
+	bad "a bridge to the port of the examples"
+fi
 
 echo "== 10. a suspended sandbox wakes for a connection"
 sleeper="$(bx create --image "$IMAGE" --timeout 15m --suspend-after 10s)"

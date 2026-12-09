@@ -68,6 +68,57 @@ def tls_context() -> ssl.SSLContext:
     return _tls_contexts[where]
 
 
+def end_write(sock: socket.socket) -> None:
+    """End the write side of a connection and read it on.
+
+    The shutdown of the socket itself, and never ``SSLSocket.shutdown``:
+    that one drops the TLS object of the socket before it shuts the socket
+    down, so every read after it would give the records of TLS in place of
+    the bytes of the port. The end of the write side goes under TLS, as the
+    Go client's does, and the daemon reads it as the end of an input either
+    way.
+    """
+    socket.socket.shutdown(sock, socket.SHUT_WR)
+
+
+def end_both(sock: socket.socket) -> None:
+    """End both sides of a connection, so that a read of it in another
+    thread wakes.
+
+    A close alone does not wake that read on Linux: the call itself holds
+    the socket, so the connection stays open until the call comes back.
+    """
+    with contextlib.suppress(OSError):
+        socket.socket.shutdown(sock, socket.SHUT_RDWR)
+
+
+def end_and_close(sock: socket.socket) -> None:
+    """End both sides of a connection and then close it.
+
+    In that order, and never the close alone. A close does not wake a read
+    or a write of the same socket in another thread on Linux, because the
+    call that waits holds the socket; the shutdown wakes it. A close also
+    frees the number of the socket at once, and a write under TLS that is
+    part way through its records would put the rest of them into whatever
+    connection takes that number.
+    """
+    end_both(sock)
+    with contextlib.suppress(OSError):
+        sock.close()
+
+
+def end_read(sock: socket.socket) -> None:
+    """End the read side of a connection, so that a read of it in another
+    thread wakes and nothing goes out on the wire.
+
+    It is for a connection that is to be reset: an end of the write side
+    would send the end of the stream first, which is the very thing a reset
+    says is not so.
+    """
+    with contextlib.suppress(OSError):
+        socket.socket.shutdown(sock, socket.SHUT_RD)
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """The daemon never redirects. Whatever does is not the daemon, and
     following it would hand the API key to wherever it points."""
@@ -163,7 +214,13 @@ class Connection:
             raise DaemonUnreachable(unreachable_message(self.url, e)) from None
         try:
             if parts.scheme == "https":
-                sock = tls_context().wrap_socket(sock, server_hostname=host)
+                # suppress_ragged_eofs=False: an end of the TLS stream with
+                # no goodbye of TLS in it then raises in place of reading as
+                # the end of the stream of the port. The daemon writes that
+                # goodbye for an ordinary end of a bridge and never for the
+                # reset of one, so the two ends of a bridge stay apart over
+                # HTTPS as they do over HTTP. See _api.BRIDGE_CUT_ERRORS.
+                sock = tls_context().wrap_socket(sock, server_hostname=host, suppress_ragged_eofs=False)
             sock.sendall(head)
             status, reason, headers, length = parse_head(self.url, _read_head(sock))
             body = _read_body(sock, length) if status != 101 else b""

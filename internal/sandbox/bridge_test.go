@@ -8,6 +8,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -43,17 +44,15 @@ func echoPort(t *testing.T) int {
 	return servePort(t, func(c net.Conn) { io.Copy(c, c); c.Close() })
 }
 
-// closedPort is a port that nothing listens on.
-func closedPort(t *testing.T) int {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	ln.Close()
-	return port
-}
+// closedPort is a port that nothing listens on, and that nothing of this
+// machine can start to listen on while a test runs: a port under 1024 needs
+// the privileges of root, and nothing of this project asks for one.
+//
+// A port that the kernel hands out instead is free at the moment a test asks
+// for it, and whatever runs beside the test can be listening there a moment
+// later. A test of a port with nothing on it then reads the answer of that
+// other program.
+const closedPort = 1
 
 func openBridge(t *testing.T, m *Manager, id string, port int) *Bridge {
 	t.Helper()
@@ -65,19 +64,58 @@ func openBridge(t *testing.T, m *Manager, id string, port int) *Bridge {
 	return b
 }
 
+// bridgeRead bounds a read of a test. Bytes that never come, and an end
+// that never comes, must fail the test that waits for them by name, and not
+// time the whole package out.
+const bridgeRead = 20 * time.Second
+
+// within gives what read gives, or fails the test if it takes too long.
+func within[T any](t *testing.T, what string, read func() T) T {
+	t.Helper()
+	done := make(chan T, 1)
+	go func() { done <- read() }()
+	select {
+	case v := <-done:
+		return v
+	case <-time.After(bridgeRead):
+		t.Fatalf("%s did not happen in %v", what, bridgeRead)
+		var none T
+		return none
+	}
+}
+
 // awaitBytes reads until the bridge carried n bytes, or the test fails.
 func awaitBytes(t *testing.T, b *Bridge, n int) string {
 	t.Helper()
-	got := make([]byte, 0, n)
-	for len(got) < n {
-		buf := make([]byte, n-len(got))
-		k, err := b.Read(buf)
-		got = append(got, buf[:k]...)
-		if err != nil {
-			t.Fatalf("the bridge carried %q and then ended: %v", got, err)
+	return within(t, fmt.Sprintf("the bridge carrying %d bytes", n), func() string {
+		got := make([]byte, 0, n)
+		for len(got) < n {
+			buf := make([]byte, n-len(got))
+			k, err := b.Read(buf)
+			got = append(got, buf[:k]...)
+			if err != nil {
+				t.Errorf("the bridge carried %q and then ended: %v", got, err)
+				return string(got)
+			}
 		}
+		return string(got)
+	})
+}
+
+// restOf reads what the bridge carries until it ends, or the test fails.
+// The error of that end is reported as it is: a caller says which ends it
+// accepts.
+func restOf(t *testing.T, b *Bridge, what string) (string, error) {
+	t.Helper()
+	type done struct {
+		got []byte
+		err error
 	}
-	return string(got)
+	d := within(t, what, func() done {
+		got, err := io.ReadAll(b)
+		return done{got, err}
+	})
+	return string(d.got), d.err
 }
 
 // A bridge is the two directions of a connection to a port of the sandbox.
@@ -135,7 +173,7 @@ func TestTheEndOfTheInputOfAPortBridgeLeavesTheAnswerOfThePort(t *testing.T) {
 	if err := b.EndInput(); err != nil {
 		t.Fatal(err)
 	}
-	got, err := io.ReadAll(b)
+	got, err := restOf(t, b, "the answer of the port")
 	if err != nil && !errors.Is(err, io.EOF) {
 		t.Fatalf("reading the answer of the port: %v", err)
 	}
@@ -152,7 +190,7 @@ func TestAPortThatClosesItsSideEndsTheBridge(t *testing.T) {
 	port := servePort(t, func(c net.Conn) { io.WriteString(c, "bye"); c.Close() })
 	b := openBridge(t, e.m, sb.ID, port)
 
-	got, err := io.ReadAll(b)
+	got, err := restOf(t, b, "the end of the port's side")
 	if err != nil && !errors.Is(err, io.EOF) {
 		t.Fatalf("reading the port: %v", err)
 	}
@@ -170,18 +208,26 @@ func TestAPortThatClosesItsSideEndsTheBridge(t *testing.T) {
 func TestAPortBridgeToAPortWithNothingOnItIsRefused(t *testing.T) {
 	e := setup(t, 0, nil)
 	sb := mustCreate(t, e.m, CreateRequest{SuspendAfter: dur(time.Minute)})
-	port := closedPort(t)
+	port := closedPort
 
 	_, err := e.m.Bridge(context.Background(), sb.ID, port)
 	var berr *BridgeError
 	if !errors.As(err, &berr) || berr.Code != CodePortClosed {
 		t.Fatalf("a bridge to a port with nothing on it gave %v, want the code %s", err, CodePortClosed)
 	}
-	if !strings.Contains(berr.Message, fmt.Sprint(port)) {
+	if !strings.Contains(berr.Message, fmt.Sprintf("port %d", port)) {
 		t.Fatalf("the message %q does not name the port %d", berr.Message, port)
 	}
 	if open := e.eng.BridgesOpen(); open != 0 {
 		t.Fatalf("%d bridges are open in the engine after the refusal, want 0", open)
+	}
+	// And what the refused bridge left in the sandbox is ended. Nothing
+	// will close a bridge that was never handed over, and a helper that
+	// could not run at all, or that is stuck, stays until a signal reaches
+	// it: the hangup is what sends one.
+	calls := e.eng.HangUps()
+	if len(calls) != 1 || !strings.HasPrefix(calls[0].Mark, SessionEnv+"=port_") {
+		t.Fatalf("the daemon sent %+v after the refusal, want one hangup for the bridge it could not open", calls)
 	}
 	// And the lease of the refused bridge is gone: a lease that stayed
 	// would keep the sandbox from a suspension for ever.
@@ -355,7 +401,7 @@ func TestKillingASandboxEndsItsPortBridges(t *testing.T) {
 	if err := e.m.Kill(context.Background(), sb.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := io.ReadAll(b); err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, ErrNotFound) {
+	if _, err := restOf(t, b, "the end of the bridge"); err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, ErrNotFound) {
 		t.Fatalf("reading a bridge of a killed sandbox: %v", err)
 	}
 	if open := e.eng.BridgesOpen(); open != 0 {
@@ -374,7 +420,7 @@ func TestTheTimeoutOfASandboxEndsItsPortBridge(t *testing.T) {
 	if got := e.m.Sweep(context.Background()); len(got) != 1 || got[0] != sb.ID {
 		t.Fatalf("the sweep ended %v, want [%s]", got, sb.ID)
 	}
-	if _, err := io.ReadAll(b); err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, ErrNotFound) {
+	if _, err := restOf(t, b, "the end of the bridge"); err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, ErrNotFound) {
 		t.Fatalf("reading a bridge of a sandbox past its timeout: %v", err)
 	}
 	if open := e.eng.BridgesOpen(); open != 0 {
@@ -507,7 +553,7 @@ func TestADaemonThatStopsEndsItsPortBridges(t *testing.T) {
 	b := openBridge(t, e.m, sb.ID, echoPort(t))
 
 	e.m.EndSessions(ctx)
-	if _, err := io.ReadAll(b); err != nil && !errors.Is(err, io.EOF) {
+	if _, err := restOf(t, b, "the end of the bridge"); err != nil && !errors.Is(err, io.EOF) {
 		t.Fatalf("reading a bridge after the daemon stopped: %v", err)
 	}
 	if open := e.eng.BridgesOpen(); open != 0 {
@@ -601,5 +647,104 @@ func TestEachPortBridgeHasAMarkOfItsOwn(t *testing.T) {
 				t.Fatalf("two bridges carry the mark %q; one hangup would end both", marks[i])
 			}
 		}
+	}
+}
+
+// hostileStream is the stream of a helper that the code under test in a
+// sandbox replaced: it gives what next gives, and says when it was closed.
+func hostileStream(next func(p []byte) (int, bool, error), closed *atomic.Bool) *engine.ExecStream {
+	return &engine.ExecStream{
+		Stdin:    io.Discard,
+		Next:     next,
+		Stderr:   func() string { return "" },
+		EndInput: func() error { return nil },
+		Closer:   closerFunc(func() error { closed.Store(true); return nil }),
+	}
+}
+
+// bridgeHook makes the exec of a bridge give the stream that give gives,
+// and leaves every other exec of the sandbox alone.
+func bridgeHook(e *env, give func() *engine.ExecStream) {
+	e.eng.TTYHook = func(_ string, spec engine.ExecSpec, _, _ uint16) *engine.ExecStream {
+		if !strings.Contains(strings.Join(spec.Argv, " "), "bridge") {
+			return nil
+		}
+		return give()
+	}
+}
+
+// The answer line of the helper is bounded. What writes it runs inside the
+// sandbox, where the code under test can replace it, so a helper that
+// writes an endless line must not fill the memory of the daemon.
+func TestAnEndlessAnswerLineOfAHelperIsRefused(t *testing.T) {
+	e := setup(t, 0, nil)
+	// Shorter than the bound of the daemon, so that a daemon which read
+	// the line to that bound fails this test in seconds.
+	e.m.bridgeWait = 2 * time.Second
+	sb := mustCreate(t, e.m, CreateRequest{})
+	var handed atomic.Int64
+	var closed atomic.Bool
+	bridgeHook(e, func() *engine.ExecStream {
+		return hostileStream(func(p []byte) (int, bool, error) {
+			if closed.Load() {
+				return 0, false, io.EOF
+			}
+			for i := range p {
+				p[i] = 'A'
+			}
+			handed.Add(int64(len(p)))
+			return len(p), false, nil
+		}, &closed)
+	})
+
+	start := time.Now()
+	if _, err := e.m.Bridge(context.Background(), sb.ID, 8000); err == nil {
+		t.Fatal("an endless answer line opened a bridge")
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Fatalf("the daemon read an endless answer line for %v (%d bytes) before it refused it", took, handed.Load())
+	}
+	if n := handed.Load(); n > 64<<10 {
+		t.Fatalf("the daemon read %d bytes of an answer line, which is more than the bound of it", n)
+	}
+}
+
+// The answer of the helper is bounded in time as well: a helper that never
+// answers must not hold the request of the client for ever.
+func TestAHelperThatNeverAnswersWhetherAPortIsOpenIsGivenUp(t *testing.T) {
+	e := setup(t, 0, nil)
+	e.m.bridgeWait = 200 * time.Millisecond
+	sb := mustCreate(t, e.m, CreateRequest{})
+	var closed atomic.Bool
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	bridgeHook(e, func() *engine.ExecStream {
+		return hostileStream(func(p []byte) (int, bool, error) {
+			for !closed.Load() {
+				select {
+				case <-release:
+					return 0, false, io.EOF
+				case <-time.After(10 * time.Millisecond):
+				}
+			}
+			return 0, false, io.EOF
+		}, &closed)
+	})
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.m.Bridge(context.Background(), sb.ID, 8000)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("a helper that never answers opened a bridge")
+		}
+		if !closed.Load() {
+			t.Fatal("the stream of a helper that never answered was not closed")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("a helper that never answers held the request past the bound of the answer")
 	}
 }

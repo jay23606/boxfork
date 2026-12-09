@@ -2,12 +2,16 @@ package api
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"sync/atomic"
+	"time"
 
 	"boxfork/internal/sandbox"
 )
@@ -30,7 +34,10 @@ import (
 //
 // Errors before the upgrade are the normal errors of the API. After the
 // upgrade there is no status line left to send, so a connection that ends
-// is all the client gets, and the daemon writes down why.
+// is all the client gets, and the daemon writes down why. The one thing it
+// can say in a stream of raw bytes is how the connection ends: a bridge
+// that the program in the sandbox ended is an ordinary end of the stream,
+// and a bridge that anything else ended is a reset. See resetStream.
 
 // PortUpgrade is what the connection of a port bridge becomes.
 const PortUpgrade = "boxfork-port"
@@ -38,6 +45,11 @@ const PortUpgrade = "boxfork-port"
 // portPiece is how much of the bytes of the port the daemon carries at one
 // time. It is the size that a session reads with as well.
 const portPiece = 32 << 10
+
+// portExitWait bounds the read of the helper's exit status. The output of
+// the helper ended, so its process is ending and the engine answers at
+// once; this is the bound for an engine that does not answer at all.
+const portExitWait = 5 * time.Second
 
 // portOf reads the port from the path. It is the port of a TCP connection
 // and nothing else: the daemon starts nothing for a value that no port can
@@ -135,18 +147,27 @@ func (s *Server) port(w http.ResponseWriter, r *http.Request) error {
 	case why != nil:
 		// The port is not what ended the bridge: the sandbox went with a
 		// kill, a reset or its timeout, or the daemon is stopping and ended
-		// the helper itself. The client learns from the end of the
-		// connection that the bridge did not end on its own.
+		// the helper itself. The client gets a reset, so that it does not
+		// read what it has as a whole answer.
 		s.Log.Info("a port bridge ended without the port", "id", id, "port", port, "reason", why)
-	case errors.Is(rerr, io.EOF):
+		s.resetStream(conn, id, port)
+	case errors.Is(rerr, io.EOF) && s.portEndedWell(ctx, id, port, b):
 		// The program in the sandbox closed its side, and the helper left
 		// with it. The client gets the end of the connection in an order
 		// that is not a reset, so the last bytes of the port reach it.
 		s.endStream(conn, b, reader)
+	case errors.Is(rerr, io.EOF):
+		// The output of the helper ended, but not because the program
+		// closed its side: it reset its connection, the helper was killed
+		// inside the sandbox, or the container went. What the client has is
+		// not a whole answer.
+		s.resetStream(conn, id, port)
 	default:
-		// The stream of the helper did not end: it stopped in the middle.
-		// The helper can still be in the sandbox.
+		// The stream of the helper did not end: it stopped in the middle,
+		// so what the client has is not a whole answer either. The helper
+		// can still be in the sandbox.
 		s.Log.Info("a port bridge ended with its stream cut short", "id", id, "port", port, "error", rerr)
+		s.resetStream(conn, id, port)
 		s.endBridge(ctx, id, port, b)
 	}
 	if msg := b.Stderr(); msg != "" {
@@ -155,6 +176,37 @@ func (s *Server) port(w http.ResponseWriter, r *http.Request) error {
 		s.Log.Info("the helper of a port bridge wrote to its error output", "id", id, "port", port, "message", msg)
 	}
 	return nil
+}
+
+// portEndedWell says whether the end of the helper's output is the end of
+// the stream of the program in the sandbox.
+//
+// The exit status of the helper is what says it. The record of the sandbox
+// says nothing about these ends, because the daemon made none of them: a
+// program that reset its connection, a helper that was killed inside the
+// sandbox by the memory killer or by a signal, and a container that died by
+// itself all end the output of the helper while the sandbox is a sandbox
+// that runs. The helper ends with 0 for one thing only, which is the end of
+// the port's own stream, so a status of 0 is the signal and every other
+// status is a bridge that did not end on its own.
+//
+// A status that cannot be read is not an ordinary end either: the daemon
+// cannot say that the answer is whole, so it says the other thing.
+func (s *Server) portEndedWell(ctx context.Context, id string, port int, b *sandbox.Bridge) bool {
+	wctx, cancel := context.WithTimeout(ctx, portExitWait)
+	defer cancel()
+	status, err := b.Status(wctx)
+	switch {
+	case err != nil:
+		s.Log.Info("the exit status of the helper of a port bridge could not be read",
+			"id", id, "port", port, "error", err)
+		return false
+	case status != 0:
+		s.Log.Info("the helper of a port bridge ended with a status of its own",
+			"id", id, "port", port, "status", status)
+		return false
+	}
+	return true
 }
 
 // pump gives the bytes of the port to the client. It gives the error that
@@ -189,33 +241,72 @@ func pump(b *sandbox.Bridge, to interface {
 // answer. A client that is really gone is thus found when the daemon next
 // writes to it, or at the timeout of the sandbox, as it is for a terminal
 // session.
+//
+// It reads on once the program is gone, as readShell does, because a close
+// while input is unread is a reset on the other side, which drops what the
+// client has not read yet; and a daemon that stopped reading would fill the
+// connection up and leave the client waiting in its write.
 func (s *Server) readPort(id string, port int, b *sandbox.Bridge, from io.Reader) (left bool) {
+	// gone is set once the program no longer takes what is sent.
+	gone := false
 	in := make([]byte, portPiece)
 	for {
 		n, rerr := from.Read(in)
-		if n > 0 {
+		if n > 0 && !gone {
 			if _, werr := b.Write(in[:n]); werr != nil {
 				// The helper is gone, not the client. What the client sends
-				// now has nowhere to go, and the other direction is what
+				// now is read and dropped, and the other direction is what
 				// ends the bridge.
-				return false
+				gone = true
 			}
 		}
 		if rerr == nil {
 			continue
 		}
 		if errors.Is(rerr, io.EOF) {
-			if err := b.EndInput(); err != nil {
-				// The helper is gone, which is the usual end of a bridge
-				// whose program closed its side first.
-				return false
+			if !gone {
+				// The helper that is gone is the usual end of a bridge whose
+				// program closed its side first, and nothing to write down.
+				b.EndInput()
 			}
+			return false
+		}
+		if gone || errors.Is(rerr, os.ErrDeadlineExceeded) || errors.Is(rerr, net.ErrClosed) {
+			// The bridge is ending: a client that sent nothing more before
+			// the linger of endStream ran out, and a connection that this
+			// daemon closed, are ordinary ends of a bridge.
 			return false
 		}
 		// The connection of the client broke.
 		s.Log.Info("the connection of a port bridge ended", "id", id, "port", port, "error", rerr)
 		return true
 	}
+}
+
+// resetStream ends the connection of a bridge with a reset.
+//
+// A bridge carries the bytes of the port and nothing of its own, so the end
+// of the connection is the whole of what the daemon can still say. An
+// ordinary close says what the end of the program's own stream says, and a
+// client that reads to the end of a stream would read a part of an answer
+// as the whole of it. A reset says the other thing: this bridge did not end
+// on its own. The cost is that bytes the client has not read yet go with
+// the reset, and those are the end of an answer that is cut short anyway.
+func (s *Server) resetStream(conn net.Conn, id string, port int) {
+	under := conn
+	if tc, ok := conn.(*tls.Conn); ok {
+		// The close of a connection of TLS writes the goodbye of TLS first,
+		// and a client reads that as an ordinary end of its stream. The
+		// connection under TLS is what closes here, so the reset is what
+		// arrives.
+		under = tc.NetConn()
+	}
+	if linger, ok := under.(interface{ SetLinger(int) error }); ok {
+		if err := linger.SetLinger(0); err != nil {
+			s.Log.Warn("a port bridge could not be ended with a reset", "id", id, "port", port, "error", err)
+		}
+	}
+	under.Close()
 }
 
 // endBridge ends what a bridge left running in the sandbox. It is for a

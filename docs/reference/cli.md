@@ -679,8 +679,12 @@ Use it for a program in the sandbox that serves a port, such as an HTTP server o
 
 ```sh
 sbx="$(boxfork create --image python:3.12-slim --timeout 30m)"
-boxfork exec "$sbx" 'nohup python3 -m http.server 8000 >/tmp/log 2>&1 &'
+# The server needs a moment to listen, so the command waits for it: the
+# first connection to a port that nothing listens on is an error. "-u" is
+# what puts the line of the server in the file at once.
+boxfork exec "$sbx" 'nohup python3 -u -m http.server 8000 >/tmp/log 2>&1 & until grep -q "Serving HTTP" /tmp/log; do sleep 0.1; done'
 boxfork port-forward "$sbx" 8080:8000 &
+until curl -sS http://127.0.0.1:8080/ >/dev/null 2>&1; do sleep 0.2; done
 curl -sS http://127.0.0.1:8080/
 ```
 
@@ -719,6 +723,16 @@ What the command does with each connection:
 - It copies the bytes in both directions, and it changes nothing in them.
 - The end of what the local client sends is the end of the input of the program in the sandbox. That program can still answer.
 - The end of what the program sends ends the local connection.
+- A bridge that did not end on its own gives the local connection a **reset**.
+  The reason goes on the standard error.
+  Thus a local client that reads to the end of a stream does not read a part of an answer as the whole of it.
+  See [http-api.md](http-api.md#how-the-connection-ends) for the ends that this covers.
+- Over HTTPS one end is outside that rule.
+  A daemon that `SIGKILL` or a crash of its machine ends resets nothing.
+  This command reads the end of such a TLS stream as the end of the program's own stream.
+  Its local client then gets the end of its stream, so it can read a part of an answer as the whole of it.
+  Every end the daemon itself makes still gives a reset.
+  The sync client of the Python SDK reads that one apart; [python-sdk.md](python-sdk.md#sandboxopenport) says how.
 
 `Ctrl-C` and `SIGTERM` end the command. It stops listening, ends the connections that are open, and waits for them.
 

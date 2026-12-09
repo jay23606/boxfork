@@ -103,11 +103,37 @@ func bridging(hc *http.Client, taken chan<- net.Conn) *http.Client {
 	return &http.Client{Transport: tr, CheckRedirect: up.CheckRedirect}
 }
 
+// ErrBridgeCut says that a bridge ended before the program in the sandbox
+// closed its side of the connection.
+//
+// The daemon resets the connection for that, which is the one thing it can
+// say in a stream of raw bytes, and Read gives this error for the reset. A
+// client that reads an answer to the end of a stream must not take what it
+// read for a whole answer.
+var ErrBridgeCut = errors.New("the connection to the port of the sandbox ended before the program in the sandbox closed its side, " +
+	"so what was read is not a whole answer: the sandbox was killed or reset, it reached its timeout, or the daemon stopped")
+
 // Read gives what the program in the sandbox sent. It ends with io.EOF once
-// that program closed its side of the connection, and with an error for a
-// bridge that the sandbox ended: a kill, a reset or the timeout of the
-// sandbox.
-func (b *Bridge) Read(p []byte) (int, error) { return b.body.Read(p) }
+// that program closed its side of the connection, and with an error that
+// wraps ErrBridgeCut for a bridge that ended any other way: a kill, a reset
+// or the timeout of the sandbox, a daemon that stopped, or a stream that
+// was cut short.
+//
+// Over HTTPS one end is outside that rule. A daemon that SIGKILL or a crash
+// of its machine ends resets nothing: the system closes its connections,
+// and crypto/tls gives io.EOF for the end of a TLS stream at a boundary of
+// a record, with or without the goodbye of TLS in it. So this client reads
+// that one end as the end of the program's own stream. Every end the daemon
+// itself makes still arrives as a reset.
+func (b *Bridge) Read(p []byte) (int, error) {
+	n, err := b.body.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {
+		// net.ErrClosed is this caller's own Close, which is not an end the
+		// daemon said anything about.
+		err = fmt.Errorf("%w (%w)", ErrBridgeCut, err)
+	}
+	return n, err
+}
 
 // Write sends bytes to the port in the sandbox.
 func (b *Bridge) Write(p []byte) (int, error) { return b.body.Write(p) }

@@ -90,14 +90,22 @@ func runBridge(arg string, in io.Reader, out io.Writer) int {
 	return 0
 }
 
+// dialTCP connects to one address. It is what dialLoopback dials with, and
+// a test replaces it: the two addresses of dialLoopback are addresses of
+// the machine the test runs on, so a test cannot otherwise say which of
+// them answers, and whatever else runs on that machine would decide it.
+var dialTCP = func(address string) (net.Conn, error) {
+	return net.DialTimeout("tcp", address, bridgeDial)
+}
+
 // dialLoopback connects to a port on the loopback of this sandbox: the IPv4
 // address, and the IPv6 one for a program that listens only there.
 func dialLoopback(port string) (net.Conn, error) {
-	conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", port), bridgeDial)
+	conn, err := dialTCP(net.JoinHostPort("127.0.0.1", port))
 	if err == nil {
 		return conn, nil
 	}
-	if six, err6 := net.DialTimeout("tcp", net.JoinHostPort("::1", port), bridgeDial); err6 == nil {
+	if six, err6 := dialTCP(net.JoinHostPort("::1", port)); err6 == nil {
 		return six, nil
 	}
 	// The failure of the IPv4 address is the one to report: a program that

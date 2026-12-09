@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -169,21 +170,46 @@ func carry(ctx context.Context, c *client.Client, id string, port int, local net
 			// Its input ended, which is the end of the input of the program
 			// in the sandbox: that program can still answer.
 			b.EndInput()
+			return
 		}
+		// The bridge no longer takes what the client sends. The reading
+		// goes on and the bytes are dropped, because a close while input is
+		// unread is a reset on the other side, which drops the last of the
+		// answer; and a reader that stopped would fill the connection up
+		// and leave the client waiting in its write.
+		io.Copy(io.Discard, local)
 	}()
 	// What the port sent, to the local client.
-	io.Copy(local, b)
-	// The program in the sandbox closed its side, so this connection ends.
-	// The write side goes first, so the local client reads the last bytes
-	// and then the end of the stream; a close while input is unread would
-	// be a reset that drops them. Then what the client still sends is read
-	// away until it closes as well.
-	if cw, ok := local.(interface{ CloseWrite() error }); ok {
+	_, rerr := io.Copy(local, b)
+	cut := errors.Is(rerr, client.ErrBridgeCut)
+	if cut {
+		// The bridge did not end on its own, so what the local client has
+		// is not a whole answer. It gets a reset, which is the one thing
+		// this connection can say that an end of the stream does not, and
+		// the reason goes on the error output.
+		if ctx.Err() == nil {
+			fmt.Fprintf(os.Stderr, "boxfork: the connection to port %d of %s: %s\n", port, id, fromSandbox(rerr))
+		}
+		if linger, ok := local.(interface{ SetLinger(int) error }); ok {
+			linger.SetLinger(0)
+		}
+	} else if cw, ok := local.(interface{ CloseWrite() error }); ok {
+		// The program in the sandbox closed its side, so this connection
+		// ends. The write side goes first, so the local client reads the
+		// last bytes and then the end of the stream; a close while input is
+		// unread would be a reset that drops them. Then what the client
+		// still sends is read away until it closes as well.
 		cw.CloseWrite()
 	}
 	// The bridge is closed first: a reader that waits in a write to it is
 	// freed by that, and the read deadline alone would not free it.
 	b.Close()
-	local.SetReadDeadline(time.Now().Add(forwardLinger))
+	if cut {
+		// Nothing is read away: the reset is what the client is to get, and
+		// it is to get it now.
+		local.SetReadDeadline(time.Now())
+	} else {
+		local.SetReadDeadline(time.Now().Add(forwardLinger))
+	}
 	<-reader
 }

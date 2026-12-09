@@ -553,7 +553,9 @@ The daemon does not hand out a waiting sandbox with a different hash.
 
 A helper that has no `bridge` mode is a different case: nothing of the image does that work, so there is no second path.
 `Manager.Bridge` reads the answer line of the helper, and a helper that does not know the mode answers none.
-The daemon then gives `BridgeError` with the code `helper_too_old`, which says to make the sandbox again.
+It writes `guest: unknown command "bridge"` to its error output instead, which the daemon keeps for its log.
+The daemon finds `UnknownCommand` in that text and gives `BridgeError` with the code `helper_too_old`, which says to make the sandbox again.
+A helper that answers no line for another reason is not that case, and the daemon reports its own failure.
 
 The daemon handles a helper that has no `serve` mode in `openKept`:
 

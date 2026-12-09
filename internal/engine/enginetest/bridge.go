@@ -95,8 +95,10 @@ func (f *Fake) execBridge(id string, spec engine.ExecSpec) (*engine.ExecStream, 
 	if f.streams == nil {
 		f.streams = map[string][]func(){}
 	}
-	// A container that goes takes the helper with it, as a real engine does.
-	f.streams[id] = append(f.streams[id], func() { b.stop(0) })
+	// A container that goes takes the helper with it, as a real engine
+	// does: the helper is killed, so its exit status is the status of a
+	// process that a signal ended and never 0.
+	f.streams[id] = append(f.streams[id], func() { b.stop(137) })
 	f.bridges = append(f.bridges, b)
 	f.mu.Unlock()
 	return &engine.ExecStream{

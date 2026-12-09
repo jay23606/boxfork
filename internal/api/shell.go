@@ -366,7 +366,14 @@ func relay(sh *sandbox.Shell, send func(byte, []byte) error) (rerr error, broke 
 // session is the session itself: a terminal session or a port bridge.
 func (s *Server) endStream(conn net.Conn, session io.Closer, reader <-chan struct{}) {
 	if cw, ok := conn.(interface{ CloseWrite() error }); ok {
-		cw.CloseWrite()
+		if err := cw.CloseWrite(); err != nil {
+			// Over TLS this write is the goodbye of TLS, and a client that
+			// does not get it reads the end of the stream as a reset: it
+			// cannot tell this end from a daemon that was killed. The write
+			// has 5 seconds in crypto/tls, so a client that reads nothing
+			// for longer at the very end can miss it.
+			s.Log.Info("the end of a stream could not be written", "error", err)
+		}
 	}
 	// The program has ended and the last of what it sent is out, so nothing
 	// waits for what the client still sends. The session is closed first: a

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -101,6 +102,16 @@ func servePort(t *testing.T, serve func(net.Conn)) int {
 	}()
 	return ln.Addr().(*net.TCPAddr).Port
 }
+
+// closedPort is a port that nothing listens on, and that nothing of this
+// machine can start to listen on while a test runs: a port under 1024 needs
+// the privileges of root, and nothing of this project asks for one.
+//
+// A port that the kernel hands out instead is free at the moment a test asks
+// for it, and whatever runs beside the test can be listening there a moment
+// later. A test of a port with nothing on it then reads the answer of that
+// other program.
+const closedPort = 1
 
 // A forwarded port is a port of this machine that reaches a port in the
 // sandbox. The address is one line of the output, so a script reads it.
@@ -242,13 +253,7 @@ func TestPortForwardOnAnAddressOfOthersWarnsOnce(t *testing.T) {
 func TestPortForwardSaysWhenNothingListensOnThePort(t *testing.T) {
 	c := newCLI(t)
 	id := c.ok("create", "--timeout", "10m")
-	// A port of this machine that nothing listens on.
-	free, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := free.Addr().(*net.TCPAddr).Port
-	free.Close()
+	port := closedPort
 
 	r := c.start("port-forward", id, strconv.Itoa(port))
 	addr := awaitAddress(t, r)
@@ -277,6 +282,146 @@ func TestPortForwardSaysWhenNothingListensOnThePort(t *testing.T) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	t.Fatalf("the command said nothing about a port with nothing on it: %q", r.errs.String())
+}
+
+// A local client that ends its own input leaves the answer of the program
+// in the sandbox: the end of the input is carried to that program, and the
+// bridge is not closed with it.
+func TestPortForwardCarriesTheEndOfALocalClientsInput(t *testing.T) {
+	c := newCLI(t)
+	id := c.ok("create", "--timeout", "10m")
+	// A program that answers only once its input has ended, as a client of
+	// HTTP/1.0 without a length makes one do.
+	port := servePort(t, func(conn net.Conn) {
+		got, _ := io.ReadAll(conn)
+		fmt.Fprintf(conn, "read %d bytes", len(got))
+		conn.Close()
+	})
+
+	r := c.start("port-forward", id, strconv.Itoa(port))
+	addr := awaitAddress(t, r)
+	conn, err := net.DialTimeout("tcp", addr, commandWait)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := io.WriteString(conn, "0123456789"); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.(*net.TCPConn).CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	conn.SetReadDeadline(time.Now().Add(commandWait))
+	got, err := io.ReadAll(conn)
+	if err != nil {
+		t.Fatalf("reading the answer of the port: %v", err)
+	}
+	if string(got) != "read 10 bytes" {
+		t.Fatalf("the port answered %q, want \"read 10 bytes\"", got)
+	}
+}
+
+// A local client that keeps sending after the program in the sandbox
+// closed its side gets the whole answer, and its write does not stop.
+//
+// The command reads what it can no longer carry and drops it. Two reasons:
+// a close while input is unread is a reset on the other side, which drops
+// the last of the answer; and a reader that stopped would fill the
+// connection up and leave the local client waiting in its write.
+func TestPortForwardReadsAwayWhatAClientSendsAfterTheAnswer(t *testing.T) {
+	c := newCLI(t)
+	id := c.ok("create", "--timeout", "10m")
+	const answer = "the whole answer of the port"
+	// The program closes its side at once, so what the client sends after
+	// that has nowhere to go.
+	port := servePort(t, func(conn net.Conn) { io.WriteString(conn, answer); conn.Close() })
+
+	r := c.start("port-forward", id, strconv.Itoa(port))
+	addr := awaitAddress(t, r)
+	conn, err := net.DialTimeout("tcp", addr, commandWait)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	// More than the connection holds, so a command that stops reading
+	// leaves this write waiting.
+	sent := make(chan error, 1)
+	go func() {
+		conn.SetWriteDeadline(time.Now().Add(commandWait))
+		_, err := conn.Write(make([]byte, 8<<20))
+		sent <- err
+	}()
+	conn.SetReadDeadline(time.Now().Add(commandWait))
+	got, err := io.ReadAll(conn)
+	if err != nil {
+		t.Fatalf("reading the answer of the port: %v", err)
+	}
+	if string(got) != answer {
+		t.Fatalf("the client read %q of the %d bytes the port sent", got, len(answer))
+	}
+	select {
+	case err := <-sent:
+		if err != nil {
+			t.Fatalf("what the client sent after the program closed its side: %v", err)
+		}
+	case <-time.After(commandWait):
+		t.Fatalf("the client could not send for %v after the program closed its side: the command stopped reading", commandWait)
+	}
+}
+
+// A bridge that the sandbox ended reaches the local client as a reset, and
+// not as the end of the stream that a program closing its side gives: a
+// local client that reads an answer to the end of a stream must not take a
+// part of it for the whole of it. The command says why on its error output.
+func TestPortForwardPassesOnABridgeThatTheSandboxEnded(t *testing.T) {
+	c := newCLI(t)
+	id := c.ok("create", "--timeout", "10m")
+	// A port that sends a part of an answer and then holds its connection
+	// open, so that the kill is the only end of the bridge.
+	const part = "part of an answer"
+	held := make(chan struct{})
+	t.Cleanup(func() { close(held) })
+	port := servePort(t, func(conn net.Conn) {
+		io.WriteString(conn, part)
+		<-held
+		conn.Close()
+	})
+
+	r := c.start("port-forward", id, strconv.Itoa(port))
+	addr := awaitAddress(t, r)
+	conn, err := net.DialTimeout("tcp", addr, commandWait)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetReadDeadline(time.Now().Add(commandWait))
+	if _, err := io.ReadFull(conn, make([]byte, len(part))); err != nil {
+		t.Fatalf("reading the part of the answer: %v", err)
+	}
+	c.ok("kill", id)
+
+	var rerr error
+	for rerr == nil {
+		_, rerr = conn.Read(make([]byte, 64))
+	}
+	if errors.Is(rerr, io.EOF) {
+		t.Fatal("the local connection ended with the end of its stream, which is what a program that closed its side gives")
+	}
+	if !errors.Is(rerr, syscall.ECONNRESET) {
+		t.Fatalf("the local connection ended with %v, want a reset", rerr)
+	}
+	for i := 0; i < 500; i++ {
+		r.mu.Lock()
+		errs := r.errs.String()
+		r.mu.Unlock()
+		if strings.Contains(errs, "not a whole answer") {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t.Fatalf("the command said nothing about the bridge that the sandbox ended: %q", r.errs.String())
 }
 
 // A local port that is taken is a failure of the command, with the reason.

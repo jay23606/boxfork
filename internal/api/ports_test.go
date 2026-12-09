@@ -2,6 +2,8 @@ package api
 
 import (
 	"bufio"
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,10 +14,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"boxfork/internal/engine"
+	"boxfork/internal/engine/enginetest"
 	"boxfork/internal/sandbox"
 )
 
@@ -48,17 +52,15 @@ func echoPort(t *testing.T) int {
 	return servePort(t, func(c net.Conn) { io.Copy(c, c); c.Close() })
 }
 
-// closedPort is a port of this machine that nothing listens on.
-func closedPort(t *testing.T) int {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	ln.Close()
-	return port
-}
+// closedPort is a port that nothing listens on, and that nothing of this
+// machine can start to listen on while a test runs: a port under 1024 needs
+// the privileges of root, and nothing of this project asks for one.
+//
+// A port that the kernel hands out instead is free at the moment a test asks
+// for it, and whatever runs beside the test can be listening there a moment
+// later. A test of a port with nothing on it then reads the answer of that
+// other program.
+const closedPort = 1
 
 // bridge is an open connection to a port of a sandbox, over the connection
 // the daemon handed over. It is a plain socket, so a test says outright
@@ -211,6 +213,29 @@ func (b *bridge) rest(what string) string {
 	}
 }
 
+// ended reads what the port sent until the connection ends, with a
+// deadline, and gives that end: nil for an ordinary end of the stream and
+// the failure otherwise. A bridge carries raw bytes, so the kind of end is
+// all a client has to tell a whole answer from one that was cut short.
+func (b *bridge) ended(what string) error {
+	b.t.Helper()
+	ch := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(io.Discard, b.br)
+		ch <- err
+	}()
+	select {
+	case err := <-ch:
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		return err
+	case <-time.After(frameWait):
+		b.t.Fatalf("the connection did not end in %v while waiting for %s", frameWait, what)
+		return nil
+	}
+}
+
 // A bridge is an upgraded connection that carries the bytes of the port in
 // both directions, with nothing of its own in them.
 func TestAPortBridgeIsAnUpgradedConnectionThatCarriesTheBytesOfThePort(t *testing.T) {
@@ -317,12 +342,12 @@ func TestAPortBridgeTakesNoOptions(t *testing.T) {
 func TestAPortWithNothingOnItIsAnErrorBeforeTheUpgrade(t *testing.T) {
 	c := newServer(t, nil)
 	sb := c.create(nil)
-	port := closedPort(t)
+	port := closedPort
 	status, body := c.askPort(sb.ID, strconv.Itoa(port), nil)
 	if status != http.StatusBadGateway || errCode(t, body) != "port_closed" {
 		t.Fatalf("a port with nothing on it: status %d (%s)", status, body)
 	}
-	if !strings.Contains(string(body), strconv.Itoa(port)) {
+	if !strings.Contains(string(body), fmt.Sprintf("port %d", port)) {
 		t.Fatalf("the message %s does not name the port", body)
 	}
 	if open := c.eng.BridgesOpen(); open != 0 {
@@ -357,6 +382,42 @@ func TestAPortBridgeInASandboxWithAnOlderHelperSaysToMakeItAgain(t *testing.T) {
 	status, body := c.askPort(sb.ID, "8000", nil)
 	if status != http.StatusConflict || errCode(t, body) != "helper_too_old" {
 		t.Fatalf("a sandbox with an older helper: status %d (%s)", status, body)
+	}
+}
+
+// A helper that answers nothing and does not say that the command is
+// unknown could not run: a sandbox at its limit of processes, a helper file
+// that is gone, an exec the engine could not start. Such a sandbox is not
+// one to make again, so the caller is told what the sandbox said.
+func TestAPortBridgeWhoseHelperCouldNotRunSaysWhatHappened(t *testing.T) {
+	const why = "fork/exec /.boxfork/guest: resource temporarily unavailable"
+	c := newServer(t, nil)
+	sb := c.create(nil)
+	c.eng.TTYHook = func(_ string, spec engine.ExecSpec, _, _ uint16) *engine.ExecStream {
+		if !strings.Contains(strings.Join(spec.Argv, " "), "bridge") {
+			return nil
+		}
+		ended := false
+		return &engine.ExecStream{
+			Stdin: io.Discard,
+			Next: func(p []byte) (int, bool, error) {
+				if ended {
+					return 0, false, io.EOF
+				}
+				ended = true
+				return copy(p, why+"\n"), true, nil
+			},
+			Stderr:   func() string { return "" },
+			EndInput: func() error { return nil },
+			Closer:   closerOf(func() error { return nil }),
+		}
+	}
+	status, body := c.askPort(sb.ID, "8000", nil)
+	if status != http.StatusInternalServerError || errCode(t, body) == "helper_too_old" {
+		t.Fatalf("a helper that could not run: status %d (%s)", status, body)
+	}
+	if !strings.Contains(string(body), "resource temporarily unavailable") {
+		t.Fatalf("the message %s does not say what the sandbox said", body)
 	}
 }
 
@@ -405,6 +466,139 @@ func TestAPortThatClosesItsSideEndsTheConnectionOfTheClient(t *testing.T) {
 	}
 }
 
+// What a client sends after the program in the sandbox closed its side is
+// read away and dropped. A close while input is unread is a reset on the
+// other side, and a reset drops the last of an answer that the client has
+// not read yet; and a daemon that stopped reading would fill the connection
+// up and leave the client waiting in its write.
+func TestWhatAClientSendsAfterThePortClosedItsSideIsReadAway(t *testing.T) {
+	c := newServer(t, nil)
+	sb := c.create(nil)
+	answer := strings.Repeat("abcdefgh", 2000)
+	// The program answers and closes its side at once, so what the client
+	// sends has nowhere to go from then on.
+	port := servePort(t, func(conn net.Conn) { io.WriteString(conn, answer); conn.Close() })
+	b := c.openPort(sb.ID, port)
+
+	// More than the connection of the client holds, so a daemon that stops
+	// reading leaves this write waiting.
+	sent := make(chan error, 1)
+	go func() {
+		b.conn.SetWriteDeadline(time.Now().Add(frameWait))
+		_, err := b.conn.Write(make([]byte, 8<<20))
+		sent <- err
+	}()
+	if got := b.rest("everything the port sent"); got != answer {
+		t.Fatalf("the client read %d bytes of the %d the port sent", len(got), len(answer))
+	}
+	select {
+	case err := <-sent:
+		if err != nil {
+			t.Fatalf("what the client sent after the port closed its side: %v", err)
+		}
+	case <-time.After(frameWait):
+		t.Fatalf("the client could not send for %v after the port closed its side: the daemon stopped reading", frameWait)
+	}
+}
+
+// A program in the sandbox that resets its connection did not close its
+// side, so the bridge is not an ordinary end of the stream. The record of
+// the sandbox says nothing about such an end: the daemon killed nothing,
+// and the container is the one it was. The exit status of the helper is
+// what says it, because the helper copies the bytes of the port out and
+// ends with 0 for nothing but the end of the port's own stream.
+func TestAProgramThatResetsItsConnectionIsAResetOfTheBridge(t *testing.T) {
+	const part = "part of an answer"
+	c := newServer(t, nil)
+	sb := c.create(nil)
+	// The reset comes after the client has the part: a reset drops what
+	// the other side did not read yet, and the part is what this test
+	// reads to know that the bridge carries the program's bytes.
+	reset := make(chan struct{})
+	port := servePort(t, func(conn net.Conn) {
+		io.WriteString(conn, part)
+		<-reset
+		conn.(*net.TCPConn).SetLinger(0)
+		conn.Close()
+	})
+	b := c.openPort(sb.ID, port)
+	b.read(len(part), "the part that the program sent")
+
+	close(reset)
+	err := b.ended("the end of the bridge")
+	if err == nil {
+		t.Fatal("the client read an ordinary end of the stream, which says that the whole answer arrived")
+	}
+	if !errors.Is(err, syscall.ECONNRESET) {
+		t.Fatalf("the bridge ended with %v, want a reset of the connection", err)
+	}
+}
+
+// The exit status of the helper decides between the two ends of a bridge.
+// A helper that was killed inside the sandbox, by the memory killer or by
+// a signal, and a container that died by itself, end the output of the
+// helper without the port closing its side. The daemon ended neither of
+// them, so the record of the sandbox is of a sandbox that runs.
+func TestTheEndOfABridgeFollowsTheExitStatusOfTheHelper(t *testing.T) {
+	for _, tc := range []struct {
+		what   string
+		status int
+		err    error
+		// reset says whether the client must get a reset of its connection.
+		reset bool
+	}{
+		{what: "the port closed its side and the helper ended with 0"},
+		{what: "the helper was killed in the sandbox", status: 137, reset: true},
+		{what: "the helper ended with a failure of its own", status: 1, reset: true},
+		{what: "the engine keeps no exit status", err: errors.New("the engine lost the exec"), reset: true},
+	} {
+		t.Run(tc.what, func(t *testing.T) {
+			c := newServer(t, nil)
+			sb := c.create(nil)
+			const part = "part of an answer"
+			c.eng.TTYHook = func(_ string, spec engine.ExecSpec, _, _ uint16) *engine.ExecStream {
+				if !enginetest.IsBridge(spec.Argv) {
+					return nil
+				}
+				said := []string{"OK\n", part}
+				return &engine.ExecStream{
+					Stdin: io.Discard,
+					Next: func(p []byte) (int, bool, error) {
+						if len(said) == 0 {
+							return 0, false, io.EOF
+						}
+						n := copy(p, said[0])
+						if said[0] = said[0][n:]; said[0] == "" {
+							said = said[1:]
+						}
+						return n, false, nil
+					},
+					Stderr:   func() string { return "" },
+					EndInput: func() error { return nil },
+					Wait:     func(context.Context) (int, error) { return tc.status, tc.err },
+					Closer:   closerOf(func() error { return nil }),
+				}
+			}
+			b := c.openPort(sb.ID, 8000)
+			b.read(len(part), "the part that the helper carried")
+
+			err := b.ended("the end of the bridge")
+			if tc.reset {
+				if err == nil {
+					t.Fatal("the client read an ordinary end of the stream, which says that the whole answer arrived")
+				}
+				if !errors.Is(err, syscall.ECONNRESET) {
+					t.Fatalf("the bridge ended with %v, want a reset of the connection", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("the bridge ended with %v, want an ordinary end of the stream", err)
+			}
+		})
+	}
+}
+
 // A kill under a bridge ends the connection of the client, and the daemon
 // leaves nothing of the bridge in the engine.
 func TestKillingASandboxEndsItsPortBridge(t *testing.T) {
@@ -415,9 +609,83 @@ func TestKillingASandboxEndsItsPortBridge(t *testing.T) {
 	b.read(5, "the port to answer")
 
 	c.want(http.StatusNoContent, "DELETE", "/v1/sandboxes/"+sb.ID, nil)
-	b.rest("the end of the connection")
+	if err := b.ended("the end of the connection"); err == nil {
+		t.Fatal("the kill ended the bridge with an ordinary end of the stream, not with a reset")
+	}
 	if open := c.eng.BridgesOpen(); open != 0 {
 		t.Fatalf("%d bridges are open after the kill, want 0", open)
+	}
+}
+
+// A bridge that the sandbox ended is a reset of the client's connection,
+// and a bridge whose program closed its side is an ordinary end of the
+// stream. The two must not look the same: a client that reads a raw stream
+// to its end would otherwise read a part of an answer as the whole of it.
+func TestABridgeThatTheSandboxEndedIsAResetAndNotAnEndOfTheStream(t *testing.T) {
+	for _, tc := range []struct {
+		what string
+		// end ends the bridge in a way that is not the port's own end.
+		end func(c *client, sb sandbox.Sandbox)
+	}{
+		{"the sandbox is killed", func(c *client, sb sandbox.Sandbox) {
+			c.want(http.StatusNoContent, "DELETE", "/v1/sandboxes/"+sb.ID, nil)
+		}},
+		{"the sandbox is reset", func(c *client, sb sandbox.Sandbox) {
+			var made sandbox.Snapshot
+			if err := json.Unmarshal(c.want(http.StatusCreated, "POST", "/v1/sandboxes/"+sb.ID+"/snapshot", nil), &made); err != nil {
+				t.Fatal(err)
+			}
+			c.want(http.StatusOK, "POST", "/v1/sandboxes/"+sb.ID+"/reset", map[string]any{"snapshot": made.ID})
+		}},
+		{"the sandbox reaches its timeout", func(c *client, sb sandbox.Sandbox) {
+			c.want(http.StatusOK, "POST", "/v1/sandboxes/"+sb.ID+"/timeout", map[string]any{"timeout_seconds": 0.01})
+			time.Sleep(20 * time.Millisecond)
+			if gone := c.srv.Manager.Sweep(context.Background()); len(gone) != 1 {
+				t.Fatalf("the sweep removed %v, want the one sandbox past its timeout", gone)
+			}
+		}},
+		{"the daemon stops", func(c *client, _ sandbox.Sandbox) {
+			c.srv.Manager.EndSessions(context.Background())
+		}},
+	} {
+		t.Run(tc.what, func(t *testing.T) {
+			c := newServer(t, nil)
+			sb := c.create(nil)
+			// A port that holds its connection open and sends nothing, so
+			// that the way out of this test is the only end of the bridge.
+			held := make(chan struct{})
+			t.Cleanup(func() { close(held) })
+			port := servePort(t, func(conn net.Conn) {
+				io.WriteString(conn, "alive")
+				<-held
+				conn.Close()
+			})
+			b := c.openPort(sb.ID, port)
+			b.read(5, "the port to answer")
+
+			tc.end(c, sb)
+			err := b.ended("the end of the bridge")
+			if err == nil {
+				t.Fatalf("the client read an ordinary end of the stream, which is what the end of the program's own stream is")
+			}
+			if !errors.Is(err, syscall.ECONNRESET) {
+				t.Fatalf("the bridge ended with %v, want a reset of the connection", err)
+			}
+		})
+	}
+}
+
+// A port that closes its side is the one end that is not a reset: the
+// client reads every byte and then an ordinary end of the stream.
+func TestAPortThatClosesItsSideEndsTheBridgeWithoutAReset(t *testing.T) {
+	c := newServer(t, nil)
+	sb := c.create(nil)
+	port := servePort(t, func(conn net.Conn) { io.WriteString(conn, "hello"); conn.Close() })
+	b := c.openPort(sb.ID, port)
+
+	b.read(5, "what the port sent")
+	if err := b.ended("the end of the bridge"); err != nil {
+		t.Fatalf("the bridge of a port that closed its side ended with %v, want an ordinary end of the stream", err)
 	}
 }
 
@@ -507,7 +775,7 @@ func TestAPortBridgeLeavesNoGoroutineBehind(t *testing.T) {
 		}},
 		{"the sandbox is killed", true, func(c *client, sb sandbox.Sandbox, b *bridge) {
 			c.want(http.StatusNoContent, "DELETE", "/v1/sandboxes/"+sb.ID, nil)
-			b.rest("the end of the connection")
+			b.ended("the end of the connection")
 		}},
 	} {
 		t.Run(tc.what, func(t *testing.T) {
@@ -581,7 +849,11 @@ func TestWhatTheHelperOfABridgeWritesToItsErrorOutputGoesToTheLog(t *testing.T) 
 			},
 			Stderr:   func() string { return "" },
 			EndInput: func() error { return nil },
-			Closer:   closerOf(func() error { return nil }),
+			// The helper of a bridge that ended well ends with 0, and the
+			// end of the bridge follows that status. Every engine that
+			// gives a bridge at all keeps the status.
+			Wait:   func(context.Context) (int, error) { return 0, nil },
+			Closer: closerOf(func() error { return nil }),
 		}
 	}
 

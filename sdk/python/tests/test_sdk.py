@@ -11,8 +11,10 @@ against the async client as the bridge in clients.py drives it.
 import gc
 import inspect
 import json
+import logging
 import os
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -27,29 +29,41 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 import boxfork  # noqa: E402
 from boxfork import (BoxforkError, APIError, CommandError, DaemonUnreachable, GPUUnavailable, NotFound,  # noqa: E402
-                      Mount, Pool, Sandbox, Snapshot, Toolkit, Unauthorized, Volume)
+                      BridgeCut, Mount, Pool, Sandbox, Snapshot, Toolkit, Unauthorized, Volume)
 import clients
 from relay import Relay, certificate
 
 SERVER = None
 DIR = ""
 
+#: A second test server, which serves the same API over HTTPS. The TLS of
+#: the daemon is Go's, and a client's half-close goes under it, so the tests
+#: of that path run against this server and not against a stand-in.
+TLS_SERVER = None
+TLS_URL = ""
+TLS_CERT = ""
+
 
 def setUpModule():
-    global SERVER, DIR
+    global SERVER, DIR, TLS_SERVER, TLS_URL, TLS_CERT
     binary = os.environ.get("BOXFORK_TESTSERVER") or os.path.join(
         os.path.dirname(__file__), "..", "..", "..", "bin", "boxfork-testserver")
     SERVER = subprocess.Popen([binary, "--gpus", "1"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     hello = json.loads(SERVER.stdout.readline())
     os.environ["BOXFORK_URL"], os.environ["BOXFORK_API_KEY"] = hello["url"], hello["key"]
     DIR = hello["dir"]
+    TLS_CERT, tls_key = certificate(DIR)
+    TLS_SERVER = subprocess.Popen([binary, "--gpus", "1", "--tls-cert", TLS_CERT, "--tls-key", tls_key],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    TLS_URL = json.loads(TLS_SERVER.stdout.readline())["url"]
 
 
 def tearDownModule():
     clients.close()
-    SERVER.stdin.close()
-    SERVER.wait(timeout=10)
-    SERVER.stdout.close()
+    for server in (SERVER, TLS_SERVER):
+        server.stdin.close()
+        server.wait(timeout=10)
+        server.stdout.close()
 
 
 #: Where the files of the client under test go: the async run has a folder of its own.
@@ -85,6 +99,20 @@ class Base(unittest.TestCase):
 
     def sandbox(self, *args, **kwargs):
         return self.Sandbox.create(*args, **kwargs)
+
+    def over_https(self):
+        """The address of the test server that serves the same API over
+        HTTPS, with its certificate trusted for the rest of the test."""
+        saved = os.environ.get("SSL_CERT_FILE")
+        os.environ["SSL_CERT_FILE"] = TLS_CERT
+
+        def restore():
+            if saved is None:
+                os.environ.pop("SSL_CERT_FILE", None)
+            else:
+                os.environ["SSL_CERT_FILE"] = saved
+        self.addCleanup(restore)
+        return TLS_URL
 
 
 class TestCommands(Base):
@@ -1251,8 +1279,8 @@ class InTheSandbox:
     engine of that server runs the helper in its own process, on this
     machine, so a port of this machine is a port of the sandbox."""
 
-    def __init__(self, test, serve):
-        self._sock = socket.create_server(("127.0.0.1", 0))
+    def __init__(self, test, serve, port=0):
+        self._sock = socket.create_server(("127.0.0.1", port))
         self.port = self._sock.getsockname()[1]
         self._serve = serve
         test.addCleanup(self._sock.close)
@@ -1281,6 +1309,39 @@ def _echo(conn):
         conn.sendall(piece)
 
 
+def _silent(conn):
+    """A program that answers nothing and holds its connection open, as a
+    WebSocket with no traffic does."""
+    while conn.recv(65536):
+        pass
+
+
+#: A part of an answer, which _a_part_then_silence sends.
+_PART = b"part of an answer"
+
+
+def _a_part_then_silence(conn):
+    """A program that sends a part of an answer and then says nothing, so
+    that only the end of the sandbox ends the bridge."""
+    conn.sendall(_PART)
+    while conn.recv(65536):
+        pass
+
+
+def _a_part_then_a_reset(release):
+    """A program that sends a part of an answer and then resets its
+    connection, as a program that crashes with its input unread does.
+
+    The reset waits for ``release``: a reset drops what the other side did
+    not read yet, and the part must reach the client first.
+    """
+    def serve(conn):
+        conn.sendall(_PART)
+        release.wait(60)
+        conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    return serve
+
+
 def _page(conn):
     """An HTTP answer, as a program in a sandbox gives one."""
     head = b""
@@ -1293,10 +1354,166 @@ def _page(conn):
     conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(body) + body)
 
 
+def _read_all_then_answer(conn):
+    """A program that answers only once its input has ended."""
+    got = b""
+    while True:
+        piece = conn.recv(65536)
+        if not piece:
+            break
+        got += piece
+    conn.sendall(b"read %d bytes" % len(got))
+
+
+def _reads_slowly_then_answers(pause):
+    """A program that waits a little on each piece it reads and answers
+    how many bytes it got once its input ends.
+
+    The wait is the point: a client that sends faster than this program
+    reads has bytes of its input on the way when it ends that input, and
+    those are the bytes a bridge can drop. It is not a wait for
+    something to happen; it is the slow program the test needs.
+    """
+    def serve(conn):
+        got = 0
+        while True:
+            piece = conn.recv(65536)
+            if not piece:
+                break
+            got += len(piece)
+            time.sleep(pause)
+        conn.sendall(b"read %d bytes" % got)
+    return serve
+
+
+def _notes_the_end_of_its_input(record):
+    """A program that puts the moment its input ended in ``record``.
+
+    It sends nothing and it closes nothing, so the only thing a test of
+    it reads is whether the end of its input arrived.
+    """
+    def serve(conn):
+        while conn.recv(65536):
+            pass
+        record.append(time.monotonic())
+    return serve
+
+
+def _counts_what_it_got(got, pause):
+    """A program that counts its whole input and puts the count in ``got``.
+
+    It waits a little on each piece it reads, so the bytes of a client
+    that sends faster are still on their way when that client closes the
+    connection. The count goes in a list and not down the connection: the
+    client of a test of a close is gone before the answer could reach it.
+    """
+    def serve(conn):
+        n = 0
+        while True:
+            piece = conn.recv(65536)
+            if not piece:
+                break
+            n += len(piece)
+            time.sleep(pause)
+        got.append(n)
+    return serve
+
+
+def _holds_its_side_open(release):
+    """A program that reads its input to the end and then keeps its side
+    of the connection open, as a server of a WebSocket with no traffic
+    does. Only ``release`` lets it close."""
+    def serve(conn):
+        while conn.recv(65536):
+            pass
+        release.wait(60)
+    return serve
+
+
+def _count_this_many_then_answer(count):
+    """A program that answers how many bytes it read, once it has that
+    many or its input ends.
+
+    It counts instead of keeping the bytes, so a test can send megabytes
+    through a bridge, and it answers at the count, so it needs no end of
+    its input: a byte of a large input that the bridge dropped is the
+    difference between the two numbers in the answer.
+    """
+    def serve(conn):
+        got = 0
+        while got < count:
+            piece = conn.recv(65536)
+            if not piece:
+                break
+            got += len(piece)
+        conn.sendall(b"read %d bytes" % got)
+    return serve
+
+
 def free_port():
-    """A port of this machine that nothing listens on."""
+    """A port of this machine that nothing listens on now.
+
+    Whatever runs beside the test can be listening there a moment later,
+    so this is for a test that binds the port itself. A test that needs a
+    port with nothing on it uses CLOSED_PORT.
+    """
     with socket.create_server(("127.0.0.1", 0)) as sock:
         return sock.getsockname()[1]
+
+
+#: A port that nothing listens on, and that nothing of this machine can
+#: start to listen on while a test runs: a port under 1024 needs the
+#: privileges of root, and nothing of this project asks for one. A port
+#: that the kernel hands out is free at the moment a test asks for it, and
+#: a test of a port with nothing on it would then read the answer of
+#: whatever took it.
+CLOSED_PORT = 1
+
+
+def answer_of(test, stream, timeout=20):
+    """What a port sends up to the end of its stream, with a bound.
+
+    The bound is the point: a bridge that never carries the end of an input
+    leaves the program in the sandbox waiting, and this must fail the test
+    by name instead of timing the whole suite out. Both clients read through
+    the same calls, so this runs for both.
+    """
+    got, failure = [], []
+
+    def read():
+        try:
+            while True:
+                piece = stream.recv()
+                if not piece:
+                    return
+                got.append(piece)
+        except BaseException as e:
+            failure.append(e)
+
+    reader = threading.Thread(target=read, name="answer-of-the-port", daemon=True)
+    reader.start()
+    reader.join(timeout)
+    if reader.is_alive():
+        test.fail("the port of the sandbox sent no end of its answer in %g s" % timeout)
+    if failure:
+        raise failure[0]
+    return b"".join(got)
+
+
+def answer_on(test, sock, timeout=20):
+    """What a local connection of a forward gets up to the end of its
+    stream, with the same bound and for the same reason as :func:`answer_of`.
+    """
+    sock.settimeout(timeout)
+    got = b""
+    while True:
+        try:
+            piece = sock.recv(65536)
+        except socket.timeout:
+            test.fail("the forward sent no end of the answer in %g s; it sent %r" % (timeout, got))
+        if not piece:
+            return got
+        got += piece
 
 
 class TestPorts(Base):
@@ -1320,6 +1537,91 @@ class TestPorts(Base):
             with self.assertRaises(OSError):
                 socket.create_connection(address, timeout=5).close()
 
+    def test_last_error_says_what_happened_to_the_last_connection(self):
+        """A connection that gets its bridge clears it.
+
+        A caller must be able to tell a failure that is now from one that
+        is over: a forward that kept the first failure for its whole life
+        says nothing about the connection the caller is asking about.
+        """
+        port = free_port()
+        with self.Sandbox.create() as sbx:
+            with sbx.forward(port) as f:
+                # Nothing listens on the port yet, so this connection gets
+                # no bridge.
+                with socket.create_connection(f.address, timeout=30) as sock:
+                    sock.settimeout(30)
+                    self.assertEqual(sock.recv(16), b"")
+                for _ in range(500):
+                    if f.last_error is not None:
+                        break
+                    time.sleep(0.02)
+                self.assertIsInstance(f.last_error, APIError)
+                self.assertEqual(f.last_error.code, "port_closed")
+                # The program starts, and the next connection gets a bridge.
+                InTheSandbox(self, _page, port)
+                with urllib.request.urlopen(f.url + "/page", timeout=60) as answer:
+                    self.assertEqual(answer.read(), b"hello from the sandbox")
+                self.assertIsNone(f.last_error, "last_error kept a failure that is over")
+
+    def test_a_forward_closes_while_a_local_connection_is_open(self):
+        """A keep-alive client and a WebSocket hold their connection open.
+
+        The end of the block must end those connections and come back, and
+        not wait for the program in the sandbox to close its side: a
+        WebSocket never does.
+        """
+        echo = InTheSandbox(self, _echo)
+        quiet = InTheSandbox(self, _silent)
+        with self.Sandbox.create() as sbx:
+            kept_alive = sbx.forward(echo.port)
+            silent_one = sbx.forward(quiet.port)
+            kept = socket.create_connection(kept_alive.address, timeout=30)
+            self.addCleanup(kept.close)
+            kept.settimeout(20)
+            kept.sendall(b"ping")
+            self.assertEqual(kept.recv(4), b"ping")
+            # A connection that neither side says anything on, as a
+            # WebSocket with no traffic is.
+            silent = socket.create_connection(silent_one.address, timeout=30)
+            self.addCleanup(silent.close)
+            for forward, what in ((kept_alive, "a connection that answered"), (silent_one, "a silent connection")):
+                closing = threading.Thread(target=forward.close, name="closing-a-forward", daemon=True)
+                closing.start()
+                closing.join(20)
+                self.assertFalse(closing.is_alive(), "close() did not come back in 20 s with %s open" % what)
+
+    def test_closing_a_forward_ends_the_connections_that_are_open(self):
+        """The local client learns of it at once, on every platform.
+
+        On Linux a close does not wake a read of the same socket in another
+        thread and sends no end of the stream, because the call that waits
+        holds the socket: the connection would stay open, and the bridge,
+        the helper in the sandbox and the lease on the sandbox with it.
+        """
+        echo = InTheSandbox(self, _echo)
+        with self.Sandbox.create() as sbx:
+            f = sbx.forward(echo.port)
+            sock = socket.create_connection(f.address, timeout=30)
+            self.addCleanup(sock.close)
+            sock.settimeout(20)
+            # The answer says that the bridge carries this connection, so
+            # that the close below is what has to end it.
+            sock.sendall(b"ping")
+            self.assertEqual(sock.recv(4), b"ping")
+            started = time.monotonic()
+            f.close()
+            waited = time.monotonic() - started
+            self.assertLess(waited, 5, "close() waited %.1f s for the connections it could not wake" % waited)
+            try:
+                left = sock.recv(65536)
+            except ConnectionResetError:
+                # A reset of the connection is an end of it as well.
+                left = b""
+            except socket.timeout:
+                self.fail("the local connection of the forward is still open after close()")
+            self.assertEqual(left, b"", "the local connection carried bytes after close()")
+
     def test_a_forward_takes_the_local_port_it_is_given(self):
         echo = InTheSandbox(self, _echo)
         want = free_port()
@@ -1330,10 +1632,56 @@ class TestPorts(Base):
                     sock.sendall(b"ping")
                     self.assertEqual(sock.recv(4), b"ping")
 
+    def test_a_forward_reads_away_what_a_client_sends_after_the_answer(self):
+        """A local client that keeps sending gets the whole answer.
+
+        A close while input is unread is a reset on the other side, which
+        drops the last of an answer the client has not read yet, and a
+        forward that stopped reading would fill the connection up and leave
+        the client waiting in its write.
+        """
+        answer = b"abcdefgh" * 2000
+
+        def answer_then_end_its_side(conn):
+            conn.sendall(answer)
+            # Its side is closed and what the client still sends is read
+            # away, as a program that answers and closes politely does.
+            conn.shutdown(socket.SHUT_WR)
+            while conn.recv(65536):
+                pass
+
+        port = InTheSandbox(self, answer_then_end_its_side).port
+        with self.Sandbox.create() as sbx:
+            with sbx.forward(port) as f:
+                with socket.create_connection(f.address, timeout=30) as sock:
+                    sock.settimeout(30)
+                    # More than the connection holds, so a forward that
+                    # stops reading leaves this waiting.
+                    sending = []
+
+                    def send():
+                        try:
+                            sock.sendall(bytes(8 << 20))
+                            # Nothing more follows, so the forward and the
+                            # daemon reach the end of what they read away.
+                            sock.shutdown(socket.SHUT_WR)
+                            sending.append(None)
+                        except BaseException as e:
+                            sending.append(e)
+
+                    sender = threading.Thread(target=send, name="sending-past-the-answer", daemon=True)
+                    sender.start()
+                    self.assertEqual(answer_on(self, sock, 30), answer)
+                    sender.join(20)
+                    self.assertFalse(sender.is_alive(),
+                                     "the client could not send after the port closed its side: "
+                                     "the forward stopped reading")
+                    self.assertIsNone(sending[0], "what the client sent after the answer: %r" % (sending[0],))
+
     def test_a_forward_of_a_port_with_nothing_on_it_says_why(self):
         """A listener cannot raise into the caller, so the local connection
         is closed and last_error says what the daemon answered."""
-        closed = free_port()
+        closed = CLOSED_PORT
         with self.Sandbox.create() as sbx:
             with sbx.forward(closed) as f:
                 with socket.create_connection(f.address, timeout=30) as sock:
@@ -1360,35 +1708,208 @@ class TestPorts(Base):
                 self.assertIsNotNone(stream.raw)
 
     def test_the_end_of_the_input_leaves_the_answer_of_the_port(self):
-        def read_all_then_answer(conn):
-            got = b""
-            while True:
-                piece = conn.recv(65536)
-                if not piece:
-                    break
-                got += piece
-            conn.sendall(b"read %d bytes" % len(got))
-
-        port = InTheSandbox(self, read_all_then_answer).port
+        port = InTheSandbox(self, _read_all_then_answer).port
         with self.Sandbox.create() as sbx:
             with sbx.open_port(port) as stream:
                 stream.sendall(b"0123456789")
                 stream.end_input()
+                self.assertEqual(answer_of(self, stream), b"read 10 bytes")
+
+    def test_a_large_input_reaches_the_port_over_https(self):
+        """Every byte of a large input arrives, and the answer says so.
+
+        The bytes of a bridge over HTTPS go through TLS, which holds them
+        in records of its own. A client that sends more than the
+        connection takes at one time must lose none of it.
+        """
+        size = 2 << 20
+        port = InTheSandbox(self, _count_this_many_then_answer(size)).port
+        piece = b"x" * (32 << 10)
+        with self.Sandbox.create(url=self.over_https()) as sbx:
+            with sbx.open_port(port) as stream:
+                for _ in range(size // len(piece)):
+                    stream.sendall(piece)
+                self.assertEqual(answer_of(self, stream, 60), b"read %d bytes" % size)
+
+    def test_closing_a_bridge_over_https_loses_no_byte_that_sendall_took(self):
+        """``close()`` waits for what the caller already sent.
+
+        ``sendall`` comes back once the client has handed its bytes over,
+        and over HTTPS asyncio holds records of its own after that. A
+        close that dropped them would cut the input of the program in the
+        sandbox short, and that program would read a clean end of it.
+        """
+        size = 4 << 20
+        got = []
+        port = InTheSandbox(self, _counts_what_it_got(got, 0.002)).port
+        with self.Sandbox.create(url=self.over_https()) as sbx:
+            stream = sbx.open_port(port)
+            stream.sendall(b"x" * size)
+            stream.close()
+            for _ in range(1500):
+                if got:
+                    break
+                time.sleep(0.02)
+        self.assertEqual(got, [size], "close() dropped bytes that sendall had taken")
+
+    def test_a_forward_over_https_carries_every_byte_a_local_client_sends(self):
+        """A local client that sends a large input and then ends it loses no byte.
+
+        A client that ends its input while the TLS layer still holds
+        records of it would cut its own input short, and the program would
+        read a clean end of an input that is not whole. The program counts
+        what it got, so a byte that the bridge dropped is the difference
+        between the two numbers in the answer.
+        """
+        size = 8 << 20
+        port = InTheSandbox(self, _count_this_many_then_answer(size)).port
+        with self.Sandbox.create(url=self.over_https()) as sbx:
+            with sbx.forward(port) as f:
+                with socket.create_connection(f.address, timeout=60) as sock:
+                    sock.sendall(b"x" * size)
+                    sock.shutdown(socket.SHUT_WR)
+                    self.assertEqual(answer_on(self, sock, 60), b"read %d bytes" % size)
+                    self.assertIsNone(f.last_error)
+
+    def test_a_bridge_that_the_sandbox_ended_is_an_error_and_not_an_end(self):
+        """A kill under an open bridge, and the answer read to its end.
+
+        The end of a stream is what a program that closed its side gives,
+        so a bridge that the sandbox ended must not look like one: a reader
+        would take a part of an answer for the whole of it.
+        """
+        # A port that sends a part of an answer and holds its connection
+        # open, so that the kill is the only end of the bridge.
+        held = InTheSandbox(self, _a_part_then_silence)
+        sbx = self.Sandbox.create()
+        with sbx.open_port(held.port) as stream:
+            got = b""
+            while len(got) < len(_PART):
+                got += stream.recv()
+            sbx.kill()
+            with self.assertRaises(BridgeCut) as raised:
+                answer_of(self, stream)
+            self.assertIn("not a whole answer", str(raised.exception))
+
+    def test_a_forward_passes_on_a_bridge_that_the_sandbox_ended(self):
+        """The local client of a forward gets a reset, and not the end of
+        its stream, so it does not read a part of an answer as the whole."""
+        held = InTheSandbox(self, _a_part_then_silence)
+        sbx = self.Sandbox.create()
+        with sbx.forward(held.port) as f:
+            with socket.create_connection(f.address, timeout=30) as sock:
+                sock.settimeout(20)
                 got = b""
-                while True:
-                    piece = stream.recv()
-                    if not piece:
-                        break
-                    got += piece
-                self.assertEqual(got, b"read 10 bytes")
+                while len(got) < len(_PART):
+                    got += sock.recv(65536)
+                sbx.kill()
+                with self.assertRaises(ConnectionResetError):
+                    while True:
+                        if not sock.recv(65536):
+                            self.fail("the local connection ended with the end of its stream, "
+                                      "which is what a program that closed its side gives")
+            for _ in range(500):
+                if f.last_error is not None:
+                    break
+                time.sleep(0.02)
+            self.assertIsInstance(f.last_error, BridgeCut)
+
+    def test_the_end_of_a_bridge_reaches_the_client_at_once(self):
+        """The daemon ends its write side before it reads the rest away.
+
+        A trainer reads an answer to the end of a stream for each step it
+        takes. A daemon that ended its write side only when it stopped
+        reading what the client sends would hold each of those steps for
+        the ten seconds of that read.
+        """
+        page = InTheSandbox(self, _page)
+        with self.Sandbox.create() as sbx:
+            with sbx.open_port(page.port) as stream:
+                # No end of the input: the daemon goes on reading this
+                # client while it ends its own side.
+                stream.sendall(b"GET /page HTTP/1.0\r\n\r\n")
+                started = time.monotonic()
+                answer = answer_of(self, stream)
+                spent = time.monotonic() - started
+        self.assertIn(b"hello from the sandbox", answer)
+        self.assertLess(spent, 5.0, "the end of the stream came %.1f s after the answer" % spent)
+
+    def test_a_program_that_resets_its_connection_is_not_an_ordinary_end(self):
+        """The program did not close its side, so the answer is not whole.
+
+        Over a connection of its own a client of such a program reads a
+        reset. Through a bridge it must read the same thing, and not the
+        end of the stream, which says that every byte arrived.
+        """
+        release = threading.Event()
+        self.addCleanup(release.set)
+        crashes = InTheSandbox(self, _a_part_then_a_reset(release))
+        with self.Sandbox.create() as sbx:
+            with sbx.open_port(crashes.port) as stream:
+                got = b""
+                while len(got) < len(_PART):
+                    got += stream.recv()
+                release.set()
+                with self.assertRaises(BridgeCut):
+                    answer_of(self, stream)
+
+    def test_a_bridge_that_the_sandbox_ended_over_https_is_an_error(self):
+        """The daemon serves TLS, and the kind of end still arrives.
+
+        The daemon resets the connection under TLS and writes no goodbye
+        of TLS on it. So the TLS session ends with nothing to say that it
+        ended on purpose, and that is what a client reads as the cut.
+        """
+        held = InTheSandbox(self, _a_part_then_silence)
+        sbx = self.Sandbox.create(url=self.over_https())
+        with sbx.open_port(held.port) as stream:
+            got = b""
+            while len(got) < len(_PART):
+                got += stream.recv()
+            sbx.kill()
+            with self.assertRaises(BridgeCut) as raised:
+                answer_of(self, stream)
+            self.assertIn("not a whole answer", str(raised.exception))
+
+    def test_a_forward_over_https_passes_on_a_bridge_that_the_sandbox_ended(self):
+        """The local client of a forward over HTTPS gets a reset as well."""
+        held = InTheSandbox(self, _a_part_then_silence)
+        sbx = self.Sandbox.create(url=self.over_https())
+        with sbx.forward(held.port) as f:
+            with socket.create_connection(f.address, timeout=30) as sock:
+                sock.settimeout(20)
+                got = b""
+                while len(got) < len(_PART):
+                    got += sock.recv(65536)
+                sbx.kill()
+                with self.assertRaises(ConnectionResetError):
+                    while True:
+                        if not sock.recv(65536):
+                            self.fail("the local connection ended with the end of its stream, "
+                                      "which is what a program that closed its side gives")
+            for _ in range(500):
+                if f.last_error is not None:
+                    break
+                time.sleep(0.02)
+            self.assertIsInstance(f.last_error, BridgeCut)
+
+    def test_nothing_goes_to_the_port_after_the_input_ended(self):
+        """Both clients say so, and neither drops the bytes without a word."""
+        echo = InTheSandbox(self, _echo)
+        with self.Sandbox.create() as sbx:
+            with sbx.open_port(echo.port) as stream:
+                stream.end_input()
+                with self.assertRaises(BoxforkError) as raised:
+                    stream.sendall(b"too late")
+                self.assertIn("the input of this bridge ended", str(raised.exception))
 
     def test_a_port_with_nothing_on_it_is_an_error_with_a_code(self):
-        closed = free_port()
+        closed = CLOSED_PORT
         with self.Sandbox.create() as sbx:
             with self.assertRaises(APIError) as raised:
                 sbx.open_port(closed)
             self.assertEqual(raised.exception.code, "port_closed")
-            self.assertIn(str(closed), str(raised.exception))
+            self.assertIn("port %d" % closed, str(raised.exception))
 
     def test_a_port_that_is_not_a_port_is_refused_before_any_request(self):
         with self.Sandbox.create() as sbx:
@@ -1426,6 +1947,268 @@ class TestPorts(Base):
             finally:
                 for stream in streams:
                     stream.close()
+
+
+class TestPortsOfTheSyncClient(Base):
+    """What the sync client alone does with a bridge.
+
+    This class is not in CONTRACT. Two things of the sync client are not
+    the async client's: it carries each connection in a thread of its own,
+    where the async client uses a task of an event loop; and it ends the
+    input of a bridge over HTTPS, which asyncio gives no way to do. See
+    TestPortsOfTheAsyncClient.
+    """
+
+    def test_the_end_of_the_input_reaches_the_port_over_https(self):
+        """The daemon serves TLS, and the end of the input goes under it.
+
+        The write side of the socket itself is what ends, as the Go client
+        ends it: the TLS session stays, so the rest of the answer arrives as
+        the bytes of the port and not as records of TLS.
+        """
+        port = InTheSandbox(self, _read_all_then_answer).port
+        with self.Sandbox.create(url=self.over_https()) as sbx:
+            with sbx.open_port(port) as stream:
+                stream.sendall(b"0123456789")
+                stream.end_input()
+                self.assertEqual(answer_of(self, stream), b"read 10 bytes")
+
+    def test_the_end_of_a_large_input_reaches_the_port_over_https(self):
+        """The end of the input comes after every byte of it.
+
+        A client that sends faster than the program reads has bytes on the
+        way when it ends its input. The program answers the count it read,
+        so a byte that the end of the input cut off is the difference
+        between the two numbers.
+        """
+        size = 2 << 20
+        port = InTheSandbox(self, _reads_slowly_then_answers(0.002)).port
+        piece = b"x" * (32 << 10)
+        with self.Sandbox.create(url=self.over_https()) as sbx:
+            with sbx.open_port(port) as stream:
+                for _ in range(size // len(piece)):
+                    stream.sendall(piece)
+                stream.end_input()
+                self.assertEqual(answer_of(self, stream, 60), b"read %d bytes" % size)
+
+    def test_a_forward_over_https_carries_a_half_close_of_a_local_client(self):
+        """A local client that ends its input gets the answer that follows."""
+        port = InTheSandbox(self, _read_all_then_answer).port
+        with self.Sandbox.create(url=self.over_https()) as sbx:
+            with sbx.forward(port) as f:
+                with socket.create_connection(f.address, timeout=30) as sock:
+                    sock.sendall(b"0123456789")
+                    sock.shutdown(socket.SHUT_WR)
+                    self.assertEqual(answer_on(self, sock), b"read 10 bytes")
+                    self.assertIsNone(f.last_error)
+
+    def test_a_connection_whose_worker_cannot_start_is_closed_and_said(self):
+        """A machine at its limit of threads cannot carry a connection.
+
+        The local client then learns from the closed connection,
+        last_error says why, and close() comes back: it must be safe
+        whatever state a worker is in, and a thread that never started
+        cannot be joined.
+        """
+        echo = InTheSandbox(self, _echo)
+        started = threading.Thread.start
+
+        def refuse(worker):
+            if worker.name == "boxfork-bridge":
+                raise RuntimeError("can't start new thread")
+            started(worker)
+
+        with self.Sandbox.create() as sbx:
+            f = sbx.forward(echo.port)
+            with mock.patch.object(threading.Thread, "start", refuse):
+                with socket.create_connection(f.address, timeout=30) as sock:
+                    sock.settimeout(20)
+                    self.assertEqual(sock.recv(16), b"",
+                                     "a worker that could not start carried the connection")
+                for _ in range(500):
+                    if f.last_error is not None:
+                        break
+                    time.sleep(0.02)
+            self.assertIsInstance(f.last_error, RuntimeError)
+            # It must not raise on the worker that never started.
+            f.close()
+            with self.assertRaises(OSError):
+                socket.create_connection(f.address, timeout=5).close()
+
+    def test_a_connection_whose_second_thread_cannot_start_is_closed(self):
+        """A connection needs both of its threads.
+
+        The second one carries what the local client sends. Without it a
+        client of HTTP or of a WebSocket waits for the answer to a request
+        that never reached the program in the sandbox. So the connection
+        ends, as it does when the first thread cannot start.
+        """
+        echo = InTheSandbox(self, _echo)
+        started = threading.Thread.start
+
+        def refuse(worker):
+            if worker.name == "boxfork-to-port":
+                raise RuntimeError("can't start new thread")
+            started(worker)
+
+        with self.Sandbox.create() as sbx:
+            with sbx.forward(echo.port) as f:
+                with mock.patch.object(threading.Thread, "start", refuse):
+                    with socket.create_connection(f.address, timeout=30) as sock:
+                        sock.settimeout(20)
+                        sock.sendall(b"ping")
+                        self.assertEqual(sock.recv(16), b"",
+                                         "the connection stayed open with nothing to carry what the client sends")
+                    for _ in range(500):
+                        if f.last_error is not None:
+                            break
+                        time.sleep(0.02)
+                self.assertIsInstance(f.last_error, RuntimeError)
+
+    def test_closing_a_forward_waits_once_and_not_for_each_worker(self):
+        """close() comes back while connections are still opening.
+
+        A worker that waits for the daemon is not woken: the daemon can be
+        waking a suspended sandbox, and a bridge has no timeout. The wait
+        for the workers is one wait for all of them, so a forward with
+        many of them does not hold close() for the wait of each one.
+
+        The wait of the forward is two seconds here, in place of the ten
+        that a user gets, so that the three workers cost two seconds and
+        not thirty. What the test reads is the shape: one wait, and not
+        three of them.
+        """
+        linger, workers = 2.0, 3
+        hold = threading.Event()
+        self.addCleanup(hold.set)
+        opening = threading.Semaphore(0)
+
+        def hang(*_args, **_kwargs):
+            opening.release()
+            hold.wait(120)
+            raise BoxforkError("the test let this bridge go")
+
+        with self.Sandbox.create() as sbx:
+            f = sbx.forward(free_port())
+            with mock.patch.object(boxfork._api, "FORWARD_LINGER", linger):
+                with mock.patch.object(sbx._conn, "open_port", hang):
+                    socks = [socket.create_connection(f.address, timeout=30) for _ in range(workers)]
+                    for sock in socks:
+                        self.addCleanup(sock.close)
+                    for _ in socks:
+                        self.assertTrue(opening.acquire(timeout=30), "a worker did not reach the daemon")
+                    started = time.monotonic()
+                    f.close()
+                    waited = time.monotonic() - started
+        self.assertLess(waited, 2 * linger,
+                        "close() waited %.1f s of the %.1f s of each worker, one after the other"
+                        % (waited, workers * linger))
+
+
+class TestPortsOfTheAsyncClient(Base):
+    """What a bridge of the async client does over HTTPS.
+
+    asyncio has no end of the write side under TLS: its TLS transport
+    cannot write one, and the transport under it holds records that the
+    TLS layer has not given it yet, so an end written there cuts them off.
+    So the async client says that the call is not available over HTTPS,
+    and it loses no byte. This class is not in CONTRACT: the sync client
+    ends the input over HTTPS, and TestPortsOfTheSyncClient proves that.
+    """
+
+    client = "async"
+
+    def test_the_end_of_an_input_over_https_says_it_is_not_available(self):
+        """It says so, and the bridge goes on as it was.
+
+        A call that did nothing, or that dropped the last bytes of the
+        input without a word, would leave the program in the sandbox
+        reading a clean end of an input that is not whole.
+        """
+        port = InTheSandbox(self, _count_this_many_then_answer(20)).port
+        with self.Sandbox.create(url=self.over_https()) as sbx:
+            with sbx.open_port(port) as stream:
+                stream.sendall(b"0123456789")
+                with self.assertRaises(BoxforkError) as raised:
+                    stream.end_input()
+                said = str(raised.exception)
+                self.assertIn("HTTPS", said)
+                self.assertIn("end_input", said)
+                # Nothing ended, so the rest of the input still arrives.
+                stream.sendall(b"0123456789")
+                self.assertEqual(answer_of(self, stream), b"read 20 bytes")
+
+    def test_a_local_half_close_over_https_is_not_passed_on(self):
+        """The limit that python-sdk.md states.
+
+        A local client of a forward that ends its input over HTTPS does
+        not end the input of the program. The bridge stays open, so no
+        byte is lost; a program that answers only at the end of its input
+        does not answer such a client.
+
+        The same end over HTTP, which the forward does pass on, is the
+        clock of this test. It reached the program in 1.1 ms at the
+        slowest of 20 runs on this machine, so the second of silence over
+        HTTPS is nearly a thousand times that. A machine too slow for the
+        bound fails the half of this test that waits for the end, and not
+        the half that waits for silence.
+        """
+        for url, passed_on in ((None, True), (self.over_https(), False)):
+            ended = []
+            port = InTheSandbox(self, _notes_the_end_of_its_input(ended)).port
+            with self.Sandbox.create(url=url) as sbx:
+                with sbx.forward(port) as f:
+                    with socket.create_connection(f.address, timeout=30) as sock:
+                        sock.sendall(b"0123456789")
+                        sock.shutdown(socket.SHUT_WR)
+                        for _ in range(50):
+                            if ended:
+                                break
+                            time.sleep(0.02)
+                    where = "over HTTPS" if url else "over HTTP"
+                    self.assertEqual(bool(ended), passed_on,
+                                     "the end of the local client's input %s %s the program"
+                                     % (where, "did not reach" if passed_on else "reached"))
+                    self.assertIsNone(f.last_error)
+
+    def test_a_bridge_over_https_leaves_nothing_in_the_log_of_asyncio(self):
+        """A trainer opens thousands of bridges, one for each step.
+
+        A line in the log for each of them hides whatever else the log is
+        for. asyncio writes one when a connection is built in a way it
+        does not expect.
+        """
+        said = []
+        handler = logging.Handler()
+        handler.emit = said.append
+        log = logging.getLogger("asyncio")
+        log.addHandler(handler)
+        self.addCleanup(log.removeHandler, handler)
+        echo = InTheSandbox(self, _echo)
+        with self.Sandbox.create(url=self.over_https()) as sbx:
+            with sbx.open_port(echo.port) as stream:
+                stream.sendall(b"hello")
+                self.assertEqual(stream.recv(), b"hello")
+        self.assertEqual([r.getMessage() for r in said], [])
+
+    def test_closing_a_bridge_over_https_does_not_wait_for_the_program(self):
+        """close() comes back, as the sync client's close does.
+
+        The goodbye of TLS waits for the daemon's own, and the daemon
+        sends that only when the program in the sandbox closes its side. A
+        program that holds its side open, as a WebSocket does, would hold
+        close() for the shutdown timeout of asyncio, which is 30 s.
+        """
+        release = threading.Event()
+        self.addCleanup(release.set)
+        quiet = InTheSandbox(self, _holds_its_side_open(release))
+        with self.Sandbox.create(url=self.over_https()) as sbx:
+            stream = sbx.open_port(quiet.port)
+            stream.sendall(b"hello")
+            start = time.monotonic()
+            stream.close()
+            spent = time.monotonic() - start
+            self.assertLess(spent, 5.0, "close() waited %.1f s for the program in the sandbox" % spent)
 
 
 class TestTransport(Base):

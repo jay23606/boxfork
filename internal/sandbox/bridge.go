@@ -3,6 +3,7 @@ package sandbox
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strconv"
@@ -56,7 +57,8 @@ const (
 
 // bridgeOpen bounds the answer of the helper. The helper waits a maximum of
 // five seconds for the port, so this is longer: it is the bound for a
-// sandbox that does not answer at all.
+// sandbox that does not answer at all. Manager.bridgeWait holds it, so that
+// a test can shorten it.
 const bridgeOpen = 30 * time.Second
 
 // maxBridgeAnswer bounds the answer line of the helper. What sends it runs
@@ -115,7 +117,7 @@ func (m *Manager) Bridge(ctx context.Context, id string, port int) (*Bridge, err
 		return nil, err
 	}
 	b := &Bridge{sh: sh, port: port}
-	if err := b.opened(ctx); err != nil {
+	if err := b.opened(ctx, m.bridgeWait); err != nil {
 		// Nothing was handed over, so nothing will close this bridge: it is
 		// closed here, and what the helper left in the sandbox is ended.
 		b.Close()
@@ -134,8 +136,8 @@ func (m *Manager) Bridge(ctx context.Context, id string, port int) (*Bridge, err
 // opened reads the one line that the helper answers with and reports what
 // it says. The bytes that came after the line, which the port sent, are
 // kept for the first Read.
-func (b *Bridge) opened(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, bridgeOpen)
+func (b *Bridge) opened(ctx context.Context, wait time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	type answer struct {
 		line string
@@ -188,16 +190,31 @@ func (b *Bridge) says(line string, rerr error) error {
 			"the sandbox could not reach port %d of its own loopback (%s); start the program that serves that port, and then open the bridge again", b.port, detail)}
 	case line == "":
 		// No answer line at all. A helper that knows the command answers
-		// one, OK or ERR; a helper of a build before the bridge writes its
-		// usage to the error output and answers nothing. So the answer of
-		// the protocol says which build this sandbox has, and the words of
-		// the message are not read. Nothing of the image can do this work,
-		// so there is no other way.
+		// one, OK or ERR; a helper of a build before the bridge does not
+		// know the command, writes that to its error output and answers
+		// nothing. Anything else that answers nothing is a helper that
+		// could not run: a sandbox at its limit of processes, a helper file
+		// that is gone, an engine that could not start the exec. Such a
+		// sandbox is not one to make again, so its own failure is what the
+		// caller is told.
 		if why := b.Ended(rerr); why != nil {
 			return why
 		}
-		return &BridgeError{Code: CodeHelperTooOld, Message: fmt.Sprintf(
-			"the helper of this sandbox cannot reach a port of it: the sandbox was made by a daemon of an earlier build. Create the sandbox again, or make it again from a snapshot of it, and the daemon puts the helper of this build in it")}
+		said := b.Stderr()
+		if strings.Contains(said, guest.UnknownCommand) {
+			return &BridgeError{Code: CodeHelperTooOld, Message: fmt.Sprintf(
+				"the helper of this sandbox cannot reach a port of it: the sandbox was made by a daemon of an earlier build. Create the sandbox again, or make it again from a snapshot of it, and the daemon puts the helper of this build in it")}
+		}
+		detail := ""
+		if said != "" {
+			detail = fmt.Sprintf("; its helper wrote %q", said)
+		}
+		if rerr != nil && !errors.Is(rerr, io.EOF) {
+			// The read of the answer is what went wrong, and it says what:
+			// an answer longer than the bound of it, among others.
+			return fmt.Errorf("the sandbox did not say whether port %d is open: %w%s", b.port, rerr, detail)
+		}
+		return fmt.Errorf("the sandbox did not say whether port %d is open: its helper answered nothing%s", b.port, detail)
 	default:
 		return fmt.Errorf("the sandbox answered %q, which is neither %s nor %s", line, guest.BridgeOK, guest.BridgeErr)
 	}
@@ -265,6 +282,17 @@ func (b *Bridge) EndInput() error { return b.sh.EndInput() }
 // the port, or the client, is what ended it. rerr is the error that ended
 // the reading.
 func (b *Bridge) Ended(rerr error) error { return b.sh.Ended(rerr) }
+
+// Status gives the exit status of the helper. The caller asks for it once
+// the output of the helper ended, which is when its process is ending.
+//
+// 0 is the one status that says that the program in the sandbox closed its
+// side and that every byte of its answer is out: the helper ends with 0 for
+// nothing else. Any other status is an end that the program did not make.
+// The program reset its connection, the helper was killed inside the
+// sandbox, or the container went: in each of those the record of the
+// sandbox says nothing, because the daemon ended none of them.
+func (b *Bridge) Status(ctx context.Context) (int, error) { return b.sh.Wait(ctx) }
 
 // HangUp ends what the bridge left running in the sandbox. The caller calls
 // it when the bridge ended and the helper in the sandbox did not: the

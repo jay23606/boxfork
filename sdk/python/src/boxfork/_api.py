@@ -15,6 +15,9 @@ import json
 import os
 import re
 import secrets
+import socket
+import ssl
+import struct
 import time
 import urllib.parse
 from dataclasses import dataclass, field
@@ -23,7 +26,7 @@ import urllib.request
 from typing import (Any, BinaryIO, Callable, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Sequence,
                     Tuple, Union)
 
-from .errors import APIError, BoxforkError, CommandError, from_response
+from .errors import APIError, BoxforkError, BridgeCut, CommandError, from_response
 
 _FRACTION = re.compile(r"\.(\d+)")
 
@@ -749,6 +752,52 @@ MAX_HEAD = 16 << 10
 #: a reset on the other side, and a reset drops the last of the answer.
 FORWARD_LINGER = 10.0
 
+#: How long close() of a bridge of the async client waits for the close to be
+#: done. The close sends what asyncio still holds and then says the goodbye
+#: of TLS, which waits for the daemon's own; the daemon sends that when the
+#: program in the sandbox closes its side. So a program that holds its side
+#: open is what reaches this bound, and asyncio finishes the close in the
+#: background after it.
+CLOSE_LINGER = 2.0
+
+
+#: What a client knows of a bridge that did not end on its own. The daemon
+#: resets the connection for that, which is the one thing it can say in a
+#: stream of raw bytes, and a client must not read a part of an answer as
+#: the whole of it.
+BRIDGE_CUT = ("the connection to the port of the sandbox ended before the program in the sandbox closed its side, "
+              "so what was read is not a whole answer: the sandbox was killed or reset, it reached its timeout, "
+              "or the daemon stopped")
+
+
+#: What a bridge that did not end on its own looks like to a client.
+#:
+#: A reset of the connection is one: that is what the daemon sends. Over
+#: HTTPS an end of the TLS stream with no goodbye of TLS in it is one as
+#: well. The daemon writes that goodbye for an ordinary end and never for a
+#: reset, so a TLS stream that ends without one did not end on its own.
+#: Both are in the list because a system does not report a reset under TLS
+#: the same way on every version of Python: 3.10, 3.11 and 3.12 give the
+#: end of the TLS stream where 3.9, 3.13 and later give the reset.
+BRIDGE_CUT_ERRORS = (ConnectionResetError, ssl.SSLEOFError)
+
+
+def bridge_cut(why: BaseException) -> BridgeCut:
+    return BridgeCut(f"{BRIDGE_CUT} ({why})")
+
+
+def reset_on_close(sock: socket.socket) -> None:
+    """Make the next close of this socket a reset of the connection.
+
+    A forward passes a bridge that the sandbox ended on to its local client
+    this way: a reset is the one thing a raw byte stream says that an end of
+    the stream does not.
+    """
+    with contextlib.suppress(OSError):
+        # SO_LINGER, on and with no time: the close sends a reset and drops
+        # what is still to send.
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+
 
 def check_port(port: Any, what: str = "the port of the sandbox", least: int = 1) -> int:
     """The port, or an error that says what a port is. ``least`` is 0 for a
@@ -844,14 +893,23 @@ class PortForwardFields:
     host: str
     local_port: int
 
-    #: The failure of the last local connection that could not be given a
-    #: bridge, or None. A listener cannot raise into the caller, so the
-    #: local connection is closed and the reason is kept here.
+    #: The failure of the last local connection, or None: one that could
+    #: not be given a bridge, and one whose bridge the sandbox ended. A
+    #: listener cannot raise into the caller, so the local connection is
+    #: closed or reset and the reason is kept here. A connection that gets
+    #: its bridge clears it, so a failure that is over does not read as one
+    #: that is now.
     _last_error: Optional[BaseException] = None
 
     @property
     def last_error(self) -> Optional[BaseException]:
-        """Why the last local connection got no bridge, or None."""
+        """Why the last local connection failed; None when the last one did
+        not fail.
+
+        It holds the failure of a connection that got no bridge, and
+        :class:`~boxfork.BridgeCut` for a connection whose bridge the
+        sandbox ended. A connection that gets its bridge clears it.
+        """
         return self._last_error
 
     @property

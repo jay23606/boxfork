@@ -463,13 +463,14 @@ class AsyncConnection:
         The answer of the daemon is read here, so a port that nothing
         listens on raises before any stream comes back. The bridge takes no
         connection of the shared set: it lasts as long as its client needs
-        the port.
+        the port, and a connection of the set that it held would be a
+        connection no other call of this client can have.
         """
         ports_need_no_proxy(self.url)
         o = self.origin
         try:
-            reader, writer = await asyncio.open_connection(o.host, o.port,
-                                                           ssl=tls_context() if o.scheme == "https" else None)
+            reader, writer = await asyncio.open_connection(
+                o.host, o.port, ssl=tls_context() if o.scheme == "https" else None, limit=_PIECE)
         except (OSError, asyncio.TimeoutError) as e:  # not an OSError before Python 3.11
             raise DaemonUnreachable(unreachable_message(self.url, e)) from None
         try:
