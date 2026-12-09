@@ -3,7 +3,7 @@ package guest
 import (
 	"bufio"
 	"bytes"
-	"errors"
+	"fmt"
 	"io"
 	"net"
 	"strconv"
@@ -379,14 +379,13 @@ func refuseIPv4(t *testing.T) {
 			return nil, err
 		}
 		if host == "127.0.0.1" {
-			return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errRefusedByTest}
+			// The failure of a real dial, word for word: the bridge puts it
+			// in its answer, and a test reads the address out of that.
+			return nil, fmt.Errorf("dial tcp %s: connect: connection refused", address)
 		}
 		return real(address)
 	}
 }
-
-// errRefusedByTest is what the dial of a refused address gives.
-var errRefusedByTest = errors.New("connection refused")
 
 // A program that listens only on the IPv6 loopback is reached as well: a
 // client asks for a port of the sandbox and not for an address of it.
