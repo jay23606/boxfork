@@ -537,3 +537,64 @@ func TestAHangUpTheProcessIgnoresLeavesTheSessionAsItIs(t *testing.T) {
 		t.Fatalf("the session ended with %v, want 0", err)
 	}
 }
+
+// A signal that ends boxfork run while the program has the terminal must
+// still leave the person with the one thing they need: where the sandbox is.
+//
+// The session code was written for boxfork shell, which owns nothing: there
+// a signal puts the terminal back and then ends the program with the action
+// the signal would have had. In a run that ended the process inside the
+// session, so the three lines of the end were never written and the person
+// was left with a sandbox they could not name.
+func TestASignalInASessionOfARunStillSaysWhereTheSandboxIs(t *testing.T) {
+	for _, sig := range []syscall.Signal{syscall.SIGTERM, syscall.SIGHUP} {
+		t.Run(sig.String(), func(t *testing.T) {
+			defaultSignals(t, sig)
+			c := newCLI(t)
+			master, name := openPTY(t)
+			defer master.Close()
+			slave, err := os.OpenFile(name, os.O_RDWR|syscall.O_NOCTTY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer slave.Close()
+			said, err := os.CreateTemp(t.TempDir(), "stderr")
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(os.Args[0], "run", "--no-copy", "--timeout", "0", "--image", "python:3.12", "--", "/bin/sh")
+			cmd.Env = c.env
+			cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, said, said
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { cmd.Process.Kill() })
+			was := settings(t, slave)
+			awaitTTY(t, c.d.Engine)
+			awaitRaw(t, slave)
+
+			if err := cmd.Process.Signal(sig); err != nil {
+				t.Fatal(err)
+			}
+			awaitEnd(t, cmd, sig.String()+" during a session of a run")
+			left := c.d.Manager.List()
+			if len(left) != 1 {
+				t.Fatalf("%d sandboxes are left, want the one with the work", len(left))
+			}
+			text, err := os.ReadFile(said.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []string{left[0].ID, "the sandbox is kept", "boxfork kill " + left[0].ID} {
+				if !strings.Contains(string(text), want) {
+					t.Errorf("after %v the end does not say %q:\n%s", sig, want, text)
+				}
+			}
+			// And the terminal of the person goes back, as it does for
+			// boxfork shell.
+			if got := settings(t, slave); got != was {
+				t.Errorf("after %v the settings of the terminal are %+v, want %+v", sig, got, was)
+			}
+		})
+	}
+}

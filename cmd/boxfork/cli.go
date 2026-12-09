@@ -2,8 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -93,7 +91,26 @@ func need(args []string, n int, what string) error {
 	return nil
 }
 
-type envFlag map[string]string
+// envFlag collects the repeated NAME=value flags: --env of the commands
+// that take one, and --placement. A message about such a flag names it by
+// its position and holds no part of its argument: a shell puts the whole
+// value where the name belongs when the name is forgotten, and a token of
+// GitHub, of Hugging Face, of npm or of Stripe has the form of a name.
+//
+// A refused flag writes its own message and gives the flag package no error,
+// because that package puts the whole argument in the message it writes.
+// runCommand reads refused and stops the command with the status of a wrong
+// line.
+type envFlag struct {
+	// name is the flag as a person writes it, for the message.
+	name string
+	vars map[string]string
+	n    int
+
+	refused bool
+}
+
+func newEnvFlag(name string) *envFlag { return &envFlag{name: name, vars: map[string]string{}} }
 
 const placementUsage = "through a control service, a label the cluster must have, such as region=eu-west-1; may be repeated; a daemon ignores it"
 
@@ -110,13 +127,16 @@ func (m *mountFlag) Set(v string) error {
 	return nil
 }
 
-func (e envFlag) String() string { return "" }
-func (e envFlag) Set(v string) error {
+func (e *envFlag) String() string { return "" }
+func (e *envFlag) Set(v string) error {
+	e.n++
 	k, val, ok := strings.Cut(v, "=")
 	if !ok || k == "" {
-		return errors.New("write it as NAME=value")
+		fmt.Fprintf(os.Stderr, "boxfork: the %s %s is not NAME=value; nothing of the argument is printed here, because such an argument can hold a secret\n", ordinal(e.n), e.name)
+		e.refused = true
+		return nil
 	}
-	e[k] = val
+	e.vars[k] = val
 	return nil
 }
 
@@ -131,13 +151,27 @@ var opt struct {
 	noNetwork, stdin     bool
 	tty, noTTY           bool
 	cols, rows           int
-	env                  envFlag
-	placement            envFlag
+	env                  *envFlag
+	placement            *envFlag
 	idle                 time.Duration
 	suspendAfter         time.Duration
 	maxSandboxes         int
 	keep                 bool
 	volumes              mountFlag
+	// The flags of boxfork run. pass holds its --env, which is not the
+	// --env of the other commands: see secrets in run.go.
+	setup, dir, out   string
+	fresh, noCopy, rm bool
+	withGit           bool
+	pass              *secrets
+}
+
+// refusedFlag reports whether a flag of this command refused its argument
+// and wrote the message itself.
+func refusedFlag() bool {
+	return (opt.env != nil && opt.env.refused) ||
+		(opt.placement != nil && opt.placement.refused) ||
+		(opt.pass != nil && opt.pass.refused)
 }
 
 func secondsPtr(fl *flag.FlagSet, name string, d time.Duration) *float64 {
@@ -152,18 +186,48 @@ func secondsPtr(fl *flag.FlagSet, name string, d time.Duration) *float64 {
 
 var commands = map[string]*command{}
 
+// parsed is the flag set of the command that runs, for a command that must
+// know whether a flag was given at all and not only its value. keep sets it
+// while the flags are declared.
+var parsed *flag.FlagSet
+
 // order is the order commands are listed in.
-var order = []string{"create", "ls", "exec", "shell", "cp", "kill", "pause", "resume", "snapshot", "snapshots", "rmsnapshot", "fork", "reset", "mkvolume", "volumes", "rmvolume", "pool", "pools", "rmpool", "gpus", "info"}
+var order = []string{"run", "create", "ls", "exec", "shell", "cp", "kill", "pause", "resume", "snapshot", "snapshots", "rmsnapshot", "fork", "reset", "mkvolume", "volumes", "rmvolume", "pool", "pools", "rmpool", "gpus", "info"}
 
 func init() {
-	var parsed *flag.FlagSet
 	keep := func(fl *flag.FlagSet) { parsed = fl }
 
+	commands["run"] = &command{
+		usage: "run [flags] <recipe> [-- arguments...]", most: -1, commandAfter: 1,
+		about: "put a coding agent (claude, codex) or any program in a fresh sandbox with a copy of this directory",
+		flags: func(fl *flag.FlagSet) {
+			keep(fl)
+			opt.pass = &secrets{env: map[string]string{}}
+			fl.StringVar(&opt.image, "image", "", "image to start from, in the place of a recipe; needs the program after --")
+			fl.StringVar(&opt.setup, "setup", "", "one line of shell that installs the program in that image")
+			fl.BoolVar(&opt.fresh, "fresh", false, "do the setup again and keep the result as one more snapshot; the snapshot that is there stays, the next run uses the newest, and boxfork rmsnapshot removes the others")
+			fl.StringVar(&opt.dir, "dir", "", "directory to copy to /work (default: this directory)")
+			fl.BoolVar(&opt.noCopy, "no-copy", false, "copy no directory into the sandbox")
+			fl.Var(opt.pass, "env", "NAME passes that variable of this environment to the program, NAME=value passes that value; may be repeated. Nothing else of this environment reaches the sandbox")
+			fl.StringVar(&opt.out, "out", "", "copy /work into this directory when the program ends; it must be empty or missing")
+			fl.BoolVar(&opt.withGit, "with-git", false, "copy each git repository out of the sandbox as well; git then runs the programs that a config and a hook of the sandbox name")
+			fl.BoolVar(&opt.rm, "rm", false, "remove the sandbox when the program ends (default: keep it)")
+			fl.DurationVar(&opt.timeout, "timeout", 0, "lifetime of the sandbox, such as 2h; 0 never expires (default: 4h, or the most this daemon permits)")
+			fl.IntVar(&opt.gpu, "gpu", 0, "whole GPUs to attach")
+			fl.Float64Var(&opt.cpus, "cpus", 0, "CPU cores")
+			fl.IntVar(&opt.memoryMB, "memory-mb", 0, "memory in MiB")
+			fl.BoolVar(&opt.noNetwork, "no-network", false, "start without network access; an agent that calls a model then cannot reach it")
+			fl.BoolVar(&opt.tty, "tty", false, "give the program a terminal (default: when this program's input is one)")
+			fl.BoolVar(&opt.noTTY, "no-tty", false, "give the program no terminal; the end of this program's input ends its input")
+			opt.cols, opt.rows = 0, 0
+		},
+		run: runRun,
+	}
 	commands["create"] = &command{
 		usage: "create [flags]", about: "start a sandbox and print its id",
 		flags: func(fl *flag.FlagSet) {
 			keep(fl)
-			opt.env = envFlag{}
+			opt.env = newEnvFlag("--env")
 			fl.StringVar(&opt.image, "image", "", "image to start from (default: the daemon's)")
 			fl.StringVar(&opt.snapshot, "snapshot", "", "snapshot to start from instead of an image")
 			fl.IntVar(&opt.gpu, "gpu", 0, "whole GPUs to attach")
@@ -175,11 +239,11 @@ func init() {
 			fl.Var(opt.env, "env", "environment variable NAME=value; may be repeated")
 			opt.volumes = nil
 			fl.Var(&opt.volumes, "volume", "volume to mount, as name:/path, or name:/path:ro for read-only; may be repeated")
-			opt.placement = envFlag{}
+			opt.placement = newEnvFlag("--placement")
 			fl.Var(opt.placement, "placement", placementUsage)
 		},
 		run: func(ctx context.Context, c *client.Client, _ []string, asJSON bool) error {
-			o := client.CreateOptions{Volumes: opt.volumes, Image: opt.image, Snapshot: opt.snapshot, GPU: opt.gpu, CPUs: opt.cpus, MemoryMB: opt.memoryMB, Env: opt.env, TimeoutSeconds: secondsPtr(parsed, "timeout", opt.timeout), SuspendAfterSeconds: secondsPtr(parsed, "suspend-after", opt.suspendAfter), Placement: opt.placement}
+			o := client.CreateOptions{Volumes: opt.volumes, Image: opt.image, Snapshot: opt.snapshot, GPU: opt.gpu, CPUs: opt.cpus, MemoryMB: opt.memoryMB, Env: opt.env.vars, TimeoutSeconds: secondsPtr(parsed, "timeout", opt.timeout), SuspendAfterSeconds: secondsPtr(parsed, "suspend-after", opt.suspendAfter), Placement: opt.placement.vars}
 			if opt.noNetwork {
 				off := false
 				o.Network = &off
@@ -213,7 +277,7 @@ func init() {
 		usage: "exec [flags] <sandbox> <command> [args...]", most: -1, commandAfter: 1,
 		about: "run a command, with its output and exit status; one argument is run by the shell",
 		flags: func(fl *flag.FlagSet) {
-			opt.env = envFlag{}
+			opt.env = newEnvFlag("--env")
 			fl.StringVar(&opt.cwd, "cwd", "", "directory to run in")
 			fl.DurationVar(&opt.timeout, "timeout", 0, "kill the command after this long")
 			fl.BoolVar(&opt.stdin, "stdin", false, "send this program's standard input to the command")
@@ -223,7 +287,7 @@ func init() {
 			if err := need(args, 2, "the sandbox id and a command"); err != nil {
 				return err
 			}
-			o := client.ExecOptions{Cwd: opt.cwd, Env: opt.env, TimeoutSeconds: opt.timeout.Seconds()}
+			o := client.ExecOptions{Cwd: opt.cwd, Env: opt.env.vars, TimeoutSeconds: opt.timeout.Seconds()}
 			if rest := args[1:]; len(rest) == 1 {
 				o.Cmd = rest[0]
 			} else {
@@ -252,12 +316,14 @@ func init() {
 			}
 			switch {
 			case exit.Error != "":
-				return errors.New("the command could not be started: " + exit.Error)
+				// The text of the daemon holds a path, and that path came
+				// from the sandbox.
+				return errors.New("the command could not be started: " + shown(exit.Error))
 			case exit.TimedOut:
 				fmt.Fprintln(os.Stderr, "boxfork: the command was killed when its timeout ran out")
 				return exitError(124)
 			case exit.Signal != "":
-				fmt.Fprintln(os.Stderr, "boxfork: the command was ended by signal", exit.Signal)
+				fmt.Fprintln(os.Stderr, "boxfork: the command was ended by signal", shown(exit.Signal))
 				return exitError(1)
 			case exit.ExitCode != nil && *exit.ExitCode != 0:
 				return exitError(*exit.ExitCode)
@@ -269,7 +335,7 @@ func init() {
 		usage: "shell [flags] <sandbox> [-- command...]", most: -1, commandAfter: 1,
 		about: "open a terminal in a sandbox; without a command it starts the sandbox's own shell",
 		flags: func(fl *flag.FlagSet) {
-			opt.env = envFlag{}
+			opt.env = newEnvFlag("--env")
 			fl.BoolVar(&opt.tty, "tty", false, "give the program a terminal (default: when this program's input is one)")
 			fl.BoolVar(&opt.noTTY, "no-tty", false, "give the program no terminal; the end of this program's input ends its input")
 			fl.IntVar(&opt.cols, "cols", 0, "columns of the terminal (default: this terminal's)")
@@ -280,13 +346,19 @@ func init() {
 		run: runShell,
 	}
 	commands["cp"] = &command{
-		usage: "cp <from> <to>", most: 2,
-		about: "copy one file out of or into a sandbox; that side is written <sandbox>:<absolute path>",
+		usage: "cp [flags] <from> <to>", most: 2,
+		about: "copy a file or a directory out of or into a sandbox; that side is written <sandbox>:<absolute path>",
+		flags: func(fl *flag.FlagSet) {
+			keep(fl)
+			fl.BoolVar(&opt.withGit, "with-git", false, "copy each git repository out of the sandbox as well; git then runs the programs that a config and a hook of the sandbox name")
+		},
 		run: func(ctx context.Context, c *client.Client, args []string, _ bool) error {
 			if len(args) != 2 {
 				return errors.New("cp takes a source and a destination")
 			}
-			return copyFile(ctx, c, args[0], args[1])
+			lim := copyBounds()
+			lim.git = opt.withGit
+			return copyFile(ctx, c, args[0], args[1], lim)
 		},
 	}
 	commands["kill"] = &command{
@@ -415,14 +487,14 @@ func init() {
 	commands["reset"] = &command{
 		usage: "reset [flags] <sandbox> <snapshot>", most: 2, about: "give a sandbox the files of a snapshot under the same id; its processes stop",
 		flags: func(fl *flag.FlagSet) {
-			opt.env = envFlag{}
+			opt.env = newEnvFlag("--env")
 			fl.Var(opt.env, "env", "environment variable NAME=value for the new container; may be repeated (default: the snapshot's)")
 		},
 		run: func(ctx context.Context, c *client.Client, args []string, asJSON bool) error {
 			if err := need(args, 2, "the sandbox id and the snapshot id"); err != nil {
 				return err
 			}
-			sb, err := c.Reset(ctx, args[0], client.ResetOptions{Snapshot: args[1], Env: opt.env})
+			sb, err := c.Reset(ctx, args[0], client.ResetOptions{Snapshot: args[1], Env: opt.env.vars})
 			if err != nil {
 				return err
 			}
@@ -501,11 +573,11 @@ func init() {
 			fl.Float64Var(&opt.cpus, "cpus", 0, "CPU cores of each")
 			fl.IntVar(&opt.memoryMB, "memory-mb", 0, "memory of each in MiB")
 			fl.BoolVar(&opt.noNetwork, "no-network", false, "keep them without network access")
-			opt.placement = envFlag{}
+			opt.placement = newEnvFlag("--placement")
 			fl.Var(opt.placement, "placement", placementUsage)
 		},
 		run: func(ctx context.Context, c *client.Client, _ []string, asJSON bool) error {
-			o := client.PoolOptions{Image: opt.image, Snapshot: opt.snapshot, Size: opt.size, CPUs: opt.cpus, MemoryMB: opt.memoryMB, Placement: opt.placement}
+			o := client.PoolOptions{Image: opt.image, Snapshot: opt.snapshot, Size: opt.size, CPUs: opt.cpus, MemoryMB: opt.memoryMB, Placement: opt.placement.vars}
 			if opt.noNetwork {
 				off := false
 				o.Network = &off
@@ -638,13 +710,22 @@ func remote(arg string) (id, path string, ok bool) {
 	return id, path, true
 }
 
-func copyFile(ctx context.Context, c *client.Client, src, dst string) error {
+// copyFile copies one file or one directory, in either direction. A
+// directory goes in with the walk that boxfork run uses and comes out with
+// the hardened copy of copyout.go: each command of boxfork that writes what
+// a sandbox gave it writes it that way.
+func copyFile(ctx context.Context, c *client.Client, src, dst string, lim copyLimits) error {
 	srcID, srcPath, srcRemote := remote(src)
 	dstID, dstPath, dstRemote := remote(dst)
 	switch {
 	case srcRemote == dstRemote:
-		return errors.New("one side of a copy is a file on this machine and the other is <sandbox>:<absolute path>")
+		return errors.New("one side of a copy is a path on this machine and the other is <sandbox>:<absolute path>")
 	case dstRemote:
+		// os.Stat and not os.Lstat: the path that the person gave is the
+		// person's own, so a link they made to a directory is the directory.
+		if st, err := os.Stat(src); err == nil && st.IsDir() {
+			return copyTreeIn(ctx, c, src, dstID, dstPath)
+		}
 		f, err := os.Open(src)
 		if err != nil {
 			return err
@@ -663,41 +744,73 @@ func copyFile(ctx context.Context, c *client.Client, src, dst string) error {
 		_, err = c.WriteFile(ctx, dstID, dstPath, uint32(st.Mode().Perm()), f)
 		return err
 	}
-	body, err := c.ReadFile(ctx, srcID, srcPath)
+	// What the path of the sandbox is decides which copy runs, and the helper
+	// is what says it: the type of this answer is the answer of the sandbox,
+	// as a listing is. So the two copies have the same bounds and the same
+	// modes, and neither of them is a way around the other (copyout.go).
+	one, p := pace(ctx, lim.stall)
+	e, err := c.Stat(one, srcID, srcPath)
+	p.done()
+	switch {
+	case p.late.Load():
+		return fmt.Errorf("the sandbox said nothing about %s for %v", shown(srcPath), lim.stall)
+	case err != nil:
+		return fmt.Errorf("reading %s of the sandbox: %s", shown(srcPath), fromSandbox(err))
+	case e.Type == "dir":
+		return copyTreeOut(ctx, c, srcID, srcPath, dst, lim)
+	}
+	return oneFileOut(ctx, c, srcID, srcPath, dst, lim)
+}
+
+// copyTreeIn copies a directory of this machine into a sandbox, with the
+// walk, the bounds and the rules of boxfork run: the bytes of each file, no
+// link followed and nothing that is not a file.
+//
+// A path of the sandbox that ends with a separator takes the directory with
+// its own name, as it takes a file with its own name. Otherwise what is in
+// the directory goes to that path.
+func copyTreeIn(ctx context.Context, c *client.Client, dir, id, to string) error {
+	from, err := resolvedDir(dir)
 	if err != nil {
 		return err
 	}
-	defer body.Close()
-	if st, err := os.Stat(dst); err == nil && st.IsDir() {
-		dst = filepath.Join(dst, filepath.Base(srcPath))
+	if strings.HasSuffix(to, "/") {
+		to += filepath.Base(from)
 	}
-	// The copy gets the file's own permission bits, less this user's umask,
-	// as cp gives it: a script stays runnable.
-	perm := os.FileMode(body.Mode).Perm()
-	if perm == 0 {
-		perm = 0o666
-	}
-	// Written beside the destination and moved into place, so a download
-	// that is cut short never leaves half a file under the real name.
-	var name [8]byte
-	rand.Read(name[:])
-	tmpName := filepath.Join(filepath.Dir(dst), ".boxfork-cp-"+hex.EncodeToString(name[:]))
-	tmp, err := os.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	t, err := walkTree(from, maxCopyFiles, maxCopyBytes)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmpName)
-	n, err := io.Copy(tmp, body)
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
+	// The directory itself, before the files: the helper makes the
+	// directories of a path that arrives, so an empty directory would
+	// otherwise reach no sandbox at all.
+	if err := c.Mkdir(ctx, id, to); err != nil {
+		return fmt.Errorf("making %s in the sandbox: %s", to, fromSandbox(err))
 	}
+	if err := copyIn(ctx, c, id, to, t); err != nil {
+		return err
+	}
+	left := ""
+	if t.skipped > 0 {
+		left = fmt.Sprintf("; %d entries are not copied, because a symlink, a device, a pipe and a socket go nowhere", t.skipped)
+	}
+	fmt.Fprintf(os.Stderr, "boxfork: %s is in %s of %s: %d files, %d KiB%s\n",
+		from, to, id, len(t.files), (t.bytes+1023)/1024, left)
+	return nil
+}
+
+// copyTreeOut copies a directory of a sandbox to this machine. The
+// directory of the copy must not exist or must hold nothing, and what comes
+// out is what copyout.go permits: directories and regular files, with the
+// modes of boxfork and the bounds of the whole tree.
+func copyTreeOut(ctx context.Context, c *client.Client, id, from, to string, lim copyLimits) error {
+	sum, err := copyOut(ctx, c, id, from, to, lim)
 	if err != nil {
 		return err
 	}
-	if body.Size >= 0 && n != body.Size {
-		return fmt.Errorf("the download was cut short: %d of %d bytes arrived", n, body.Size)
-	}
-	return os.Rename(tmpName, dst)
+	fmt.Fprintf(os.Stderr, "boxfork: %s of %s is in %s: %d files, %d KiB\n", from, id, to, sum.files, (sum.bytes+1023)/1024)
+	sayCopyOut(os.Stderr, sum, lim)
+	return nil
 }
 
 // runCommand parses and runs a client subcommand.
@@ -721,6 +834,13 @@ func runCommand(name string, args []string) error {
 		}
 		return exitError(2)
 	}
+	// A flag whose argument can hold a secret writes its own message and
+	// gives the flag package no error, because that package puts the whole
+	// argument in the message it writes. The status of a wrong line is 2, as
+	// it is for each flag that the flag package itself refuses.
+	if refusedFlag() {
+		return exitError(2)
+	}
 	if cmd.most >= 0 && len(plain) > cmd.most {
 		return fmt.Errorf("unexpected argument %q; usage: boxfork %s", plain[cmd.most], cmd.usage)
 	}
@@ -728,9 +848,38 @@ func runCommand(name string, args []string) error {
 	if err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	// Each signal that would end this program ends the work of it instead,
+	// so that a command which made something can take it away again.
+	// boxfork run is that command: the sandbox it made holds a copy of the
+	// person's project.
+	//
+	// A hangup is the one of the four that a person asks this program to
+	// ignore: that is what nohup does, and a window that closes must then
+	// leave the program alone. The other three are how a person stops a
+	// command. A shell that puts a command in the background ignores the
+	// interrupt and the quit for it, so that the Ctrl-C of the terminal
+	// does not reach it, and a kill that names this process is a request to
+	// stop all the same.
+	catch := append([]os.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGQUIT}, catchable(syscall.SIGHUP)...)
+	ctx, stop := signal.NotifyContext(context.Background(), catch...)
 	defer stop()
 	return cmd.run(ctx, c, plain, *asJSON)
+}
+
+// catchable keeps the signals that this process may catch.
+//
+// A process that was started with a signal ignored passes that on to each
+// child, and "nohup boxfork run" asks for a program that a hangup does not
+// end. A signal that this program catches would also leave it with no way
+// out of its own under nohup: the signal it sends itself is ignored too.
+func catchable(sigs ...syscall.Signal) []os.Signal {
+	kept := make([]os.Signal, 0, len(sigs))
+	for _, sig := range sigs {
+		if !signal.Ignored(sig) {
+			kept = append(kept, sig)
+		}
+	}
+	return kept
 }
 
 // parseArgs reads flags wherever they stand: before, between or after the

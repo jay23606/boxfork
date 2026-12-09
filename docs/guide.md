@@ -11,6 +11,7 @@ This page tells you how the features work together and what to expect from them.
 
 ## In short
 
+- One command puts a coding agent in a fresh sandbox with a copy of your project.
 - A pool keeps sandboxes started, so a create request from a pool took 1.5 ms instead of 139 ms.
 - After the first command, the daemon sends commands through a kept connection, so each command took 4 ms instead of 13 ms.
 - A volume keeps data after a sandbox goes, and one read-only volume can give the same model weights to each sandbox.
@@ -22,6 +23,7 @@ This page tells you how the features work together and what to expect from them.
 
 - [Sandboxes kept ready](#sandboxes-kept-ready)
 - [Commands that follow one another](#commands-that-follow-one-another)
+- [Run a coding agent in a sandbox](#run-a-coding-agent-in-a-sandbox)
 - [Open a terminal in a sandbox](#open-a-terminal-in-a-sandbox)
 - [Many sandboxes from one program](#many-sandboxes-from-one-program)
 - [Volumes](#volumes)
@@ -135,6 +137,64 @@ A command whose output the daemon streams still gets a connection of its own, an
   If a process kills the helper, you lose the commands that ran at that time, and the next command opens a new connection.
   If a process stops the helper, the next command gets an error after ten seconds, and the command after that opens a new connection.
   The daemon does not trust the data that the helper sends.
+
+## Run a coding agent in a sandbox
+
+`boxfork run` puts a coding agent in a fresh sandbox with a copy of this directory.
+The agent changes the copy, so your own directory does not change.
+
+```sh
+$ export ANTHROPIC_API_KEY=...
+$ cd ~/projects/service
+$ boxfork run --env ANTHROPIC_API_KEY claude
+boxfork: setting sbx_k3v7q2mzj5xw4n6a up, one time for this image and setup line
+...
+boxfork: the setup is kept as the snapshot snap_p4c6w2yzr7mq3b5d, which the next run of it starts from
+boxfork: copying /home/you/projects/service to /work of sbx_k3v7q2mzj5xw4n6a: 212 files, 884 KiB
+...
+boxfork: the sandbox is kept: sbx_k3v7q2mzj5xw4n6a, with the work in /work, and it goes in 3h58m02s
+boxfork:   get the work:  boxfork cp sbx_k3v7q2mzj5xw4n6a:/work work-sbx_k3v7q2mzj5xw4n6a
+boxfork:   remove it:     boxfork kill sbx_k3v7q2mzj5xw4n6a
+```
+
+The two recipes are `claude` for Claude Code and `codex` for the OpenAI Codex CLI.
+For any other program, give the image and the program yourself:
+
+```sh
+boxfork run --image python:3.12 --setup 'pip install ipython' -- ipython
+```
+
+What to expect:
+
+- **The first run installs the program.** It takes the time of one `npm install`, and you see its output.
+  The command then keeps the sandbox as a snapshot.
+  Each run after it starts from that snapshot and installs nothing.
+  `--fresh` does the setup again, for a newer version of the program.
+- **The key goes to the agent only with `--env`.** Nothing else of your environment reaches the sandbox.
+  `--env ANTHROPIC_API_KEY` passes the variable of your environment.
+  Use that form for a secret: `--env NAME=value` puts the value in the arguments of `boxfork`, which each user of your machine reads in `ps`.
+  Without the key the command writes one line and goes on, so an agent can ask for a login of its own.
+- **The sandbox lives four hours.** The timeout of the sandbox ends the session, and four hours is what this command asks for.
+  `--timeout 8h` asks for more, and `--timeout 0` asks for a sandbox that never ends.
+  A daemon that permits less gives the most it permits, and the command says so in one line.
+- **The work is in the sandbox at the end.** The command keeps the sandbox and writes the command that gets the work.
+  `--out ./work` copies `/work` to a directory of your machine instead, and `--rm` then removes the sandbox.
+  Where the copy left something behind, `--rm` keeps the sandbox and the end says what to run to get the rest.
+  The command looks at the sandbox first: where the sandbox is gone, it says so and prints no command.
+- **The copy is a copy.** The command copies this directory, `.git` included, to `/work`.
+  It does not copy a symlink, so a link that points outside the directory puts no file in the sandbox.
+  The bounds are 10000 files and 1 GiB. `--dir` gives a different directory, and `--no-copy` copies nothing.
+- **What comes back is the work of the agent.** `--out`, and `boxfork cp <id>:/work ./work`, bring the tree back.
+  They make directories and regular files only, with the modes of boxfork.
+  They write no entry named `.git` or `HEAD`, so git finds no repository of the sandbox, and `--with-git` brings each one out.
+  The contents are still the code of the agent: read a change before you run it.
+  The page [security.md](security.md#what-comes-back-from-a-sandbox-is-not-trusted) gives each guarantee and each gap.
+- **The network is on.** The agent calls its model over it, and `--no-network` takes that away.
+  The page [security.md](security.md#an-agent-in-a-sandbox) gives what the sandbox protects in such a run.
+
+The [CLI reference](reference/cli.md#boxfork-run) gives each flag, each rule of the copy and each exit status.
+The two recipes ran on a real engine under gVisor: the setup line installed the program, and the program gave its version.
+Nobody ran a real coding agent with a real key in a sandbox yet.
 
 ## Open a terminal in a sandbox
 

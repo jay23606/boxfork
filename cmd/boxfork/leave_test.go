@@ -120,14 +120,22 @@ func TestMCPCleansUpHoweverTheAgentLeaves(t *testing.T) {
 	}
 }
 
-// A copy out of a sandbox has the file's own permission bits, less this
-// user's umask, as cp gives them.
-func TestCopyOutKeepsTheMode(t *testing.T) {
+// One file that comes out of a sandbox has a mode of boxfork's own, as each
+// file of a directory that comes out has: 0755 where the sandbox says the
+// file is a program, and 0644 for every other file. The sandbox chooses that
+// one bit and nothing else, so no set-uid bit, set-gid bit or sticky bit of
+// the sandbox arrives.
+func TestCopyOutOfOneFileGivesItAModeOfBoxforksOwn(t *testing.T) {
 	c := newCLI(t)
 	id := c.ok("create")
 	old := syscall.Umask(0o022)
 	defer syscall.Umask(old)
-	for name, mode := range map[string]os.FileMode{"run.sh": 0o755, "private": 0o600, "shared": 0o666} {
+	for name, mode := range map[string]os.FileMode{
+		"run.sh":  0o755,
+		"private": 0o600,
+		"shared":  0o666,
+		"setuid":  os.ModeSetuid | 0o777,
+	} {
 		src := filepath.Join(c.dir, "in-"+name)
 		if err := os.WriteFile(src, []byte("#!/bin/sh\necho ran\n"), 0o600); err != nil {
 			t.Fatal(err)
@@ -137,18 +145,26 @@ func TestCopyOutKeepsTheMode(t *testing.T) {
 		}
 		dst := filepath.Join(c.dir, "out-"+name)
 		c.ok("cp", id+":"+src, dst)
+		want := os.FileMode(0o644)
+		if mode.Perm()&0o111 != 0 {
+			want = 0o755
+		}
 		st, err := os.Stat(dst)
-		if err != nil || st.Mode().Perm() != mode&^0o022 {
-			t.Errorf("%s (%v) was copied out as %v (%v)", name, mode, st.Mode().Perm(), err)
+		if err != nil || st.Mode().Perm() != want {
+			t.Errorf("%s (%v) was copied out as %v (%v), want %v", name, mode, st.Mode().Perm(), err, want)
+		}
+		if err == nil && st.Mode()&(os.ModeSetuid|os.ModeSetgid|os.ModeSticky) != 0 {
+			t.Errorf("%s came out with the mode %v", name, st.Mode())
 		}
 	}
 	if out, err := exec.Command(filepath.Join(c.dir, "out-run.sh")).Output(); err != nil || string(out) != "ran\n" {
 		t.Fatalf("the copied script: %q, %v", out, err)
 	}
-	// Over a file that is there, the copy's mode is the source's too.
+	// Over a file that is there, the mode is boxfork's own as well: the file
+	// that was there is replaced and nothing of its mode stays.
 	c.ok("cp", id+":"+filepath.Join(c.dir, "in-private"), filepath.Join(c.dir, "out-run.sh"))
-	if st, _ := os.Stat(filepath.Join(c.dir, "out-run.sh")); st.Mode().Perm() != 0o600 {
-		t.Fatalf("copied over a runnable file, a private one is %v", st.Mode().Perm())
+	if st, _ := os.Stat(filepath.Join(c.dir, "out-run.sh")); st.Mode().Perm() != 0o644 {
+		t.Fatalf("copied over a runnable file, a file that is no program is %v, want 0644", st.Mode().Perm())
 	}
 	if left, _ := filepath.Glob(filepath.Join(c.dir, ".boxfork-cp-*")); len(left) != 0 {
 		t.Fatalf("copies left %v", left)

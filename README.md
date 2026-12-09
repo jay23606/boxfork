@@ -82,6 +82,7 @@ The name tells you what it does: a box, which is the sandbox, that you can fork.
 
 | You use | How boxfork connects |
 |---|---|
+| **A coding agent in a sandbox** | `boxfork run claude` puts Claude Code, or the Codex CLI, in a fresh sandbox with a copy of this directory. |
 | **Claude Code, Cursor and other MCP clients** | `claude mcp add boxfork -- boxfork mcp`. All other MCP clients start the same command. |
 | **A model that calls tools** | The tool kit gives the tools in the formats of OpenAI-compatible APIs, of the Anthropic API and of the Gemini API. |
 | **Python** | `pip install boxfork`. There is a client with threads and a client for `asyncio`. |
@@ -184,6 +185,20 @@ New features come to the Python SDK first.
 The [TypeScript SDK](sdk/typescript) has all calls except the pool calls, and issue [#55](https://github.com/mvplab-ai/boxfork/issues/55) brings it level.
 
 ### Give it to an agent
+
+One command puts a coding agent in a sandbox with a copy of this directory:
+
+```sh
+export ANTHROPIC_API_KEY=...
+boxfork run --env ANTHROPIC_API_KEY claude
+```
+
+The agent works in `/work` of the sandbox, so your own directory does not change.
+The sandbox lives four hours, and `--timeout` asks for another time.
+At the end the command says where the work is, and `--out ./work` brings it back.
+The copy out makes directories and regular files only, and it leaves each git repository of the sandbox behind.
+The recipe `codex` does the same for the OpenAI Codex CLI, with `OPENAI_API_KEY`.
+The [user guide](docs/guide.md#run-a-coding-agent-in-a-sandbox) gives the recipes and each rule.
 
 An agent app that speaks MCP starts `boxfork mcp`.
 In Claude Code, use this command:

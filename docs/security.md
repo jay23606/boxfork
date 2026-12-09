@@ -19,6 +19,7 @@ To report a security problem, read [../SECURITY.md](../SECURITY.md). Do not open
 - gVisor is the boundary between a sandbox and the host kernel. Without gVisor, a sandbox is a plain container.
 - A sandbox gets no path of the host, no published port and no privileged mode.
 - The daemon makes sure that the engine did what it asked. It does not rely on the answer of the engine to the request.
+- With `boxfork run`, the key of the agent is inside the sandbox. The sandbox protects the machine from the agent, not the key.
 - The section "What is not protected" lists the gaps. Read it before you run code from an unknown source.
 
 ## Trusted and not trusted
@@ -240,7 +241,188 @@ The risk is a path that leads out of the sandbox, and these rules stop it:
 - `read` opens only regular files, and it does not block on a named pipe. For a file that reports no size, the limit is 16 MiB.
 - `write` writes a temporary file and then renames it, so a reader does not see half of a file.
 
-The CLI command `cp` writes on the computer of the client, at the path that the user gave. A sandbox does not select it.
+The CLI command `cp` writes on the computer of the client, below the path that the user gave.
+The helper says whether that path is a file or a directory, and this answer selects which copy runs.
+For one file the sandbox selects the bytes, and the one bit of the mode that makes a file a program.
+For a directory the sandbox selects each name below that path as well.
+The next section gives the rules, and they hold for both copies.
+
+## An agent in a sandbox
+
+`boxfork run` puts a coding agent in a sandbox with a copy of a directory of the person.
+The page [reference/cli.md](reference/cli.md#boxfork-run) gives the command, and [cmd/boxfork/run.go](../cmd/boxfork/run.go) is its source.
+This section gives what such a run protects and what it does not protect.
+The boundaries above apply to the sandbox of a run as they apply to each other sandbox.
+
+- **The key of the agent is inside the sandbox, with the agent.**
+  `--env` puts the value in the environment of the program, and a program reads its own environment.
+  Thus the agent reads the key, and it can send that key to each address that the sandbox can reach.
+  The sandbox protects the machine from the agent, not the key from the agent.
+  Give a key that you can revoke, and give it the smallest access that the work needs.
+- **A value of `--env` is in one request only.** It is in the request that starts the program.
+  It is not in the request that creates the sandbox, not in the setup, and not in the snapshot or its metadata.
+  It is not in the state file of the daemon, and not in the log of the daemon.
+  The value exists in the memory of the daemon while the session runs, and in the environment of the program.
+- **The network is on by default.** An agent calls its model over the network.
+  The sandbox can also reach each address that the machine can reach, and [Boundary 4](#boundary-4-the-network) gives the rules.
+  `--no-network` takes the network away, and an agent that calls a model then cannot work.
+- **The copy of the project is a copy.** The command copies the files to `/work` of the sandbox.
+  The agent changes the copy, and nothing of the directory of the person changes.
+  Nothing goes back until `--out` copies `/work` to a directory of the machine.
+- **A symlink of the project is not copied.** The copy carries the bytes of each file, and the command does not follow a link.
+  Thus a link that points outside the project does not put that file in the sandbox.
+  The walk of the project and the copy of its files are minutes apart on a first run.
+
+  The copy opens each file through one handle on the project, which `os.Root` holds.
+  A name that is a link by then is refused, also a link that points inside the project.
+  So is a name that is no longer a regular file, for example a named pipe.
+  A hard link is not covered: a hard link is the file itself, and its bytes go in.
+- **The snapshot of the setup is shared.** The command keeps the result of the setup line as a snapshot.
+  Each later run of the same recipe, or of the same image and setup line, starts from that snapshot.
+  The command takes the snapshot before it copies the project.
+  Thus the snapshot holds the program and nothing of the work of the person.
+
+The gaps of [What is not protected](#what-is-not-protected) apply to a run as well.
+Three of them matter most for an agent.
+These are one API key for all clients, the files of a snapshot, and the terminal of the person.
+
+## What comes back from a sandbox is not trusted
+
+`boxfork run --out <dir>` and `boxfork cp <sandbox>:<dir> <dir>` copy a directory of a sandbox to the machine of the person.
+Each byte of that copy comes from the sandbox: the names, the types, the sizes, the modes, the number of entries and the contents.
+A program in the sandbox selects all of them.
+The helper is not trusted ([Boundary 7](#boundary-7-paths-in-file-operations)).
+[cmd/boxfork/copyout.go](../cmd/boxfork/copyout.go) is the one copy that both commands use.
+
+These things cannot happen:
+
+- **A write outside the directory that the user gave.**
+  Each write goes through `os.Root`, which is open on that directory.
+  A name that leads out of the root is an error of the standard library and not a write.
+- **A name that is not the name of one file.**
+  The copy refuses a name that is empty, `.`, `..`, or that holds a path separator or a NUL.
+  Such a name stops the copy, and the copy never makes a bad name into a good one.
+- **A symlink, a device, a named pipe or a socket on the machine of the person.**
+  The copy makes directories and regular files only.
+  It counts each other entry, and the summary gives the first few names.
+- **A write through a link in the directory of the work.**
+  The copy creates each file with `O_CREATE` and `O_EXCL`, and each directory with `mkdir`.
+  A name that exists is an error, so a link that arrives after the check of the directory is not followed.
+- **A mode of the sandbox.**
+  A file is `0644`, or `0755` when the sandbox says that the file is a program. A directory is `0755`.
+  No set-uid bit, no set-gid bit and no sticky bit arrive, and no owner and no time of the sandbox arrive.
+  This holds for one file and for each file of a directory.
+- **A copy with no end.**
+  The bounds are bounds of the whole copy: 1 GiB, 10000 entries and 64 directories of depth.
+  One request of the copy waits a maximum of 2 minutes with nothing arriving.
+  The copy counts the bytes of a file as they arrive, and not as the listing of the sandbox said.
+  At a bound the copy stops, what is on the disk stays, and the message says that the copy is not complete.
+
+  The bound on the bytes and the bound on the time hold for one file as well.
+  The number of entries and the depth are bounds of a tree.
+- **A copy into a directory that holds something.**
+  The directory of the work must not exist, or it must hold nothing.
+  The copy reads it through the same handle that each write goes through, immediately before the first write.
+- **A line of boxfork that the sandbox wrote.**
+  A name of the sandbox, and the message of an error of the helper, are quoted whole in a message of boxfork.
+  Raw, such text clears the screen of the person and writes a line that reads as a line of boxfork.
+  Each message of `boxfork run` and `boxfork cp` does this, and the first request of a copy does it too.
+  Each other command of the CLI shows what moves the cursor, through `fatal` in
+  [cmd/boxfork/main.go](../cmd/boxfork/main.go), which keeps a line break.
+- **A git repository of the sandbox.**
+  git runs the programs that the config and the hooks of a repository name.
+  Without `--with-git`, the copy writes no entry whose name is `.git` or `HEAD`, at any depth.
+  A directory needs one of these two names for git to use it as a repository.
+  Therefore git finds no repository inside a tree that the copy wrote.
+  These are the two names, and each one follows the source of git:
+  - A name that a file system of a build target resolves to `.git`.
+    This covers `.GIT` and each other case, and the code points that HFS+ ignores.
+    It covers the short name `git~1` and a run of dots and spaces at the end of the name.
+    It covers the name in front of a colon.
+    The rules are `is_hfs_dotgit` in `utf8.c` and `is_ntfs_dotgit` in `path.c` of git 2.50.1.
+  - A name that such a file system resolves to `HEAD`, whatever the type of the entry is.
+    `is_git_directory` in `setup.c` of git reads the `HEAD` of the directory itself, through `validate_headref`, before it reads anything else.
+    A `commondir` file in the directory moves `objects` and `refs` to another directory.
+    `GIT_COMMON_DIR` and `GIT_OBJECT_DIRECTORY` move them as well, and nothing moves `HEAD`.
+    `HEAD` has no short name of NTFS, because the short form of NTFS holds this name as it is.
+
+  These are the ways in which git finds a repository, and each one calls `is_git_directory`:
+
+  - The walk up for a `.git` directory, and for a directory that is a repository itself.
+  - A `.git` file that names another directory, through `read_gitfile_gently`.
+  - The git directory of a worktree, which a `.git` file of that worktree names.
+  - `GIT_DIR` of the person, through `setup_explicit_git_dir`.
+  - `resolve_gitdir_gently`, which a part of git uses for a path that must be a repository.
+  - `enter_repo` in `path.c`, which the server side of git uses, for example `git daemon`.
+
+  A repository in the reftable format has a `HEAD` as well.
+  `reftable_be_create_on_disk` in `refs/reftable-backend.c` of git writes it, with the contents `ref: refs/heads/.invalid`.
+
+  A directory whose listing holds `HEAD`, `objects` and `refs` stays in the sandbox whole, with each file in it.
+  This is the shape that `is_git_directory` reads out of one directory, and `safe.bareRepository` is `all` by default.
+  The shape is a convenience and not the guarantee.
+  It keeps a repository of one directory in the sandbox as one thing, and not as a tree whose `HEAD` alone stayed behind.
+  The guarantee is the two names above.
+  The directory of the work itself is one of the places where a sandbox can put that shape, and nothing then comes back.
+
+  The copy counts each repository and each `HEAD` that it left, and the summary names the first few places.
+  A file of the project that is named `HEAD` or `head` stays in the sandbox for this reason.
+  The summary names it, and `--with-git` brings it out.
+  The rules are the rules of this one mechanism.
+  `.gitmodules`, `.gitattributes` and `.mailmap` come back as the files they are,
+  because none of them makes git run a program of the sandbox on `git status`.
+
+The list above gives five things: where each file goes, what kind of file it is, its mode, and the bounds of the copy.
+The fifth is that no entry named `.git` or `HEAD` comes back without `--with-git`.
+Therefore git finds no repository in what came back.
+The list does not say that what came back is safe to read with a tool, or safe to run.
+
+These things can still happen. Only the person can stop them:
+
+- **The contents of each file are the work of the agent.**
+  Read a change before you run it.
+  A `Makefile`, a script, a `package.json`, an `.envrc` or a test that came back is code that the agent wrote.
+- **`--with-git` brings each repository and each `HEAD` back, and git then runs programs of the sandbox.**
+  `git status` in such a directory runs what `.git/config` names, for example `core.fsmonitor`, `core.pager` or an alias.
+  It also runs the hooks in `.git/hooks`.
+  The copy writes one line of warning for `--with-git`. Read those files before you run git in that directory.
+- **A tool that is not git can run a program of the sandbox.**
+  The two names above are the names of git, and git is one tool.
+  A tool that reads a file of the directory it starts in, and runs what that file names, runs code of the sandbox.
+  Such a tool can be an editor, a build tool or a prompt of a shell.
+  boxfork knows the rules of git only.
+- **A later git with another rule.**
+  The two names follow git 2.50.1, and the source of git 2.51.0 holds the same rule.
+  A later git that takes a directory for a repository without a `HEAD` finds a repository that these names do not find.
+  A file system with other rules can do the same.
+- **A tree that you move, rename or edit.**
+  The copy applies the rules one time, when the files go to the disk.
+  You can rename a directory of the work to `.git`, or write a `HEAD` in a directory of the work.
+  You can put the tree on a file system with other rules.
+  The repository is then your own.
+- **A repository of your own above the directory of the work.**
+  A directory of the work inside a repository of your own is part of that repository.
+  `git status` there reads your own config and your own hooks.
+  It shows the files that came back as changes.
+  The copy writes files into that repository, and it writes no `.git` and no `HEAD`.
+- **A name that holds the bytes of a terminal is on the disk.**
+  The copy keeps the name of a regular file as the sandbox gave it.
+  The `ls` of the person prints that name, and the terminal of the person reads the bytes in it.
+  Use `ls -b`, or `cat -v`, for a directory that came out of a sandbox.
+- **A full disk.** The bound is 1 GiB for one copy. Ten copies write ten times as much.
+- **A name that differs from another name only in case.**
+  On a file system that ignores case, `A` and `a` of the sandbox are one name.
+  The second one is then a name that exists, so the copy stops and says so.
+
+A `tar` of the sandbox is not a way to get the work.
+A command such as `boxfork exec <id> -- tar -C /work -cf - . | tar -xf - -C work` gives a stream of the sandbox to the `tar` of the person.
+`tar` in the sandbox is whatever the program in it made.
+The `tar` of the person then makes the links and the named pipes that this copy leaves behind.
+As root it also restores owners, set-uid bits and devices.
+
+It also writes each git repository of the sandbox, and it keeps the modes that the sandbox chose.
+It has no bound on the bytes, on the entries or on the time.
+Use `boxfork cp` or `--out`.
 
 ## What the daemon does at its start
 
@@ -339,6 +521,8 @@ This list is as important as the lists above: each item is a gap that boxfork do
 ## Not proven
 
 - Nobody did a security review from outside the project.
+- Nobody ran a real coding agent with a real key in a sandbox.
+  The two recipes of `boxfork run` ran on a real engine under gVisor: the setup line installed the program, and the program gave its version.
 - On 6 December 2026 the daemon ran on one Google Cloud VM with an NVIDIA L4.
   The VM was Ubuntu 24.04.5 on x86_64.
   [gcp.md](gcp.md#what-ran-on-a-real-project) gives the record.

@@ -101,6 +101,14 @@ func onResize(back func()) (stop func()) {
 // lets the signal end the program as it would have. It stops when stop is
 // called.
 //
+// report changes the last part: the signal does not end the program. The
+// terminal goes back and the program carries on, because the caller has the
+// last word and the person needs it. boxfork run is that caller: it says
+// where the sandbox of the run is, and a signal that ended the process
+// inside the session took that line away. The signal goes back to its
+// default action at once, so a second one ends the program as the first one
+// would have.
+//
 // A deferred call is not enough: a signal this program does not catch ends
 // it at once, and the terminal then keeps the settings of the session. The
 // person is left with a terminal that does not echo what they type.
@@ -122,13 +130,8 @@ func onResize(back func()) (stop func()) {
 // to a closed standard output, which is what "boxfork shell sbx | head -1"
 // does; caught, the write fails with an error instead and the way out of
 // the program runs.
-func onDeath(restore func()) (stop func()) {
-	catch := make([]os.Signal, 0, 5)
-	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGPIPE} {
-		if !signal.Ignored(sig) {
-			catch = append(catch, sig)
-		}
-	}
+func onDeath(restore func(), report bool) (stop func()) {
+	catch := catchable(syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGPIPE)
 	if len(catch) == 0 {
 		// Notify with no signal at all asks for every signal, which is not
 		// what an empty list means here.
@@ -148,13 +151,58 @@ func onDeath(restore func()) (stop func()) {
 					continue
 				}
 				restore()
-				// And now the end the signal would have made, with the
-				// status that belongs to it.
 				signal.Stop(ch)
 				signal.Reset(sig)
+				if report {
+					// The caller has the last word. A second signal now
+					// finds the default action and ends the program.
+					return
+				}
+				// And now the end the signal would have made, with the
+				// status that belongs to it.
 				syscall.Kill(syscall.Getpid(), sig)
 				return
 			}
+		}
+	}()
+	return func() {
+		signal.Stop(ch)
+		close(done)
+	}
+}
+
+// onStop gives the default action of each signal back once the first one
+// arrives, so that a second signal ends this program at once.
+//
+// signal.NotifyContext keeps its registration after the first signal, and
+// each later signal is then dropped: a person who presses Ctrl-C a second
+// time would wait for the command to finish what it does. A session with a
+// terminal has this already, through onDeath, which also puts the terminal
+// back. This is the same for a session that has none.
+//
+// The signal is given back and nothing else is done: the context of the
+// command is what ends the session, and the caller then writes where the
+// sandbox is. The clean-up that removes what a run made is not inside this,
+// so a second signal cannot cut that.
+func onStop() (stop func()) {
+	catch := catchable(syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGQUIT)
+	if len(catch) == 0 {
+		// Notify with no signal at all asks for every signal, which is not
+		// what an empty list means here.
+		return func() {}
+	}
+	ch := make(chan os.Signal, len(catch))
+	signal.Notify(ch, catch...)
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-done:
+		case <-ch:
+			// The runtime sends one signal to every channel that asked for
+			// it under one lock, so the context of the command has it by
+			// now, or Reset came first and the signal ended this program.
+			signal.Stop(ch)
+			signal.Reset(catch...)
 		}
 	}()
 	return func() {
