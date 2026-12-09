@@ -92,6 +92,18 @@ def end_both(sock: socket.socket) -> None:
         socket.socket.shutdown(sock, socket.SHUT_RDWR)
 
 
+def end_read(sock: socket.socket) -> None:
+    """End the read side of a connection, so that a read of it in another
+    thread wakes and nothing goes out on the wire.
+
+    It is for a connection that is to be reset: an end of the write side
+    would send the end of the stream first, which is the very thing a reset
+    says is not so.
+    """
+    with contextlib.suppress(OSError):
+        socket.socket.shutdown(sock, socket.SHUT_RD)
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """The daemon never redirects. Whatever does is not the daemon, and
     following it would hand the API key to wherever it points."""

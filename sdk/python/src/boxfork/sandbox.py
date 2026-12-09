@@ -16,7 +16,7 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Seque
 from . import _api
 from ._api import (GPU, CommandResult, Entry, Mount, PoolFields, PortForwardFields, SandboxInfo, SnapshotFields,
                    VolumeFields)
-from ._http import Connection, end_both, end_write, sandbox_path
+from ._http import Connection, end_both, end_read, end_write, sandbox_path
 from .errors import BoxforkError, NotFound
 
 
@@ -167,8 +167,16 @@ class PortStream:
         return self._sock
 
     def recv(self, size: int = _api.PORT_PIECE) -> bytes:
-        """Up to ``size`` bytes of what the port sent; b"" at its end."""
-        return self._sock.recv(size)
+        """Up to ``size`` bytes of what the port sent; b"" at its end.
+
+        A bridge that the sandbox ended raises :class:`~boxfork.BridgeCut`,
+        so that the end of the stream of the program in the sandbox is the
+        only end that reads as one.
+        """
+        try:
+            return self._sock.recv(size)
+        except ConnectionResetError as e:
+            raise _api.bridge_cut(e) from None
 
     def sendall(self, data: bytes) -> None:
         """Send every byte of ``data`` to the port."""
@@ -271,23 +279,40 @@ class PortForward(PortForwardFields):
         to_port.start()
         try:
             # What the port sent, to the local client.
-            _pour(bridge, local)
-            # The program in the sandbox closed its side, so this
-            # connection ends. The write side goes first, so the local
-            # client reads the last bytes and then the end of the stream; a
-            # close while input is unread would be a reset that drops them.
-            with contextlib.suppress(OSError):
-                local.shutdown(socket.SHUT_WR)
+            cut = isinstance(_pour(bridge, local), ConnectionResetError)
+            if cut:
+                # The bridge did not end on its own, so what the local
+                # client has is not a whole answer: it gets a reset, which
+                # is the one thing this connection says that an end of the
+                # stream does not. Nothing is read away either.
+                self._last_error = _api.bridge_cut(ConnectionResetError())
+                _api.reset_on_close(local)
+            else:
+                # The program in the sandbox closed its side, so this
+                # connection ends. The write side goes first, so the local
+                # client reads the last bytes and then the end of the
+                # stream; a close while input is unread would be a reset
+                # that drops them.
+                with contextlib.suppress(OSError):
+                    local.shutdown(socket.SHUT_WR)
             # The bridge is closed first: a reader that waits in a write to
             # it is freed by that, and the timeout alone would not free it.
             bridge.close()
-            with contextlib.suppress(OSError):
-                local.settimeout(_api.FORWARD_LINGER)
-            to_port.join(_api.FORWARD_LINGER + 1)
+            if not cut:
+                with contextlib.suppress(OSError):
+                    local.settimeout(_api.FORWARD_LINGER)
+                to_port.join(_api.FORWARD_LINGER + 1)
         finally:
             with self._lock:
                 self._open = [pair for pair in self._open if pair[0] is not local]
+            # Both sides end before they close, so that the thread which
+            # waits in a read of either wakes: on Linux a close does not
+            # wake it, because the call itself holds the socket. Only the
+            # read side of the local connection ends, so that a reset of it
+            # is still a reset.
+            end_both(bridge)
             bridge.close()
+            end_read(local)
             local.close()
 
     def _to_port(self, local: socket.socket, bridge: socket.socket) -> None:

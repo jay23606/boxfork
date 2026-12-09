@@ -15,6 +15,8 @@ import json
 import os
 import re
 import secrets
+import socket
+import struct
 import time
 import urllib.parse
 from dataclasses import dataclass, field
@@ -23,7 +25,7 @@ import urllib.request
 from typing import (Any, BinaryIO, Callable, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Sequence,
                     Tuple, Union)
 
-from .errors import APIError, BoxforkError, CommandError, from_response
+from .errors import APIError, BoxforkError, BridgeCut, CommandError, from_response
 
 _FRACTION = re.compile(r"\.(\d+)")
 
@@ -748,6 +750,32 @@ MAX_HEAD = 16 << 10
 #: program in the sandbox closed its side. A close while input is unread is
 #: a reset on the other side, and a reset drops the last of the answer.
 FORWARD_LINGER = 10.0
+
+
+#: What a client knows of a bridge that did not end on its own. The daemon
+#: resets the connection for that, which is the one thing it can say in a
+#: stream of raw bytes, and a client must not read a part of an answer as
+#: the whole of it.
+BRIDGE_CUT = ("the connection to the port of the sandbox ended before the program in the sandbox closed its side, "
+              "so what was read is not a whole answer: the sandbox was killed or reset, it reached its timeout, "
+              "or the daemon stopped")
+
+
+def bridge_cut(why: BaseException) -> BridgeCut:
+    return BridgeCut(f"{BRIDGE_CUT} ({why})")
+
+
+def reset_on_close(sock: socket.socket) -> None:
+    """Make the next close of this socket a reset of the connection.
+
+    A forward passes a bridge that the sandbox ended on to its local client
+    this way: a reset is the one thing a raw byte stream says that an end of
+    the stream does not.
+    """
+    with contextlib.suppress(OSError):
+        # SO_LINGER, on and with no time: the close sends a reset and drops
+        # what is still to send.
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
 
 
 def check_port(port: Any, what: str = "the port of the sandbox", least: int = 1) -> int:

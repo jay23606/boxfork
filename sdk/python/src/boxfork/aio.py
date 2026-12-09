@@ -262,8 +262,16 @@ class AsyncPortStream:
         return (self._reader, self._writer)
 
     async def recv(self, size: int = _api.PORT_PIECE) -> bytes:
-        """Up to ``size`` bytes of what the port sent; b"" at its end."""
-        return await self._reader.read(size)
+        """Up to ``size`` bytes of what the port sent; b"" at its end.
+
+        A bridge that the sandbox ended raises :class:`~boxfork.BridgeCut`,
+        so that the end of the stream of the program in the sandbox is the
+        only end that reads as one.
+        """
+        try:
+            return await self._reader.read(size)
+        except ConnectionResetError as e:
+            raise _api.bridge_cut(e) from None
 
     async def sendall(self, data: bytes) -> None:
         """Send every byte of ``data`` to the port."""
@@ -346,19 +354,31 @@ class AsyncPortForward(PortForwardFields):
         to_port = asyncio.create_task(_pour(local_reader, writer, end=bridge))
         try:
             # What the port sent, to the local client.
-            await _pour(reader, local)
-            # The program in the sandbox closed its side, so this
-            # connection ends. The write side goes first, so the local
-            # client reads the last bytes and then the end of the stream; a
-            # close while input is unread would be a reset that drops them.
-            with contextlib.suppress(OSError, RuntimeError, NotImplementedError):
-                local.write_eof()
+            cut = isinstance(await _pour(reader, local), ConnectionResetError)
+            if cut:
+                # The bridge did not end on its own, so what the local
+                # client has is not a whole answer: it gets a reset, which
+                # is the one thing this connection says that an end of the
+                # stream does not. Nothing is read away either.
+                self._last_error = _api.bridge_cut(ConnectionResetError())
+                sock = local.get_extra_info("socket")
+                if sock is not None:
+                    _api.reset_on_close(sock)
+            else:
+                # The program in the sandbox closed its side, so this
+                # connection ends. The write side goes first, so the local
+                # client reads the last bytes and then the end of the
+                # stream; a close while input is unread would be a reset
+                # that drops them.
+                with contextlib.suppress(OSError, RuntimeError, NotImplementedError):
+                    local.write_eof()
             # The bridge is read to its end, so every byte of the port is
             # out and it ends here: a writer that waits in a write to it is
             # freed by that.
             _end_stream(writer, bridge)
-            with contextlib.suppress(asyncio.TimeoutError, OSError):
-                await asyncio.wait_for(asyncio.shield(to_port), _api.FORWARD_LINGER)
+            if not cut:
+                with contextlib.suppress(asyncio.TimeoutError, OSError):
+                    await asyncio.wait_for(asyncio.shield(to_port), _api.FORWARD_LINGER)
         finally:
             to_port.cancel()
             _end_stream(writer, bridge)

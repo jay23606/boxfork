@@ -26,8 +26,8 @@ import warnings
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 import boxfork  # noqa: E402
-from boxfork import (BoxforkError, APIError, CommandError, DaemonUnreachable, GPUUnavailable, NotFound,  # noqa: E402
-                      Mount, Pool, Sandbox, Snapshot, Toolkit, Unauthorized, Volume)
+from boxfork import (BoxforkError, APIError, BridgeCut, CommandError, DaemonUnreachable, GPUUnavailable,  # noqa: E402
+                      Mount, NotFound, Pool, Sandbox, Snapshot, Toolkit, Unauthorized, Volume)
 import clients
 from relay import Relay, certificate
 
@@ -1314,6 +1314,18 @@ def _silent(conn):
         pass
 
 
+#: A part of an answer, which _a_part_then_silence sends.
+_PART = b"part of an answer"
+
+
+def _a_part_then_silence(conn):
+    """A program that sends a part of an answer and then says nothing, so
+    that only the end of the sandbox ends the bridge."""
+    conn.sendall(_PART)
+    while conn.recv(65536):
+        pass
+
+
 def _page(conn):
     """An HTTP answer, as a program in a sandbox gives one."""
     head = b""
@@ -1508,6 +1520,49 @@ class TestPorts(Base):
                     sock.shutdown(socket.SHUT_WR)
                     self.assertEqual(answer_on(self, sock), b"read 10 bytes")
                     self.assertIsNone(f.last_error)
+
+    def test_a_bridge_that_the_sandbox_ended_is_an_error_and_not_an_end(self):
+        """A kill under an open bridge, and the answer read to its end.
+
+        The end of a stream is what a program that closed its side gives,
+        so a bridge that the sandbox ended must not look like one: a reader
+        would take a part of an answer for the whole of it.
+        """
+        # A port that sends a part of an answer and holds its connection
+        # open, so that the kill is the only end of the bridge.
+        held = InTheSandbox(self, _a_part_then_silence)
+        sbx = self.Sandbox.create()
+        with sbx.open_port(held.port) as stream:
+            got = b""
+            while len(got) < len(_PART):
+                got += stream.recv()
+            sbx.kill()
+            with self.assertRaises(BridgeCut) as raised:
+                answer_of(self, stream)
+            self.assertIn("not a whole answer", str(raised.exception))
+
+    def test_a_forward_passes_on_a_bridge_that_the_sandbox_ended(self):
+        """The local client of a forward gets a reset, and not the end of
+        its stream, so it does not read a part of an answer as the whole."""
+        held = InTheSandbox(self, _a_part_then_silence)
+        sbx = self.Sandbox.create()
+        with sbx.forward(held.port) as f:
+            with socket.create_connection(f.address, timeout=30) as sock:
+                sock.settimeout(20)
+                got = b""
+                while len(got) < len(_PART):
+                    got += sock.recv(65536)
+                sbx.kill()
+                with self.assertRaises(ConnectionResetError):
+                    while True:
+                        if not sock.recv(65536):
+                            self.fail("the local connection ended with the end of its stream, "
+                                      "which is what a program that closed its side gives")
+            for _ in range(500):
+                if f.last_error is not None:
+                    break
+                time.sleep(0.02)
+            self.assertIsInstance(f.last_error, BridgeCut)
 
     def test_nothing_goes_to_the_port_after_the_input_ended(self):
         """Both clients say so, and neither drops the bytes without a word."""
