@@ -448,6 +448,25 @@ class TestWhenTheCleanupOfAWaitAlsoFails(StandInSandbox):
         with self.assertRaises(DaemonGone):
             provider.wait_for_ready(base_url)
 
+    def test_a_ctrl_c_during_the_start_reaches_the_caller_too(self):
+        """`start_container` cleans up the same way the wait does, so the
+        same rule holds there: the exit of the user wins over a kill that
+        could not run. An interrupt lands here when the server is slow to
+        start, or the forward slow to open."""
+        def pressed(sandbox, cmd, env_vars=None):
+            raise KeyboardInterrupt("the user pressed Ctrl-C")
+        real = p.start_server
+        p.start_server = pressed
+        self.addCleanup(setattr, p, "start_server", real)
+        self.stubborn(1)
+
+        provider = bo.BoxforkProvider(image="echo-env:latest")
+        with self.assertRaises(KeyboardInterrupt) as caught:
+            provider.start_container()
+        rode_with_it = caught.exception.__context__
+        self.assertIsInstance(rode_with_it, bo.LeftBehind)
+        self.assertIn(Recorder.created[-1].id, str(rode_with_it))
+
     def test_the_sandbox_of_an_interrupted_wait_whose_kill_failed_is_kept(self):
         """The provider still holds it, so a retry of the stop kills it."""
         provider, base_url = self.interrupted()

@@ -616,14 +616,36 @@ class BoxforkProvider(ContainerProvider):
             start_server(self._sandbox, cmd, env_vars)
             self._forward = self._sandbox.forward(port, local_port)
             self._base_url = self._forward.url
-        except BaseException:
-            # stop_container kills the sandbox in a `finally`, so the sandbox
-            # goes even when the close of the forward fails. A failure of the
-            # cleanup is not hidden: Python keeps the first failure as the
-            # context of it, and both reach the caller.
-            self.stop_container()
+        except BaseException as first:
+            self._clean_up_after(first)
             raise
         return self._base_url
+
+    def _clean_up_after(self, first: BaseException) -> None:
+        """Kill the sandbox after a failure, and let the right one speak.
+
+        `stop_container` kills in a `finally`, so the sandbox goes even when
+        the close of the forward fails.
+
+        A kill that raises, which a daemon that restarts gives, is the
+        louder failure when `first` is an `Exception`: OpenEnv answers
+        either one with the same cleanup and the same re-raise. When `first`
+        is an exit of the user, that exit wins. A `KeyboardInterrupt` that
+        reached a trainer as a `DaemonUnreachable` would be swallowed by its
+        `except Exception: retry`, and the user would press Ctrl-C again for
+        nothing. The failure of the kill then rides with the interrupt as
+        its context, naming the sandbox that is left.
+        """
+        left = self._sandbox.id if self._sandbox is not None else ""
+        try:
+            self.stop_container()
+        except Exception as cleanup:
+            if isinstance(first, Exception):
+                raise
+            first.__context__ = LeftBehind(
+                f"the provider could not kill the sandbox {left}: {cleanup!r}. It "
+                "stays until its timeout. Call stop_container() again once the "
+                "daemon answers.")
 
     def wait_for_ready(self, base_url: str, timeout_s: Optional[float] = None) -> None:
         """Wait until `/health` of the environment answers 200.
@@ -659,28 +681,7 @@ class BoxforkProvider(ContainerProvider):
             # Every example writes `BoxforkProvider()` inline, so the caller
             # holds no handle, and the sandbox would keep its memory and its
             # cores for the whole timeout, four hours by default.
-            #
-            # stop_container kills in a `finally`, so the sandbox goes even
-            # when the close of the forward fails.
-            left = self._sandbox.id if self._sandbox is not None else ""
-            try:
-                self.stop_container()
-            except Exception as cleanup:
-                if isinstance(first, Exception):
-                    # A failure of the cleanup is the louder of two
-                    # failures of the same kind, and OpenEnv answers either
-                    # one the same way.
-                    raise
-                # The exit of the user wins. A `KeyboardInterrupt` that
-                # reached a trainer as a `DaemonUnreachable` would be
-                # swallowed by its `except Exception: retry`, and the user
-                # would press Ctrl-C again for nothing. The failure of the
-                # cleanup rides with the interrupt as its context, and it
-                # names the sandbox that is left.
-                first.__context__ = LeftBehind(
-                    f"the provider could not kill the sandbox {left} after the wait "
-                    f"ended: {cleanup!r}. It stays until its timeout. Call "
-                    "stop_container() again once the daemon answers.")
+            self._clean_up_after(first)
             raise
 
     def _wait_until_ready(self, base_url: str, timeout_s: Optional[float]) -> None:
