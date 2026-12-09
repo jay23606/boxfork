@@ -377,10 +377,12 @@ class BoxforkProvider(ContainerProvider):
     listener of the forward takes a connection of `asyncio` as it takes any
     other connection.
 
-    **Environment variables reach the server and nothing else.** The provider
-    gives them to the command that starts the server, and never to the
-    request that creates the sandbox. The CLI of boxfork keeps the same rule
-    for `boxfork run --env`. Two results follow:
+    **The environment variables go to the command that starts the server.**
+    The provider never gives them to the request that creates the sandbox.
+    The CLI of boxfork keeps the same rule for `boxfork run --env`. They
+    reach the server and every process that the server starts, which for a
+    coding environment includes the code that it runs for the policy; that
+    is what a container gives and no more. Two results follow:
 
     - The daemon writes no environment variable of the caller to its state
       file.

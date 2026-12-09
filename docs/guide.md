@@ -425,7 +425,7 @@ What to expect:
 - The variables in `env_vars` reach the server of the environment and nothing else. The create of the sandbox carries none of them, which is also why a pool can serve it.
 - A client of OpenEnv keeps one WebSocket open, so the steps of one episode share one bridge.
 - A control service and a cluster on Kubernetes refuse a forward. Point the provider at the daemon of one machine.
-- Each environment uses about 114 processes and threads of the machine at its peak. The sandbox with gVisor uses about 30 of them, and the server of the environment and the forward use the rest.
+- Each environment uses about 85 processes and threads of the machine, and about 114 while a pool refills. The sandbox with gVisor uses about 30 of them, and the server of the environment and the forward use the rest.
 - A pool removes the start of the container, and not the start of the server of the environment. That server imports its packages, and it is most of the time of a start.
 
 [integrations/openenv/README.md](../integrations/openenv/README.md) gives the options, the limits and an example with TRL.

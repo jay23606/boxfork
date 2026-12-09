@@ -222,7 +222,7 @@ class TestTheEnvironmentVariables(Base):
     # not give an exec the environment of a create. Thus a test here cannot
     # show that the create carried no variable.
     # `test_command.TestWhatTheCreateOfTheSandboxCarries` reads the request
-    # itself, and `scripts/proof/openenv.sh` 5 reads the environment of a
+    # itself, and `scripts/proof/openenv.sh` 3 reads the environment of a
     # sandbox on a real engine under gVisor.
 
     def test_a_variable_of_the_caller_does_not_stop_a_pool_from_serving(self):

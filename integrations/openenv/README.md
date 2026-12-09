@@ -8,7 +8,12 @@ A trainer such as TRL or SkyRL talks to that server through a client of OpenEnv.
 
 This package gives OpenEnv a provider that starts the image as a sandbox on your own machines.
 The sandbox runs under the isolation of the daemon, gVisor where the daemon has it.
-Nothing of the environment reaches your machine: the daemon opens no network connection into a sandbox, and no port of the host.
+The daemon opens no network connection into a sandbox and no port of the host.
+The one way in is the port bridge, which gives the trainer a local port on `127.0.0.1` of its own machine.
+
+That local port carries the bytes of the environment and it asks for no key.
+So every process and every user of that machine reaches the environment while the forward is open.
+A shared machine is thus a machine where somebody else can drive your environment.
 
 ## Install
 
@@ -38,8 +43,12 @@ IMAGE = "registry.hf.space/openenv-echo-env:latest"
 
 with EchoEnv.from_docker_image(IMAGE, provider=BoxforkProvider()).sync() as env:
     print(env.reset().observation)
-    print(env.step(EchoEnv.action(message="hello")).reward)
+    print(env.list_tools())
+    print(env.call_tool("echo_message", message="hello"))
 ```
+
+The echo environment serves tools, and `EchoEnv` of OpenEnv is `MCPToolClient` with nothing added, so `call_tool` is how a step reaches it.
+An environment with an action of its own takes `env.step(ItsAction(...))` instead.
 
 The same provider serves the asynchronous client:
 
@@ -89,7 +98,7 @@ The provider never deletes a pool, because a pool outlives one environment.
 |---|---|---|
 | `image` | none | The image of the environment, for a caller that gives none to `start_container`. |
 | `cmd` | from `openenv.yaml` | The command that starts the server in the sandbox. |
-| `env_vars` | none | Environment variables for the server. They reach the server and nothing else. |
+| `env_vars` | none | Environment variables for the command that starts the server. |
 | `port` | `8000` | The port that the server listens on inside the sandbox. |
 | `local_port` | a free port | The port of your machine that the forward listens on. |
 | `timeout` | 4 hours | The life of the sandbox in seconds. `0` is a sandbox that never expires. |
@@ -113,7 +122,7 @@ A trainer that called `pooled_sandboxes(IMAGE, 64)` and also passes `pool=8` shr
 The provider never deletes a pool, so N sandboxes keep running after the run.
 Use `pooled_sandboxes` for a trainer, and `pool` only for one environment on its own.
 
-## Environment variables reach the server and nothing else
+## Where the environment variables go
 
 The provider gives the variables to the command that starts the server.
 It never puts them in the request that creates the sandbox.
@@ -121,6 +130,10 @@ It never puts them in the request that creates the sandbox.
 
 - The daemon writes no variable of the caller to its state file.
 - A pool can serve the sandbox. The daemon never hands out a waiting sandbox for a create that carries `env`.
+
+They reach the server and every process that the server starts.
+For a coding environment that includes the code which the server runs for the policy.
+A container gives the same, and no more: a token in `env_vars` is a token that the image can read.
 
 ### What a failure reports, and what it hides
 
@@ -169,7 +182,7 @@ BoxforkProvider(cmd="cd /app && exec python -m uvicorn app:app --host 127.0.0.1 
 - **`port` means the port inside the sandbox.** For the provider for Docker of OpenEnv it means the port of the host that 8000 is mapped to. Here the local port is a different number, which `base_url` gives, and `local_port` asks for one.
 - **One worker of uvicorn.** An environment of OpenEnv keeps the state of its episode in the process of its server. A second worker is thus a second episode, and a step of one session reaches the wrong one. `from_env(repo, provider=BoxforkProvider(), workers=2)` is refused with that reason. The provider for Docker of OpenEnv takes the number and ignores it.
 - **A bridge does not go through an HTTP proxy.** A proxy that your machine names for the address of the daemon makes the forward fail. The poll of `/health` asks no proxy.
-- **Each environment uses about 114 processes of the machine at its peak.** The sandbox with gVisor uses about 30 of them. The server of the environment, the shim of the engine and the forward use the rest. A machine with a limit of processes holds that many environments and no more.
+- **Each environment uses about 85 processes of the machine, and about 114 while a pool refills.** One measurement: 8 environments from a pool took the machine from 432 processes to 1348, which is 114 for each one at the peak. A pool refills as it hands sandboxes out, so that peak holds 8 replacement sandboxes of about 30 processes each. One environment on its own is nearer 85. A machine with a limit of processes holds that many environments and no more.
 - **A pool makes the create instant, and that concentrates the peak.** Without a pool the time of each create spreads the start of the servers out. With a pool every server starts at the same moment. Give the sandbox `memory_mb`, or start fewer environments at the same time, when a server stops with no output.
 
 ## The numbers of one machine
