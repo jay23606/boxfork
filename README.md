@@ -253,6 +253,7 @@ boxfork is new. The first release was on 6 December 2026.
 
 - The core on one machine: sandboxes, commands, files, timeouts, snapshot, fork, reset, pools and volumes.
 - The Python SDK, the TypeScript SDK, the CLI, the MCP server and the tool kit for any model.
+- A coding agent in a sandbox with `boxfork run`, a terminal with `boxfork shell`, and a port of a sandbox through the API with `boxfork port-forward`.
 - A GPU sandbox: `nvidia-smi` and a CUDA program ran under gVisor on an NVIDIA L4 on Google Cloud ([gcp.md](docs/gcp.md#what-ran-on-a-real-project)).
 - Kubernetes: the operator, snapshots, forks, pools and the move of sandboxes when a node drains.
 - More than one daemon or cluster behind one address, with `boxfork-control` ([clusters.md](docs/clusters.md)).
