@@ -2042,7 +2042,10 @@ class TestPortsOfTheSyncClient(Base):
         The second one carries what the local client sends. Without it a
         client of HTTP or of a WebSocket waits for the answer to a request
         that never reached the program in the sandbox. So the connection
-        ends, as it does when the first thread cannot start.
+        ends, and with a reset: its bridge was open and did not end on its
+        own, and an end of the stream would read as a whole, empty answer.
+        A close with the request still unread is a reset on Linux and an
+        end of the stream on macOS, so the forward makes it a reset on both.
         """
         echo = InTheSandbox(self, _echo)
         started = threading.Thread.start
@@ -2058,8 +2061,9 @@ class TestPortsOfTheSyncClient(Base):
                     with socket.create_connection(f.address, timeout=30) as sock:
                         sock.settimeout(20)
                         sock.sendall(b"ping")
-                        self.assertEqual(sock.recv(16), b"",
-                                         "the connection stayed open with nothing to carry what the client sends")
+                        # A connection that stayed open would time out here.
+                        with self.assertRaises(ConnectionResetError):
+                            sock.recv(16)
                     for _ in range(500):
                         if f.last_error is not None:
                             break
