@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -44,9 +46,10 @@ func echoPort(t *testing.T) int {
 	return servePort(t, func(c net.Conn) { io.Copy(c, c); c.Close() })
 }
 
-// closedPort is a port that nothing listens on, and that nothing of this
-// machine can start to listen on while a test runs: a port under 1024 needs
-// the privileges of root, and nothing of this project asks for one.
+// closedPort is a port that nothing listens on in practice: a port under
+// 1024 needs the privileges of root on Linux, nothing of this project asks
+// for one, and no usual service uses port 1. A machine where a program does
+// listen there makes these tests fail, not pass.
 //
 // A port that the kernel hands out instead is free at the moment a test asks
 // for it, and whatever runs beside the test can be listening there a moment
@@ -215,7 +218,7 @@ func TestAPortBridgeToAPortWithNothingOnItIsRefused(t *testing.T) {
 	if !errors.As(err, &berr) || berr.Code != CodePortClosed {
 		t.Fatalf("a bridge to a port with nothing on it gave %v, want the code %s", err, CodePortClosed)
 	}
-	if !strings.Contains(berr.Message, fmt.Sprintf("port %d", port)) {
+	if !namesPort(berr.Message, port) {
 		t.Fatalf("the message %q does not name the port %d", berr.Message, port)
 	}
 	if open := e.eng.BridgesOpen(); open != 0 {
@@ -747,4 +750,10 @@ func TestAHelperThatNeverAnswersWhetherAPortIsOpenIsGivenUp(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("a helper that never answers held the request past the bound of the answer")
 	}
+}
+
+// namesPort reports whether a message names the port, as a whole number: a
+// message about port 12345 does not name port 1.
+func namesPort(message string, port int) bool {
+	return regexp.MustCompile(`\bport ` + strconv.Itoa(port) + `\b`).MatchString(message)
 }

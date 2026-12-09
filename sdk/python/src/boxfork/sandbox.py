@@ -304,11 +304,15 @@ class PortForward(PortForwardFields):
             # client sends, so this connection cannot do its work: a client
             # of HTTP or of a WebSocket waits for the answer to a request
             # that never reached the program in the sandbox. So it ends
-            # here, as a connection whose worker cannot start does.
+            # here, and with a reset: its bridge was open and did not end on
+            # its own, and an end of the stream would read as a whole, empty
+            # answer. A close with the request unread is a reset on Linux
+            # and an end of the stream on macOS, so the reset is made here.
             self._last_error = e
             with self._lock:
                 self._open = [pair for pair in self._open if pair[0] is not local]
             end_and_close(bridge)
+            _api.reset_on_close(local)
             end_read(local)
             local.close()
             return

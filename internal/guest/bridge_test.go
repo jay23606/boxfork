@@ -38,9 +38,10 @@ func echoOn(t *testing.T, network, address string) (port string, ok bool) {
 	return port, true
 }
 
-// closedPort is a port that nothing listens on, and that nothing of this
-// machine can start to listen on while a test runs: a port under 1024 needs
-// the privileges of root, and nothing of this project asks for one.
+// closedPort is a port that nothing listens on in practice: a port under
+// 1024 needs the privileges of root on Linux, nothing of this project asks
+// for one, and no usual service uses port 1. A machine where a program does
+// listen there makes these tests fail, not pass.
 //
 // A port that the kernel hands out instead is free at the moment a test asks
 // for it, and whatever runs beside the test can be listening there a moment

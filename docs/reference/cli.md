@@ -732,7 +732,7 @@ What the command does with each connection:
   This command reads the end of such a TLS stream as the end of the program's own stream.
   Its local client then gets the end of its stream, so it can read a part of an answer as the whole of it.
   Every end the daemon itself makes still gives a reset.
-  The sync client of the Python SDK reads that one apart; [python-sdk.md](python-sdk.md#sandboxopenport) says how.
+  The sync client of the Python SDK reads that one apart; the section `Sandbox.open_port` of [python-sdk.md](python-sdk.md) says how.
 
 `Ctrl-C` and `SIGTERM` end the command. It stops listening, ends the connections that are open, and waits for them.
 

@@ -1461,9 +1461,10 @@ def free_port():
         return sock.getsockname()[1]
 
 
-#: A port that nothing listens on, and that nothing of this machine can
-#: start to listen on while a test runs: a port under 1024 needs the
-#: privileges of root, and nothing of this project asks for one. A port
+#: A port that nothing listens on in practice: a port under 1024 needs the
+#: privileges of root on Linux, nothing of this project asks for one, and no
+#: usual service uses port 1. A machine where a program does listen there
+#: makes these tests fail, not pass. A port
 #: that the kernel hands out is free at the moment a test asks for it, and
 #: a test of a port with nothing on it would then read the answer of
 #: whatever took it.
@@ -2041,7 +2042,10 @@ class TestPortsOfTheSyncClient(Base):
         The second one carries what the local client sends. Without it a
         client of HTTP or of a WebSocket waits for the answer to a request
         that never reached the program in the sandbox. So the connection
-        ends, as it does when the first thread cannot start.
+        ends, and with a reset: its bridge was open and did not end on its
+        own, and an end of the stream would read as a whole, empty answer.
+        A close with the request still unread is a reset on Linux and an
+        end of the stream on macOS, so the forward makes it a reset on both.
         """
         echo = InTheSandbox(self, _echo)
         started = threading.Thread.start
@@ -2057,8 +2061,9 @@ class TestPortsOfTheSyncClient(Base):
                     with socket.create_connection(f.address, timeout=30) as sock:
                         sock.settimeout(20)
                         sock.sendall(b"ping")
-                        self.assertEqual(sock.recv(16), b"",
-                                         "the connection stayed open with nothing to carry what the client sends")
+                        # A connection that stayed open would time out here.
+                        with self.assertRaises(ConnectionResetError):
+                            sock.recv(16)
                     for _ in range(500):
                         if f.last_error is not None:
                             break
