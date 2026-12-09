@@ -478,6 +478,8 @@ The rules of a forward:
 - `close()` ends each local connection and sends no reset of its own.
   A local client that reads to the end of a stream thus reads the end of its stream and not a cut.
   You asked for the close, and a reset drops the bytes that the local client did not read yet.
+  What a local client sent, and the program in the sandbox did not read yet, can go with the close as well.
+  `close()` of one bridge, which is `AsyncPortStream.close()`, waits for those bytes; a forward that is closing does not wait for each of its connections.
 - A local port that is taken makes `forward` raise `OSError`.
 
 A listener cannot raise into your code, so a connection that gets no bridge is closed and `last_error` says why.
