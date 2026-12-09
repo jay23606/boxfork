@@ -153,6 +153,24 @@ These items make the project easy to contribute to and safe to publish.
 | Tool output: the count of the text left out is in bytes, but the text says characters ([#53](https://github.com/mvplab-ai/boxfork/issues/53)) | Open. Good first issue. |
 | Decide if the saved files of a suspended sandbox show in the list of snapshots ([#62](https://github.com/mvplab-ai/boxfork/issues/62)) | Open. Needs a decision. |
 
+## Long-running sandboxes
+
+The goal: a sandbox can be the place for work of hours or days.
+Work is not lost when a sandbox ends in the middle of a task.
+The guide says what ends a sandbox now, what a client sees, and how to continue a task with what is built.
+See [Long tasks](docs/guide.md#long-tasks-and-a-sandbox-that-ends-in-the-middle-of-one) in the guide.
+The full plan and its order are in issue [#137](https://github.com/mvplab-ai/boxfork/issues/137).
+
+| Item | State |
+|---|---|
+| Python SDK: a helper that runs a long task with checkpoints and continues after an end ([#135](https://github.com/mvplab-ai/boxfork/issues/135)) | Open. It needs no change to the daemon. |
+| A sandbox that ended: keep a record, and tell the client why ([#130](https://github.com/mvplab-ai/boxfork/issues/130)) | Open. Needs a design. |
+| A job in a sandbox that does not need its client ([#131](https://github.com/mvplab-ai/boxfork/issues/131)) | Open. Needs a design. |
+| A timeout that does not end a sandbox in the middle of a task ([#134](https://github.com/mvplab-ai/boxfork/issues/134)) | Open. Needs a decision. |
+| Checkpoints: a snapshot of a sandbox on a schedule ([#132](https://github.com/mvplab-ai/boxfork/issues/132)) | Open. Needs a design. |
+| Bring a sandbox back after it ended on its own, from its last checkpoint ([#133](https://github.com/mvplab-ai/boxfork/issues/133)) | Open. Needs a design. It needs the checkpoints. |
+| Prove a sandbox that runs for days ([#136](https://github.com/mvplab-ai/boxfork/issues/136)) | Open. Needs a machine for a week. |
+
 ## Security hardening
 
 The goal: people try to break a sandbox, and they do not get through.
