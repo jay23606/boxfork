@@ -79,7 +79,17 @@ MIN_POLL = 0.05
 # BoxforkProvider says why.
 START_OPTIONS = frozenset({
     "cmd", "local_port", "pool", "timeout", "cpus", "memory_mb", "network", "metadata",
+    # `from_env` of OpenEnv lifts this one out of its keyword arguments and
+    # gives it to start_container, so a provider that does not take it
+    # refuses every caller who writes it. One is the only number this
+    # provider serves; WORKERS_OF_UVICORN says why.
+    "workers",
 })
+
+#: The number of workers of uvicorn that the provider serves. An environment
+#: of OpenEnv keeps the state of its episode in the process of its server,
+#: so a second worker is a second episode.
+WORKERS_OF_UVICORN = 1
 
 
 class ServerDied(RuntimeError):
@@ -533,6 +543,15 @@ class BoxforkProvider(ContainerProvider):
             raise ValueError(
                 "BoxforkProvider needs an image. Give it to the constructor or to "
                 "start_container().")
+        workers = kwargs.get("workers", WORKERS_OF_UVICORN)
+        if workers != WORKERS_OF_UVICORN:
+            raise ValueError(
+                f"BoxforkProvider serves workers={WORKERS_OF_UVICORN} alone, and "
+                f"{workers!r} is not that number. An environment of OpenEnv keeps the "
+                "state of its episode in the process of its server, so a second worker "
+                "of uvicorn is a second episode, and a step of one session would reach "
+                "the wrong one. from_env of OpenEnv lifts workers out of its keyword "
+                f"arguments: leave it out, or give {WORKERS_OF_UVICORN}.")
         port = self._port if port is None else check_port(port)
         env_vars = self._env_vars if env_vars is None else dict(env_vars)
         cmd = kwargs.get("cmd") or self._cmd

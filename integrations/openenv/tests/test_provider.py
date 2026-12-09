@@ -549,6 +549,29 @@ class TestThePool(Base):
         provider.stop_container()
         self.assertEqual(len(boxfork.Pool.list()), 1)
 
+    def test_the_pool_option_resizes_the_pool_that_exists_and_leaves_it_running(self):
+        """`Pool.create` changes the size of a pool of the same kind rather
+        than make a second one. A trainer that made a pool of its own and
+        also passes `pool=N` resizes its own pool to N, and the pool keeps
+        N sandboxes running after the run. The README says so, because the
+        two together are a surprise."""
+        self.addCleanup(self.remove_pools)
+        bo.pooled_sandboxes("python:3.12", 3, memory_mb=512).wait(timeout=60)
+        port = free_port()
+        provider = bo.BoxforkProvider(image="python:3.12", cmd=self.command(port),
+                                      port=port, pool=1, memory_mb=512)
+        self.addCleanup(provider.stop_container)
+        provider.start_container()
+
+        pools = boxfork.Pool.list()
+        self.assertEqual(len(pools), 1, "one pool of this kind, resized and not doubled")
+        self.assertEqual(pools[0].size, 1, "the option resized the pool of the trainer")
+
+        provider.stop_container()
+        after = boxfork.Pool.list()
+        self.assertEqual(len(after), 1, "the pool keeps sandboxes running after the run")
+        self.assertEqual(after[0].size, 1)
+
     def remove_pools(self):
         for pool in boxfork.Pool.list():
             pool.delete()

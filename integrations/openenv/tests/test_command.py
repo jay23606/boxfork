@@ -379,6 +379,37 @@ class TestWhatTheCreateOfTheSandboxCarries(StandInSandbox):
         self.assertIn("gone with the sandbox", provider.server_output())
 
 
+class TestTheWorkersThatFromEnvPassesOn(StandInSandbox):
+    """`from_env` of OpenEnv lifts `port`, `env_vars` and `workers` out of
+    its keyword arguments and gives them to `start_container`. So
+    `from_env(repo, provider=BoxforkProvider(), workers=...)` reaches the
+    provider, and the provider must answer it rather than refuse every
+    caller who writes it. The provider for Docker of OpenEnv takes the
+    number and ignores it; `UVProvider` gives it to uvicorn.
+    """
+
+    def with_workers(self, number):
+        """What `from_env(..., workers=number)` reaches the provider with."""
+        return bo.BoxforkProvider(image="echo-env:latest").start_container(workers=number)
+
+    def test_one_worker_is_a_number_the_provider_serves(self):
+        self.assertTrue(self.with_workers(1))
+        self.assertNotIn("--workers", Recorder.created[-1].commands[-1][0])
+
+    def test_more_than_one_worker_is_refused_and_the_message_says_why(self):
+        with self.assertRaises(ValueError) as caught:
+            self.with_workers(2)
+        said = str(caught.exception)
+        self.assertIn("workers", said)
+        self.assertIn("episode", said, "the message says why one process is the limit")
+
+    def test_a_number_of_workers_that_is_refused_creates_no_sandbox(self):
+        with self.assertRaises(ValueError):
+            self.with_workers(4)
+        self.assertEqual(Recorder.created, [],
+                         "the check comes before the create, as every option check does")
+
+
 class DaemonGone(OSError):
     """What the SDK raises when the daemon cannot be reached."""
 

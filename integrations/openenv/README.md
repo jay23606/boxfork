@@ -96,12 +96,22 @@ The provider never deletes a pool, because a pool outlives one environment.
 | `cpus` | the default of the daemon | Cores for the sandbox. |
 | `memory_mb` | the default of the daemon | Memory for the sandbox, in MiB. |
 | `network` | `True` | `False` cuts the sandbox off from the network. |
-| `pool` | none | Keep this many sandboxes of this kind started. |
+| `pool` | none | Keep this many sandboxes of this kind started. Read the warning below. |
 | `metadata` | none | Labels for the sandbox, which `boxfork ls` shows. |
 | `ready_timeout` | 120 seconds | How long `wait_for_ready` waits when the caller gives no time. |
 | `url`, `api_key` | the environment | The address of the daemon and the API key. |
 
-Each option of the constructor is also an option of `start_container`.
+`start_container` takes `image`, `port` and `env_vars`, which OpenEnv gives it, and these options of the table: `cmd`, `local_port`, `pool`, `timeout`, `cpus`, `memory_mb`, `network` and `metadata`.
+It also takes `workers`, which `from_env` of OpenEnv lifts out of its own keyword arguments.
+`workers=1` is the only number this provider serves, and the limits below say why.
+`ready_timeout`, `url` and `api_key` belong to the constructor alone, and `start_container` refuses them.
+
+**`pool=N` resizes a pool that exists, and leaves it running.**
+The daemon keeps one pool for each kind of sandbox.
+So `pool=N` changes the size of the pool of that kind, instead of making a second one.
+A trainer that called `pooled_sandboxes(IMAGE, 64)` and also passes `pool=8` shrinks its own pool to 8.
+The provider never deletes a pool, so N sandboxes keep running after the run.
+Use `pooled_sandboxes` for a trainer, and `pool` only for one environment on its own.
 
 ## Environment variables reach the server and nothing else
 
@@ -156,6 +166,8 @@ BoxforkProvider(cmd="cd /app && exec python -m uvicorn app:app --host 127.0.0.1 
 - **One connection for each step costs one exec.** A client of OpenEnv keeps one WebSocket open, so it pays that cost one time. A client that opens a connection for each step pays about 10 ms for each step.
 - **A control service and a cluster on Kubernetes refuse a forward.** They answer the code `unsupported`. Point the provider at the daemon of one machine.
 - **The port of `openenv.yaml` is not read.** The provider uses port 8000, and `port` asks for another one. The provider of OpenEnv for Modal reads that field no more than this one does.
+- **`port` means the port inside the sandbox.** For the provider for Docker of OpenEnv it means the port of the host that 8000 is mapped to. Here the local port is a different number, which `base_url` gives, and `local_port` asks for one.
+- **One worker of uvicorn.** An environment of OpenEnv keeps the state of its episode in the process of its server. A second worker is thus a second episode, and a step of one session reaches the wrong one. `from_env(repo, provider=BoxforkProvider(), workers=2)` is refused with that reason. The provider for Docker of OpenEnv takes the number and ignores it.
 - **A bridge does not go through an HTTP proxy.** A proxy that your machine names for the address of the daemon makes the forward fail. The poll of `/health` asks no proxy.
 - **Each environment uses about 114 processes of the machine at its peak.** The sandbox with gVisor uses about 30 of them. The server of the environment, the shim of the engine and the forward use the rest. A machine with a limit of processes holds that many environments and no more.
 - **A pool makes the create instant, and that concentrates the peak.** Without a pool the time of each create spreads the start of the servers out. With a pool every server starts at the same moment. Give the sandbox `memory_mb`, or start fewer environments at the same time, when a server stops with no output.
