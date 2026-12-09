@@ -68,6 +68,30 @@ def tls_context() -> ssl.SSLContext:
     return _tls_contexts[where]
 
 
+def end_write(sock: socket.socket) -> None:
+    """End the write side of a connection and read it on.
+
+    The shutdown of the socket itself, and never ``SSLSocket.shutdown``:
+    that one drops the TLS object of the socket before it shuts the socket
+    down, so every read after it would give the records of TLS in place of
+    the bytes of the port. The end of the write side goes under TLS, as the
+    Go client's does, and the daemon reads it as the end of an input either
+    way.
+    """
+    socket.socket.shutdown(sock, socket.SHUT_WR)
+
+
+def end_both(sock: socket.socket) -> None:
+    """End both sides of a connection, so that a read of it in another
+    thread wakes.
+
+    A close alone does not wake that read on Linux: the call itself holds
+    the socket, so the connection stays open until the call comes back.
+    """
+    with contextlib.suppress(OSError):
+        socket.socket.shutdown(sock, socket.SHUT_RDWR)
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     """The daemon never redirects. Whatever does is not the daemon, and
     following it would hand the API key to wherever it points."""

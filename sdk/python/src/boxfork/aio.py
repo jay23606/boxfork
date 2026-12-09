@@ -30,7 +30,7 @@ from typing import (Any, Awaitable, Callable, Dict, Generator, Iterable, List, M
                     Tuple, Union)
 
 from . import _api
-from ._ahttp import AsyncConnection, Cut, callback
+from ._ahttp import AsyncConnection, Cut, PortTransport, callback
 from ._api import (GPU, CommandResult, Entry, Mount, PoolFields, PortForwardFields, SandboxInfo, SnapshotFields,
                    VolumeFields)
 from .errors import BoxforkError, NotFound
@@ -252,8 +252,9 @@ class AsyncPortStream:
     :attr:`raw` is the reader and the writer of asyncio under it.
     """
 
-    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
-        self._reader, self._writer = reader, writer
+    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
+                 transport: PortTransport):
+        self._reader, self._writer, self._transport = reader, writer, transport
 
     @property
     def raw(self) -> Tuple[asyncio.StreamReader, asyncio.StreamWriter]:
@@ -266,18 +267,22 @@ class AsyncPortStream:
 
     async def sendall(self, data: bytes) -> None:
         """Send every byte of ``data`` to the port."""
+        if self._transport.ended:
+            raise BoxforkError("the input of this bridge ended, so nothing more goes to the port of the sandbox")
         self._writer.write(data)
         await self._writer.drain()
 
     def end_input(self) -> None:
         """Say that nothing more follows. The program in the sandbox reads
-        the end of its input and can still answer."""
-        with contextlib.suppress(OSError, RuntimeError, NotImplementedError):
-            self._writer.write_eof()
+        the end of its input and can still answer.
+
+        It works over HTTPS as well: the write side of the connection under
+        TLS is what ends, so the rest of the answer still arrives."""
+        self._transport.end_input()
 
     async def close(self) -> None:
         """End the connection."""
-        self._writer.close()
+        _end_stream(self._writer, self._transport)
         with contextlib.suppress(Exception):
             await self._writer.wait_closed()
 
@@ -323,7 +328,7 @@ class AsyncPortForward(PortForwardFields):
         if task is not None:
             self._carrying.add(task)
         try:
-            reader, writer = await self._conn.open_port(self.sandbox_id, self.port)
+            reader, writer, bridge = await self._conn.open_port(self.sandbox_id, self.port)
         except Exception as e:
             # A listener cannot raise into the caller. The local client
             # learns from the closed connection, and last_error says why.
@@ -338,25 +343,28 @@ class AsyncPortForward(PortForwardFields):
             local.close()
             return
         self._writers += [writer, local]
-        to_port = asyncio.create_task(_pour(local_reader, writer, end_input=True))
+        to_port = asyncio.create_task(_pour(local_reader, writer, end=bridge))
         try:
             # What the port sent, to the local client.
-            await _pour(reader, local, end_input=False)
+            await _pour(reader, local)
             # The program in the sandbox closed its side, so this
             # connection ends. The write side goes first, so the local
             # client reads the last bytes and then the end of the stream; a
             # close while input is unread would be a reset that drops them.
             with contextlib.suppress(OSError, RuntimeError, NotImplementedError):
                 local.write_eof()
-            writer.close()
+            # The bridge is read to its end, so every byte of the port is
+            # out and it ends here: a writer that waits in a write to it is
+            # freed by that.
+            _end_stream(writer, bridge)
             with contextlib.suppress(asyncio.TimeoutError, OSError):
                 await asyncio.wait_for(asyncio.shield(to_port), _api.FORWARD_LINGER)
         finally:
             to_port.cancel()
-            for w in (writer, local):
-                with contextlib.suppress(OSError):
-                    w.close()
-                self._writers = [kept for kept in self._writers if kept is not w]
+            _end_stream(writer, bridge)
+            with contextlib.suppress(OSError):
+                local.close()
+            self._writers = [kept for kept in self._writers if kept is not writer and kept is not local]
             if task is not None:
                 self._carrying.discard(task)
 
@@ -412,12 +420,29 @@ class _Forwarding:
             await self._forward.close()
 
 
-async def _pour(src: asyncio.StreamReader, dst: asyncio.StreamWriter, *, end_input: bool) -> None:
+def _end_stream(writer: asyncio.StreamWriter, transport: Optional[PortTransport] = None) -> None:
+    """End a stream of asyncio.
+
+    A bridge whose input has ended is dropped and not closed: the goodbye
+    of TLS is a write, and a bridge in that state has no write side left to
+    put it on.
+    """
+    if transport is not None and transport.ended:
+        writer.transport.abort()
+        return
+    with contextlib.suppress(OSError, RuntimeError):
+        writer.close()
+
+
+async def _pour(src: asyncio.StreamReader, dst: asyncio.StreamWriter, *,
+                end: Optional[PortTransport] = None) -> Optional[BaseException]:
     """Bytes from one stream to the other, until the first one ends.
 
-    end_input passes the end of the first stream on as the end of the input
-    of the other: that is for the way from the local client to the port,
-    because the program in the sandbox can still answer after it.
+    None means that the first stream reached the end of what it sends;
+    anything else is the failure that ended the copy. ``end`` is the bridge
+    whose write side the end of the first stream passes on to, for the way
+    from the local client to the port: the program in the sandbox reads the
+    end of its input and can still answer after it.
     """
     try:
         while True:
@@ -426,11 +451,12 @@ async def _pour(src: asyncio.StreamReader, dst: asyncio.StreamWriter, *, end_inp
                 break
             dst.write(piece)
             await dst.drain()
-    except (OSError, asyncio.IncompleteReadError):
-        return
-    if end_input:
-        with contextlib.suppress(OSError, RuntimeError, NotImplementedError):
-            dst.write_eof()
+    except (OSError, asyncio.IncompleteReadError) as e:
+        return e
+    if end is not None:
+        with contextlib.suppress(OSError, RuntimeError):
+            end.end_input()
+    return None
 
 
 class _Starting:

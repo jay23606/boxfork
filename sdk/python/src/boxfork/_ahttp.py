@@ -457,19 +457,20 @@ class AsyncConnection:
         return await self.call(req.method, req.path, query=req.query, json_body=req.json_body)
 
 
-    async def open_port(self, sandbox_id: str, port: int) -> Tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+    async def open_port(self, sandbox_id: str, port: int) -> "PortChannel":
         """A connected stream to a port of a sandbox, through the daemon.
 
         The answer of the daemon is read here, so a port that nothing
         listens on raises before any stream comes back. The bridge takes no
         connection of the shared set: it lasts as long as its client needs
-        the port.
+        the port, and a connection of the set that it held would be a
+        connection no other call of this client can have.
         """
         ports_need_no_proxy(self.url)
         o = self.origin
         try:
-            reader, writer = await asyncio.open_connection(o.host, o.port,
-                                                           ssl=tls_context() if o.scheme == "https" else None)
+            reader, writer, transport = await _port_connection(
+                o.host, o.port, tls_context() if o.scheme == "https" else None)
         except (OSError, asyncio.TimeoutError) as e:  # not an OSError before Python 3.11
             raise DaemonUnreachable(unreachable_message(self.url, e)) from None
         try:
@@ -496,4 +497,92 @@ class AsyncConnection:
         except BaseException:
             writer.close()
             raise
-        return reader, writer
+        return PortChannel(reader, writer, transport)
+
+
+class PortChannel(NamedTuple):
+    """An open port bridge: what to read, what to write, and what ends the
+    write side of it."""
+    reader: asyncio.StreamReader
+    writer: asyncio.StreamWriter
+    transport: "PortTransport"
+
+
+class PortTransport:
+    """The transport of a port bridge: a transport of asyncio with an end of
+    the write side, which the TLS transport of asyncio has not.
+
+    A bridge says that the input of the program in the sandbox ended by
+    ending the write side of its connection, and over HTTPS that end goes
+    under TLS, as the Go client's does. asyncio gives no way to do it:
+
+    - Its TLS transport cannot write an end of stream at all
+      (``write_eof`` raises ``NotImplementedError`` there).
+    - The socket under that transport must not be shut down by hand,
+      because the TLS transport reports none of what the transport under it
+      still has to send: the shutdown would cut those bytes off, and the
+      write of them would then fail.
+    - The transport that holds the socket does know, and its ``write_eof``
+      ends the write side once what is buffered has left. But asyncio then
+      writes the goodbye of TLS through that write side when the daemon
+      ends its own, takes the failed write for a fatal error of the
+      protocol, and gives that error to the reader of the stream in place
+      of the end of the stream.
+
+    So this stands between the two. :meth:`end_input` ends the write side
+    of the transport that holds the socket, and the writes that follow are
+    dropped, because there is no write side left to put them on. Everything
+    else is the transport under it.
+    """
+
+    #: What ``loop.start_tls`` asks of a transport before it wraps it.
+    _start_tls_compatible = True
+
+    def __init__(self, under: asyncio.Transport):
+        self._under = under
+        self._ended = False
+
+    @property
+    def ended(self) -> bool:
+        """Whether the write side of the bridge has ended."""
+        return self._ended
+
+    def end_input(self) -> None:
+        """End the write side, once what is buffered has left."""
+        if not self._ended:
+            self._under.write_eof()
+            self._ended = True
+
+    def write(self, data: bytes) -> None:
+        if not self._ended:
+            self._under.write(data)
+
+    def writelines(self, pieces: Any) -> None:
+        if not self._ended:
+            self._under.writelines(pieces)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._under, name)
+
+
+async def _port_connection(host: str, port: int, ssl_context: Any) -> Tuple[
+        asyncio.StreamReader, asyncio.StreamWriter, PortTransport]:
+    """A stream to the daemon, and the transport of the bridge.
+
+    ``asyncio.open_connection`` with TLS keeps the transport that holds the
+    socket to itself, so the connection is made in two steps: that
+    transport first, then TLS on top of it. See :class:`PortTransport`.
+    """
+    loop = asyncio.get_running_loop()
+    reader = asyncio.StreamReader(limit=_PIECE, loop=loop)
+    protocol = asyncio.StreamReaderProtocol(reader, loop=loop)
+    socket_transport, _ = await loop.create_connection(lambda: protocol, host, port)
+    transport = PortTransport(socket_transport)
+    if ssl_context is None:
+        return reader, asyncio.StreamWriter(transport, protocol, reader, loop), transport
+    try:
+        upper = await loop.start_tls(transport, protocol, ssl_context, server_hostname=host)
+    except BaseException:
+        socket_transport.close()
+        raise
+    return reader, asyncio.StreamWriter(upper, protocol, reader, loop), transport

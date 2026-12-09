@@ -16,7 +16,7 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Seque
 from . import _api
 from ._api import (GPU, CommandResult, Entry, Mount, PoolFields, PortForwardFields, SandboxInfo, SnapshotFields,
                    VolumeFields)
-from ._http import Connection, sandbox_path
+from ._http import Connection, end_both, end_write, sandbox_path
 from .errors import BoxforkError, NotFound
 
 
@@ -159,6 +159,7 @@ class PortStream:
 
     def __init__(self, sock: socket.socket):
         self._sock = sock
+        self._ended = False
 
     @property
     def raw(self) -> socket.socket:
@@ -171,13 +172,19 @@ class PortStream:
 
     def sendall(self, data: bytes) -> None:
         """Send every byte of ``data`` to the port."""
+        if self._ended:
+            raise BoxforkError("the input of this bridge ended, so nothing more goes to the port of the sandbox")
         self._sock.sendall(data)
 
     def end_input(self) -> None:
         """Say that nothing more follows. The program in the sandbox reads
-        the end of its input and can still answer."""
+        the end of its input and can still answer.
+
+        It works over HTTPS as well: the write side of the socket under TLS
+        is what ends, so the rest of the answer still arrives."""
+        self._ended = True
         with contextlib.suppress(OSError):
-            self._sock.shutdown(socket.SHUT_WR)
+            end_write(self._sock)
 
     def close(self) -> None:
         """End the connection."""
@@ -285,11 +292,11 @@ class PortForward(PortForwardFields):
 
     def _to_port(self, local: socket.socket, bridge: socket.socket) -> None:
         """What the local client sends, to the port in the sandbox."""
-        if _pour(local, bridge):
+        if _pour(local, bridge) is None:
             # Its input ended, which is the end of the input of the program
             # in the sandbox: that program can still answer.
             with contextlib.suppress(OSError):
-                bridge.shutdown(socket.SHUT_WR)
+                end_write(bridge)
 
     def close(self) -> None:
         """Stop listening and end the connections that are open."""
@@ -330,21 +337,25 @@ class PortForward(PortForwardFields):
         self.close()
 
 
-def _pour(src: socket.socket, dst: socket.socket) -> bool:
+def _pour(src: socket.socket, dst: socket.socket) -> Optional[OSError]:
     """Bytes from one socket to the other, until the first one ends.
 
-    It reports whether that end was the end of what the first one sends,
-    and not a failure of either side: only the first one is the end of an
-    input to pass on.
+    None means that the first socket reached the end of what it sends, which
+    is the one end to pass on as the end of an input. Anything else is the
+    failure that ended the copy, and a caller passes a ``ConnectionReset``
+    on: a reset is the one thing a raw stream says that is not an end of a
+    stream. A write to the second socket that fails with a reset of its own
+    gives the same answer, and the caller then resets a connection that is
+    already gone.
     """
     try:
         while True:
             piece = src.recv(_api.PORT_PIECE)
             if not piece:
-                return True
+                return None
             dst.sendall(piece)
-    except OSError:
-        return False
+    except OSError as e:
+        return e
 
 
 class Snapshot(SnapshotFields):

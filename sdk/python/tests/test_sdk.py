@@ -34,22 +34,34 @@ from relay import Relay, certificate
 SERVER = None
 DIR = ""
 
+#: A second test server, which serves the same API over HTTPS. The TLS of
+#: the daemon is Go's, and a client's half-close goes under it, so the tests
+#: of that path run against this server and not against a stand-in.
+TLS_SERVER = None
+TLS_URL = ""
+TLS_CERT = ""
+
 
 def setUpModule():
-    global SERVER, DIR
+    global SERVER, DIR, TLS_SERVER, TLS_URL, TLS_CERT
     binary = os.environ.get("BOXFORK_TESTSERVER") or os.path.join(
         os.path.dirname(__file__), "..", "..", "..", "bin", "boxfork-testserver")
     SERVER = subprocess.Popen([binary, "--gpus", "1"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     hello = json.loads(SERVER.stdout.readline())
     os.environ["BOXFORK_URL"], os.environ["BOXFORK_API_KEY"] = hello["url"], hello["key"]
     DIR = hello["dir"]
+    TLS_CERT, tls_key = certificate(DIR)
+    TLS_SERVER = subprocess.Popen([binary, "--gpus", "1", "--tls-cert", TLS_CERT, "--tls-key", tls_key],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    TLS_URL = json.loads(TLS_SERVER.stdout.readline())["url"]
 
 
 def tearDownModule():
     clients.close()
-    SERVER.stdin.close()
-    SERVER.wait(timeout=10)
-    SERVER.stdout.close()
+    for server in (SERVER, TLS_SERVER):
+        server.stdin.close()
+        server.wait(timeout=10)
+        server.stdout.close()
 
 
 #: Where the files of the client under test go: the async run has a folder of its own.
@@ -85,6 +97,20 @@ class Base(unittest.TestCase):
 
     def sandbox(self, *args, **kwargs):
         return self.Sandbox.create(*args, **kwargs)
+
+    def over_https(self):
+        """The address of the test server that serves the same API over
+        HTTPS, with its certificate trusted for the rest of the test."""
+        saved = os.environ.get("SSL_CERT_FILE")
+        os.environ["SSL_CERT_FILE"] = TLS_CERT
+
+        def restore():
+            if saved is None:
+                os.environ.pop("SSL_CERT_FILE", None)
+            else:
+                os.environ["SSL_CERT_FILE"] = saved
+        self.addCleanup(restore)
+        return TLS_URL
 
 
 class TestCommands(Base):
@@ -1300,10 +1326,67 @@ def _page(conn):
     conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(body) + body)
 
 
+def _read_all_then_answer(conn):
+    """A program that answers only once its input has ended."""
+    got = b""
+    while True:
+        piece = conn.recv(65536)
+        if not piece:
+            break
+        got += piece
+    conn.sendall(b"read %d bytes" % len(got))
+
+
 def free_port():
     """A port of this machine that nothing listens on."""
     with socket.create_server(("127.0.0.1", 0)) as sock:
         return sock.getsockname()[1]
+
+
+def answer_of(test, stream, timeout=20):
+    """What a port sends up to the end of its stream, with a bound.
+
+    The bound is the point: a bridge that never carries the end of an input
+    leaves the program in the sandbox waiting, and this must fail the test
+    by name instead of timing the whole suite out. Both clients read through
+    the same calls, so this runs for both.
+    """
+    got, failure = [], []
+
+    def read():
+        try:
+            while True:
+                piece = stream.recv()
+                if not piece:
+                    return
+                got.append(piece)
+        except BaseException as e:
+            failure.append(e)
+
+    reader = threading.Thread(target=read, name="answer-of-the-port", daemon=True)
+    reader.start()
+    reader.join(timeout)
+    if reader.is_alive():
+        test.fail("the port of the sandbox sent no end of its answer in %g s" % timeout)
+    if failure:
+        raise failure[0]
+    return b"".join(got)
+
+
+def answer_on(test, sock, timeout=20):
+    """What a local connection of a forward gets up to the end of its
+    stream, with the same bound and for the same reason as :func:`answer_of`.
+    """
+    sock.settimeout(timeout)
+    got = b""
+    while True:
+        try:
+            piece = sock.recv(65536)
+        except socket.timeout:
+            test.fail("the forward sent no end of the answer in %g s; it sent %r" % (timeout, got))
+        if not piece:
+            return got
+        got += piece
 
 
 class TestPorts(Base):
@@ -1394,27 +1477,47 @@ class TestPorts(Base):
                 self.assertIsNotNone(stream.raw)
 
     def test_the_end_of_the_input_leaves_the_answer_of_the_port(self):
-        def read_all_then_answer(conn):
-            got = b""
-            while True:
-                piece = conn.recv(65536)
-                if not piece:
-                    break
-                got += piece
-            conn.sendall(b"read %d bytes" % len(got))
-
-        port = InTheSandbox(self, read_all_then_answer).port
+        port = InTheSandbox(self, _read_all_then_answer).port
         with self.Sandbox.create() as sbx:
             with sbx.open_port(port) as stream:
                 stream.sendall(b"0123456789")
                 stream.end_input()
-                got = b""
-                while True:
-                    piece = stream.recv()
-                    if not piece:
-                        break
-                    got += piece
-                self.assertEqual(got, b"read 10 bytes")
+                self.assertEqual(answer_of(self, stream), b"read 10 bytes")
+
+    def test_the_end_of_the_input_reaches_the_port_over_https(self):
+        """The daemon serves TLS, and the end of the input goes under it.
+
+        The write side of the socket itself is what ends, as the Go client
+        ends it: the TLS session stays, so the rest of the answer arrives as
+        the bytes of the port and not as records of TLS.
+        """
+        port = InTheSandbox(self, _read_all_then_answer).port
+        with self.Sandbox.create(url=self.over_https()) as sbx:
+            with sbx.open_port(port) as stream:
+                stream.sendall(b"0123456789")
+                stream.end_input()
+                self.assertEqual(answer_of(self, stream), b"read 10 bytes")
+
+    def test_a_forward_over_https_carries_a_half_close_of_a_local_client(self):
+        """A local client that ends its input gets the answer that follows."""
+        port = InTheSandbox(self, _read_all_then_answer).port
+        with self.Sandbox.create(url=self.over_https()) as sbx:
+            with sbx.forward(port) as f:
+                with socket.create_connection(f.address, timeout=30) as sock:
+                    sock.sendall(b"0123456789")
+                    sock.shutdown(socket.SHUT_WR)
+                    self.assertEqual(answer_on(self, sock), b"read 10 bytes")
+                    self.assertIsNone(f.last_error)
+
+    def test_nothing_goes_to_the_port_after_the_input_ended(self):
+        """Both clients say so, and neither drops the bytes without a word."""
+        echo = InTheSandbox(self, _echo)
+        with self.Sandbox.create() as sbx:
+            with sbx.open_port(echo.port) as stream:
+                stream.end_input()
+                with self.assertRaises(BoxforkError) as raised:
+                    stream.sendall(b"too late")
+                self.assertIn("the input of this bridge ended", str(raised.exception))
 
     def test_a_port_with_nothing_on_it_is_an_error_with_a_code(self):
         closed = free_port()
