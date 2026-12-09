@@ -14,9 +14,11 @@ machine. These tests therefore give the command of the server as `cmd`.
 
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 import urllib.error
@@ -83,23 +85,68 @@ def address_of(base_url):
     return parts.hostname, parts.port
 
 
-def fake_env_cmd(port, mode="ready"):
-    """The command that starts the fake environment on a port."""
-    return "exec %s -I %s %d %s" % (sys.executable, FAKE_ENV, port, mode)
+def fake_env_cmd(port, mode="ready", pid_path=None):
+    """The command that starts the fake environment on a port.
+
+    `exec` makes the server the process of the command, so `$$` of the
+    shell is the process id of the server. The command writes it where the
+    caller asks, and :meth:`Base.end_the_server` reads it back.
+    """
+    said_pid = "" if pid_path is None else "echo $$ > %s; " % pid_path
+    return "%sexec %s -I %s %d %s" % (said_pid, sys.executable, FAKE_ENV, port, mode)
 
 
 class Base(bound.TestCase):
-    """Each test leaves no sandbox, whatever it proved."""
+    """Each test leaves no sandbox and no server of a fake environment.
+
+    A sandbox of the test server is not a container: its engine is in
+    memory, a command of a sandbox runs on this machine, and the kill of
+    the sandbox does not reach it. A container engine ends the server with
+    the container. So each test ends the server that it started, with
+    :meth:`command`, and a test that starts one another way says why.
+    """
 
     def setUp(self):
+        super().setUp()
         self.before = sandbox_ids()
         self.addCleanup(self.nothing_is_left)
+        workspace = tempfile.TemporaryDirectory(prefix="boxfork-openenv-")
+        self.addCleanup(workspace.cleanup)
+        self.workspace = workspace.name
 
     def nothing_is_left(self):
         left = sandbox_ids() - self.before
         for sandbox_id in left:
             boxfork.Sandbox.connect(sandbox_id).kill()
         self.assertEqual(left, set(), "the test left a sandbox")
+
+    def command(self, port, mode="ready"):
+        """The command of a fake environment that this test then ends."""
+        pid_path = os.path.join(self.workspace, "server-%d.pid" % port)
+        self.addCleanup(self.end_the_server, pid_path)
+        return fake_env_cmd(port, mode, pid_path)
+
+    def end_the_server(self, pid_path):
+        """End the process of a fake environment that this test started."""
+        if not os.path.exists(pid_path):
+            return                      # the start never reached the server
+        with open(pid_path) as said:
+            text = said.read().strip()
+        if not text:
+            return
+        pid = int(text)
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            return
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.05)
+        self.fail("the fake environment, process %d, stayed after a SIGKILL" % pid)
 
     def started(self, **options):
         """A provider with a fake environment of its own, started and ready."""
@@ -110,7 +157,7 @@ class Base(bound.TestCase):
     def starting(self, mode="ready", **options):
         """A provider with a fake environment of its own, started."""
         port = options.pop("port", None) or free_port()
-        provider = bo.BoxforkProvider(image="python:3.12", cmd=fake_env_cmd(port, mode),
+        provider = bo.BoxforkProvider(image="python:3.12", cmd=self.command(port, mode),
                                       port=port, **options)
         self.addCleanup(provider.stop_container)
         self.env_port = port
@@ -199,7 +246,7 @@ class TestTheWaitForTheEnvironment(Base):
 
     def test_the_wait_returns_when_health_answers_200(self):
         port = free_port()
-        provider = bo.BoxforkProvider(image="python:3.12", cmd=fake_env_cmd(port), port=port)
+        provider = bo.BoxforkProvider(image="python:3.12", cmd=self.command(port), port=port)
         self.addCleanup(provider.stop_container)
         base_url = provider.start_container()
         provider.wait_for_ready(base_url, timeout_s=60)
@@ -255,7 +302,7 @@ class TestWhenTheLogOfTheServerCannotBeWritten(Base):
         bo.provider.LOG_PATH = bad
         self.addCleanup(setattr, bo.provider, "LOG_PATH", real)
         port = free_port()
-        provider = bo.BoxforkProvider(image="python:3.12", cmd=fake_env_cmd(port), port=port)
+        provider = bo.BoxforkProvider(image="python:3.12", cmd=self.command(port), port=port)
         self.addCleanup(provider.stop_container)
 
         with self.assertRaises(RuntimeError) as caught:
@@ -358,14 +405,14 @@ class TestWhatTheProviderLeaves(Base):
 
     def test_the_end_of_a_with_block_on_the_provider_kills_the_sandbox(self):
         port = free_port()
-        with bo.BoxforkProvider(image="python:3.12", cmd=fake_env_cmd(port), port=port) as provider:
+        with bo.BoxforkProvider(image="python:3.12", cmd=self.command(port), port=port) as provider:
             provider.start_container()
             sandbox_id = provider.sandbox_id
         self.assertNotIn(sandbox_id, sandbox_ids())
 
     def test_an_exception_of_the_caller_in_a_with_block_leaves_no_sandbox(self):
         port = free_port()
-        provider = bo.BoxforkProvider(image="python:3.12", cmd=fake_env_cmd(port), port=port)
+        provider = bo.BoxforkProvider(image="python:3.12", cmd=self.command(port), port=port)
         sandbox_id = None
         with self.assertRaises(ZeroDivisionError):
             with provider:
@@ -382,7 +429,7 @@ class TestWhatTheProviderLeaves(Base):
         self.addCleanup(taken.close)
         before = sandbox_ids()
         port = free_port()
-        provider = bo.BoxforkProvider(image="python:3.12", cmd=fake_env_cmd(port), port=port,
+        provider = bo.BoxforkProvider(image="python:3.12", cmd=self.command(port), port=port,
                                       local_port=taken.getsockname()[1])
         with self.assertRaises(OSError):
             provider.start_container()
@@ -433,7 +480,7 @@ class TestWhatTheProviderLeaves(Base):
         provider.stop_container()       # the one that OpenEnv asked for
         provider.stop_container()       # this one kills
         port = free_port()
-        second = provider.start_container(cmd=fake_env_cmd(port), port=port)
+        second = provider.start_container(cmd=self.command(port), port=port)
         self.addCleanup(provider.stop_container)
         sandbox_id = provider.sandbox_id
         provider.stop_container()
@@ -445,7 +492,7 @@ class TestWhatTheProviderLeaves(Base):
         first_id = provider.sandbox_id
         provider.stop_container()
         port = free_port()
-        second = provider.start_container(cmd=fake_env_cmd(port), port=port)
+        second = provider.start_container(cmd=self.command(port), port=port)
         self.addCleanup(provider.stop_container)
         provider.wait_for_ready(second, timeout_s=60)
         self.assertNotEqual(provider.sandbox_id, first_id)
@@ -457,7 +504,7 @@ class TestThePool(Base):
 
     def test_the_provider_asks_for_a_pool_of_the_kind_that_it_creates(self):
         port = free_port()
-        provider = bo.BoxforkProvider(image="python:3.12", cmd=fake_env_cmd(port),
+        provider = bo.BoxforkProvider(image="python:3.12", cmd=self.command(port),
                                       port=port, pool=1, memory_mb=512)
         self.addCleanup(provider.stop_container)
         self.addCleanup(self.remove_pools)
@@ -482,7 +529,7 @@ class TestThePool(Base):
         it. The trainer that made it deletes it."""
         self.addCleanup(self.remove_pools)
         port = free_port()
-        provider = bo.BoxforkProvider(image="python:3.12", cmd=fake_env_cmd(port),
+        provider = bo.BoxforkProvider(image="python:3.12", cmd=self.command(port),
                                       port=port, pool=1)
         self.addCleanup(provider.stop_container)
         provider.start_container()
