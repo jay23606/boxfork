@@ -453,7 +453,8 @@ The rules of a forward:
 - `close()`, and the end of a `with` block, stops the listener and ends each connection that is open.
   A local client that keeps a connection open, such as a client of a WebSocket, does not hold `close()`.
 - The end of a local connection is the end of the input of the program in the sandbox. That program can still answer.
-  This works over an HTTPS daemon as well: the write side of the socket under TLS is what ends.
+  The sync client does this over an HTTPS daemon as well: the write side of the socket under TLS is what ends.
+  The async client does not pass it on over HTTPS; see [Ports in the async client](#ports-in-the-async-client).
 - A bridge that the sandbox ended reaches the local client as a **reset** of its connection, and not as the end of its stream.
   Thus a client that reads an answer to the end of a stream does not read a part of it as the whole of it.
   `last_error` then holds `BridgeCut`.
@@ -499,10 +500,11 @@ with sbx.open_port(8000) as stream:
 | `close()` | `None` | End the connection. |
 | `raw` | `socket.socket` | The socket under the stream, for code that takes one. |
 
-`end_input()` works over an HTTPS daemon as well.
+`end_input()` of the sync client works over an HTTPS daemon as well.
 The write side of the socket under TLS is what ends, and the TLS session stays.
 So the rest of the answer arrives as the bytes of the port.
 `sendall` after `end_input()` raises `BoxforkError`: the write side is gone, and the bytes reach nothing.
+The async client raises over HTTPS; see [Ports in the async client](#ports-in-the-async-client).
 
 `recv` gives `b""` at the end of the stream of the program in the sandbox.
 That is the one end which means that the answer is whole.
@@ -560,11 +562,32 @@ The differences:
 - `recv`, `sendall` and `close` are coroutines. Use `await`.
 - `end_input()` is not a coroutine: it is one system call and nothing waits for its answer.
 - `raw` of `AsyncPortStream` is the reader and the writer of `asyncio`, as `(reader, writer)`.
+- The end of an input needs an `http://` daemon. See below.
 
 A bridge of the async client opens a connection of its own.
 It takes no connection of the set that the client shares, which `BOXFORK_MAX_CONNECTIONS` bounds,
 so a bridge that lasts for hours starves no other call.
 The number of bridges at one time is bounded by nothing but the limits of the machine.
+
+#### The end of an input over HTTPS
+
+`asyncio` has no end of a write side under TLS, so the async client gives none:
+
+- `AsyncPortStream.end_input()` raises `BoxforkError` over HTTPS, and the bridge stays as it was.
+  The message says what to use instead.
+- `AsyncPortForward` does not pass the end of a local client's input on over HTTPS.
+  It stops reading that local client and keeps the bridge open.
+  The bytes that arrived are all out, and the answer of the port still reaches the local client.
+  A program that answers only at the end of its input does not answer such a client.
+
+Use the sync client for a program of that kind over HTTPS.
+A protocol with a length or a terminator of its own, as HTTP and a WebSocket have, needs no end of an input at all.
+
+The reason is `asyncio` itself.
+Its TLS transport cannot write an end of a stream.
+The transport under it holds records that the TLS layer did not give it yet, so an end written there cuts those records off.
+The program in the sandbox then reads a clean end of an input that is short of its last bytes, and nothing says so.
+The async client loses no byte because it writes no such end.
 
 ### Limits of the two calls
 

@@ -30,7 +30,7 @@ from typing import (Any, Awaitable, Callable, Dict, Generator, Iterable, List, M
                     Tuple, Union)
 
 from . import _api
-from ._ahttp import AsyncConnection, Cut, PortTransport, callback
+from ._ahttp import AsyncConnection, Cut, callback
 from ._api import (GPU, CommandResult, Entry, Mount, PoolFields, PortForwardFields, SandboxInfo, SnapshotFields,
                    VolumeFields)
 from .errors import BoxforkError, NotFound
@@ -252,9 +252,9 @@ class AsyncPortStream:
     :attr:`raw` is the reader and the writer of asyncio under it.
     """
 
-    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
-                 transport: PortTransport):
-        self._reader, self._writer, self._transport = reader, writer, transport
+    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+        self._reader, self._writer = reader, writer
+        self._ended = False
 
     @property
     def raw(self) -> Tuple[asyncio.StreamReader, asyncio.StreamWriter]:
@@ -275,7 +275,7 @@ class AsyncPortStream:
 
     async def sendall(self, data: bytes) -> None:
         """Send every byte of ``data`` to the port."""
-        if self._transport.ended:
+        if self._ended:
             raise BoxforkError("the input of this bridge ended, so nothing more goes to the port of the sandbox")
         self._writer.write(data)
         await self._writer.drain()
@@ -284,13 +284,16 @@ class AsyncPortStream:
         """Say that nothing more follows. The program in the sandbox reads
         the end of its input and can still answer.
 
-        It works over HTTPS as well: the write side of the connection under
-        TLS is what ends, so the rest of the answer still arrives."""
-        self._transport.end_input()
+        Over HTTPS it raises :class:`~boxfork.BoxforkError`: asyncio has no
+        end of a write side under TLS, and the bridge is left as it was.
+        The sync client ends the input over HTTPS as well."""
+        if not self._ended:
+            _end_input(self._writer)
+            self._ended = True
 
     async def close(self) -> None:
         """End the connection."""
-        _end_stream(self._writer, self._transport)
+        _drop(self._writer)
         with contextlib.suppress(Exception):
             await self._writer.wait_closed()
 
@@ -336,7 +339,7 @@ class AsyncPortForward(PortForwardFields):
         if task is not None:
             self._carrying.add(task)
         try:
-            reader, writer, bridge = await self._conn.open_port(self.sandbox_id, self.port)
+            reader, writer = await self._conn.open_port(self.sandbox_id, self.port)
         except Exception as e:
             # A listener cannot raise into the caller. The local client
             # learns from the closed connection, and last_error says why.
@@ -356,11 +359,11 @@ class AsyncPortForward(PortForwardFields):
         # is over: last_error says what happened to the last connection.
         self._last_error = None
         if self._closed:
-            _end_stream(writer, bridge)
+            _drop(writer)
             local.close()
             return
         self._writers += [writer, local]
-        to_port = asyncio.create_task(_pour(local_reader, writer, end=bridge))
+        to_port = asyncio.create_task(_pour(local_reader, writer, end=True))
         try:
             # What the port sent, to the local client.
             ended = await _pour(reader, local)
@@ -385,13 +388,13 @@ class AsyncPortForward(PortForwardFields):
             # The bridge is read to its end, so every byte of the port is
             # out and it ends here: a writer that waits in a write to it is
             # freed by that.
-            _end_stream(writer, bridge)
+            _drop(writer)
             if not cut:
                 with contextlib.suppress(asyncio.TimeoutError, OSError):
                     await asyncio.wait_for(asyncio.shield(to_port), _api.FORWARD_LINGER)
         finally:
             to_port.cancel()
-            _end_stream(writer, bridge)
+            _drop(writer)
             with contextlib.suppress(OSError):
                 local.close()
             self._writers = [kept for kept in self._writers if kept is not writer and kept is not local]
@@ -457,22 +460,41 @@ class _Forwarding:
             await self._forward.close()
 
 
-def _end_stream(writer: asyncio.StreamWriter, transport: Optional[PortTransport] = None) -> None:
-    """End a stream of asyncio.
+def _end_input(writer: asyncio.StreamWriter) -> None:
+    """End the write side of a bridge, so that the program in the sandbox
+    reads the end of its input and can still answer.
 
-    A bridge whose input has ended is dropped and not closed: the goodbye
-    of TLS is a write, and a bridge in that state has no write side left to
-    put it on.
+    Over HTTPS it raises instead. asyncio has no end of a write side under
+    TLS: its TLS transport cannot write one, and the transport under it
+    holds records that the TLS layer has not handed it yet, so an end
+    written there cuts those records off. The program in the sandbox would
+    read a clean end of an input that is short of its last bytes, and
+    nothing would say so. The write side is left as it is, and the bridge
+    goes on.
     """
-    if transport is not None and transport.ended:
-        writer.transport.abort()
-        return
+    if not writer.can_write_eof():
+        raise BoxforkError(
+            "end_input is not available over HTTPS with the async client: asyncio cannot end the write side "
+            "of a connection under TLS. Use the sync client, which does, or a protocol with a length or a "
+            "terminator of its own, or an http:// daemon")
+    writer.write_eof()
+
+
+def _drop(writer: asyncio.StreamWriter) -> None:
+    """Drop a bridge: the connection goes and nothing of TLS is written.
+
+    An ordinary close of a stream over TLS writes the goodbye of TLS and
+    waits for the daemon's own, and the daemon sends that only when the
+    program in the sandbox closes its side. A program that holds its side
+    open, as a server of a WebSocket does, would hold the close for the
+    shutdown timeout of asyncio. The sync client's close does not wait
+    either.
+    """
     with contextlib.suppress(OSError, RuntimeError):
-        writer.close()
+        writer.transport.abort()
 
 
-async def _pour(src: asyncio.StreamReader, dst: asyncio.StreamWriter, *,
-                end: Optional[PortTransport] = None) -> Optional[BaseException]:
+async def _pour(src: asyncio.StreamReader, dst: asyncio.StreamWriter, *, end: bool = False) -> Optional[BaseException]:
     """Bytes from one stream to the other, until the first one ends.
 
     What comes back is the failure of the first stream, or None where it
@@ -481,12 +503,17 @@ async def _pour(src: asyncio.StreamReader, dst: asyncio.StreamWriter, *,
     the one thing a raw stream says that is not an end of a stream, and
     only the first stream's own reset is that.
 
-    ``end`` is the bridge whose write side the end of the first stream
-    passes on to, for the way from the local client to the port: the
-    program in the sandbox reads the end of its input and can still answer
-    after it. That way also goes on reading, and drops the bytes, once the
-    bridge no longer takes them, because a close while input is unread is a
-    reset on the other side, which drops the last of the answer.
+    ``end`` passes the end of the first stream on to the write side of the
+    second one, for the way from the local client to the port: the program
+    in the sandbox reads the end of its input and can still answer after
+    it. Over HTTPS there is no such end to pass on (see :func:`_end_input`),
+    and this stops reading the local client and leaves the bridge open: the
+    bytes that arrived are all out, and the answer of the port still
+    reaches the local client.
+
+    That way also goes on reading, and drops the bytes, once the bridge no
+    longer takes them, because a close while input is unread is a reset on
+    the other side, which drops the last of the answer.
     """
     gone = False
     try:
@@ -500,14 +527,14 @@ async def _pour(src: asyncio.StreamReader, dst: asyncio.StreamWriter, *,
                 dst.write(piece)
                 await dst.drain()
             except (OSError, RuntimeError):
-                if end is None:
+                if not end:
                     return None
                 gone = True
     except (OSError, asyncio.IncompleteReadError) as e:
         return e
-    if end is not None and not gone:
+    if end and not gone and dst.can_write_eof():
         with contextlib.suppress(OSError, RuntimeError):
-            end.end_input()
+            dst.write_eof()
     return None
 
 

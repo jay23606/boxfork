@@ -948,10 +948,13 @@ Decision 24 made a terminal session, which is the closest relative: one exec of 
   The daemon reads it and drops it until the client closes its own side or 10 seconds pass, as a terminal session does (decision 24).
   A close while input is unread is a reset on the other side.
   That reset drops the last of an answer that the client did not read yet.
-- **The end of an input goes under TLS.**
+- **The end of an input goes under TLS, and the async client of Python has none.**
   A client of HTTPS shuts the write side of the socket under TLS down and reads on.
   TLS has no half-close of its own in the standard library of Python or of Go.
   The daemon reads the end of the stream under TLS as the end of an input, at a boundary of a record.
+  The CLI, the Go client and the sync client of Python do this.
+  `asyncio` gives no way to do it, so the async client of Python refuses the call over HTTPS.
+  [reference/python-sdk.md](reference/python-sdk.md#the-end-of-an-input-over-https) gives that limit.
 - The bridge follows the rules of a session.
   It wakes a suspended sandbox, and it keeps the sandbox from a suspension while it is open.
   The timeout of the sandbox ends it, and a kill or a reset ends it.
@@ -1001,6 +1004,12 @@ Decision 24 made a terminal session, which is the closest relative: one exec of 
 - **A bridge of the async client of Python takes no connection of the set that decision 22 bounds.**
   It opens a connection of its own, so a bridge that lasts for hours starves no other call.
   The number of bridges is bounded by nothing but the limits of the machine.
+- **The async client of Python ends no input over HTTPS.**
+  `asyncio` holds records of TLS that the transport under its TLS layer did not get yet, and that layer writes no end of a stream.
+  An end written on the transport under it cuts those records off, and the program reads an input that is not whole.
+  So the call raises over HTTPS, and a forward of the async client does not pass the end of a local client's input on.
+  The bridge stays open and loses no byte.
+  A program that answers only at the end of its input needs the sync client over HTTPS.
 - **The helper of a bridge needs the hangup.** The helper waits in its read of the port, so the end of the daemon's stream does not always end it.
   The daemon sends `SIGHUP` to the mark of the bridge, as it does for a terminal session.
 - **TCP only.** A port of UDP is not reached. OpenEnv needs none.
