@@ -1746,6 +1746,26 @@ class TestPorts(Base):
                 time.sleep(0.02)
             self.assertIsInstance(f.last_error, BridgeCut)
 
+    def test_the_end_of_a_bridge_reaches_the_client_at_once(self):
+        """The daemon ends its write side before it reads the rest away.
+
+        A trainer reads an answer to the end of a stream for each step it
+        takes. A daemon that ended its write side only when it stopped
+        reading what the client sends would hold each of those steps for
+        the ten seconds of that read.
+        """
+        page = InTheSandbox(self, _page)
+        with self.Sandbox.create() as sbx:
+            with sbx.open_port(page.port) as stream:
+                # No end of the input: the daemon goes on reading this
+                # client while it ends its own side.
+                stream.sendall(b"GET /page HTTP/1.0\r\n\r\n")
+                started = time.monotonic()
+                answer = answer_of(self, stream)
+                spent = time.monotonic() - started
+        self.assertIn(b"hello from the sandbox", answer)
+        self.assertLess(spent, 5.0, "the end of the stream came %.1f s after the answer" % spent)
+
     def test_a_program_that_resets_its_connection_is_not_an_ordinary_end(self):
         """The program did not close its side, so the answer is not whole.
 
