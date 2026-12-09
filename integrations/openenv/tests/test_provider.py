@@ -246,6 +246,75 @@ class TestTheWaitForTheEnvironment(Base):
         self.assertIn("***", said)
 
 
+class TestWhatAWaitThatDoesNotEndWellLeaves(Base):
+    """A wait that does not reach a ready server leaves no sandbox.
+
+    OpenEnv answers a start that raised an `Exception` by calling
+    `stop_container`. A `KeyboardInterrupt` and every other `BaseException`
+    go past that, and the wait is where the time of a start goes: 6 to 15
+    seconds for each environment. An example writes `BoxforkProvider()`
+    inline, so the caller holds no handle to kill the sandbox with, and it
+    would stay for the whole timeout, four hours by default.
+    """
+
+    def interrupt_the_poll(self, kind=KeyboardInterrupt):
+        """Make the next poll of `/health` raise, as Ctrl-C does."""
+        def pressed(url, timeout=5.0):
+            raise kind("the user pressed Ctrl-C")
+        real = bo.provider.answers_200
+        bo.provider.answers_200 = pressed
+        self.addCleanup(setattr, bo.provider, "answers_200", real)
+
+    def test_an_interrupt_while_the_provider_waits_leaves_no_sandbox(self):
+        provider, base_url = self.starting("sick")
+        sandbox_id = provider.sandbox_id
+        self.assertIn(sandbox_id, sandbox_ids())
+        self.interrupt_the_poll()
+        with self.assertRaises(KeyboardInterrupt):
+            provider.wait_for_ready(base_url, timeout_s=60)
+        self.assertNotIn(sandbox_id, sandbox_ids(),
+                         "the sandbox of a wait that was interrupted must go")
+        with self.assertRaises(RuntimeError):
+            provider.sandbox
+
+    def test_an_exit_of_the_program_while_the_provider_waits_leaves_no_sandbox(self):
+        provider, base_url = self.starting("sick")
+        sandbox_id = provider.sandbox_id
+        self.interrupt_the_poll(SystemExit)
+        with self.assertRaises(SystemExit):
+            provider.wait_for_ready(base_url, timeout_s=60)
+        self.assertNotIn(sandbox_id, sandbox_ids())
+
+    def test_a_wait_that_runs_out_of_time_leaves_no_sandbox(self):
+        provider, base_url = self.starting("sick")
+        sandbox_id = provider.sandbox_id
+        with self.assertRaises(TimeoutError):
+            provider.wait_for_ready(base_url, timeout_s=2)
+        self.assertNotIn(sandbox_id, sandbox_ids())
+
+    def test_a_wait_for_a_server_that_stopped_leaves_no_sandbox(self):
+        port = free_port()
+        provider = bo.BoxforkProvider(image="python:3.12", port=port,
+                                      cmd="echo 'no module named torch' >&2; exit 1")
+        self.addCleanup(provider.stop_container)
+        base_url = provider.start_container()
+        sandbox_id = provider.sandbox_id
+        with self.assertRaises(bo.ServerDied):
+            provider.wait_for_ready(base_url, timeout_s=60)
+        self.assertNotIn(sandbox_id, sandbox_ids())
+
+    def test_the_local_port_of_an_interrupted_wait_is_gone_too(self):
+        """The forward goes with the sandbox, so nothing of this machine is
+        left listening."""
+        provider, base_url = self.starting("sick")
+        address = address_of(base_url)
+        self.interrupt_the_poll()
+        with self.assertRaises(KeyboardInterrupt):
+            provider.wait_for_ready(base_url, timeout_s=60)
+        with self.assertRaises(OSError):
+            socket.create_connection(address, timeout=5).close()
+
+
 class TestWhatTheProviderLeaves(Base):
     """A provider that stops, or that fails, leaves no sandbox."""
 

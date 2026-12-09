@@ -526,6 +526,13 @@ class BoxforkProvider(ContainerProvider):
         The request goes to the local address of the forward, thus through
         the bridge and the helper into the sandbox.
 
+        **Any exit but a ready server kills the sandbox and closes the
+        forward**: a timeout, a server that stopped, and a `KeyboardInterrupt`
+        of the user. Thus a run that stops leaves nothing. A caller that
+        wants the sandbox after a failure reads the message, which holds the
+        last lines of the output of the server, because the sandbox is gone
+        by then.
+
         Args:
             base_url: The address that :meth:`start_container` returned.
             timeout_s: Seconds to wait. None uses `ready_timeout` of the
@@ -537,6 +544,25 @@ class BoxforkProvider(ContainerProvider):
             TimeoutError: The server runs, and `/health` did not answer 200
                 in time. The message holds the last lines of its output.
         """
+        try:
+            self._wait_until_ready(base_url, timeout_s)
+        except BaseException:
+            # OpenEnv answers an `Exception` of its own start with
+            # stop_container, and nothing else. A `KeyboardInterrupt` or a
+            # `SystemExit` goes past that, and the wait is where the seconds
+            # of a start go, so an interrupt of the user usually lands here.
+            # Every example writes `BoxforkProvider()` inline, so the caller
+            # holds no handle, and the sandbox would keep its memory and its
+            # cores for the whole timeout, four hours by default.
+            #
+            # stop_container kills in a `finally`, so the sandbox goes even
+            # when the close of the forward fails, and Python keeps the first
+            # failure as the context of a failure of the cleanup.
+            self.stop_container()
+            raise
+
+    def _wait_until_ready(self, base_url: str, timeout_s: Optional[float]) -> None:
+        """Poll `/health` until it answers 200. See :meth:`wait_for_ready`."""
         timeout_s = self._ready_timeout if timeout_s is None else timeout_s
         health = base_url.rstrip("/") + "/health"
         deadline = time.monotonic() + timeout_s

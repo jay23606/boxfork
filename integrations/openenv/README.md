@@ -52,7 +52,9 @@ finally:
 ```
 
 `close()` of the client, and the end of a `with` block, kill the sandbox.
-A failure of the start kills it too, so a run that stops leaves nothing.
+A start that fails kills it too, and so does a wait that ends in a timeout, in a server that stopped, or in Ctrl-C.
+One end is beyond a provider: a run that `SIGKILL` stops runs no code of its own, so its sandboxes stay until their `timeout` ends them, four hours by default.
+Give `timeout` a shorter life for a run that you may have to kill that way.
 
 ## Many environments at the same time
 
