@@ -32,8 +32,8 @@ import urllib.request
 import weakref
 from typing import Any, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Tuple, Union
 
-from ._api import (REDIRECTS, Request, api_error, content_length, cut_answer, not_the_daemon, redirect_refused,
-                   unreachable_message)
+from ._api import (REDIRECTS, Request, api_error, content_length, cut_answer, head_read, not_the_daemon, parse_head,
+                   port_opened, port_path, ports_need_no_proxy, redirect_refused, unreachable_message, upgrade_head)
 from ._http import is_local, settings
 from .errors import BoxforkError, DaemonUnreachable
 
@@ -467,3 +467,45 @@ class AsyncConnection:
     async def send(self, req: Request) -> Any:
         """Send a request of :mod:`._api` and return its JSON answer."""
         return await self.call(req.method, req.path, query=req.query, json_body=req.json_body)
+
+
+    async def open_port(self, sandbox_id: str, port: int) -> Tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        """A connected stream to a port of a sandbox, through the daemon.
+
+        The answer of the daemon is read here, so a port that nothing
+        listens on raises before any stream comes back. The bridge takes no
+        connection of the shared set: it lasts as long as its client needs
+        the port.
+        """
+        ports_need_no_proxy(self.url)
+        o = self.origin
+        try:
+            reader, writer = await asyncio.open_connection(o.host, o.port,
+                                                           ssl=_tls_context() if o.scheme == "https" else None)
+        except (OSError, asyncio.TimeoutError) as e:  # not an OSError before Python 3.11
+            raise DaemonUnreachable(unreachable_message(self.url, e)) from None
+        try:
+            writer.write(upgrade_head(self._prefix + port_path(sandbox_id, port), self.host_header, self.api_key))
+            await writer.drain()
+            # The head is read one byte at a time, so that nothing of the
+            # stream that follows it is read: the bytes after it are the
+            # bytes of the port.
+            raw = b""
+            while not head_read(raw):
+                raw += await reader.readexactly(1)
+            status, reason, headers, length = parse_head(self.url, raw)
+            body = b""
+            if status != 101:
+                body = await reader.read(min(length, 1 << 20) if length is not None else 1 << 20)
+        except (OSError, asyncio.IncompleteReadError) as e:
+            writer.close()
+            raise DaemonUnreachable(unreachable_message(self.url, e)) from None
+        except BaseException:
+            writer.close()
+            raise
+        try:
+            port_opened(self.url, status, reason, headers, body)
+        except BaseException:
+            writer.close()
+            raise
+        return reader, writer

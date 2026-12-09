@@ -19,6 +19,7 @@ import time
 import urllib.parse
 from dataclasses import dataclass, field
 from datetime import datetime
+import urllib.request
 from typing import (Any, BinaryIO, Callable, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Sequence,
                     Tuple, Union)
 
@@ -55,6 +56,11 @@ def _quote(name: str) -> str:
 
 def sandbox_path(sandbox_id: str, rest: str = "") -> str:
     return "/v1/sandboxes/" + _quote(sandbox_id) + rest
+
+
+def is_local(url: str) -> bool:
+    """Whether the address is a daemon on this machine."""
+    return urllib.parse.urlsplit(url).hostname in ("localhost", "127.0.0.1", "::1")
 
 
 # ---- errors ----
@@ -719,3 +725,145 @@ def upload_body(f: BinaryIO, size: int, local_path: str) -> Iterator[bytes]:
         raise BoxforkError(f"{local_path} changed size during the upload: it had {size} bytes, now it has more")
     if held:
         yield held
+
+
+# ---- ports ----
+
+# A port bridge is an open connection to a port of a sandbox. The daemon
+# answers 101 and the connection then carries the bytes of that port in both
+# directions, with nothing of the bridge itself in them. The two clients
+# read and write that connection in their own way, and everything that is
+# not input or output is here.
+
+#: What the connection of a port bridge becomes.
+PORT_UPGRADE = "boxfork-port"
+
+#: The bytes of a port that a forward carries at one time.
+PORT_PIECE = 1 << 16
+
+#: The most of the head of an answer that a client reads.
+MAX_HEAD = 16 << 10
+
+#: How long a forward reads away what a local client still sends, once the
+#: program in the sandbox closed its side. A close while input is unread is
+#: a reset on the other side, and a reset drops the last of the answer.
+FORWARD_LINGER = 10.0
+
+
+def check_port(port: Any, what: str = "the port of the sandbox", least: int = 1) -> int:
+    """The port, or an error that says what a port is. ``least`` is 0 for a
+    local port, where zero asks for a free one."""
+    if isinstance(port, bool) or not isinstance(port, int) or not least <= port <= 65535:
+        free = ", or 0 for a free port" if least == 0 else ""
+        raise BoxforkError(f"{what} is {port!r}; it is a whole number from 1 to 65535{free}")
+    return port
+
+
+def port_path(sandbox_id: str, port: int) -> str:
+    """The route of a port of a sandbox."""
+    return sandbox_path(sandbox_id, "/ports/" + str(check_port(port)))
+
+
+def upgrade_head(target: str, host_header: str, api_key: str) -> bytes:
+    """The request that opens a port bridge, as the bytes to send."""
+    return (f"POST {target} HTTP/1.1\r\n"
+            f"Host: {host_header}\r\n"
+            f"Authorization: Bearer {api_key}\r\n"
+            f"User-Agent: boxfork-python\r\n"
+            "Connection: Upgrade\r\n"
+            f"Upgrade: {PORT_UPGRADE}\r\n"
+            "Content-Length: 0\r\n\r\n").encode("latin-1")
+
+
+def head_read(raw: bytes) -> bool:
+    """Whether the head of the answer is complete. A client reads the head
+    one byte at a time, so that it reads nothing of the stream that follows
+    it: a connection keeps no bytes that were read too soon."""
+    if len(raw) > MAX_HEAD:
+        raise BoxforkError(f"the daemon sent more than {MAX_HEAD} bytes of headers and no end of them")
+    return raw.endswith(b"\r\n\r\n") or raw.endswith(b"\n\n")
+
+
+def parse_head(url: str, raw: bytes) -> Tuple[int, str, Dict[str, str], Optional[int]]:
+    """The status, the reason, the headers and the Content-Length of an
+    answer. The names of the headers come back in lower case."""
+    lines = raw.decode("latin-1").replace("\r\n", "\n").strip("\n").split("\n")
+    parts = lines[0].split(None, 2)
+    if len(parts) < 2 or not parts[0].startswith("HTTP/") or not parts[1].isdigit():
+        raise not_the_daemon(url, repr(lines[0][:80]))
+    headers: Dict[str, str] = {}
+    for line in lines[1:]:
+        name, _, value = line.partition(":")
+        headers[name.strip().lower()] = value.strip()
+    return int(parts[1]), parts[2] if len(parts) > 2 else "", headers, content_length(url, headers.get("content-length"))
+
+
+def port_opened(url: str, status: int, reason: str, headers: Mapping[str, str], body: bytes) -> None:
+    """Checks the answer of the upgrade, and raises for anything that is
+    not an open bridge.
+
+    The daemon answers before it hands the connection over, so a port that
+    nothing listens on is an error of the API here, with its code, and never
+    a connection that answers nothing.
+    """
+    if status in REDIRECTS:
+        raise redirect_refused(status, url, headers.get("location", ""))
+    if status != 101:
+        raise api_error(status, reason, body)
+    if headers.get("upgrade", "").lower() != PORT_UPGRADE:
+        raise not_the_daemon(url, f"it answered 101 and upgraded to {headers.get('upgrade', '')!r}")
+
+
+def ports_need_no_proxy(url: str) -> None:
+    """A port bridge goes to the daemon itself. An HTTP proxy named for
+    that address is refused here, with what to do: the bridge is one
+    connection that lasts, and a proxy for it is not proven."""
+    if is_local(url) or urllib.request.proxy_bypass(urllib.parse.urlsplit(url).netloc):
+        return
+    scheme = urllib.parse.urlsplit(url).scheme
+    proxy = urllib.request.getproxies().get(scheme, "")
+    if proxy:
+        raise BoxforkError(
+            f"a connection to a port of a sandbox does not go through the HTTP proxy for {scheme} that this machine "
+            f"names ({proxy}); open the bridge from a machine that reaches {url} without a proxy, or add that address "
+            "to the no_proxy variable of the environment")
+
+
+class PortForwardFields:
+    """What a forward of a port is, for the sync and the async client.
+
+    A forward listens on a port of this machine and gives each connection
+    it takes to a port inside a sandbox.
+    """
+
+    #: The sandbox whose port this reaches.
+    sandbox_id: str
+    #: The port inside the sandbox.
+    port: int
+    #: The local address and the local port that the listener took.
+    host: str
+    local_port: int
+
+    #: The failure of the last local connection that could not be given a
+    #: bridge, or None. A listener cannot raise into the caller, so the
+    #: local connection is closed and the reason is kept here.
+    _last_error: Optional[BaseException] = None
+
+    @property
+    def last_error(self) -> Optional[BaseException]:
+        """Why the last local connection got no bridge, or None."""
+        return self._last_error
+
+    @property
+    def address(self) -> Tuple[str, int]:
+        """The local address, as (host, port)."""
+        return (self.host, self.local_port)
+
+    @property
+    def url(self) -> str:
+        """The local address as an HTTP address, for a client that takes one."""
+        host = f"[{self.host}]" if ":" in self.host else self.host
+        return f"http://{host}:{self.local_port}"
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}({self.url} -> port {self.port} of {self.sandbox_id})"

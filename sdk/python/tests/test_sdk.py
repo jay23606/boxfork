@@ -19,6 +19,7 @@ import threading
 import time
 import types
 import unittest
+import urllib.request
 from unittest import mock
 import warnings
 
@@ -1245,6 +1246,188 @@ class TestToolkitRules(Base):
                 self.assertIn(r.code, ("", "closed", "sandbox_not_found"), r.text)
 
 
+class InTheSandbox:
+    """A program on a port that a sandbox of the test server reaches. The
+    engine of that server runs the helper in its own process, on this
+    machine, so a port of this machine is a port of the sandbox."""
+
+    def __init__(self, test, serve):
+        self._sock = socket.create_server(("127.0.0.1", 0))
+        self.port = self._sock.getsockname()[1]
+        self._serve = serve
+        test.addCleanup(self._sock.close)
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def _loop(self):
+        while True:
+            try:
+                conn, _addr = self._sock.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._one, args=(conn,), daemon=True).start()
+
+    def _one(self, conn):
+        try:
+            self._serve(conn)
+        finally:
+            conn.close()
+
+
+def _echo(conn):
+    while True:
+        piece = conn.recv(65536)
+        if not piece:
+            return
+        conn.sendall(piece)
+
+
+def _page(conn):
+    """An HTTP answer, as a program in a sandbox gives one."""
+    head = b""
+    while b"\r\n\r\n" not in head:
+        piece = conn.recv(65536)
+        if not piece:
+            return
+        head += piece
+    body = b"hello from the sandbox"
+    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(body) + body)
+
+
+def free_port():
+    """A port of this machine that nothing listens on."""
+    with socket.create_server(("127.0.0.1", 0)) as sock:
+        return sock.getsockname()[1]
+
+
+class TestPorts(Base):
+    def test_a_forward_gives_a_local_port_to_a_port_of_the_sandbox(self):
+        """Anything that speaks to the local address speaks to the port in the sandbox."""
+        page = InTheSandbox(self, _page)
+        with self.Sandbox.create() as sbx:
+            with sbx.forward(page.port) as f:
+                self.assertEqual(f.address[0], "127.0.0.1")
+                self.assertNotEqual(f.address[1], 0)
+                self.assertEqual(f.url, "http://127.0.0.1:%d" % f.address[1])
+                self.assertEqual(f.port, page.port)
+                with urllib.request.urlopen(f.url + "/reset", timeout=30) as res:
+                    self.assertEqual(res.read(), b"hello from the sandbox")
+                # A second request opens a bridge of its own.
+                with urllib.request.urlopen(f.url + "/step", timeout=30) as res:
+                    self.assertEqual(res.read(), b"hello from the sandbox")
+                self.assertIsNone(f.last_error)
+                address = f.address
+            # The forward is closed, so the local port is gone with it.
+            with self.assertRaises(OSError):
+                socket.create_connection(address, timeout=5).close()
+
+    def test_a_forward_takes_the_local_port_it_is_given(self):
+        echo = InTheSandbox(self, _echo)
+        want = free_port()
+        with self.Sandbox.create() as sbx:
+            with sbx.forward(echo.port, local_port=want) as f:
+                self.assertEqual(f.address, ("127.0.0.1", want))
+                with socket.create_connection(f.address, timeout=30) as sock:
+                    sock.sendall(b"ping")
+                    self.assertEqual(sock.recv(4), b"ping")
+
+    def test_a_forward_of_a_port_with_nothing_on_it_says_why(self):
+        """A listener cannot raise into the caller, so the local connection
+        is closed and last_error says what the daemon answered."""
+        closed = free_port()
+        with self.Sandbox.create() as sbx:
+            with sbx.forward(closed) as f:
+                with socket.create_connection(f.address, timeout=30) as sock:
+                    sock.settimeout(30)
+                    self.assertEqual(sock.recv(16), b"")
+                for _ in range(500):
+                    if f.last_error is not None:
+                        break
+                    time.sleep(0.02)
+                self.assertIsInstance(f.last_error, APIError)
+                self.assertEqual(f.last_error.code, "port_closed")
+
+    def test_one_open_connection_to_a_port_of_the_sandbox(self):
+        echo = InTheSandbox(self, _echo)
+        with self.Sandbox.create() as sbx:
+            with sbx.open_port(echo.port) as stream:
+                stream.sendall(b"0123456789")
+                got = b""
+                while len(got) < 10:
+                    piece = stream.recv()
+                    self.assertNotEqual(piece, b"")
+                    got += piece
+                self.assertEqual(got, b"0123456789")
+                self.assertIsNotNone(stream.raw)
+
+    def test_the_end_of_the_input_leaves_the_answer_of_the_port(self):
+        def read_all_then_answer(conn):
+            got = b""
+            while True:
+                piece = conn.recv(65536)
+                if not piece:
+                    break
+                got += piece
+            conn.sendall(b"read %d bytes" % len(got))
+
+        port = InTheSandbox(self, read_all_then_answer).port
+        with self.Sandbox.create() as sbx:
+            with sbx.open_port(port) as stream:
+                stream.sendall(b"0123456789")
+                stream.end_input()
+                got = b""
+                while True:
+                    piece = stream.recv()
+                    if not piece:
+                        break
+                    got += piece
+                self.assertEqual(got, b"read 10 bytes")
+
+    def test_a_port_with_nothing_on_it_is_an_error_with_a_code(self):
+        closed = free_port()
+        with self.Sandbox.create() as sbx:
+            with self.assertRaises(APIError) as raised:
+                sbx.open_port(closed)
+            self.assertEqual(raised.exception.code, "port_closed")
+            self.assertIn(str(closed), str(raised.exception))
+
+    def test_a_port_that_is_not_a_port_is_refused_before_any_request(self):
+        with self.Sandbox.create() as sbx:
+            for port in (0, -1, 65536, "8000", 8000.0, True, None):
+                with self.assertRaises(BoxforkError, msg=repr(port)):
+                    sbx.open_port(port)
+                with self.assertRaises(BoxforkError, msg=repr(port)):
+                    sbx.forward(port)
+            for local in (-1, 65536, "8080"):
+                with self.assertRaises(BoxforkError, msg=repr(local)):
+                    sbx.forward(8000, local_port=local)
+
+    def test_a_bridge_to_a_sandbox_that_is_gone_says_so(self):
+        sbx = self.Sandbox.create()
+        sbx.kill()
+        with self.assertRaises(NotFound):
+            sbx.open_port(8000)
+
+    def test_many_connections_to_one_port_work_at_once(self):
+        """A trainer opens one for each environment it drives."""
+        echo = InTheSandbox(self, _echo)
+        many = 16
+        with self.Sandbox.create() as sbx:
+            streams = [sbx.open_port(echo.port) for _ in range(many)]
+            try:
+                for i, stream in enumerate(streams):
+                    stream.sendall(b"stream-%02d" % i)
+                for i, stream in enumerate(streams):
+                    got = b""
+                    while len(got) < 9:
+                        piece = stream.recv()
+                        self.assertNotEqual(piece, b"")
+                        got += piece
+                    self.assertEqual(got, b"stream-%02d" % i)
+            finally:
+                for stream in streams:
+                    stream.close()
+
+
 class TestTransport(Base):
     """What goes over the wire, the same for both clients."""
 
@@ -1334,7 +1517,7 @@ class TestTransport(Base):
 
 #: The classes that run against both clients.
 CONTRACT = [TestCommands, TestFiles, TestLifecycle, TestReset, TestTheKeyGoesNowhereElse, TestBytesAndModes,
-            TestTransport]
+            TestPorts, TestTransport]
 for _cls in CONTRACT:
     globals()[_cls.__name__ + "Async"] = type(_cls.__name__ + "Async", (_cls,), {"client": "async"})
 del _cls  # else the loader finds the last class a second time under this name

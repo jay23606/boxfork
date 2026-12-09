@@ -26,15 +26,17 @@ import asyncio
 import contextlib
 import inspect
 import time
-from typing import Any, Awaitable, Callable, Dict, Generator, Iterable, List, Mapping, Optional, Sequence, Union
+from typing import (Any, Awaitable, Callable, Dict, Generator, Iterable, List, Mapping, Optional, Sequence,
+                    Tuple, Union)
 
 from . import _api
 from ._ahttp import AsyncConnection, Cut, callback
-from ._api import GPU, CommandResult, Entry, Mount, PoolFields, SandboxInfo, SnapshotFields, VolumeFields
+from ._api import (GPU, CommandResult, Entry, Mount, PoolFields, PortForwardFields, SandboxInfo, SnapshotFields,
+                   VolumeFields)
 from .errors import BoxforkError, NotFound
 
 __all__ = ["AsyncSandbox", "AsyncSnapshot", "AsyncVolume", "AsyncPool", "AsyncCommands", "AsyncFiles",
-           "gpus", "host_info"]
+           "AsyncPortForward", "AsyncPortStream", "gpus", "host_info"]
 
 
 class AsyncCommands:
@@ -237,6 +239,194 @@ class AsyncPool(PoolFields):
         await self._conn.send(_api.delete_pool(self.id))
 
 
+class AsyncPortStream:
+    """One open connection to a port of a sandbox, for asyncio.
+
+    It has the calls of :class:`boxfork.sandbox.PortStream`, awaited::
+
+        async with await sandbox.open_port(8000) as stream:
+            await stream.sendall(b"GET / HTTP/1.0\\r\\n\\r\\n")
+            stream.end_input()
+            print(await stream.recv())
+
+    :attr:`raw` is the reader and the writer of asyncio under it.
+    """
+
+    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+        self._reader, self._writer = reader, writer
+
+    @property
+    def raw(self) -> Tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        """The reader and the writer of asyncio under the stream."""
+        return (self._reader, self._writer)
+
+    async def recv(self, size: int = _api.PORT_PIECE) -> bytes:
+        """Up to ``size`` bytes of what the port sent; b"" at its end."""
+        return await self._reader.read(size)
+
+    async def sendall(self, data: bytes) -> None:
+        """Send every byte of ``data`` to the port."""
+        self._writer.write(data)
+        await self._writer.drain()
+
+    def end_input(self) -> None:
+        """Say that nothing more follows. The program in the sandbox reads
+        the end of its input and can still answer."""
+        with contextlib.suppress(OSError, RuntimeError, NotImplementedError):
+            self._writer.write_eof()
+
+    async def close(self) -> None:
+        """End the connection."""
+        self._writer.close()
+        with contextlib.suppress(Exception):
+            await self._writer.wait_closed()
+
+    async def __aenter__(self) -> "AsyncPortStream":
+        return self
+
+    async def __aexit__(self, *exc: Any) -> None:
+        await self.close()
+
+    def __repr__(self) -> str:
+        return f"AsyncPortStream({self._writer!r})"
+
+
+class AsyncPortForward(PortForwardFields):
+    """A port of a sandbox that this machine reaches on a local port, for asyncio.
+
+    It listens on 127.0.0.1 with a task of its own and gives each
+    connection it takes to the port inside the sandbox, over a bridge of
+    its own. See :class:`boxfork.sandbox.PortForward`::
+
+        async with sandbox.forward(8000) as f:
+            print(f.url)
+    """
+
+    def __init__(self, sandbox: "AsyncSandbox", port: int, local_port: int = 0):
+        self.sandbox_id, self.port = sandbox.id, _api.check_port(port)
+        self._conn = sandbox._conn
+        self._asked = _api.check_port(local_port, "the local port", 0)
+        self._server: Optional[asyncio.AbstractServer] = None
+        self._closed = False
+        # The connections that are open, as the tasks that carry them.
+        self._carrying: "set[asyncio.Task]" = set()
+        self._writers: "List[asyncio.StreamWriter]" = []
+
+    async def _listen(self) -> "AsyncPortForward":
+        self._server = await asyncio.start_server(self._carry, "127.0.0.1", self._asked)
+        self.host, self.local_port = self._server.sockets[0].getsockname()[:2]
+        return self
+
+    async def _carry(self, local_reader: asyncio.StreamReader, local: asyncio.StreamWriter) -> None:
+        """Give one local connection to the port in the sandbox."""
+        task = asyncio.current_task()
+        if task is not None:
+            self._carrying.add(task)
+        try:
+            reader, writer = await self._conn.open_port(self.sandbox_id, self.port)
+        except Exception as e:
+            # A listener cannot raise into the caller. The local client
+            # learns from the closed connection, and last_error says why.
+            self._last_error = e
+            local.close()
+            return
+        finally:
+            if task is not None and self._closed:
+                self._carrying.discard(task)
+        if self._closed:
+            writer.close()
+            local.close()
+            return
+        self._writers += [writer, local]
+        to_port = asyncio.create_task(_pour(local_reader, writer, end_input=True))
+        try:
+            # What the port sent, to the local client.
+            await _pour(reader, local, end_input=False)
+            # The program in the sandbox closed its side, so this
+            # connection ends. The write side goes first, so the local
+            # client reads the last bytes and then the end of the stream; a
+            # close while input is unread would be a reset that drops them.
+            with contextlib.suppress(OSError, RuntimeError, NotImplementedError):
+                local.write_eof()
+            writer.close()
+            with contextlib.suppress(asyncio.TimeoutError, OSError):
+                await asyncio.wait_for(asyncio.shield(to_port), _api.FORWARD_LINGER)
+        finally:
+            to_port.cancel()
+            for w in (writer, local):
+                with contextlib.suppress(OSError):
+                    w.close()
+                self._writers = [kept for kept in self._writers if kept is not w]
+            if task is not None:
+                self._carrying.discard(task)
+
+    async def close(self) -> None:
+        """Stop listening and end the connections that are open."""
+        if self._closed:
+            return
+        self._closed = True
+        if self._server is not None:
+            self._server.close()
+            with contextlib.suppress(Exception):
+                await self._server.wait_closed()
+        for writer in list(self._writers):
+            with contextlib.suppress(OSError):
+                writer.close()
+        self._writers.clear()
+        for task in list(self._carrying):
+            task.cancel()
+        if self._carrying:
+            await asyncio.gather(*list(self._carrying), return_exceptions=True)
+        self._carrying.clear()
+
+    async def __aenter__(self) -> "AsyncPortForward":
+        return self
+
+    async def __aexit__(self, *exc: Any) -> None:
+        await self.close()
+
+
+class _Forwarding:
+    """What :meth:`AsyncSandbox.forward` returns: await it for the forward,
+    or use it in ``async with`` to close the forward at the end."""
+
+    def __init__(self, forward: AsyncPortForward):
+        self._forward = forward
+        self._open = False
+
+    def __await__(self) -> Generator[Any, None, AsyncPortForward]:
+        return self._forward._listen().__await__()
+
+    async def __aenter__(self) -> AsyncPortForward:
+        self._open = True
+        return await self._forward._listen()
+
+    async def __aexit__(self, *exc: Any) -> None:
+        if self._open:
+            await self._forward.close()
+
+
+async def _pour(src: asyncio.StreamReader, dst: asyncio.StreamWriter, *, end_input: bool) -> None:
+    """Bytes from one stream to the other, until the first one ends.
+
+    end_input passes the end of the first stream on as the end of the input
+    of the other: that is for the way from the local client to the port,
+    because the program in the sandbox can still answer after it.
+    """
+    try:
+        while True:
+            piece = await src.read(_api.PORT_PIECE)
+            if not piece:
+                break
+            dst.write(piece)
+            await dst.drain()
+    except (OSError, asyncio.IncompleteReadError):
+        return
+    if end_input:
+        with contextlib.suppress(OSError, RuntimeError, NotImplementedError):
+            dst.write_eof()
+
+
 class _Starting:
     """What :meth:`AsyncSandbox.create` returns: await it for the sandbox,
     or use it in ``async with`` to remove the sandbox at the end."""
@@ -356,6 +546,23 @@ class AsyncSandbox:
             return True
         except NotFound:
             return False
+
+    def forward(self, port: int, local_port: int = 0) -> _Forwarding:
+        """Listen on a local port and give each connection to ``port`` in the sandbox.
+
+        Await the result, or use it in ``async with`` to close the forward
+        at the end. The arguments are those of
+        :meth:`boxfork.sandbox.Sandbox.forward`.
+        """
+        return _Forwarding(AsyncPortForward(self, port, local_port))
+
+    async def open_port(self, port: int) -> AsyncPortStream:
+        """One connection to ``port`` in the sandbox, for a caller that wants no local listener.
+
+        A port that nothing listens on raises :class:`~boxfork.APIError`
+        with the code ``port_closed``.
+        """
+        return AsyncPortStream(*await self._conn.open_port(self.id, port))
 
     async def __aenter__(self) -> "AsyncSandbox":
         return self

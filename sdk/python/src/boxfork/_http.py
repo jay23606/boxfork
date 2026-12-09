@@ -6,13 +6,16 @@ import contextlib
 import http.client
 import json
 import os
+import socket
+import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any, Iterable, Mapping, Optional, Tuple, Union
 
-from ._api import (REDIRECTS, Request, api_error, content_length, cut_answer, redirect_refused, sandbox_path,
-                   unreachable_message)
+from ._api import (MAX_HEAD, PORT_PIECE, REDIRECTS, Request, api_error, content_length, cut_answer, head_read,
+                   is_local, parse_head, port_opened, port_path, ports_need_no_proxy, redirect_refused, sandbox_path,
+                   unreachable_message, upgrade_head)
 from .errors import BoxforkError, DaemonUnreachable
 
 DEFAULT_URL = "http://127.0.0.1:7070"
@@ -24,10 +27,6 @@ def _data_dir() -> str:
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         return "/var/lib/boxfork"
     return os.path.join(os.path.expanduser("~"), ".boxfork")
-
-
-def is_local(url: str) -> bool:
-    return urllib.parse.urlsplit(url).hostname in ("localhost", "127.0.0.1", "::1")
 
 
 def settings(url: Optional[str], api_key: Optional[str]) -> Tuple[str, str]:
@@ -129,3 +128,70 @@ class Connection:
     def send(self, req: Request) -> Any:
         """Send a request of :mod:`._api` and return its JSON answer."""
         return self.call(req.method, req.path, query=req.query, json_body=req.json_body)
+
+
+    def open_port(self, sandbox_id: str, port: int) -> socket.socket:
+        """A connected socket to a port of a sandbox, through the daemon.
+
+        The answer of the daemon is read here, so a port that nothing
+        listens on raises before any socket comes back.
+        """
+        ports_need_no_proxy(self.url)
+        parts = urllib.parse.urlsplit(self.url)
+        host = parts.hostname or "127.0.0.1"
+        where = parts.port or (443 if parts.scheme == "https" else 80)
+        default = 443 if parts.scheme == "https" else 80
+        shown = f"[{host}]" if ":" in host else host
+        head = upgrade_head(parts.path + port_path(sandbox_id, port),
+                            shown if where == default else f"{shown}:{where}", self.api_key)
+        try:
+            sock: socket.socket = socket.create_connection((host, where), timeout=self.request_timeout)
+        except OSError as e:
+            raise DaemonUnreachable(unreachable_message(self.url, e)) from None
+        try:
+            if parts.scheme == "https":
+                sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
+            sock.sendall(head)
+            status, reason, headers, length = parse_head(self.url, _read_head(sock))
+            body = _read_body(sock, length) if status != 101 else b""
+        except OSError as e:
+            sock.close()
+            raise DaemonUnreachable(unreachable_message(self.url, e)) from None
+        except BaseException:
+            sock.close()
+            raise
+        try:
+            port_opened(self.url, status, reason, headers, body)
+        except BaseException:
+            sock.close()
+            raise
+        # A bridge lasts as long as its client needs the port, so the
+        # timeout of one request is not its timeout.
+        sock.settimeout(None)
+        return sock
+
+
+def _read_head(sock: socket.socket) -> bytes:
+    """The head of an answer, read one byte at a time: a socket keeps no
+    bytes that were read too soon, and what follows the head is the stream
+    of the port."""
+    raw = b""
+    while not head_read(raw):
+        piece = sock.recv(1)
+        if not piece:
+            raise BoxforkError("the daemon closed the connection before it answered")
+        raw += piece
+    return raw
+
+
+def _read_body(sock: socket.socket, length: Optional[int]) -> bytes:
+    """The body of an answer that is not the upgrade, so that the error of
+    the API can be read from it."""
+    want = min(length, 1 << 20) if length is not None else 1 << 20
+    body = b""
+    while len(body) < want:
+        piece = sock.recv(min(PORT_PIECE, want - len(body)))
+        if not piece:
+            break
+        body += piece
+    return body
