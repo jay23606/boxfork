@@ -252,16 +252,7 @@ func TestABridgeReachesOnlyTheLoopbackOfTheSandbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	go func() {
-		for {
-			c, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			took.Add(1)
-			c.Close()
-		}
-	}()
+	countOn(ln, &took)
 	port := ln.Addr().(*net.TCPAddr).Port
 	for _, arg := range []string{
 		"1.2.3.4:" + strconv.Itoa(port),
@@ -280,37 +271,79 @@ func TestABridgeReachesOnlyTheLoopbackOfTheSandbox(t *testing.T) {
 		t.Fatalf("the bridge reached the address it was given %d times; it dials the loopback of the sandbox and nothing else", n)
 	}
 
-	// And the port alone is dialled on the loopback, not on every address
-	// of this machine: a program that listens on another address of it is
-	// not reached. A machine with no other address cannot show this.
+	// And the port alone is dialled on the loopback of the sandbox, and not
+	// on every address of this machine. One port, a program of this test on
+	// each of the two addresses: the bridge must reach the one on the
+	// loopback and never the other one. A machine with no other address
+	// cannot show this.
 	other := otherAddress(t)
 	if other == "" {
 		return
 	}
-	elsewhere, err := net.Listen("tcp", net.JoinHostPort(other, "0"))
-	if err != nil {
-		t.Fatalf("listening on %s: %v", other, err)
+	var onLoopback, onOther atomic.Int64
+	loopback, elsewhere, shared := listenOnBoth(t, other)
+	countOn(loopback, &onLoopback)
+	countOn(elsewhere, &onOther)
+
+	var out bytes.Buffer
+	if code := Main([]string{"bridge", shared}, strings.NewReader(""), &out, io.Discard); code != 0 {
+		t.Fatalf("the bridge to port %s: code %d, answer %q", shared, code, out.String())
 	}
-	defer elsewhere.Close()
+	if !strings.HasPrefix(out.String(), BridgeOK) {
+		t.Fatalf("the bridge to port %s answered %q, want %s", shared, out.String(), BridgeOK)
+	}
+	if n, k := onLoopback.Load(), onOther.Load(); n != 1 || k != 0 {
+		t.Fatalf("the bridge made %d connections to the loopback and %d to %s; it dials the loopback of the sandbox and nothing else", n, k, other)
+	}
+}
+
+// countOn counts the connections that a listener takes, and closes each one
+// so that a bridge to it ends.
+func countOn(ln net.Listener, n *atomic.Int64) {
 	go func() {
 		for {
-			c, err := elsewhere.Accept()
+			c, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			took.Add(1)
+			n.Add(1)
 			c.Close()
 		}
 	}()
-	var out bytes.Buffer
-	code := Main([]string{"bridge", strconv.Itoa(elsewhere.Addr().(*net.TCPAddr).Port)},
-		strings.NewReader(""), &out, io.Discard)
-	if code == 0 || !strings.HasPrefix(out.String(), "ERR ") {
-		t.Fatalf("the bridge reached a port of %s: code %d, answer %q", other, code, out.String())
+}
+
+// listenOnBoth gives a listener on the loopback and a listener on another
+// address of this machine, both on one port, and that port.
+//
+// A port that the kernel gives on one address can be taken on the other, so
+// it tries a few. The pair of them is what makes the test say something:
+// whatever else on this machine listens where, the port of the bridge is
+// taken on both addresses by a program of this test, and the count of each
+// says which one the bridge reached.
+func listenOnBoth(t *testing.T, other string) (net.Listener, net.Listener, string) {
+	t.Helper()
+	for try := 0; try < 20; try++ {
+		elsewhere, err := net.Listen("tcp", net.JoinHostPort(other, "0"))
+		if err != nil {
+			t.Fatalf("listening on %s: %v", other, err)
+		}
+		_, port, err := net.SplitHostPort(elsewhere.Addr().String())
+		if err != nil {
+			elsewhere.Close()
+			t.Fatal(err)
+		}
+		loopback, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", port))
+		if err != nil {
+			// Port taken on the loopback: let this one go and ask for
+			// another, so that the two listeners are of this test alone.
+			elsewhere.Close()
+			continue
+		}
+		t.Cleanup(func() { loopback.Close(); elsewhere.Close() })
+		return loopback, elsewhere, port
 	}
-	if n := took.Load(); n != 0 {
-		t.Fatalf("the bridge reached %s; it dials the loopback of the sandbox and nothing else", other)
-	}
+	t.Fatalf("no port was free on both the loopback and %s", other)
+	return nil, nil, ""
 }
 
 // otherAddress is an address of this machine that is not its loopback, or
