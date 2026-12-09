@@ -353,7 +353,7 @@ class AsyncPortForward(PortForwardFields):
             if task is not None and self._closed:
                 self._carrying.discard(task)
         if self._closed:
-            writer.close()
+            _end_stream(writer, bridge)
             local.close()
             return
         self._writers += [writer, local]
