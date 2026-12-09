@@ -402,8 +402,9 @@ import urllib.request
 
 with Sandbox.create("python:3.12-slim") as sbx:
     # The server needs a moment to listen, and the first connection to a
-    # port that nothing listens on is an error. So the command waits for it.
-    sbx.run("nohup python3 -m http.server 8000 >/tmp/log 2>&1 & "
+    # port that nothing listens on is an error. So the command waits for
+    # it. "-u" is what puts the line of the server in the file at once.
+    sbx.run("nohup python3 -u -m http.server 8000 >/tmp/log 2>&1 & "
             "until grep -q 'Serving HTTP' /tmp/log; do sleep 0.1; done")
     with sbx.forward(8000) as ports:
         print(ports.url)                                  # http://127.0.0.1:52341
@@ -553,7 +554,7 @@ from boxfork import AsyncSandbox
 
 async def main():
     async with AsyncSandbox.create("python:3.12-slim") as sbx:
-        await sbx.run("nohup python3 -m http.server 8000 >/tmp/log 2>&1 & "
+        await sbx.run("nohup python3 -u -m http.server 8000 >/tmp/log 2>&1 & "
                       "until grep -q 'Serving HTTP' /tmp/log; do sleep 0.1; done")
         async with sbx.forward(8000) as ports:
             print(ports.url)

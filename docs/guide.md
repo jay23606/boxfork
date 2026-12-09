@@ -292,7 +292,7 @@ Thus a sandbox needs no network of its own and no open port of the machine.
 
 ```sh
 $ sb=$(boxfork create --image python:3.12-slim --timeout 1h)
-$ boxfork exec "$sb" 'nohup python3 -m http.server 8000 >/tmp/log 2>&1 & until grep -q "Serving HTTP" /tmp/log; do sleep 0.1; done'
+$ boxfork exec "$sb" 'nohup python3 -u -m http.server 8000 >/tmp/log 2>&1 & until grep -q "Serving HTTP" /tmp/log; do sleep 0.1; done'
 $ boxfork port-forward "$sb" 8080:8000 &
 127.0.0.1:8080
 $ curl -sS http://127.0.0.1:8080/ | head -n 1
@@ -319,7 +319,7 @@ import urllib.request
 from boxfork import Sandbox
 
 with Sandbox.create("python:3.12-slim") as sbx:
-    sbx.run("nohup python3 -m http.server 8000 >/tmp/log 2>&1 & "
+    sbx.run("nohup python3 -u -m http.server 8000 >/tmp/log 2>&1 & "
             "until grep -q 'Serving HTTP' /tmp/log; do sleep 0.1; done")
     with sbx.forward(8000) as ports:
         with urllib.request.urlopen(ports.url) as answer:
