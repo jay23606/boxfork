@@ -5,7 +5,8 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"strings"
+	"regexp"
+	"strconv"
 	"testing"
 
 	"boxfork/internal/client"
@@ -173,9 +174,10 @@ func TestAPortThatClosesItsSideEndsTheBridgeWithIoEOF(t *testing.T) {
 	}
 }
 
-// closedPort is a port that nothing listens on, and that nothing of this
-// machine can start to listen on while a test runs: a port under 1024 needs
-// the privileges of root, and nothing of this project asks for one.
+// closedPort is a port that nothing listens on in practice: a port under
+// 1024 needs the privileges of root on Linux, nothing of this project asks
+// for one, and no usual service uses port 1. A machine where a program does
+// listen there makes these tests fail, not pass.
 //
 // A port that the kernel hands out instead is free at the moment a test asks
 // for it, and whatever runs beside the test can be listening there a moment
@@ -198,7 +200,7 @@ func TestAPortWithNothingOnItIsAnErrorOfTheClient(t *testing.T) {
 	if !errors.As(err, &apiErr) || apiErr.Code != "port_closed" {
 		t.Fatalf("a bridge to a port with nothing on it gave %v, want the code port_closed", err)
 	}
-	if !strings.Contains(apiErr.Message, fmt.Sprintf("port %d", port)) {
+	if !namesPort(apiErr.Message, port) {
 		t.Fatalf("the message %q does not name the port", apiErr.Message)
 	}
 }
@@ -220,4 +222,10 @@ func TestABridgeToSomethingThatIsNotThereSaysSo(t *testing.T) {
 			t.Fatalf("the client opened a bridge to port %d", port)
 		}
 	}
+}
+
+// namesPort reports whether a message names the port, as a whole number: a
+// message about port 12345 does not name port 1.
+func namesPort(message string, port int) bool {
+	return regexp.MustCompile(`\bport ` + strconv.Itoa(port) + `\b`).MatchString(message)
 }
