@@ -52,6 +52,11 @@ jobs:
           # The tests of the Python SDK also run on the newest Python.
           - target: test-python
             python: "3.15"
+          # And on 3.12, because the ssl module of 3.10, 3.11 and 3.12 gives
+          # the end of a TLS stream where the others give the reset of the
+          # connection, and a bridge tells those two ends apart.
+          - target: test-python
+            python: "3.12"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0

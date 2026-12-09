@@ -488,6 +488,7 @@ A pull request must pass `fast` and `e2e` before a merge. These two are the requ
 |---|---|
 | `make test-go`, `make test-control`, `make test-operator`, `make test-python on Python 3.9`, `make test-typescript`, `make test-install` | One job for each part of `make test`. The job `plan` reads the list from the target `test` in the [Makefile](../Makefile). Thus a new part of `make test` gets its job with no change to the workflow. `plan` fails if a name in the list is not a target `test-<name>` of the Makefile. |
 | `make test-python on Python 3.15` | The tests of the Python SDK again, on the newest Python. |
+| `make test-python on Python 3.12` | The tests of the Python SDK again, on 3.12. The `ssl` module of 3.10, 3.11 and 3.12 gives the end of a TLS stream where the others give the reset of the connection, and a port bridge tells those two ends apart. |
 | `docs and site` | `make docs-check`, then `npm ci` and `npm run build` in [site/](../site). The build fails on a broken link, a broken anchor or a diagram that shows as code. |
 
 The build of the site in CI does not start a browser.
@@ -500,7 +501,7 @@ The versions are the versions that the project files ask for:
 | Tool | Version | Source |
 |---|---|---|
 | Go | From the line `go` | [go.mod](../go.mod) |
-| Python | 3.9, the oldest version that the SDK supports. `make test-python` also runs on 3.15, the newest version. | [sdk/python/pyproject.toml](../sdk/python/pyproject.toml) |
+| Python | 3.9, the oldest version that the SDK supports. `make test-python` also runs on 3.15, the newest version, and on 3.12. | [sdk/python/pyproject.toml](../sdk/python/pyproject.toml) |
 | Bun | 1.3.11 | [sdk/typescript/bun.lock](../sdk/typescript/bun.lock) |
 | Node.js | 24. Astro needs 22.23.4 or later. | [site/package-lock.json](../site/package-lock.json) |
 | Helm | 4.3.2, for the chart tests of `make test-operator`. The runner has an older Helm, whose `install --dry-run=client` asks for a cluster. | [install.md](install.md) |
