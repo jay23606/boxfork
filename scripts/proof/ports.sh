@@ -263,6 +263,7 @@ if sdk serve "$victim" "$HTTP" && sdk killed "$victim" "$HTTP"; then
 	# answer does not read it as a whole answer.
 	same "the kill ended each of them with a reset" "$(sdkfield cut)" "$(sdkfield of)"
 	same "and none of them read a clean end of its stream" "$(sdkfield clean)" "0"
+	same "and the SDK named each reset, with no error of its own" "$(sdkfield other)" ""
 else
 	bad "a kill under open connections"
 	bx kill "$victim" >/dev/null 2>&1

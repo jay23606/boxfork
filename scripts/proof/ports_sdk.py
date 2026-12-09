@@ -388,17 +388,18 @@ def check_killed(sandbox_id, port):
     # A kill is not the end of the stream of the program: the daemon
     # resets the connection, and the SDK raises BridgeCut for it. A client
     # that read a part of an answer must not read it as the whole of one.
-    cut, clean = 0, 0
+    cut, clean, other = 0, 0, ""
     for stream in streams:
         try:
             stream.raw.settimeout(30)
             clean += stream.recv() == b""
         except BridgeCut:
             cut += 1
-        except OSError:
-            pass
+        except OSError as e:
+            # A reset that the SDK did not name as one. The check says so.
+            other = "%s: %s" % (type(e).__name__, e)
         stream.close()
-    say(cut=cut, clean=clean, of=len(streams))
+    say(cut=cut, clean=clean, of=len(streams), other=other)
 
 
 def ask_page(sock):
