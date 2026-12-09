@@ -1,6 +1,6 @@
 {
   "name": "boxfork",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "TypeScript SDK for boxfork: isolated CPU and GPU sandboxes for AI agents, on your own machines",
   "license": "Apache-2.0",
   "type": "module",
