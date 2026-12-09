@@ -225,18 +225,29 @@ class TestTheEnvironmentVariables(Base):
     # itself, and `scripts/proof/openenv.sh` 3 reads the environment of a
     # sandbox on a real engine under gVisor.
 
-    def test_a_variable_of_the_caller_does_not_stop_a_pool_from_serving(self):
-        """The daemon never hands out a waiting sandbox for a create that
-        carries `env`. The provider puts the variables in the command of the
-        server, so a pool still serves the environment."""
+    def test_a_variable_of_the_caller_does_not_change_the_kind_of_the_sandbox(self):
+        """A variable of the caller leaves the sandbox the kind of the pool.
+
+        The daemon hands out no waiting sandbox for a create that carries
+        `env`, so a provider that passed the variables to the create would
+        make itself unservable. Three tests together say it does not:
+        `test_command.TestWhatTheCreateOfTheSandboxCarries` reads the
+        request and finds no `env`; this one shows the sandbox still has the
+        kind of its pool with variables set; and `TestThePool` below shows
+        the daemon serving a create of that kind.
+
+        This test used to claim it proved the serving. It cannot: the pool
+        is asked for in the same call that creates the sandbox, so it is
+        never ready in time to serve it.
+        """
         self.addCleanup(self.remove_pools)
         provider, base_url = self.started(pool=1, env_vars={"OPENENV_TOKEN": "a-secret"})
         self.assertEqual(get_json(base_url + "/whoami")[1]["token"], "a-secret")
         pool = boxfork.Pool.list()[0]
-        self.assertEqual(pool.image, provider.sandbox.info.image)
-        self.assertEqual(pool.cpus, provider.sandbox.info.cpus)
-        self.assertEqual(pool.memory_mb, provider.sandbox.info.memory_mb)
-        self.assertEqual(pool.network, provider.sandbox.info.network)
+        for field in ("image", "cpus", "memory_mb", "network"):
+            with self.subTest(field=field):
+                self.assertEqual(getattr(pool, field),
+                                 getattr(provider.sandbox.info, field))
 
     def remove_pools(self):
         for pool in boxfork.Pool.list():
@@ -578,6 +589,26 @@ class TestThePool(Base):
         provider.stop_container()
         self.assertEqual(len(boxfork.Pool.list()), 1)
 
+    #: How many bursts a dip gets to appear in. The dip is a transient, so
+    #: one burst that misses it is no defect; a pool that never serves
+    #: misses it in every burst. The daemon's rule itself is proven exactly,
+    #: in Go, by `internal/sandbox/pool_test.go`
+    #: `TestOnlyARequestForExactlyThePoolsSandboxIsServedFromIt`.
+    BURSTS = 5
+
+    def ever_dipped(self, pool, create):
+        """Whether the pool ever held fewer sandboxes ready than its size.
+
+        Up to :data:`BURSTS` tries, stopping at the first dip. A pool of the
+        kind of the create dips; a pool of another kind cannot, so the
+        answer for one is as firm as the answer for the other.
+        """
+        for _ in range(self.BURSTS):
+            if self.least_ready(pool, create()) < pool.size:
+                return True
+            pool.wait(timeout=60)
+        return False
+
     def least_ready(self, pool, create):
         """The fewest sandboxes the pool held ready while `create` ran.
 
@@ -586,7 +617,8 @@ class TestThePool(Base):
         milliseconds. A thread reads the pool for the whole of the run, and
         the lowest reading it took is the answer. Measured over 15 runs of
         each case: a create of the pool's kind dipped 15 times out of 15,
-        and a create of another kind none.
+        and a create of another kind none. :meth:`ever_dipped` takes several
+        bursts anyway, because one missed reading is not a defect.
         """
         least, stop = [pool.size], threading.Event()
 
@@ -622,7 +654,7 @@ class TestThePool(Base):
         kind = {"cpus": 1, "memory_mb": 512, "network": True}
         pool = bo.pooled_sandboxes("python:3.12", 2, **kind).wait(timeout=60)
         self.assertEqual(pool.ready, 2)
-        self.assertLess(self.least_ready(pool, self.burst(**kind)), 2,
+        self.assertTrue(self.ever_dipped(pool, lambda: self.burst(**kind)),
                         "a create of the pool's kind must take a sandbox from the pool")
 
     def test_a_create_of_another_kind_leaves_the_pool_alone(self):
@@ -633,8 +665,8 @@ class TestThePool(Base):
                                    network=True).wait(timeout=60)
         for differs in ({"cpus": 2, "memory_mb": 512}, {"cpus": 1, "memory_mb": 256}):
             with self.subTest(**differs):
-                self.assertEqual(
-                    self.least_ready(pool, self.burst(network=True, **differs)), 2,
+                self.assertFalse(
+                    self.ever_dipped(pool, lambda: self.burst(network=True, **differs)),
                     "the pool must keep every sandbox for a create of its own kind")
 
     def test_the_pool_option_resizes_the_pool_that_exists_and_leaves_it_running(self):

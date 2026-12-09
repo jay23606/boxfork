@@ -21,6 +21,8 @@ edit operator/chart/Chart.yaml "s/^appVersion: .*$/appVersion: \"$v\"/"
 edit sdk/python/pyproject.toml "s/^version = \".*\"$/version = \"$v\"/"
 edit sdk/python/src/boxfork/__init__.py "s/^__version__ = \".*\"$/__version__ = \"$v\"/"
 edit sdk/typescript/package.json "s/^  \"version\": \".*\",$/  \"version\": \"$v\",/"
+edit integrations/openenv/pyproject.toml "s/^version = \".*\"$/version = \"$v\"/"
+edit integrations/openenv/src/boxfork_openenv/__init__.py "s/^__version__ = \".*\"$/__version__ = \"$v\"/"
 # The image of the daemon that docs/install.md names.
 edit docs/install.md "s|ghcr.io/mvplab-ai/boxfork:[0-9][0-9.]*|ghcr.io/mvplab-ai/boxfork:$v|"
 
@@ -29,4 +31,6 @@ grep -n "^appVersion: \"$v\"$" operator/chart/Chart.yaml /dev/null
 grep -n "^version = \"$v\"$" sdk/python/pyproject.toml /dev/null
 grep -n "^__version__ = \"$v\"$" sdk/python/src/boxfork/__init__.py /dev/null
 grep -n "^  \"version\": \"$v\",$" sdk/typescript/package.json /dev/null
+grep -n "^version = \"$v\"$" integrations/openenv/pyproject.toml /dev/null
+grep -n "^__version__ = \"$v\"$" integrations/openenv/src/boxfork_openenv/__init__.py /dev/null
 grep -n "ghcr.io/mvplab-ai/boxfork:$v" docs/install.md /dev/null

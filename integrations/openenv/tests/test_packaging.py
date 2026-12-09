@@ -50,6 +50,14 @@ def version(text):
     return tuple(numbers + [0] * (3 - len(numbers)))
 
 
+def sdk_version():
+    """The version of the SDK of this tree."""
+    found = re.search(r'(?m)^version = "([0-9.]+)"', read(SDK_PYPROJECT))
+    if found is None:
+        raise AssertionError("sdk/python/pyproject.toml names no version")
+    return found.group(1)
+
+
 def floor_of(package, text):
     """The lowest version of `package` that a pyproject.toml allows."""
     found = re.search(r'"%s>=([0-9.]+)' % re.escape(package), text)
@@ -160,16 +168,41 @@ class TestTheFloorOnTheSdk(bound.TestCase):
                 "%s already holds every name the provider imports. Lower the floor to "
                 "it." % (self.floor, self.tags[-1]))
 
-    def test_the_floor_is_not_below_the_version_of_the_sdk_in_this_tree(self):
+    def test_the_sdk_of_this_tree_satisfies_the_floor_that_the_package_asks_for(self):
         """The SDK of this tree is the one the tests and the proofs run
-        against. A floor below it promises an SDK that nothing here tried."""
-        found = re.search(r'(?m)^version = "([0-9.]+)"', read(SDK_PYPROJECT))
-        self.assertIsNotNone(found, "sdk/python/pyproject.toml names no version")
+        against, so it has to be a version that the floor allows.
+
+        The rule is one way round only. A floor **below** the tree's version
+        is right and usual: `boxfork>=0.3` is the floor a package keeps while
+        the SDK goes to 0.3.1 and 0.4.0, and raising it to each new patch
+        would make the package refuse SDKs that work. A floor **above** it is
+        the bug: the code these tests run against cannot meet the dependency
+        the package declares, which is what `pip install boxfork-openenv`
+        reads. That was true of this package until the SDK became 0.3.0.
+        """
         self.assertGreaterEqual(
-            version(self.floor), version(found.group(1)),
-            "the package asks for boxfork>=%s and the SDK of this tree is %s. "
-            "The floor must not be below the SDK that the tests run against."
-            % (self.floor, found.group(1)))
+            version(sdk_version()), version(self.floor),
+            "the package asks for boxfork>=%s and the SDK of this tree is %s, which "
+            "does not satisfy it. Release the SDK as %s or later, or lower the floor."
+            % (self.floor, sdk_version(), self.floor))
+
+    def test_the_package_and_the_sdk_of_this_tree_have_one_version(self):
+        """One release of boxfork, one version. `scripts/set_version.sh`
+        writes both, as `sdk/python/tests/test_version.py` says for the SDK,
+        the module and the chart. A package that versioned itself would read
+        oddly beside its own floor: 0.2.0 asking for boxfork 0.3."""
+        found = re.search(r'(?m)^version = "([0-9.]+)"', read(PYPROJECT))
+        self.assertIsNotNone(found, "the pyproject.toml of the package names no version")
+        self.assertEqual(found.group(1), sdk_version(),
+                         "run scripts/set_version.sh")
+
+    def test_the_module_of_the_package_has_that_version_too(self):
+        found = re.search(r'(?m)^__version__ = "([0-9.]+)"',
+                          read(os.path.join(HERE, "..", "src", "boxfork_openenv",
+                                            "__init__.py")))
+        self.assertIsNotNone(found, "__init__.py of the package names no version")
+        self.assertEqual(found.group(1), sdk_version(),
+                         "run scripts/set_version.sh")
 
 
 if __name__ == "__main__":

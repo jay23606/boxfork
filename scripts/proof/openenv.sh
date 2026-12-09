@@ -103,6 +103,21 @@ client() {
 # value <key>: the value of a line of the last check
 value() { sed -n "s/^$1=//p" "$T/out" | head -n 1; }
 
+# pids_now: the processes of this machine, or "" where the limit is not set.
+pids_now() { cat /sys/fs/cgroup/pids.current 2>/dev/null || true; }
+
+# watch_pids <file>: write the highest reading of pids.current to the file
+# until the file "$1.stop" appears. The peak of a run is what a limit of
+# processes has to hold, and it is higher than the reading before or after.
+watch_pids() {
+	most="$(pids_now)"
+	while [ ! -f "$1.stop" ]; do
+		one="$(pids_now)"
+		if [ -n "$one" ] && [ -n "$most" ] && [ "$one" -gt "$most" ]; then most="$one"; fi
+		echo "$most" >"$1"
+	done
+}
+
 echo "== start"
 info="$(api GET /v1/info)"
 same "the daemon reports $ISOLATION isolation" "$(printf '%s' "$info" | field isolation)" "$ISOLATION"
@@ -113,9 +128,20 @@ same "no sandbox is there at the start" "$(ids | wc -l | tr -d ' ')" "0"
 snaps_before="$(bx snapshots 2>/dev/null | tail -n +2 | wc -l | tr -d ' ')"
 
 echo "== 1. one environment of OpenEnv, with its own client"
+pids_before="$(pids_now)"
+watch_pids "$T/pids" &
+watcher=$!
 if client one "$IMAGE"; then
+	: >"$T/pids.stop"
+	wait "$watcher" 2>/dev/null || true
+	pids_peak="$(cat "$T/pids" 2>/dev/null || true)"
 	pass "the client of OpenEnv started the environment and ran its steps"
 	echo "      the client class is $(value client_class), the address is $(value base_url)"
+	if [ -n "$pids_before" ] && [ -n "$pids_peak" ]; then
+		echo "      one environment and its client: the machine went from $pids_before"
+		echo "      processes to $pids_peak at the peak, which is $((pids_peak - pids_before)) for the one"
+		echo "$((pids_peak - pids_before))" >"$T/pids_each"
+	fi
 	same "reset and three steps of one episode ran" "$(value steps)" "3"
 	same "a second episode on the same environment ran" "$(value steps_of_two_episodes)" "6"
 	has "the tools of the environment are there" "$(value tools)" "echo_message"
@@ -162,6 +188,8 @@ if client one "$IMAGE"; then
 		bad "the asynchronous client of OpenEnv"
 	fi
 else
+	: >"$T/pids.stop"
+	wait "$watcher" 2>/dev/null || true
 	bad "the client of OpenEnv could not drive the environment"
 	echo "== done, the rest of the checks need it"
 	for sb in $(ids); do bx kill "$sb" >/dev/null 2>&1; done
@@ -286,6 +314,9 @@ same "no container of boxfork is left" "$(boxes)" "0"
 same "no snapshot of this proof is left" "$(bx snapshots 2>/dev/null | tail -n +2 | wc -l | tr -d ' ')" "$snaps_before"
 
 echo "== the numbers"
+if [ -f "$T/pids_each" ]; then
+	echo "one environment at its peak: $(cat "$T/pids_each") processes of the machine"
+fi
 printf '%-6s %-8s %-14s %-11s %s\n' count pool "start median" "start max" "steps each second"
 if [ -f "$T/numbers" ]; then
 	while read -r n kind median max rate; do
