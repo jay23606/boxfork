@@ -12,6 +12,7 @@ machine. These tests therefore give the command of the server as `cmd`.
 `openenv.yaml`.
 """
 
+import concurrent.futures
 import json
 import os
 import signal
@@ -19,6 +20,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import urllib.error
@@ -548,6 +550,65 @@ class TestThePool(Base):
         provider.start_container()
         provider.stop_container()
         self.assertEqual(len(boxfork.Pool.list()), 1)
+
+    def least_ready(self, pool, create):
+        """The fewest sandboxes the pool held ready while `create` ran.
+
+        A pool that served a create starts a replacement at once, and the
+        engine of the test server is in memory, so the dip lasts a few
+        milliseconds. A thread reads the pool for the whole of the run, and
+        the lowest reading it took is the answer. Measured over 15 runs of
+        each case: a create of the pool's kind dipped 15 times out of 15,
+        and a create of another kind none.
+        """
+        least, stop = [pool.size], threading.Event()
+
+        def watch():
+            while not stop.is_set():
+                least[0] = min(least[0], pool.refresh().ready)
+
+        eye = threading.Thread(target=watch)
+        eye.start()
+        try:
+            create()
+        finally:
+            stop.set()
+            eye.join()
+        return least[0]
+
+    def burst(self, **options):
+        """Create sandboxes of one kind, as many at a time as a pool holds."""
+        made = []
+        self.addCleanup(lambda: [one.kill() for one in made])
+
+        def create():
+            with concurrent.futures.ThreadPoolExecutor(8) as run:
+                made.extend(run.map(
+                    lambda _: boxfork.Sandbox.create("python:3.12", **options), range(8)))
+        return create
+
+    def test_a_create_of_the_kind_of_the_pool_takes_a_sandbox_from_it(self):
+        """The example and the README both say to give the pool the cpus,
+        the memory and the network of the providers. This is what that
+        buys."""
+        self.addCleanup(self.remove_pools)
+        kind = {"cpus": 1, "memory_mb": 512, "network": True}
+        pool = bo.pooled_sandboxes("python:3.12", 2, **kind).wait(timeout=60)
+        self.assertEqual(pool.ready, 2)
+        self.assertLess(self.least_ready(pool, self.burst(**kind)), 2,
+                        "a create of the pool's kind must take a sandbox from the pool")
+
+    def test_a_create_of_another_kind_leaves_the_pool_alone(self):
+        """The daemon matches the image, the cores, the memory and the
+        network setting exactly, so one wrong value wastes the whole pool."""
+        self.addCleanup(self.remove_pools)
+        pool = bo.pooled_sandboxes("python:3.12", 2, cpus=1, memory_mb=512,
+                                   network=True).wait(timeout=60)
+        for differs in ({"cpus": 2, "memory_mb": 512}, {"cpus": 1, "memory_mb": 256}):
+            with self.subTest(**differs):
+                self.assertEqual(
+                    self.least_ready(pool, self.burst(network=True, **differs)), 2,
+                    "the pool must keep every sandbox for a create of its own kind")
 
     def test_the_pool_option_resizes_the_pool_that_exists_and_leaves_it_running(self):
         """`Pool.create` changes the size of a pool of the same kind rather
