@@ -1,0 +1,625 @@
+"""The provider of OpenEnv that runs each environment in a boxfork sandbox.
+
+An environment of OpenEnv is a container image. Its server answers ``reset``,
+``step`` and ``state`` over HTTP and over a WebSocket on port 8000. This
+module starts that image as a sandbox, starts the server in the sandbox, and
+gives OpenEnv a local address that reaches the port through the port bridge
+of the daemon.
+
+The parts that read and write in a sandbox are functions of this module, and
+each one takes the sandbox. :class:`BoxforkProvider` puts them in the order
+that the contract of OpenEnv asks for.
+
+The imports are the standard library, the Python SDK of boxfork, PyYAML and
+the core package of OpenEnv. Nothing else.
+"""
+
+from __future__ import annotations
+
+import shlex
+import time
+import urllib.error
+import urllib.request
+from typing import Any, Dict, Iterable, Mapping, Optional, Sequence, Set
+
+import yaml
+from boxfork import Pool, PortForward, Sandbox
+
+# The module, not the package: the package of the providers also imports
+# UVProvider, which needs more of OpenEnv than a provider of containers does.
+from openenv.core.containers.runtime.providers import ContainerProvider
+
+#: The port that an environment of OpenEnv serves.
+DEFAULT_PORT = 8000
+
+#: The life of the sandbox, in seconds. `boxfork run` uses the same four hours.
+DEFAULT_TIMEOUT = 4 * 60 * 60
+
+#: Seconds that :meth:`BoxforkProvider.wait_for_ready` waits. The providers
+#: of OpenEnv for Modal and for Daytona wait the same time, because a sandbox
+#: pulls an image and then starts a server.
+DEFAULT_READY_TIMEOUT = 120.0
+
+#: Where the server writes its output in the sandbox.
+LOG_PATH = "/tmp/boxfork-openenv-server.log"
+
+#: Where the provider writes the process id of the server in the sandbox.
+PID_PATH = "/tmp/boxfork-openenv-server.pid"
+
+#: Where the CLI of OpenEnv puts `openenv.yaml` in an image that it builds.
+ENV_YAML = "/app/env/openenv.yaml"
+
+#: Lines of the output of the server that a failure reports.
+LOG_LINES = 40
+
+#: Characters of the output of the server that a failure reports.
+LOG_CHARS = 2000
+
+#: The seconds between two polls of `/health`. The last one repeats.
+#:
+#: A poll that finds no server opens a local connection, and that costs one
+#: exec of the helper on the daemon and two threads in this process. A
+#: server needs seconds to start, so a quicker first poll buys nothing and
+#: 64 environments that start together make the cost real. The provider of
+#: OpenEnv for Docker polls every 0.5 s, and the one for Modal every 1 s.
+POLL_DELAYS = (0.25, 0.5, 1.0)
+
+# The options that start_container takes. A caller that names anything else
+# gets a failure, and not a sandbox that quietly differs from the one the
+# caller asked for. `env` is not in the list on purpose: an environment
+# variable of the caller belongs to the server, and the note on
+# BoxforkProvider says why.
+START_OPTIONS = frozenset({
+    "cmd", "local_port", "pool", "timeout", "cpus", "memory_mb", "network", "metadata",
+})
+
+
+class ServerDied(RuntimeError):
+    """The server of the environment stopped while the provider waited for it."""
+
+
+# ----------------------------------------------------------------------
+# The work in a sandbox. Each function takes the sandbox.
+# ----------------------------------------------------------------------
+
+
+def openenv_app(yaml_text: str) -> Optional[str]:
+    """The `app` field of the text of an `openenv.yaml`, or None.
+
+    `openenv.yaml` gives the application of ASGI as `<module>:<name>`, for
+    example `server.app:app`. A text that is not a mapping, a text without
+    the field, and a field that is not a string, each give None.
+    """
+    try:
+        data = yaml.safe_load(yaml_text)
+    except yaml.YAMLError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    app = data.get("app")
+    if not isinstance(app, str):
+        return None
+    return app.strip() or None
+
+
+def env_yaml_path(sandbox: Any) -> Optional[str]:
+    """The path of `openenv.yaml` in the sandbox, or None.
+
+    The CLI of OpenEnv puts the file at `/app/env/openenv.yaml`. An image of
+    an earlier layout keeps it somewhere else below `/app`.
+    """
+    if sandbox.files.exists(ENV_YAML):
+        return ENV_YAML
+    # The errors of find go nowhere, so a message about a directory that is
+    # missing is not taken for a path.
+    found = sandbox.run(
+        "find /app -maxdepth 4 -name openenv.yaml -print 2>/dev/null | head -n 1")
+    path = found.stdout.strip()
+    return path if path.startswith("/") else None
+
+
+def server_command(sandbox: Any, port: int = DEFAULT_PORT) -> str:
+    """The command that starts the server of the environment in the sandbox.
+
+    The command comes from the `app` field of `openenv.yaml`, as the provider
+    of OpenEnv for Modal builds it:
+    `cd <root of the environment> && exec python -m uvicorn <app> --host
+    0.0.0.0 --port <port>`. The root of the environment is the directory of
+    `openenv.yaml`.
+
+    `exec` makes the server the process whose id the provider writes. Thus
+    the check for a server that stopped reads the server itself.
+
+    Raises:
+        ValueError: The sandbox has no `openenv.yaml`, or that file has no
+            `app` field. The message says to give the command as `cmd`.
+    """
+    path = env_yaml_path(sandbox)
+    if path is None:
+        raise ValueError(
+            "the provider found no openenv.yaml in the sandbox, and the API of "
+            "the daemon reports no CMD of an image. Give the command of the "
+            "server as cmd, for example cmd='cd /app/env && exec python -m "
+            "uvicorn server.app:app --host 0.0.0.0 --port 8000'.")
+    app = openenv_app(sandbox.files.read(path))
+    if app is None:
+        raise ValueError(
+            f"{path} in the sandbox has no app field, so the provider cannot "
+            "build the command of the server. Give the command as cmd.")
+    root = path.rsplit("/", 1)[0] or "/"
+    return (f"cd {shlex.quote(root)} && exec python -m uvicorn {shlex.quote(app)} "
+            f"--host 0.0.0.0 --port {port}")
+
+
+def start_server(sandbox: Any, cmd: str, env_vars: Optional[Mapping[str, str]] = None) -> None:
+    """Start the server in the sandbox and leave it running.
+
+    A job that a command leaves in the background keeps running, and the
+    daemon never ends it. The output goes to a file, so the job holds no pipe
+    of the command open and the command returns at once.
+
+    The environment variables reach this command alone. The request that
+    created the sandbox carried none of them.
+
+    Raises:
+        RuntimeError: The command that starts the server failed.
+    """
+    start = (f"nohup sh -c {shlex.quote(cmd)} > {LOG_PATH} 2>&1 &\n"
+             f"echo $! > {PID_PATH}\n")
+    result = sandbox.run(start, env=env_vars)
+    if not result.ok:
+        raise RuntimeError(
+            "the command that starts the server failed with exit code "
+            f"{result.exit_code}: {shorten(result.stderr or result.stdout)}")
+
+
+def server_runs(sandbox: Any) -> bool:
+    """Whether the process of the server is still in the sandbox.
+
+    A failure of the check itself counts as a server that runs. The caller
+    then waits for the whole time that it asked for, and reads a timeout.
+    """
+    try:
+        seen = sandbox.run(
+            f"kill -0 $(cat {PID_PATH}) 2>/dev/null && echo RUNS || echo GONE")
+    except Exception:
+        return True
+    return "GONE" not in seen.stdout
+
+
+def server_output(sandbox: Any, secrets: Iterable[str] = ()) -> str:
+    """The last lines of the output of the server in the sandbox.
+
+    Each value in `secrets` is replaced in the text. The match is exact, thus
+    a server that prints a part of a value, or the value in another form,
+    defeats it.
+    """
+    try:
+        text = sandbox.run(f"tail -n {LOG_LINES} {LOG_PATH} 2>/dev/null").stdout
+    except Exception as e:
+        return f"the provider could not read {LOG_PATH} in the sandbox: {e}"
+    if not text.strip():
+        # A server that the kernel stopped writes nothing at all. That is
+        # what a machine without enough memory or without enough processes
+        # gives, and the message must not leave the reader with no next step.
+        return (f"the server wrote nothing to {LOG_PATH} in the sandbox. A server that "
+                "the kernel stopped for memory or for processes writes nothing: give the "
+                "sandbox more with memory_mb, or start fewer environments at the same time.")
+    return f"The last lines of {LOG_PATH} in the sandbox:\n{shorten(hide(text, secrets))}"
+
+
+def hide(text: str, secrets: Iterable[str]) -> str:
+    """Each value of `secrets` in the text, replaced by three stars."""
+    for value in secrets:
+        if value:
+            text = text.replace(value, "***")
+    return text
+
+
+def shorten(text: str) -> str:
+    """The end of the text, at most LOG_CHARS characters."""
+    text = text or ""
+    if len(text) <= LOG_CHARS:
+        return text
+    return "...(the start is left out)...\n" + text[-LOG_CHARS:]
+
+
+#: The opener that every poll of `/health` uses, made one time.
+_OPENER: Optional[urllib.request.OpenerDirector] = None
+
+
+def answers_200(url: str, timeout: float = 5.0) -> bool:
+    """Whether a GET of the address answers 200.
+
+    The request asks no proxy. The local port of a forward is on the loopback
+    of this machine, and a proxy that this machine names for HTTP does not
+    reach it. A bridge of the SDK refuses a proxy for the same reason.
+    """
+    global _OPENER
+    if _OPENER is None:
+        _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with _OPENER.open(url, timeout=timeout) as answer:
+            return answer.status == 200
+    except urllib.error.HTTPError as e:
+        # A status of 400 and above arrives as an error that holds the body
+        # open. Only 200 is ready, so the status alone does not matter.
+        e.close()
+        return False
+    except (urllib.error.URLError, OSError):
+        return False
+
+
+def delays(every: Sequence[float] = POLL_DELAYS) -> Iterable[float]:
+    """The seconds to wait between polls. The last value repeats."""
+    for one in every[:-1]:
+        yield one
+    while True:
+        yield every[-1]
+
+
+def pooled_sandboxes(
+    image: str,
+    size: int,
+    *,
+    cpus: Optional[float] = None,
+    memory_mb: Optional[int] = None,
+    network: bool = True,
+    url: Optional[str] = None,
+    api_key: Optional[str] = None,
+) -> Pool:
+    """Keep `size` sandboxes of one image started, for many environments.
+
+    A trainer that starts many environments calls this one time. It then
+    makes a provider for each environment with the same `image`, `cpus`,
+    `memory_mb` and `network`. The daemon hands out a waiting sandbox only
+    for a request of exactly that kind::
+
+        pool = pooled_sandboxes(IMAGE, 16).wait()
+        envs = [EchoEnv.from_docker_image(IMAGE, provider=BoxforkProvider()).sync()
+                for _ in range(16)]
+        ...
+        pool.delete()
+
+    The call returns at once, and `wait()` of the pool waits for the
+    sandboxes. The pool stays until the caller deletes it.
+    """
+    return Pool.create(image, size=size, cpus=cpus, memory_mb=memory_mb, network=network,
+                       url=url, api_key=api_key)
+
+
+def check_port(port: int) -> int:
+    """The port, when it is a port. A bad one raises `ValueError` here, and
+    not after the provider started a sandbox and a server."""
+    if not isinstance(port, int) or isinstance(port, bool) or not 1 <= port <= 65535:
+        raise ValueError(f"{port!r} is not a port of a sandbox; give a number from 1 to 65535")
+    return port
+
+
+# ----------------------------------------------------------------------
+# The provider
+# ----------------------------------------------------------------------
+
+
+class BoxforkProvider(ContainerProvider):
+    """A provider of OpenEnv that runs one environment in a boxfork sandbox.
+
+    The provider owns one sandbox, as the providers of OpenEnv for Modal and
+    for Daytona do. A trainer that runs many environments at the same time
+    makes one provider for each of them, which is what
+    `EnvClient.from_docker_image` does::
+
+        from boxfork_openenv import BoxforkProvider
+        from envs.echo_env import EchoEnv
+
+        with EchoEnv.from_docker_image(IMAGE, provider=BoxforkProvider()).sync() as env:
+            print(env.reset().observation)
+
+    The same provider serves the asynchronous client of OpenEnv. OpenEnv
+    starts a container with plain blocking code in both cases, and the local
+    listener of the forward takes a connection of `asyncio` as it takes any
+    other connection.
+
+    **Environment variables reach the server and nothing else.** The provider
+    gives them to the command that starts the server, and never to the
+    request that creates the sandbox. The CLI of boxfork keeps the same rule
+    for `boxfork run --env`. Two results follow:
+
+    - The daemon writes no environment variable of the caller to its state
+      file.
+    - A pool can serve the sandbox. The daemon never hands out a waiting
+      sandbox for a request that carries `env`.
+    """
+
+    def __init__(
+        self,
+        *,
+        image: Optional[str] = None,
+        cmd: Optional[str] = None,
+        env_vars: Optional[Mapping[str, str]] = None,
+        port: int = DEFAULT_PORT,
+        local_port: int = 0,
+        timeout: Optional[float] = DEFAULT_TIMEOUT,
+        cpus: Optional[float] = None,
+        memory_mb: Optional[int] = None,
+        network: bool = True,
+        pool: Optional[int] = None,
+        metadata: Optional[Mapping[str, str]] = None,
+        ready_timeout: float = DEFAULT_READY_TIMEOUT,
+        url: Optional[str] = None,
+        api_key: Optional[str] = None,
+    ):
+        """
+        Args:
+            image: The image of the environment, for a caller that gives none
+                to :meth:`start_container`. A client of OpenEnv that owns the
+                start of the provider needs this one.
+            cmd: The command that starts the server in the sandbox. Left out,
+                the provider reads `openenv.yaml` in the sandbox.
+            env_vars: Environment variables for the server, for a caller that
+                gives none to :meth:`start_container`.
+            port: The port that the server listens on inside the sandbox. The
+                forward reaches that port. The local port is a different one,
+                and `base_url` gives it.
+            local_port: The port of this machine that the forward listens on.
+                0 asks for a free one.
+            timeout: The life of the sandbox in seconds. 0 is a sandbox that
+                never expires. None asks for the default of the daemon.
+            cpus: Cores for the sandbox. None asks for the default of the
+                daemon.
+            memory_mb: Memory for the sandbox, in MiB. None asks for the
+                default of the daemon.
+            network: False cuts the sandbox off from the network. An
+                environment that downloads a model or a data set needs the
+                network, thus the default is True.
+            pool: Keep this many sandboxes of this kind started, so that the
+                create of the next environment takes no time. The provider
+                asks for the pool before it creates the sandbox, with exactly
+                the image, the cores, the memory and the network setting that
+                it then asks for. A trainer that starts many environments can
+                instead make one pool with :func:`pooled_sandboxes` and leave
+                this out. The provider never deletes a pool.
+            metadata: Labels for the sandbox, which `boxfork ls` shows.
+            ready_timeout: Seconds that :meth:`wait_for_ready` waits when the
+                caller gives no time. OpenEnv calls that method with no time
+                of its own.
+            url: The address of the daemon. None reads `$BOXFORK_URL`, and
+                then a daemon on this machine.
+            api_key: The API key. None reads `$BOXFORK_API_KEY`, and then the
+                key file of a daemon on this machine.
+        """
+        self._image = image
+        self._cmd = cmd
+        self._env_vars = dict(env_vars) if env_vars else None
+        self._port = check_port(port)
+        self._local_port = local_port
+        self._timeout = timeout
+        self._cpus = cpus
+        self._memory_mb = memory_mb
+        self._network = network
+        self._pool = pool
+        self._metadata = dict(metadata) if metadata else None
+        self._ready_timeout = ready_timeout
+        self._url = url
+        self._api_key = api_key
+
+        self._sandbox: Optional[Sandbox] = None
+        self._forward: Optional[PortForward] = None
+        self._base_url: Optional[str] = None
+        # The values that the provider put in the environment of the server.
+        # A failure reports the output of the server, and these values must
+        # not reach an error that the log of a trainer or of CI keeps.
+        self._secrets: Set[str] = set()
+
+    # ------------------------------------------------------------------
+    # The contract of ContainerProvider
+    # ------------------------------------------------------------------
+
+    def start_container(
+        self,
+        image: Optional[str] = None,
+        port: Optional[int] = None,
+        env_vars: Optional[Dict[str, str]] = None,
+        **kwargs: Any,
+    ) -> str:
+        """Create a sandbox from the image, and start the server of the
+        environment in it.
+
+        The provider finds the command of the server in this order:
+
+        1. `cmd`, of this call or of the constructor.
+        2. The `app` field of `openenv.yaml` in the sandbox. See
+           :func:`server_command`.
+
+        The `CMD` of the image is not a third step. The daemon starts each
+        sandbox with the helper as its first process, it clears the `CMD` of
+        the image, and its API reports no part of the configuration of an
+        image. Thus no client reads that `CMD`. An image without
+        `openenv.yaml` needs `cmd`.
+
+        Args:
+            image: The image of the environment. None uses the image of the
+                constructor.
+            port: The port of the server inside the sandbox. None uses the
+                port of the constructor, 8000.
+            env_vars: Environment variables for the server. None uses those
+                of the constructor.
+            **kwargs: `cmd`, `local_port`, `pool`, `timeout`, `cpus`,
+                `memory_mb`, `network` and `metadata`, each as the
+                constructor takes it. Anything else raises `ValueError`.
+
+        Returns:
+            The local address of the forward, for example
+            `http://127.0.0.1:52341`.
+
+        Raises:
+            ValueError: An option or an argument is wrong, or the provider
+                found no command of a server.
+            RuntimeError: The provider already has a sandbox.
+        """
+        unknown = set(kwargs) - START_OPTIONS
+        if unknown:
+            raise ValueError(
+                f"BoxforkProvider does not take these options: {', '.join(sorted(unknown))}. "
+                f"It takes {', '.join(sorted(START_OPTIONS))}. Environment variables go in "
+                "env_vars, which reaches the server of the environment and not the sandbox.")
+        if self._sandbox is not None:
+            raise RuntimeError(
+                "this BoxforkProvider already has a sandbox. Call stop_container() or "
+                "close() before you start another one: a second start would leave the "
+                "first sandbox running. One environment needs one provider.")
+
+        image = self._image if image is None else image
+        if image is None:
+            raise ValueError(
+                "BoxforkProvider needs an image. Give it to the constructor or to "
+                "start_container().")
+        port = self._port if port is None else check_port(port)
+        env_vars = self._env_vars if env_vars is None else dict(env_vars)
+        cmd = kwargs.get("cmd") or self._cmd
+        local_port = kwargs.get("local_port", self._local_port)
+        pool = kwargs.get("pool", self._pool)
+        timeout = kwargs.get("timeout", self._timeout)
+        cpus = kwargs.get("cpus", self._cpus)
+        memory_mb = kwargs.get("memory_mb", self._memory_mb)
+        network = kwargs.get("network", self._network)
+        metadata = kwargs.get("metadata", self._metadata)
+
+        if pool is not None:
+            # The kind of a pool is the image together with the cores, the
+            # memory and the network setting. These are the values that the
+            # create below asks for, thus the daemon can hand out a waiting
+            # sandbox. A pool of the same kind that exists is resized, and
+            # not made a second time.
+            pooled_sandboxes(image, pool, cpus=cpus, memory_mb=memory_mb, network=network,
+                             url=self._url, api_key=self._api_key)
+
+        self._secrets = {value for value in (env_vars or {}).values() if value}
+        try:
+            self._sandbox = Sandbox.create(
+                image, cpus=cpus, memory_mb=memory_mb, timeout=timeout, network=network,
+                metadata=metadata, url=self._url, api_key=self._api_key)
+        except BaseException:
+            # A create that failed made nothing, and the guard above says
+            # that no earlier sandbox is open. Only the recorded values go.
+            self._secrets = set()
+            raise
+
+        try:
+            if cmd is None:
+                cmd = server_command(self._sandbox, port)
+            start_server(self._sandbox, cmd, env_vars)
+            self._forward = self._sandbox.forward(port, local_port)
+            self._base_url = self._forward.url
+        except BaseException:
+            # stop_container kills the sandbox in a `finally`, so the sandbox
+            # goes even when the close of the forward fails. A failure of the
+            # cleanup is not hidden: Python keeps the first failure as the
+            # context of it, and both reach the caller.
+            self.stop_container()
+            raise
+        return self._base_url
+
+    def wait_for_ready(self, base_url: str, timeout_s: Optional[float] = None) -> None:
+        """Wait until `/health` of the environment answers 200.
+
+        The request goes to the local address of the forward, thus through
+        the bridge and the helper into the sandbox.
+
+        Args:
+            base_url: The address that :meth:`start_container` returned.
+            timeout_s: Seconds to wait. None uses `ready_timeout` of the
+                constructor, 120 seconds.
+
+        Raises:
+            ServerDied: The server stopped. The message holds the last lines
+                of its output. `ServerDied` is a `RuntimeError`.
+            TimeoutError: The server runs, and `/health` did not answer 200
+                in time. The message holds the last lines of its output.
+        """
+        timeout_s = self._ready_timeout if timeout_s is None else timeout_s
+        health = base_url.rstrip("/") + "/health"
+        deadline = time.monotonic() + timeout_s
+        wait = delays()
+        while True:
+            if answers_200(health):
+                return
+            # A server that stopped never answers. Report that at once,
+            # rather than after the whole wait: the output of the server
+            # says why it stopped.
+            if self._sandbox is not None and not server_runs(self._sandbox):
+                raise ServerDied(
+                    "the server of the environment stopped while the provider waited "
+                    f"for it.\n{self.server_output()}")
+            if time.monotonic() >= deadline:
+                raise TimeoutError(
+                    f"the environment did not answer 200 on /health in {timeout_s} s.\n"
+                    f"{self.server_output()}")
+            time.sleep(next(wait))
+
+    def stop_container(self) -> None:
+        """Close the forward and kill the sandbox.
+
+        The method does the same thing a second time and raises nothing, and
+        :meth:`close` and the end of a `with` block call it.
+        """
+        forward, sandbox = self._forward, self._sandbox
+        self._forward = None
+        self._sandbox = None
+        self._base_url = None
+        self._secrets = set()
+        try:
+            if forward is not None:
+                forward.close()
+        finally:
+            if sandbox is not None:
+                sandbox.kill()
+
+    def close(self) -> None:
+        """Kill the sandbox. The provider holds nothing else.
+
+        OpenEnv calls this method at the end of a `with` block on a provider.
+        A caller that holds a plain `ContainerProvider` calls it to release
+        the sandbox.
+        """
+        self.stop_container()
+
+    # ------------------------------------------------------------------
+    # What the provider adds to the contract
+    # ------------------------------------------------------------------
+
+    @property
+    def base_url(self) -> str:
+        """The local address of the forward.
+
+        Raises:
+            RuntimeError: The provider has no sandbox.
+        """
+        if self._base_url is None:
+            raise RuntimeError(
+                "this BoxforkProvider has no address. Call start_container() first.")
+        return self._base_url
+
+    @property
+    def sandbox(self) -> Sandbox:
+        """The sandbox of the environment, for code that reads its files or
+        runs a command in it.
+
+        Raises:
+            RuntimeError: The provider has no sandbox.
+        """
+        if self._sandbox is None:
+            raise RuntimeError(
+                "this BoxforkProvider has no sandbox. Call start_container() first.")
+        return self._sandbox
+
+    @property
+    def sandbox_id(self) -> str:
+        """The id of the sandbox, which `boxfork ls` and the API show."""
+        return self.sandbox.id
+
+    def server_output(self) -> str:
+        """The last lines of the output of the server of the environment."""
+        if self._sandbox is None:
+            return "the output of the server is gone with the sandbox."
+        return server_output(self._sandbox, self._secrets)

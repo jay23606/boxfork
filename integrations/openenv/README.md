@@ -1,0 +1,176 @@
+# boxfork-openenv
+
+A provider of [OpenEnv](https://github.com/huggingface/OpenEnv) that runs each environment in a boxfork sandbox.
+
+An environment of OpenEnv is a container image.
+Its server answers `reset`, `step` and `state` over HTTP and over a WebSocket on port 8000.
+A trainer such as TRL or SkyRL talks to that server through a client of OpenEnv.
+
+This package gives OpenEnv a provider that starts the image as a sandbox on your own machines.
+The sandbox runs under the isolation of the daemon, gVisor where the daemon has it.
+Nothing of the environment reaches your machine: the daemon opens no network connection into a sandbox, and no port of the host.
+
+## Install
+
+```sh
+pip install boxfork-openenv
+```
+
+The package needs Python 3.10 or a later version, which is what OpenEnv asks for.
+It depends on `boxfork`, on `openenv` and on PyYAML.
+The Python SDK of boxfork itself keeps no dependency.
+
+You also need a daemon. [install.md](../../docs/install.md) gives the one command that installs it.
+The provider reads `$BOXFORK_URL` and `$BOXFORK_API_KEY`, and finds a daemon on your own machine without them.
+
+## Use it
+
+```python
+from boxfork_openenv import BoxforkProvider
+from envs.echo_env import EchoEnv
+
+IMAGE = "registry.hf.space/openenv-echo-env:latest"
+
+with EchoEnv.from_docker_image(IMAGE, provider=BoxforkProvider()).sync() as env:
+    print(env.reset().observation)
+    print(env.step(EchoEnv.action(message="hello")).reward)
+```
+
+The same provider serves the asynchronous client:
+
+```python
+env = await EchoEnv.from_docker_image(IMAGE, provider=BoxforkProvider())
+try:
+    print((await env.reset()).observation)
+finally:
+    await env.close()
+```
+
+`close()` of the client, and the end of a `with` block, kill the sandbox.
+A failure of the start kills it too, so a run that stops leaves nothing.
+
+## Many environments at the same time
+
+One provider owns one sandbox, as the providers of OpenEnv for Modal and for Daytona do.
+A trainer that runs 64 environments makes 64 providers, which is what `from_docker_image` does for each call.
+
+A pool makes each create fast.
+The daemon keeps sandboxes of one image started, and hands one out at once:
+
+```python
+from boxfork_openenv import BoxforkProvider, pooled_sandboxes
+
+pool = pooled_sandboxes(IMAGE, 64).wait()
+envs = [EchoEnv.from_docker_image(IMAGE, provider=BoxforkProvider()).sync()
+        for _ in range(64)]
+try:
+    ...
+finally:
+    for env in envs:
+        env.close()
+    pool.delete()
+```
+
+Give the pool the same `cpus`, `memory_mb` and `network` that the providers ask for.
+The daemon hands out a waiting sandbox only for a request of exactly that kind.
+The provider never deletes a pool, because a pool outlives one environment.
+
+## Options
+
+| Option | Default | Meaning |
+|---|---|---|
+| `image` | none | The image of the environment, for a caller that gives none to `start_container`. |
+| `cmd` | from `openenv.yaml` | The command that starts the server in the sandbox. |
+| `env_vars` | none | Environment variables for the server. They reach the server and nothing else. |
+| `port` | `8000` | The port that the server listens on inside the sandbox. |
+| `local_port` | a free port | The port of your machine that the forward listens on. |
+| `timeout` | 4 hours | The life of the sandbox in seconds. `0` is a sandbox that never expires. |
+| `cpus` | the default of the daemon | Cores for the sandbox. |
+| `memory_mb` | the default of the daemon | Memory for the sandbox, in MiB. |
+| `network` | `True` | `False` cuts the sandbox off from the network. |
+| `pool` | none | Keep this many sandboxes of this kind started. |
+| `metadata` | none | Labels for the sandbox, which `boxfork ls` shows. |
+| `ready_timeout` | 120 seconds | How long `wait_for_ready` waits when the caller gives no time. |
+| `url`, `api_key` | the environment | The address of the daemon and the API key. |
+
+Each option of the constructor is also an option of `start_container`.
+
+## Environment variables reach the server and nothing else
+
+The provider gives the variables to the command that starts the server.
+It never puts them in the request that creates the sandbox.
+`boxfork run --env` keeps the same rule. Two results follow:
+
+- The daemon writes no variable of the caller to its state file.
+- A pool can serve the sandbox. The daemon never hands out a waiting sandbox for a create that carries `env`.
+
+A failure of the start reports the last lines of the output of the server.
+The provider replaces each value that it put in the environment, so a token of the caller does not reach the log of a trainer.
+The match is exact: a server that prints a part of a value defeats it.
+
+## How it works
+
+1. The provider creates a sandbox from the image of the environment.
+2. It reads the `app` field of `/app/env/openenv.yaml` in the sandbox.
+3. It starts `python -m uvicorn <app> --host 0.0.0.0 --port 8000` in the background, with the variables of the caller.
+4. It opens a forward to that port, and gives OpenEnv the local address.
+5. `wait_for_ready` polls `/health` through the forward until the answer is 200.
+
+The first process of a sandbox is the helper of boxfork, and not the `CMD` of the image.
+Thus the provider starts the server itself. The providers of OpenEnv for Modal and for Daytona do the same.
+[decisions.md](../../docs/decisions.md) records the port bridge as decision 26.
+
+An image without `openenv.yaml` needs `cmd`:
+
+```python
+BoxforkProvider(cmd="cd /app && exec python -m uvicorn app:app --host 0.0.0.0 --port 8000")
+```
+
+## Limits
+
+- **The provider cannot read the `CMD` of an image.** The daemon clears that `CMD` when it creates the sandbox, and its API reports no part of the configuration of an image. An image without `openenv.yaml` needs `cmd`.
+- **One connection for each step costs one exec.** A client of OpenEnv keeps one WebSocket open, so it pays that cost one time. A client that opens a connection for each step pays about 10 ms for each step.
+- **A control service and a cluster on Kubernetes refuse a forward.** They answer the code `unsupported`. Point the provider at the daemon of one machine.
+- **The port of `openenv.yaml` is not read.** The provider uses port 8000, and `port` asks for another one. The provider of OpenEnv for Modal reads that field no more than this one does.
+- **A bridge does not go through an HTTP proxy.** A proxy that your machine names for the address of the daemon makes the forward fail. The poll of `/health` asks no proxy.
+- **Each environment uses about 114 processes of the machine at its peak.** The sandbox with gVisor uses about 30 of them. The server of the environment, the shim of the engine and the forward use the rest. A machine with a limit of processes holds that many environments and no more.
+- **A pool makes the create instant, and that concentrates the peak.** Without a pool the time of each create spreads the start of the servers out. With a pool every server starts at the same moment. Give the sandbox `memory_mb`, or start fewer environments at the same time, when a server stops with no output.
+
+## The numbers of one machine
+
+A run of [openenv.sh](../../scripts/proof/openenv.sh) on an arm64 machine with 9 cores, 11.9 GB of memory and gVisor:
+
+| What | Without a pool | With a pool |
+|---|---|---|
+| The create of one sandbox, 8 at the same time | 0.26 s | 0.01 s |
+| The start of one environment, 8 at the same time | 14.49 s | 14.55 s |
+| Steps each second, 8 environments, in the episodes | 41.0 | 34.2 |
+
+One environment on its own started in 6.3 s, and one episode of three steps took 0.14 s.
+
+A pool removes the start of the container, and that is the whole 0.25 s of the create.
+It does not make the server of the environment start quicker, and that server is the rest of the 14 s.
+The image of the echo environment is 1.6 GB, and its server imports FastAPI, Gradio and OpenEnv before it answers.
+Thus a pool helps a short episode much more than it helps a cold start of a trainer.
+
+## Not proven
+
+- One live proof ran: [openenv.sh](../../scripts/proof/openenv.sh) with the echo environment of OpenEnv, under gVisor on arm64. The other environments of OpenEnv are not tested.
+- The image that OpenEnv publishes for the echo environment is amd64 only. The proof builds the same environment for arm64 from the published Space.
+- A GPU for an environment is not tested. `BoxforkProvider` takes no `gpu` option at this time.
+- The provider runs against the daemon of one machine. A control service is not tested, and a forward through one is refused.
+
+## Tests
+
+```sh
+make testserver              # the real API of the daemon on an engine in memory
+make test-openenv            # the tests of this package
+```
+
+The tests of the package are not a part of `make test`.
+They need the `openenv` package from PyPI, and Python 3.10. The required jobs of CI have neither.
+[testing.md](../../docs/testing.md) gives the jobs of CI and the checks of each one.
+
+## Licence
+
+Apache-2.0, as the rest of boxfork. OpenEnv is BSD-3-Clause.
