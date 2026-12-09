@@ -367,17 +367,23 @@ class AsyncPortForward(PortForwardFields):
         self._closed = True
         if self._server is not None:
             self._server.close()
-            with contextlib.suppress(Exception):
-                await self._server.wait_closed()
+        # The connections that are open end before the wait for the server.
+        # Since Python 3.12.1 ``wait_closed`` waits for every connection of
+        # the server, and these connections are ours to end: a local client
+        # that keeps one open, a WebSocket among them, would otherwise hold
+        # this call until the program in the sandbox closed its own side.
         for writer in list(self._writers):
-            with contextlib.suppress(OSError):
-                writer.close()
+            with contextlib.suppress(OSError, RuntimeError):
+                writer.transport.abort()
         self._writers.clear()
         for task in list(self._carrying):
             task.cancel()
         if self._carrying:
             await asyncio.gather(*list(self._carrying), return_exceptions=True)
         self._carrying.clear()
+        if self._server is not None:
+            with contextlib.suppress(Exception):
+                await self._server.wait_closed()
 
     async def __aenter__(self) -> "AsyncPortForward":
         return self

@@ -1281,6 +1281,13 @@ def _echo(conn):
         conn.sendall(piece)
 
 
+def _silent(conn):
+    """A program that answers nothing and holds its connection open, as a
+    WebSocket with no traffic does."""
+    while conn.recv(65536):
+        pass
+
+
 def _page(conn):
     """An HTTP answer, as a program in a sandbox gives one."""
     head = b""
@@ -1319,6 +1326,33 @@ class TestPorts(Base):
             # The forward is closed, so the local port is gone with it.
             with self.assertRaises(OSError):
                 socket.create_connection(address, timeout=5).close()
+
+    def test_a_forward_closes_while_a_local_connection_is_open(self):
+        """A keep-alive client and a WebSocket hold their connection open.
+
+        The end of the block must end those connections and come back, and
+        not wait for the program in the sandbox to close its side: a
+        WebSocket never does.
+        """
+        echo = InTheSandbox(self, _echo)
+        quiet = InTheSandbox(self, _silent)
+        with self.Sandbox.create() as sbx:
+            kept_alive = sbx.forward(echo.port)
+            silent_one = sbx.forward(quiet.port)
+            kept = socket.create_connection(kept_alive.address, timeout=30)
+            self.addCleanup(kept.close)
+            kept.settimeout(20)
+            kept.sendall(b"ping")
+            self.assertEqual(kept.recv(4), b"ping")
+            # A connection that neither side says anything on, as a
+            # WebSocket with no traffic is.
+            silent = socket.create_connection(silent_one.address, timeout=30)
+            self.addCleanup(silent.close)
+            for forward, what in ((kept_alive, "a connection that answered"), (silent_one, "a silent connection")):
+                closing = threading.Thread(target=forward.close, name="closing-a-forward", daemon=True)
+                closing.start()
+                closing.join(20)
+                self.assertFalse(closing.is_alive(), "close() did not come back in 20 s with %s open" % what)
 
     def test_a_forward_takes_the_local_port_it_is_given(self):
         echo = InTheSandbox(self, _echo)
