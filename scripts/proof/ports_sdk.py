@@ -12,6 +12,9 @@ and exits 1. The checks:
     aforward <sandbox> <port>       the same through AsyncSandbox.forward
     websocket <sandbox> <port>      a WebSocket round trip through the bridge
     bytes <sandbox> <port> <bytes>  that many bytes each way, with a checksum
+    abytes <sandbox> <port> <bytes> that many bytes up through the async forward
+    reset <sandbox> <port>          a program that resets its connection
+    listens <sandbox> <port>        a bridge to a port, and the line it answers
     many <sandbox> <port> <count>   that many connections at once
     closed <sandbox> <port>         a port with nothing on it
     refused <sandbox>               a port that no port can be
@@ -155,7 +158,31 @@ def serve_websockets(port):
         threading.Thread(target=lambda c=conn: (websocket(c), c.close()), daemon=True).start()
 
 
+def resets(conn):
+    """A program that sends a part of an answer and then resets its
+    connection, as a program that crashes with its input unread does.
+
+    The reset waits for one byte from the client: a reset drops what the
+    other side did not read yet, so the part must arrive first.
+    """
+    conn.sendall(b"part of an answer")
+    conn.recv(16)
+    conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    conn.close()
+
+
+def serve_resets(port):
+    ln = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    ln.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    ln.bind(("127.0.0.1", port))
+    ln.listen(64)
+    while True:
+        conn, _ = ln.accept()
+        threading.Thread(target=lambda c=conn: resets(c), daemon=True).start()
+
+
 threading.Thread(target=serve_websockets, args=(PORT + 1,), daemon=True).start()
+threading.Thread(target=serve_resets, args=(PORT + 2,), daemon=True).start()
 http.server.ThreadingHTTPServer.daemon_threads = True
 http.server.ThreadingHTTPServer(("127.0.0.1", PORT), Page).serve_forever()
 '''
@@ -213,7 +240,7 @@ def check_serve(sandbox_id, port):
     sbx.files.write(SERVERS_PATH, SERVERS)
     sbx.run(f"nohup python3 {SERVERS_PATH} {port} >/tmp/boxfork-ports.log 2>&1 &")
     wait_for_port(sbx, port)
-    say(serving="yes", http=port, websocket=port + 1)
+    say(serving="yes", http=port, websocket=port + 1, resets=port + 2)
 
 
 def check_forward(sandbox_id, port):
@@ -307,6 +334,113 @@ def check_bytes(sandbox_id, port, size):
     say(up=digest.decode(), up_want=hashlib.sha256(sent).hexdigest(),
         down=hashlib.sha256(down).hexdigest(), down_want=hashlib.sha256(sent).hexdigest(),
         down_bytes=len(down))
+
+
+def check_abytes(sandbox_id, port, size):
+    """So many bytes up through a local port of the async forward.
+
+    The checksum of what the program read is the proof: a bridge that
+    dropped one byte of a large input answers another checksum. The local
+    client runs in a thread of its own, because a blocking read on the
+    thread of the event loop stops the forward itself.
+    """
+    size = int(size)
+    sent = shape(size)
+
+    def upload(address):
+        sock = socket.create_connection(address, timeout=120)
+        try:
+            sock.settimeout(120)
+            sock.sendall(b"POST /bytes HTTP/1.1\r\nHost: sandbox\r\nConnection: close\r\n"
+                         b"Content-Length: " + str(size).encode() + b"\r\n\r\n")
+            sock.sendall(sent)
+            answer = b""
+            while True:
+                piece = sock.recv(1 << 16)
+                if not piece:
+                    break
+                answer += piece
+            return answer
+        finally:
+            sock.close()
+
+    async def run():
+        sbx = await AsyncSandbox.connect(sandbox_id)
+        async with sbx.forward(int(port)) as ports:
+            answer = await asyncio.to_thread(upload, ports.address)
+            body = answer.split(b"\r\n\r\n", 1)[-1]
+            say(up=body.partition(b"\n")[0].decode() or "nothing",
+                up_want=hashlib.sha256(sent).hexdigest(), up_bytes=size,
+                last_error=ports.last_error)
+    asyncio.run(run())
+
+
+def check_reset(sandbox_id, port):
+    """A program in the sandbox that resets its connection.
+
+    The program did not close its side, so the answer is not whole: both
+    clients must read the cut and not the end of the stream. Over a
+    connection of its own a client of such a program reads a reset.
+    """
+    part = b"part of an answer"
+    sbx = connect(sandbox_id)
+    with sbx.open_port(int(port)) as stream:
+        got = b""
+        while len(got) < len(part):
+            piece = stream.recv()
+            if not piece:
+                break
+            got += piece
+        say(part="yes" if got == part else "no")
+        stream.sendall(b"g")
+        try:
+            while stream.recv():
+                pass
+            say(end="the end of the stream")
+        except BridgeCut:
+            say(end="a cut")
+        except OSError as e:
+            say(end="%s: %s" % (type(e).__name__, e))
+
+    async def run():
+        asbx = await AsyncSandbox.connect(sandbox_id)
+        async with await asbx.open_port(int(port)) as astream:
+            got = b""
+            while len(got) < len(part):
+                piece = await astream.recv()
+                if not piece:
+                    break
+                got += piece
+            say(apart="yes" if got == part else "no")
+            await astream.sendall(b"g")
+            try:
+                while await astream.recv():
+                    pass
+                say(aend="the end of the stream")
+            except BridgeCut:
+                say(aend="a cut")
+            except OSError as e:
+                say(aend="%s: %s" % (type(e).__name__, e))
+    asyncio.run(run())
+
+
+def check_listens(sandbox_id, port):
+    """A bridge to a port, and the first line of what the program answers.
+
+    It is what a user does right after a wait for a port: the proof of the
+    wait is that the first connection after it gets an answer.
+    """
+    sbx = connect(sandbox_id)
+    with sbx.open_port(int(port)) as stream:
+        stream.sendall(b"GET / HTTP/1.0\r\n\r\n")
+        stream.end_input()
+        answer = b""
+        while b"\r\n" not in answer:
+            piece = stream.recv()
+            if not piece:
+                break
+            answer += piece
+    say(line=answer.split(b"\r\n", 1)[0].decode() or "nothing")
 
 
 def check_many(sandbox_id, port, count):
@@ -573,10 +707,11 @@ def check_latency(sandbox_id, port, count):
 
 CHECKS = {
     "serve": check_serve, "forward": check_forward, "aforward": check_aforward,
-    "websocket": check_websocket, "bytes": check_bytes, "many": check_many,
-    "closed": check_closed, "refused": check_refused, "gone": check_gone,
-    "killed": check_killed, "closes": check_closes, "acloses": check_acloses,
-    "cutcli": check_cutcli, "latency": check_latency,
+    "websocket": check_websocket, "bytes": check_bytes, "abytes": check_abytes,
+    "many": check_many, "closed": check_closed, "refused": check_refused,
+    "gone": check_gone, "killed": check_killed, "closes": check_closes,
+    "acloses": check_acloses, "cutcli": check_cutcli, "reset": check_reset,
+    "listens": check_listens, "latency": check_latency,
 }
 
 
