@@ -2004,7 +2004,13 @@ class TestPortsOfTheSyncClient(Base):
         waking a suspended sandbox, and a bridge has no timeout. The wait
         for the workers is one wait for all of them, so a forward with
         many of them does not hold close() for the wait of each one.
+
+        The wait of the forward is two seconds here, in place of the ten
+        that a user gets, so that the three workers cost two seconds and
+        not thirty. What the test reads is the shape: one wait, and not
+        three of them.
         """
+        linger, workers = 2.0, 3
         hold = threading.Event()
         self.addCleanup(hold.set)
         opening = threading.Semaphore(0)
@@ -2016,16 +2022,19 @@ class TestPortsOfTheSyncClient(Base):
 
         with self.Sandbox.create() as sbx:
             f = sbx.forward(free_port())
-            with mock.patch.object(sbx._conn, "open_port", hang):
-                socks = [socket.create_connection(f.address, timeout=30) for _ in range(3)]
-                for sock in socks:
-                    self.addCleanup(sock.close)
-                for _ in socks:
-                    self.assertTrue(opening.acquire(timeout=30), "a worker did not reach the daemon")
-                started = time.monotonic()
-                f.close()
-                waited = time.monotonic() - started
-        self.assertLess(waited, 15, "close() waited %.1f s, which is the wait of one worker after the other" % waited)
+            with mock.patch.object(boxfork._api, "FORWARD_LINGER", linger):
+                with mock.patch.object(sbx._conn, "open_port", hang):
+                    socks = [socket.create_connection(f.address, timeout=30) for _ in range(workers)]
+                    for sock in socks:
+                        self.addCleanup(sock.close)
+                    for _ in socks:
+                        self.assertTrue(opening.acquire(timeout=30), "a worker did not reach the daemon")
+                    started = time.monotonic()
+                    f.close()
+                    waited = time.monotonic() - started
+        self.assertLess(waited, 2 * linger,
+                        "close() waited %.1f s of the %.1f s of each worker, one after the other"
+                        % (waited, workers * linger))
 
 
 class TestPortsOfTheAsyncClient(Base):
