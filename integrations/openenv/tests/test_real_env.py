@@ -324,6 +324,31 @@ class TestWhatAFailedStartLeaves(Base):
             provider.sandbox
 
 
+class TestASecondStartOnOneProvider(Base):
+    """One provider serves one environment. A caller that gives the same
+    provider to a second `from_docker_image` must get a refusal, and the
+    first environment must come through it untouched: OpenEnv answers a
+    start that raised with `provider.stop_container()`, and that call would
+    have killed a sandbox whose client is still using it.
+    """
+
+    @bound.within(90)
+    def test_a_refused_second_start_leaves_the_first_environment_running(self):
+        provider = bo.BoxforkProvider()
+        first = self.sync_env(provider, free_port())
+        self.addCleanup(first.close)
+        self.assertEqual(first.step({"message": "a"}).observation["message"], "a")
+
+        with self.assertRaises(RuntimeError) as caught:
+            self.sync_env(provider, free_port())
+        self.assertIn("already has a sandbox", str(caught.exception))
+
+        self.assertEqual(self.left(), {provider.sandbox_id},
+                         "the sandbox of the first environment is still there")
+        self.assertEqual(first.step({"message": "b"}).observation["steps"], 2,
+                         "the first environment still answers")
+
+
 class TestTwoEnvironments(Base):
     """A trainer runs many environments at the same time, one provider for
     each of them."""
