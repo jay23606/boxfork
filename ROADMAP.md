@@ -70,6 +70,8 @@ The order comes from measurements. See [docs/performance.md](docs/performance.md
 | Do not hold the lock of the manager while the state file goes to disk ([#44](https://github.com/mvplab-ai/boxfork/issues/44)) | Open. Measure first. |
 | Measure and tune the settings of gVisor ([#56](https://github.com/mvplab-ai/boxfork/issues/56)) | Open. Measure first. |
 | Pull the default image before the first create ([#57](https://github.com/mvplab-ai/boxfork/issues/57)) | Open |
+| A pool for sandboxes with environment variables, volumes or a GPU ([#108](https://github.com/mvplab-ai/boxfork/issues/108)) | Open. Needs a design. These creates do not come from a pool now. Asked for by users. |
+| A check in CI that fails when the start of a sandbox gets slower ([#109](https://github.com/mvplab-ai/boxfork/issues/109)) | Open. Measure first. Asked for by users. |
 
 ### 2. Kit for reinforcement learning (Python)
 
@@ -100,6 +102,8 @@ The kit gives boxfork as a provider of [OpenEnv](https://github.com/huggingface/
 | Snapshots that agents make through MCP are never deleted ([#49](https://github.com/mvplab-ai/boxfork/issues/49)) | Open. Needs a design. |
 | Limit the GPUs that one MCP session can take ([#60](https://github.com/mvplab-ai/boxfork/issues/60)) | Open |
 | Decide if an MCP session can see and use the sandboxes of other sessions ([#61](https://github.com/mvplab-ai/boxfork/issues/61)) | Open. Needs a decision. |
+| An allowlist for what a sandbox can reach on the network ([#106](https://github.com/mvplab-ai/boxfork/issues/106)) | Open. Needs a design. Asked for by users. |
+| An audit log: a record of what was done to each sandbox ([#107](https://github.com/mvplab-ai/boxfork/issues/107)) | Open. Needs a design. Asked for by users. |
 
 ### 4. Reach
 
@@ -127,6 +131,7 @@ These items make the project easy to contribute to and safe to publish.
 | Keep the lists of break-it checks in the repository ([#30](https://github.com/mvplab-ai/boxfork/issues/30)) | Open |
 | Decide the future of the TypeScript SDK ([#31](https://github.com/mvplab-ai/boxfork/issues/31)) | Decided on 5 December 2026: it stays, and [#55](https://github.com/mvplab-ai/boxfork/issues/55) brings it level with the Python SDK. |
 | Turn on private vulnerability reporting before the repository is public ([#54](https://github.com/mvplab-ai/boxfork/issues/54)) | Done on 5 December 2026. |
+| The README says what isolates a sandbox and what an escape can reach ([#105](https://github.com/mvplab-ai/boxfork/issues/105)) | Open. The question that users asked most after the launch. |
 
 ## Known limits that have an item
 
