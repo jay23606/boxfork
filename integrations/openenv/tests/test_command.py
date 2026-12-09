@@ -252,16 +252,16 @@ class Recorder(FakeSandbox):
         return True
 
 
-class TestWhatTheCreateOfTheSandboxCarries(bound.TestCase):
-    """The request that creates the sandbox carries no environment variable
-    of the caller. The command that starts the server carries them all.
+class StandInSandbox(bound.TestCase):
+    """A test that puts a stand-in in place of `boxfork.Sandbox`.
 
-    The test puts a stand-in in place of `boxfork.Sandbox`, because the
-    request itself is the thing to check. The test server cannot show this:
-    its engine is in memory, and a sandbox there is not a container.
+    The request itself, and what a kill that raises does, are the things to
+    check. The test server cannot show either: its engine is in memory, a
+    sandbox there is not a container, and its kill always works.
     """
 
     def setUp(self):
+        super().setUp()
         Recorder.created = []
         Recorder.pools = []
         self.real_sandbox, self.real_pool = p.Sandbox, p.Pool
@@ -277,6 +277,11 @@ class TestWhatTheCreateOfTheSandboxCarries(bound.TestCase):
         provider = bo.BoxforkProvider(image="echo-env:latest", **options)
         base_url = provider.start_container()
         return provider, base_url, Recorder.created[-1]
+
+
+class TestWhatTheCreateOfTheSandboxCarries(StandInSandbox):
+    """The request that creates the sandbox carries no environment variable
+    of the caller. The command that starts the server carries them all."""
 
     def test_the_create_carries_no_environment_variable_of_the_caller(self):
         provider, base_url, sandbox = self.started(env_vars={"HF_TOKEN": "a-secret"})
@@ -352,6 +357,93 @@ class TestWhatTheCreateOfTheSandboxCarries(bound.TestCase):
             provider.start_container()
         self.assertTrue(Breaks.created[-1].killed, "the sandbox of a failed start must go")
         self.assertIn("gone with the sandbox", provider.server_output())
+
+
+class DaemonGone(OSError):
+    """What the SDK raises when the daemon cannot be reached."""
+
+
+class TestWhatAStopThatFailedLeaves(StandInSandbox):
+    """Only a kill that worked discharges the duty to kill the sandbox.
+
+    `EnvClient._stop_provider` of OpenEnv keeps `_provider_cleanup_pending`
+    until `stop_container()` returns without raising, and calls the method
+    again on the next `close()` and before the next start. A provider that
+    forgot the sandbox answers that retry without error, OpenEnv records the
+    cleanup as done, and the sandbox runs out its timeout.
+    """
+
+    def stubborn(self, kills_that_fail):
+        """A stand-in whose kill raises the first `kills_that_fail` times."""
+        class Stubborn(Recorder):
+            left = kills_that_fail
+
+            def kill(self):
+                if Stubborn.left > 0:
+                    Stubborn.left -= 1
+                    raise DaemonGone("the daemon is restarting")
+                return super().kill()
+
+        p.Sandbox = Stubborn
+        return Stubborn
+
+    def test_a_kill_that_raised_is_tried_again_by_the_next_stop(self):
+        self.stubborn(1)
+        provider, base_url, sandbox = self.started()
+        with self.assertRaises(DaemonGone):
+            provider.stop_container()
+        self.assertFalse(sandbox.killed, "the kill raised, so nothing was killed")
+        self.assertIs(provider.sandbox, sandbox,
+                      "the provider still holds the sandbox that it must kill")
+        provider.stop_container()
+        self.assertTrue(sandbox.killed, "the retry of the stop kills it")
+        with self.assertRaises(RuntimeError):
+            provider.sandbox
+
+    def test_a_kill_that_raised_leaves_close_of_openenv_something_to_do(self):
+        """`close()` is the method that OpenEnv calls, and it is the same
+        retry."""
+        self.stubborn(1)
+        provider, base_url, sandbox = self.started()
+        with self.assertRaises(DaemonGone):
+            provider.close()
+        provider.close()
+        self.assertTrue(sandbox.killed)
+
+    def test_a_kill_that_raised_does_not_let_the_provider_start_another(self):
+        """A second start would leave the first sandbox running, which is
+        what the guard of start_container is for."""
+        self.stubborn(1)
+        provider, base_url, sandbox = self.started()
+        with self.assertRaises(DaemonGone):
+            provider.stop_container()
+        with self.assertRaises(RuntimeError) as caught:
+            provider.start_container()
+        self.assertIn("already has a sandbox", str(caught.exception))
+
+    def test_the_forward_is_closed_once_and_not_again_by_the_retry(self):
+        self.stubborn(1)
+        provider, base_url, sandbox = self.started()
+        with self.assertRaises(DaemonGone):
+            provider.stop_container()
+        self.assertTrue(sandbox.forwards[0].closed, "the forward goes before the kill")
+        self.assertEqual(len(sandbox.forwards), 1)
+        provider.stop_container()
+        self.assertTrue(sandbox.killed)
+
+    def test_a_sandbox_that_the_daemon_says_is_gone_is_forgotten(self):
+        """`kill()` of the SDK gives False for a sandbox that is already
+        gone, and raises for nothing. So that is a stop that worked."""
+        class Gone(Recorder):
+            def kill(self):
+                self.killed = True
+                return False
+
+        p.Sandbox = Gone
+        provider, base_url, sandbox = self.started()
+        provider.stop_container()
+        with self.assertRaises(RuntimeError):
+            provider.sandbox
 
 
 class FakePool:

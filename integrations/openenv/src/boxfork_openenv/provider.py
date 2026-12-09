@@ -586,20 +586,32 @@ class BoxforkProvider(ContainerProvider):
     def stop_container(self) -> None:
         """Close the forward and kill the sandbox.
 
-        The method does the same thing a second time and raises nothing, and
-        :meth:`close` and the end of a `with` block call it.
+        The method does the same thing a second time and raises nothing once
+        the kill has worked, and :meth:`close` and the end of a `with` block
+        call it.
+
+        **Only a kill that worked is a stop.** A kill that raises, which a
+        daemon that restarts gives, leaves the sandbox with this provider,
+        and the next call tries again. `EnvClient` of OpenEnv is built for
+        that: it keeps its cleanup pending until `stop_container()` returns
+        without raising, and calls the method again on the next `close()`
+        and before the next start. A provider that forgot the sandbox would
+        answer that retry without error and leave the sandbox to run out its
+        timeout.
         """
-        forward, sandbox = self._forward, self._sandbox
-        self._forward = None
-        self._sandbox = None
         self._base_url = None
-        self._secrets = set()
         try:
-            if forward is not None:
-                forward.close()
+            if self._forward is not None:
+                self._forward.close()
+                self._forward = None
         finally:
-            if sandbox is not None:
-                sandbox.kill()
+            if self._sandbox is not None:
+                # `kill()` gives False for a sandbox that the daemon no
+                # longer has, and raises for nothing else. So a kill that
+                # returns at all has done its work.
+                self._sandbox.kill()
+                self._sandbox = None
+                self._secrets = set()
 
     def close(self) -> None:
         """Kill the sandbox. The provider holds nothing else.
