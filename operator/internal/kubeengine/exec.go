@@ -146,12 +146,15 @@ type closer func() error
 
 func (c closer) Close() error { return c() }
 
-// noSessions says why a sandbox on Kubernetes has no interactive terminal.
+// noSessions says why a sandbox on Kubernetes holds no session: neither an
+// interactive terminal nor a connection to a port of the sandbox.
+//
 // The exec API of Kubernetes can give a process a terminal, but it has no
 // call that changes the size of one and none that keeps the exit status
-// after the stream ends. A session would also have to follow the sandbox
-// when the operator moves it to another node. Issue #13 covers the work.
-const noSessions = "an interactive terminal in a sandbox is not available on Kubernetes yet; run commands with exec instead"
+// after the stream ends. A session of either kind would also have to follow
+// the sandbox when the operator moves it to another node. Issue #13 covers
+// the work.
+const noSessions = "a connection that lasts into a sandbox is not available on Kubernetes yet, so a sandbox there has no interactive terminal and no bridge to a port of it; run commands with exec instead"
 
 // NoSessions says that this engine holds no session. The manager asks
 // before it touches the sandbox, so a suspended sandbox is not woken only

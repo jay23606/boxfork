@@ -958,7 +958,8 @@ func awaitNoExtraGoroutine(t *testing.T, before int, what string) {
 }
 
 // ofSession gives the stacks of the goroutines that a session of the daemon
-// runs in, and of the goroutines a session started.
+// runs in, and of the goroutines a session started. A port bridge is a
+// session as well, so its goroutines are here too.
 func ofSession() string {
 	buf := make([]byte, 1<<20)
 	n := runtime.Stack(buf, true)
@@ -968,6 +969,10 @@ func ofSession() string {
 			"boxfork/internal/api.(*Server).shell",
 			"boxfork/internal/api.(*Server).readShell",
 			"boxfork/internal/api.relay",
+			"boxfork/internal/api.(*Server).port",
+			"boxfork/internal/api.(*Server).readPort",
+			"boxfork/internal/api.pump",
+			"boxfork/internal/sandbox.(*Bridge).opened",
 			"boxfork/internal/engine.(*chunks).next",
 			// The driver of the engine starts no goroutine of its own for a
 			// session, so one that it started and that is still there is a

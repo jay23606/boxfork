@@ -334,6 +334,7 @@ Other scripts do checks only, through a client:
 |---|---|---|
 | [scripts/proof/journey.sh](../scripts/proof/journey.sh) | The CLI and the Python SDK, through [scripts/proof/sdk_cli.py](../scripts/proof/sdk_cli.py) | The features that a user meets first. See [What CI runs](#what-ci-runs). |
 | [scripts/proof/shell.sh](../scripts/proof/shell.sh) | The CLI, through a pipe and through a real pseudo-terminal ([scripts/proof/shell_pty.py](../scripts/proof/shell_pty.py)) | A session in a sandbox, with a terminal and without one. See [What CI runs](#what-ci-runs). |
+| [scripts/proof/ports.sh](../scripts/proof/ports.sh) | The CLI, and the two Python clients through [scripts/proof/ports_sdk.py](../scripts/proof/ports_sdk.py) | A connection to a port of a sandbox. See [What CI runs](#what-ci-runs). |
 | [scripts/proof/run.sh](../scripts/proof/run.sh) | The CLI, with a stand-in for an agent that the setup line writes | `boxfork run`: the setup, its snapshot as the cache, the project in `/work`, a value of `--env`, `--out`, `--rm`, an interrupt, and what comes back out of a sandbox that a hostile program filled. See [What `run.sh` proves](#what-runsh-proves). |
 | [scripts/proof/recipes.sh](../scripts/proof/recipes.sh) | The CLI, with the recipes `claude` and `codex` | Each recipe installs its program from a real package registry, and the program then gives its version. The image holds `git` and the certificates of the authorities. |
 | [scripts/proof/mcp_e2e.py](../scripts/proof/mcp_e2e.py) | `boxfork mcp` over its standard input and output | The ten MCP tools, as an agent uses them. |
@@ -487,6 +488,7 @@ A pull request must pass `fast` and `e2e` before a merge. These two are the requ
 |---|---|
 | `make test-go`, `make test-control`, `make test-operator`, `make test-python on Python 3.9`, `make test-typescript`, `make test-install` | One job for each part of `make test`. The job `plan` reads the list from the target `test` in the [Makefile](../Makefile). Thus a new part of `make test` gets its job with no change to the workflow. `plan` fails if a name in the list is not a target `test-<name>` of the Makefile. |
 | `make test-python on Python 3.15` | The tests of the Python SDK again, on the newest Python. |
+| `make test-python on Python 3.12` | The tests of the Python SDK again, on 3.12. The `ssl` module of 3.10, 3.11 and 3.12 gives the end of a TLS stream where the others give the reset of the connection, and a port bridge tells those two ends apart. |
 | `docs and site` | `make docs-check`, then `npm ci` and `npm run build` in [site/](../site). The build fails on a broken link, a broken anchor or a diagram that shows as code. |
 
 The build of the site in CI does not start a browser.
@@ -499,7 +501,7 @@ The versions are the versions that the project files ask for:
 | Tool | Version | Source |
 |---|---|---|
 | Go | From the line `go` | [go.mod](../go.mod) |
-| Python | 3.9, the oldest version that the SDK supports. `make test-python` also runs on 3.15, the newest version. | [sdk/python/pyproject.toml](../sdk/python/pyproject.toml) |
+| Python | 3.9, the oldest version that the SDK supports. `make test-python` also runs on 3.15, the newest version, and on 3.12. | [sdk/python/pyproject.toml](../sdk/python/pyproject.toml) |
 | Bun | 1.3.11 | [sdk/typescript/bun.lock](../sdk/typescript/bun.lock) |
 | Node.js | 24. Astro needs 22.23.4 or later. | [site/package-lock.json](../site/package-lock.json) |
 | Helm | 4.3.2, for the chart tests of `make test-operator`. The runner has an older Helm, whose `install --dry-run=client` asks for a cluster. | [install.md](install.md) |
@@ -511,7 +513,7 @@ The job `one daemon, end to end` does these steps in sequence:
 1. It builds a release with `make dist`.
 2. It installs the release with [scripts/install.sh](../scripts/install.sh) `--from` the archive, `--isolation gvisor` and `--require-daemon`. The installer adds gVisor to Docker.
 3. It runs a container with the runtime `runsc` and keeps the output of `dmesg`. This is the evidence that gVisor works on the runner.
-4. It runs the proof scripts one after the other: `journey.sh`, `shell.sh`, `run.sh`, `mcp_e2e.py`, `toolkit_e2e.py`, `aio_e2e.py`, `pool.sh`, `conn.sh`, `reset.sh` and `reset-faults.sh`.
+4. It runs the proof scripts one after the other: `journey.sh`, `shell.sh`, `ports.sh`, `run.sh`, `mcp_e2e.py`, `toolkit_e2e.py`, `aio_e2e.py`, `pool.sh`, `conn.sh`, `reset.sh` and `reset-faults.sh`.
 5. It makes sure that no container of boxfork is left.
 6. If a step failed, it uploads the logs of the scripts and of the daemon as the artifact `proof-logs`.
 
@@ -609,6 +611,16 @@ It also makes sure that five pages of the site answer with 200.
 | The end of a session | `shell.sh` 10, 10a, 10b and 10c: a client that goes away, one that goes away while the program writes to its error output, an image without `tr` and `grep`, and a restart of the daemon. |
 | The limits of the hangup | `shell.sh` 10d: a job that a session left in the background carries the mark of that session, and a restart of the daemon keeps it. |
 | A client that reads slowly | `shell.sh` 12: a reader that reads nothing for 40 seconds gets all the output and the exit status, and the connection of a session has TCP keep-alive. |
+| A port bridge | `ports.sh` 1 and 2: an HTTP server in a sandbox answers through `boxfork port-forward`, through `Sandbox.forward` and through `AsyncSandbox.forward`. The local address is one line of the output, and the end of a forward closes the local port. |
+| A WebSocket through the bridge | `ports.sh` 3: a handshake and a text frame that comes back, against a server of the standard library in the sandbox. OpenEnv uses WebSockets. |
+| The bytes of a port | `ports.sh` 4: one mebibyte each way, with a checksum of each direction. |
+| Many bridges at once | `ports.sh` 5: 32 connections to one sandbox, each one answering, and no helper of a bridge left after them. |
+| A port with nothing on it | `ports.sh` 6: the code `port_closed`, before the upgrade, with a message that names the port and says what to do. |
+| A bridge without a network | `ports.sh` 7: a sandbox created with `--no-network` serves its loopback port through a forward. |
+| The end of a bridge | `ports.sh` 8 and 9: a client that goes away leaves no helper in the sandbox, and a kill ends each connection that is open. |
+| A bridge wakes a sandbox | `ports.sh` 10: a suspended sandbox is running after a request for a port, and it serves its port once its program is started again. |
+| What the route refuses | `ports.sh` 11: six values that no port can be, a request without the key, a request without the headers of the upgrade, a body with a field in it, and a sandbox that is gone. |
+| The time of a bridge | `ports.sh` 12: the median of 100 small requests, beside the median of the same 100 inside the sandbox. The difference is the cost of the bridge. |
 | Suspend and wake | `journey.sh` 8: the container of an idle sandbox goes, and a command wakes it with its files. `conn.sh` 9. |
 | Volumes | `journey.sh` 7: a file outlives its sandbox, and a read-only mount refuses a write. `reset.sh`: the volumes stay through a reset. |
 | Reset | `reset.sh` and `reset-faults.sh`: all sections. `journey.sh` 5, `mcp_e2e.py` and `toolkit_e2e.py`: the files of the snapshot under the same id. |

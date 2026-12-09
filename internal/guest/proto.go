@@ -9,6 +9,7 @@
 //	guest fs  <spec>    one filesystem operation
 //	guest dial <port>   pipe stdio to a TCP port inside the sandbox
 //	guest listen <port> take connections on a port until stdin ends
+//	guest bridge <port> carry one connection to a loopback port of the sandbox
 //	guest hangup <mark>  end a terminal session that a client left
 //
 // That keeps a sandbox controllable with networking disabled, and means an

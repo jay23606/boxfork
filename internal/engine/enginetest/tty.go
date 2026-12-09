@@ -43,7 +43,13 @@ func (f *Fake) ExecTTY(ctx context.Context, id string, spec engine.ExecSpec, col
 // error output, and the end of its input ends it with exit code 0. The end-of-file character is an
 // ordinary byte here, because there is no terminal to read it as the end of
 // an input.
+//
+// The helper's bridge command is the exception: this engine runs that one
+// for real, as Exec runs the helper. See bridge.go.
 func (f *Fake) ExecPipes(ctx context.Context, id string, spec engine.ExecSpec) (*engine.ExecStream, error) {
+	if IsBridge(spec.Argv) {
+		return f.execBridge(id, spec)
+	}
 	return f.execSession(ctx, id, spec, false, 0, 0)
 }
 
@@ -117,11 +123,12 @@ func (f *Fake) TTYs() int {
 	return len(f.ttys)
 }
 
-// HangUp ends each terminal of a container whose session the mark names, as
-// the hangup of the daemon does in a real sandbox, and reports how many it
-// ended. The match is the helper's own (guest.MarkedBy), so the test engine
-// and the helper agree on what one hangup ends. One hangup reaches one
-// container, because it is one command in one sandbox.
+// HangUp ends each terminal and each port bridge of a container whose
+// session the mark names, as the hangup of the daemon does in a real
+// sandbox, and reports how many it ended. The match is the helper's own
+// (guest.MarkedBy), so the test engine and the helper agree on what one
+// hangup ends. One hangup reaches one container, because it is one command
+// in one sandbox.
 func (f *Fake) HangUp(container, mark string) int {
 	f.mu.Lock()
 	ttys := append([]*fakeTTY(nil), f.ttys...)
@@ -134,7 +141,7 @@ func (f *Fake) HangUp(container, mark string) int {
 		t.hangUp()
 		n++
 	}
-	return n
+	return n + f.hangUpBridges(container, mark)
 }
 
 // TTYsOpen is how many of those terminals have not ended.

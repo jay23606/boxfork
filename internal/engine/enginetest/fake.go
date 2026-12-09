@@ -47,8 +47,8 @@ type Fake struct {
 	// Runtimes is what Info reports.
 	Runtimes []string
 	// Fail makes the named operation return an error: "Create", "CopyIn",
-	// "Start", "Remove", "Exec", "EnsureImage", "EnsureNetwork", "Pause",
-	// "Commit", "RemoveImage", "Kill".
+	// "Start", "Remove", "Exec", "ExecTTY", "ExecPipes", "EnsureImage",
+	// "EnsureNetwork", "Pause", "Commit", "RemoveImage", "Kill".
 	Fail map[string]error
 	// RefuseRemove, when set, is asked before each removal; an error it
 	// returns is the removal's answer, and the container stays.
@@ -85,12 +85,16 @@ type Fake struct {
 	HangUpAnswer func(id, mark string) string
 	// hangUps are the hangups the daemon sent, oldest first.
 	hangUps []HangUpCall
-	// TTYHook, when it returns a stream, stands in for the terminal of a
-	// shell session. Unset, the engine starts the scripted terminal of
-	// tty.go.
+	// TTYHook, when it returns a stream, stands in for the one process of a
+	// session: the terminal of a shell session, or the helper of a port
+	// bridge. Unset, or when it returns nothing, the engine starts the
+	// scripted terminal of tty.go, and runs the helper itself for a port
+	// bridge.
 	TTYHook func(id string, spec engine.ExecSpec, cols, rows uint16) *engine.ExecStream
 	// ttys are the terminals that were started, oldest first.
 	ttys []*fakeTTY
+	// bridges are the port bridges that were started, oldest first.
+	bridges []*bridge
 	// GPUsSeen, when set, is the line a container's helper answers with when
 	// asked which GPUs it sees ("guest gpus"). Unset, a container sees
 	// exactly the devices it was created with when they are named by UUID,

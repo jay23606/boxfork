@@ -25,6 +25,7 @@ This page tells you how the features work together and what to expect from them.
 - [Commands that follow one another](#commands-that-follow-one-another)
 - [Run a coding agent in a sandbox](#run-a-coding-agent-in-a-sandbox)
 - [Open a terminal in a sandbox](#open-a-terminal-in-a-sandbox)
+- [Reach a port in a sandbox](#reach-a-port-in-a-sandbox)
 - [Many sandboxes from one program](#many-sandboxes-from-one-program)
 - [Volumes](#volumes)
 - [GPUs](#gpus)
@@ -276,6 +277,74 @@ A session is not available everywhere yet:
 - A cluster on Kubernetes refuses it. Its exec API has no call that changes the size of a terminal.
 - A control service refuses it. Open the session on the daemon of the cluster of the sandbox.
 - The Python SDK and the TypeScript SDK do not have it. Use the CLI, or the HTTP API directly.
+
+## Reach a port in a sandbox
+
+A program in a sandbox can serve a TCP port, and the daemon gives you a connection to it.
+Use it for a web application that you build in a sandbox.
+Use it also for an environment of reinforcement learning, which serves its moves on a port.
+
+The daemon opens no network connection into a sandbox.
+It runs the helper in the sandbox, and the bytes of the port pass through that process.
+Thus a sandbox needs no network of its own and no open port of the machine.
+
+`boxfork port-forward` gives you a port of your own machine:
+
+```sh
+$ sb=$(boxfork create --image python:3.12-slim --timeout 1h)
+$ boxfork exec "$sb" 'nohup python3 -u -m http.server 8000 >/tmp/log 2>&1 & until grep -q "Serving HTTP" /tmp/log; do sleep 0.1; done'
+$ boxfork port-forward "$sb" 8080:8000 &
+127.0.0.1:8080
+$ curl -sS http://127.0.0.1:8080/ | head -n 1
+<!DOCTYPE HTML>
+```
+
+The last number is the port in the sandbox, and the one before it is the port on your machine.
+With one number alone, a free local port is chosen and printed:
+
+```sh
+$ boxfork port-forward "$sb" 8000
+127.0.0.1:52341
+```
+
+The command listens on `127.0.0.1`, so nobody else on your network reaches the port.
+
+**Caution:** Do not give another address unless you mean to publish the port.
+Everybody who reaches `0.0.0.0:8080:8000` reaches the port of the sandbox, and without the API key.
+
+In Python, `forward` does the same work in your own program:
+
+```python
+import urllib.request
+from boxfork import Sandbox
+
+with Sandbox.create("python:3.12-slim") as sbx:
+    sbx.run("nohup python3 -u -m http.server 8000 >/tmp/log 2>&1 & "
+            "until grep -q 'Serving HTTP' /tmp/log; do sleep 0.1; done")
+    with sbx.forward(8000) as ports:
+        with urllib.request.urlopen(ports.url) as answer:
+            print(answer.status)
+```
+
+`open_port` gives one connection and no local listener, for code that speaks the protocol itself:
+
+```python
+with sbx.open_port(8000) as stream:
+    stream.sendall(b"GET / HTTP/1.0\r\n\r\n")
+    stream.end_input()
+    print(stream.recv())
+```
+
+What to know about a port:
+
+- The port is a port of the sandbox's own loopback. A sandbox without a network has its loopback, so this works there too.
+- The bridge reaches a port of the sandbox. It reaches nothing that the sandbox itself can reach.
+- A port that nothing listens on is an error that says so. Start the program first, and open the connection again.
+- One sandbox takes many connections at the same time: one for each client that needs the port.
+- A connection keeps the sandbox from a suspension while it is open, and it wakes a suspended sandbox.
+  The timeout of the sandbox still ends it.
+
+[reference/cli.md](reference/cli.md#boxfork-port-forward) gives the command, [reference/python-sdk.md](reference/python-sdk.md#ports) gives the two calls, and [security.md](security.md#a-port-bridge) gives what a holder of the API key reaches.
 
 ## Many sandboxes from one program
 

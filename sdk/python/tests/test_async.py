@@ -51,8 +51,15 @@ def tearDownModule():
 TWINS = [
     (sandbox.Sandbox, aio.AsyncSandbox), (sandbox.Commands, aio.AsyncCommands), (sandbox.Files, aio.AsyncFiles),
     (sandbox.Snapshot, aio.AsyncSnapshot), (sandbox.Volume, aio.AsyncVolume), (sandbox.Pool, aio.AsyncPool),
+    (sandbox.PortForward, aio.AsyncPortForward), (sandbox.PortStream, aio.AsyncPortStream),
 ]
 NOT_AWAITED = {"Volume.at"}
+#: The calls that need no await in either client: the end of an input is
+#: one system call, and nothing waits for its answer.
+PLAIN = {"PortStream.end_input"}
+#: The calls whose async twin returns something that is awaited and is also
+#: an "async with" block, so the call itself is not a coroutine function.
+AWAITED_BLOCK = {"Sandbox.create", "Sandbox.forward"}
 
 
 def public(cls):
@@ -80,7 +87,9 @@ class TestParity(unittest.TestCase):
                 self.assertEqual(parameters(one), parameters(other), where)
                 if where in NOT_AWAITED:
                     self.assertIs(one.__func__ if hasattr(one, "__func__") else one, other, where)
-                elif where != "Sandbox.create":  # it returns an awaitable that is also an async with block
+                elif where in PLAIN:
+                    self.assertFalse(inspect.iscoroutinefunction(other), where)
+                elif where not in AWAITED_BLOCK:
                     self.assertTrue(inspect.iscoroutinefunction(other), where)
             if hasattr(sync, "__enter__"):
                 self.assertTrue(hasattr(async_, "__aenter__") and hasattr(async_, "__aexit__"), sync.__name__)

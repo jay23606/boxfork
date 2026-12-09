@@ -6,14 +6,17 @@ same calls; the shapes of requests and answers of both are in :mod:`._api`.
 
 from __future__ import annotations
 
+import contextlib
 import http.client
+import socket
+import threading
 import time
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Union
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple, Union
 
 from . import _api
-from ._api import (GPU, CommandResult, Entry, Mount, PoolFields, SandboxInfo, SnapshotFields,
+from ._api import (GPU, CommandResult, Entry, Mount, PoolFields, PortForwardFields, SandboxInfo, SnapshotFields,
                    VolumeFields)
-from ._http import Connection, sandbox_path
+from ._http import Connection, end_and_close, end_both, end_read, end_write, sandbox_path
 from .errors import BoxforkError, NotFound
 
 
@@ -138,6 +141,334 @@ class Files:
 
     def rename(self, old_path: str, new_path: str) -> None:
         self._sb._conn.send(_api.rename(self._sb.id, old_path, new_path))
+
+
+class PortStream:
+    """One open connection to a port of a sandbox: a stream in both directions.
+
+    It carries the bytes of that port and nothing of its own. Close it, or
+    use it as a ``with`` block, when you are done with it::
+
+        with sandbox.open_port(8000) as stream:
+            stream.sendall(b"GET / HTTP/1.0\\r\\n\\r\\n")
+            stream.end_input()
+            print(stream.recv())
+
+    :attr:`raw` is the socket under it, for code that wants one.
+    """
+
+    def __init__(self, sock: socket.socket):
+        self._sock = sock
+        self._ended = False
+
+    @property
+    def raw(self) -> socket.socket:
+        """The socket under the stream."""
+        return self._sock
+
+    def recv(self, size: int = _api.PORT_PIECE) -> bytes:
+        """Up to ``size`` bytes of what the port sent; b"" at its end.
+
+        A bridge that the sandbox ended raises :class:`~boxfork.BridgeCut`,
+        so that the end of the stream of the program in the sandbox is the
+        only end that reads as one. Over HTTPS the end of the TLS stream
+        with no goodbye of TLS in it is such an end; see
+        :data:`._api.BRIDGE_CUT_ERRORS`.
+        """
+        try:
+            return self._sock.recv(size)
+        except _api.BRIDGE_CUT_ERRORS as e:
+            raise _api.bridge_cut(e) from None
+
+    def sendall(self, data: bytes) -> None:
+        """Send every byte of ``data`` to the port."""
+        if self._ended:
+            raise BoxforkError("the input of this bridge ended, so nothing more goes to the port of the sandbox")
+        self._sock.sendall(data)
+
+    def end_input(self) -> None:
+        """Say that nothing more follows. The program in the sandbox reads
+        the end of its input and can still answer.
+
+        It works over HTTPS as well: the write side of the socket under TLS
+        is what ends, so the rest of the answer still arrives."""
+        self._ended = True
+        with contextlib.suppress(OSError):
+            end_write(self._sock)
+
+    def close(self) -> None:
+        """End the connection."""
+        self._sock.close()
+
+    def __enter__(self) -> "PortStream":
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close()
+
+    def __repr__(self) -> str:
+        return f"PortStream({self._sock!r})"
+
+
+class PortForward(PortForwardFields):
+    """A port of a sandbox that this machine reaches on a local port.
+
+    It listens on 127.0.0.1 in a thread of its own and gives each
+    connection it takes to the port inside the sandbox, over a bridge of
+    its own. Close it, or use it as a ``with`` block, to stop listening and
+    to end the connections that are open::
+
+        with sandbox.forward(8000) as f:
+            urllib.request.urlopen(f.url + "/reset")
+
+    Anything that speaks to a local port speaks to the port of the sandbox:
+    HTTP, a WebSocket or a protocol of your own. The local port is on the
+    loopback of this machine, so nobody else reaches it.
+    """
+
+    def __init__(self, sandbox: "Sandbox", port: int, local_port: int = 0):
+        self.sandbox_id, self.port = sandbox.id, _api.check_port(port)
+        self._conn = sandbox._conn
+        self._listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            self._listener.bind(("127.0.0.1", _api.check_port(local_port, "the local port", 0)))
+            self._listener.listen(128)
+        except BaseException:
+            self._listener.close()
+            raise
+        self.host, self.local_port = self._listener.getsockname()[:2]
+        self._lock = threading.Lock()
+        self._closed = False
+        # The connections that are open, and the threads that carry them.
+        self._open: List[Tuple[socket.socket, socket.socket]] = []
+        self._workers: List[threading.Thread] = []
+        self._accepting = threading.Thread(target=self._accept, name="boxfork-forward", daemon=True)
+        try:
+            self._accepting.start()
+        except RuntimeError:
+            # A machine at its limit of threads. Nothing would take the
+            # connections of this listener, so it does not stay open.
+            self._listener.close()
+            raise
+
+    def _accept(self) -> None:
+        while True:
+            try:
+                local, _ = self._listener.accept()
+            except OSError:
+                # The listener is closed, which is how close() ends this.
+                return
+            worker = threading.Thread(target=self._carry, args=(local,), name="boxfork-bridge", daemon=True)
+            with self._lock:
+                if self._closed:
+                    local.close()
+                    return
+                self._workers = [w for w in self._workers if w.is_alive()]
+                self._workers.append(worker)
+            try:
+                worker.start()
+            except RuntimeError as e:
+                # A machine at its limit of threads: nothing carries this
+                # connection. The local client learns from the close,
+                # last_error says why, and the thread that never started
+                # leaves the list, because such a thread cannot be joined.
+                self._last_error = e
+                with self._lock:
+                    self._workers = [w for w in self._workers if w is not worker]
+                local.close()
+
+    def _carry(self, local: socket.socket) -> None:
+        """Give one local connection to the port in the sandbox."""
+        try:
+            bridge = self._conn.open_port(self.sandbox_id, self.port)
+        except Exception as e:
+            # A listener cannot raise into the caller. The local client
+            # learns from the closed connection, and last_error says why.
+            self._last_error = e
+            local.close()
+            return
+        # This connection has its bridge, so the failure of an earlier one
+        # is over: last_error says what happened to the last connection.
+        self._last_error = None
+        with self._lock:
+            if self._closed:
+                end_and_close(bridge)
+                local.close()
+                return
+            self._open.append((local, bridge))
+        to_port = threading.Thread(target=self._to_port, args=(local, bridge), name="boxfork-to-port", daemon=True)
+        try:
+            to_port.start()
+        except RuntimeError as e:
+            # The same limit of threads. Nothing would carry what the local
+            # client sends, so this connection cannot do its work: a client
+            # of HTTP or of a WebSocket waits for the answer to a request
+            # that never reached the program in the sandbox. So it ends
+            # here, and with a reset: its bridge was open and did not end on
+            # its own, and an end of the stream would read as a whole, empty
+            # answer. A close with the request unread is a reset on Linux
+            # and an end of the stream on macOS, so the reset is made here.
+            self._last_error = e
+            with self._lock:
+                self._open = [pair for pair in self._open if pair[0] is not local]
+            end_and_close(bridge)
+            _api.reset_on_close(local)
+            end_read(local)
+            local.close()
+            return
+        try:
+            # What the port sent, to the local client.
+            ended = _pour(bridge, local)
+            # A forward that is closing ended this bridge itself, so the
+            # end of it says nothing about the sandbox: the local client
+            # gets the end of its stream, and the bytes it did not read
+            # yet reach it.
+            cut = isinstance(ended, _api.BRIDGE_CUT_ERRORS) and not self._closed
+            if cut:
+                # The bridge did not end on its own, so what the local
+                # client has is not a whole answer: it gets a reset, which
+                # is the one thing this connection says that an end of the
+                # stream does not. Nothing is read away either.
+                self._last_error = _api.bridge_cut(ended)
+                _api.reset_on_close(local)
+            else:
+                # The program in the sandbox closed its side, so this
+                # connection ends. The write side goes first, so the local
+                # client reads the last bytes and then the end of the
+                # stream; a close while input is unread would be a reset
+                # that drops them.
+                with contextlib.suppress(OSError):
+                    local.shutdown(socket.SHUT_WR)
+            # The bridge is read to its end, so every byte of the port is
+            # out and it ends here: a thread that waits in a write to it is
+            # freed by that, and the timeout alone would not free it.
+            end_and_close(bridge)
+            if not cut:
+                with contextlib.suppress(OSError):
+                    local.settimeout(_api.FORWARD_LINGER)
+                _join(to_port, _api.FORWARD_LINGER + 1)
+        finally:
+            with self._lock:
+                self._open = [pair for pair in self._open if pair[0] is not local]
+            # Both sides end before they close, so that the thread which
+            # waits in a read of either wakes: on Linux a close does not
+            # wake it, because the call itself holds the socket. Only the
+            # read side of the local connection ends, so that a reset of it
+            # is still a reset.
+            end_and_close(bridge)
+            end_read(local)
+            local.close()
+
+    def _to_port(self, local: socket.socket, bridge: socket.socket) -> None:
+        """What the local client sends, to the port in the sandbox. The end
+        of its input is the end of the input of the program in the sandbox,
+        which can still answer."""
+        _pour(local, bridge, end=bridge)
+
+    def close(self) -> None:
+        """Stop listening and end the connections that are open."""
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            open_now, workers = list(self._open), list(self._workers)
+            self._open.clear()
+        # The thread that waits in accept must leave before the listener
+        # closes. A socket that is closed while a thread waits in accept on
+        # it stays open until that call comes back, because the call itself
+        # holds the socket: the local port would then still take
+        # connections after close.
+        with contextlib.suppress(OSError):
+            self._listener.shutdown(socket.SHUT_RDWR)
+        _join(self._accepting, 1.0)
+        if self._accepting.is_alive():
+            # A connection of our own ends the wait, whatever the system
+            # does with a shutdown of a listener. The thread sees that the
+            # forward is closed and leaves.
+            with contextlib.suppress(OSError):
+                socket.create_connection(self.address, timeout=5.0).close()
+            _join(self._accepting, _api.FORWARD_LINGER)
+        self._listener.close()
+        # Each side of each connection ends before it closes, for the same
+        # reason as the listener: a close does not wake a read of the same
+        # socket in another thread and sends no end of the stream, because
+        # the call that waits holds the socket. The connection would stay
+        # open, and the bridge, the helper in the sandbox and the lease on
+        # the sandbox with it.
+        for local, bridge in open_now:
+            end_both(bridge)
+            end_both(local)
+        for local, bridge in open_now:
+            with contextlib.suppress(OSError):
+                bridge.close()
+            with contextlib.suppress(OSError):
+                local.close()
+        # One wait for every worker, and not one wait for each of them. A
+        # worker that waits in open_port is not woken: a bridge has no
+        # timeout of its own, and the daemon can be waking a suspended
+        # sandbox. Such a worker closes both of its sockets when it sees
+        # that the forward is closed, so nothing leaks after this wait.
+        deadline = time.monotonic() + _api.FORWARD_LINGER
+        for worker in workers:
+            _join(worker, max(0.0, deadline - time.monotonic()))
+
+    def __enter__(self) -> "PortForward":
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close()
+
+
+def _join(worker: threading.Thread, seconds: float) -> None:
+    """Wait for a worker of a forward, whatever state it is in.
+
+    A worker that never started cannot be joined at all, and one that
+    ended needs no wait. A machine at its limit of threads leaves a
+    forward with such a worker, and close() must come back all the same.
+    """
+    if worker.is_alive():
+        worker.join(seconds)
+
+
+def _pour(src: socket.socket, dst: socket.socket, *, end: Optional[socket.socket] = None) -> Optional[OSError]:
+    """Bytes from one socket to the other, until the first one ends.
+
+    What comes back is the failure of the first socket, or None where it
+    reached the end of what it sends or the second one stopped taking what
+    it is given. A caller reads it against :data:`._api.BRIDGE_CUT_ERRORS`:
+    a bridge that did not end on its own is the one thing a raw stream says
+    that is not an end of a stream, and only the first socket's own end is
+    that.
+
+    ``end`` is the socket whose write side the end of the first one passes
+    on to, for the way from the local client to the port: the program in
+    the sandbox reads the end of its input and can still answer after it.
+    That way also goes on reading, and drops the bytes, once the bridge no
+    longer takes them, because a close while input is unread is a reset on
+    the other side, which drops the last of the answer, and a reader that
+    stopped would fill the connection up and leave the local client waiting
+    in its write.
+    """
+    gone = False
+    try:
+        while True:
+            piece = src.recv(_api.PORT_PIECE)
+            if not piece:
+                break
+            if gone:
+                continue
+            try:
+                dst.sendall(piece)
+            except OSError:
+                if end is None:
+                    return None
+                gone = True
+    except OSError as e:
+        return e
+    if end is not None and not gone:
+        with contextlib.suppress(OSError):
+            end_write(end)
+    return None
 
 
 class Snapshot(SnapshotFields):
@@ -408,6 +739,24 @@ class Sandbox:
             return True
         except NotFound:
             return False
+
+    def forward(self, port: int, local_port: int = 0) -> PortForward:
+        """Listen on a local port and give each connection to ``port`` in the sandbox.
+
+        It listens on 127.0.0.1, on ``local_port`` or on a free port when
+        that is 0. ``address`` and ``url`` say where. Close it, or use it as
+        a ``with`` block, to stop listening and to end the connections that
+        are open.
+        """
+        return PortForward(self, port, local_port)
+
+    def open_port(self, port: int) -> PortStream:
+        """One connection to ``port`` in the sandbox, for a caller that wants no local listener.
+
+        A port that nothing listens on raises :class:`~boxfork.APIError`
+        with the code ``port_closed``.
+        """
+        return PortStream(self._conn.open_port(self.id, port))
 
     def __enter__(self) -> "Sandbox":
         return self

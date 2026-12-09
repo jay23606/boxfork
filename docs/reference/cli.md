@@ -26,6 +26,7 @@ Source:
 | `boxfork ls` | List the sandboxes. |
 | `boxfork exec [flags] <sandbox> <command> [args...]` | Run a command in a sandbox. |
 | `boxfork shell [flags] <sandbox> [-- command...]` | Open a terminal in a sandbox. |
+| `boxfork port-forward <sandbox> <ports>` | Give a local port to a port inside a sandbox. |
 | `boxfork cp [flags] <from> <to>` | Copy one file, or one directory, into a sandbox or out of a sandbox. |
 | `boxfork kill <sandbox>...` | Kill sandboxes. |
 | `boxfork pause <sandbox>` | Pause a sandbox. |
@@ -665,6 +666,98 @@ The sandboxes keep running, so you can open the session again once the daemon ru
 
 A control service, and a cluster on Kubernetes, refuse a session.
 `boxfork shell` then prints the reason and gives status 1.
+
+### `boxfork port-forward`
+
+```
+boxfork port-forward <sandbox> [LOCAL_ADDR:]LOCAL_PORT:SANDBOX_PORT
+boxfork port-forward <sandbox> SANDBOX_PORT
+```
+
+Listen on a port of this machine and give each connection to a port inside a sandbox.
+Use it for a program in the sandbox that serves a port, such as an HTTP server or a WebSocket server.
+
+```sh
+sbx="$(boxfork create --image python:3.12-slim --timeout 30m)"
+# The server needs a moment to listen, so the command waits for it: the
+# first connection to a port that nothing listens on is an error. "-u" is
+# what puts the line of the server in the file at once.
+boxfork exec "$sbx" 'nohup python3 -u -m http.server 8000 >/tmp/log 2>&1 & until grep -q "Serving HTTP" /tmp/log; do sleep 0.1; done'
+boxfork port-forward "$sbx" 8080:8000 &
+until curl -sS http://127.0.0.1:8080/ >/dev/null 2>&1; do sleep 0.2; done
+curl -sS http://127.0.0.1:8080/
+```
+
+The last field of the spec is the port inside the sandbox.
+The field before it, where there is one, is the local port; `0` asks for a free one.
+Whatever comes before those two is the local address.
+An address of IPv6 holds colons of its own, so write it in brackets: `[::1]:8080:8000`.
+
+| Spec | Listens on | Reaches |
+|---|---|---|
+| `8000` | A free port of `127.0.0.1` | Port 8000 of the sandbox |
+| `8080:8000` | `127.0.0.1:8080` | Port 8000 of the sandbox |
+| `0.0.0.0:8080:8000` | Each address of this machine, port 8080 | Port 8000 of the sandbox |
+| `[::1]:8080:8000` | `[::1]:8080` | Port 8000 of the sandbox |
+
+The command prints one line on the standard output when the local port is open, and the line is the local address and nothing else.
+A script reads that line to learn where a free port went:
+
+```sh
+boxfork port-forward "$sbx" 8000 >/tmp/where &
+until [ -s /tmp/where ]; do sleep 0.1; done
+curl -sS "http://$(cat /tmp/where)/"
+```
+
+The port inside the sandbox is a port of the sandbox's own loopback.
+A sandbox without a network has its loopback, so the command works there as well.
+The command reaches no other host: it reaches a port of the sandbox, and not the networks that the sandbox can reach.
+
+**Caution:** Do not give an address that is not `127.0.0.1` unless you mean to publish the port.
+Everybody who reaches that address reaches the port of the sandbox, and without the API key.
+The command prints one warning line on the standard error for such an address.
+
+What the command does with each connection:
+
+- It opens one connection to the port of the sandbox, through the daemon.
+- It copies the bytes in both directions, and it changes nothing in them.
+- The end of what the local client sends is the end of the input of the program in the sandbox. That program can still answer.
+- The end of what the program sends ends the local connection.
+- A bridge that did not end on its own gives the local connection a **reset**.
+  The reason goes on the standard error.
+  Thus a local client that reads to the end of a stream does not read a part of an answer as the whole of it.
+  See [http-api.md](http-api.md#how-the-connection-ends) for the ends that this covers.
+- Over HTTPS one end is outside that rule.
+  A daemon that `SIGKILL` or a crash of its machine ends resets nothing.
+  This command reads the end of such a TLS stream as the end of the program's own stream.
+  Its local client then gets the end of its stream, so it can read a part of an answer as the whole of it.
+  Every end the daemon itself makes still gives a reset.
+  The sync client of the Python SDK reads that one apart; the section `Sandbox.open_port` of [python-sdk.md](python-sdk.md) says how.
+
+`Ctrl-C` and `SIGTERM` end the command. It stops listening, ends the connections that are open, and waits for them.
+
+A connection that the daemon refuses is closed, and the command prints the reason on the standard error.
+The command keeps listening: the program in the sandbox can start later.
+A port that nothing listens on is the usual reason:
+
+```text
+boxfork: a connection to port 8000 of sbx_7f3a: the sandbox could not reach port 8000 of its own loopback
+(dial tcp 127.0.0.1:8000: connect: connection refused); start the program that serves that port, and then
+open the bridge again
+```
+
+The command gives status 1 and starts nothing when:
+
+- the spec is not a spec of a port;
+- the local address and port cannot be listened on, for example because another program has that port.
+
+A sandbox that a daemon of an earlier build created has a helper without the bridge.
+Each connection then prints the code `helper_too_old`: create the sandbox again, or make it again from a snapshot of it.
+
+A control service, and a cluster on Kubernetes, refuse the bridge.
+Each connection then prints the reason.
+
+[python-sdk.md](python-sdk.md#ports) gives the same work in Python, where `forward` needs no second process.
 
 ### `boxfork cp`
 

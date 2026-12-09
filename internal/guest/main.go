@@ -18,12 +18,17 @@ import (
 // 3 added the hangup command. A sandbox of an earlier build carries a
 // helper without it, and the daemon then sends the hangup with a line of
 // shell instead.
-const Version = "3"
+//
+// 4 added the bridge command, which carries a connection to a port of the
+// sandbox. A sandbox of an earlier build carries a helper without it, and
+// the daemon then refuses the bridge and says that the sandbox must be made
+// again: nothing of the image can do this work.
+const Version = "4"
 
 // Main runs the helper. args excludes the program name.
 func Main(args []string, in io.Reader, out, errOut io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(errOut, "usage: guest init | run | serve | fs <spec> | dial <port> | listen <port> | hangup <NAME>=<value> | procs | gpus | dns [server...] | own [path...] | version")
+		fmt.Fprintln(errOut, "usage: guest init | run | serve | fs <spec> | dial <port> | listen <port> | bridge <port> | hangup <NAME>=<value> | procs | gpus | dns [server...] | own [path...] | version")
 		return 2
 	}
 	switch args[0] {
@@ -51,6 +56,12 @@ func Main(args []string, in io.Reader, out, errOut io.Writer) int {
 			return 2
 		}
 		return runListen(args[1], in, out)
+	case "bridge":
+		if len(args) != 2 {
+			fmt.Fprintln(errOut, "usage: guest bridge <port>")
+			return 2
+		}
+		return runBridge(args[1], in, out)
 	case "hangup":
 		return runHangUp(args[1:], out, errOut)
 	case "procs":
@@ -65,9 +76,19 @@ func Main(args []string, in io.Reader, out, errOut io.Writer) int {
 		fmt.Fprintln(out, Version)
 		return 0
 	}
-	fmt.Fprintf(errOut, "guest: unknown command %q\n", args[0])
+	fmt.Fprintf(errOut, "guest: %s %q\n", UnknownCommand, args[0])
 	return 2
 }
+
+// UnknownCommand is what the helper writes to its error output for a command
+// it does not know.
+//
+// The daemon reads it to tell a sandbox of an earlier build, whose helper
+// does not know the bridge command, from a helper that could not run at all:
+// the first is a sandbox to make again, and the second is a failure to
+// report as it is. The words are part of what the daemon reads, so a helper
+// of an earlier build says them too.
+const UnknownCommand = "unknown command"
 
 // runInit is PID 1 of a sandbox. It does nothing but collect the exit status
 // of orphaned processes, so a sandbox that ran a thousand commands does not

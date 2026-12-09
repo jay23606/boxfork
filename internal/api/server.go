@@ -117,6 +117,7 @@ func (s *Server) routes(auth func(http.HandlerFunc) http.Handler) http.Handler {
 	route("POST /v1/sandboxes/{id}/timeout", s.setTimeout)
 	route("POST /v1/sandboxes/{id}/exec", s.exec)
 	route("POST /v1/sandboxes/{id}/shell", s.shell)
+	route("POST /v1/sandboxes/{id}/ports/{port}", s.port)
 	route("POST /v1/sandboxes/{id}/snapshot", s.snapshot)
 	route("POST /v1/sandboxes/{id}/fork", s.fork)
 	route("POST /v1/sandboxes/{id}/reset", s.reset)
@@ -167,6 +168,16 @@ func WriteError(w http.ResponseWriter, status int, code, msg string) {
 	writeJSON(w, status, body)
 }
 
+// bridgeStatus gives each code of a port bridge that the sandbox did not
+// open its status. A port with nothing on it is a gateway that answered
+// nothing, which is what 502 says; a sandbox whose helper is of an earlier
+// build is a state of that sandbox that the request asks against, which is
+// what 409 says.
+var bridgeStatus = map[string]int{
+	sandbox.CodePortClosed:   http.StatusBadGateway,
+	sandbox.CodeHelperTooOld: http.StatusConflict,
+}
+
 var fsStatus = map[string]int{
 	guest.CodeNotFound:   http.StatusNotFound,
 	guest.CodePermission: http.StatusForbidden,
@@ -188,8 +199,18 @@ func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 		stuck  *sandbox.StuckError
 		exists *sandbox.ExistsError
 		unsup  *sandbox.UnsupportedError
+		bridge *sandbox.BridgeError
 	)
 	switch {
+	case errors.As(err, &bridge):
+		// Before the "not found" answers: the sandbox is there, and a
+		// caller that asked for a port of it must not read this as "no such
+		// sandbox".
+		status, ok := bridgeStatus[bridge.Code]
+		if !ok {
+			status = http.StatusInternalServerError
+		}
+		WriteError(w, status, bridge.Code, bridge.Message)
 	case errors.As(err, &unsup):
 		WriteError(w, http.StatusNotImplemented, "unsupported", unsup.Msg)
 	case errors.Is(err, engine.ErrUnsupported):

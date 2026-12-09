@@ -40,6 +40,16 @@ class SandboxReset(APIError):
     """
 
 
+class BridgeCut(BoxforkError):
+    """A connection to a port of a sandbox ended before the program in the
+    sandbox closed its side.
+
+    The daemon resets the connection for that, which is the one thing it can
+    say in a stream of raw bytes: the sandbox was killed or reset, it reached
+    its timeout, or the daemon stopped. What was read is not a whole answer.
+    """
+
+
 class CommandError(BoxforkError):
     """A command run with check=True ended with a non-zero exit code, a signal or a timeout."""
 

@@ -30,6 +30,7 @@ Source:
 | `POST /v1/sandboxes/{id}/timeout` | Set a new timeout. |
 | `POST /v1/sandboxes/{id}/exec` | Run a command. |
 | `POST /v1/sandboxes/{id}/shell` | Open a terminal in a sandbox. |
+| `POST /v1/sandboxes/{id}/ports/{port}` | Open a connection to a port of a sandbox. |
 | `GET /v1/sandboxes/{id}/files` | Download a file. |
 | `PUT /v1/sandboxes/{id}/files` | Upload a file. |
 | `DELETE /v1/sandboxes/{id}/files` | Remove a file or a directory. |
@@ -135,6 +136,8 @@ An error answer has a status code of 400 or more and this body:
 | `sandbox_paused` | 409 | The sandbox is paused. Resume it first. |
 | `sandbox_reset` | 409 | A reset of the sandbox stopped the command or the file operation. The sandbox now has the files of the snapshot. Send the request again if necessary. |
 | `sandbox_stuck` | 409 | The sandbox is suspended and the daemon cannot wake it. The message tells you what to change. |
+| `helper_too_old` | 409 | The sandbox carries a helper of a build before the operation. Make the sandbox again. |
+| `port_closed` | 502 | Nothing in the sandbox listens on the port of the request. |
 | `already_exists` | 409 | A volume with that name exists. |
 | `in_use` | 409 | A sandbox or a pool uses the snapshot or the volume. |
 | `gpu_unavailable` | 409 | The host cannot give the GPUs that the request asks for. The message tells you why. |
@@ -786,6 +789,196 @@ Two clients of the project speak the frames, and each is a short read:
 - The Go client, `client.Shell`. [internal/client/shell.go](../../internal/client/shell.go) writes and reads the frames.
 
 The Python SDK and the TypeScript SDK do not have this route yet.
+
+## Ports
+
+### `POST /v1/sandboxes/{id}/ports/{port}`
+
+Open a connection to a TCP port of a sandbox.
+Use this route for a program in the sandbox that serves a port, such as an HTTP server or a WebSocket server.
+Use [`POST /v1/sandboxes/{id}/exec`](#post-v1sandboxesidexec) for a command that runs and ends.
+
+`{port}` is a whole number from 1 to 65535.
+It is a port of the sandbox's own loopback, `127.0.0.1` or `::1`.
+The bridge reaches a port of the sandbox. It is not a way into the networks that the sandbox can reach.
+
+A connection is two streams that last, not a request and an answer.
+On success the daemon answers `101 Switching Protocols`, and the connection then carries the bytes of that port in both directions.
+There are no frames: each byte of the connection is a byte of the port.
+
+Send these headers with the request:
+
+| Header | Value |
+|---|---|
+| `Connection` | `Upgrade` |
+| `Upgrade` | `boxfork-port` |
+
+The daemon reads the two headers as the HTTP rules have them: the case does not matter, and `Connection` can carry more tokens.
+A request without them gets 400 with the code `upgrade_required`, and the daemon starts nothing in the sandbox.
+
+The route has no options, so the request body is empty.
+A body with a field in it gets 400 with the code `invalid_request`.
+
+#### What the connection carries
+
+The connection is the connection to the port, and nothing is added to it:
+
+- What the client sends goes to the port in the sandbox, byte for byte.
+- What the program in the sandbox sends comes back, byte for byte.
+- The end of what the client sends is the end of the input of the program. That program can still answer.
+  A client says it with `shutdown` of the write side of its own connection.
+  Over HTTPS the client shuts the write side of the socket under TLS down.
+  The daemon reads that as the end of an input as well.
+- The end of what the program sends ends the connection. The daemon closes the write side first, so the last bytes of the port reach the client.
+  What the client sends after that is read away and dropped, until the client closes its own side or 10 seconds pass.
+- Any other end of the connection is a **reset**. See [How the connection ends](#how-the-connection-ends).
+
+The error output of the helper does not go into the stream.
+The daemon writes it to its log, up to 4 KiB.
+
+#### How the connection ends
+
+The connection carries raw bytes, so the way it ends is the whole of what the daemon can say after the upgrade.
+There are two ways, and a client must read them apart:
+
+| The end | What it means |
+|---|---|
+| An ordinary end of the stream | The program in the sandbox closed its side of the connection. Every byte of its answer arrived. |
+| A reset | The bridge did not end on its own. What arrived is not a whole answer. |
+
+The daemon resets the connection for five ends:
+
+- A sandbox that was killed or reset.
+- A sandbox that reached its timeout.
+- A daemon that stopped.
+- A stream of the helper that was cut short.
+- A helper that did not end with the exit status 0.
+
+The exit status is how the daemon knows the first end from the last one.
+The helper ends with 0 for one thing only: the program in the sandbox closed its side of the connection to the port.
+A program that reset its connection gives another status.
+A helper that a signal killed inside the sandbox, and a container that died by itself, give one as well.
+The record of the sandbox says nothing about those three, because the daemon ended none of them.
+
+So the daemon reads the status before it ends a bridge in the ordinary way.
+It gives the engine 5 seconds for the status.
+A status that does not arrive is not an ordinary end either.
+
+**What an ordinary end does not promise.**
+A daemon that is killed outright, with `SIGKILL` or by a crash of the machine, resets nothing.
+The system closes its connections, and a client of HTTP then reads the end of its stream.
+A closed connection of TCP holds nothing that tells that end from the end of a whole answer.
+Over HTTPS the goodbye of TLS is absent, so a client that reads the TLS stream strictly reads a reset.
+The sync client of the Python SDK is such a client.
+
+Over HTTPS the two ends are the two ends of the TLS stream:
+
+| The end | What the daemon sends |
+|---|---|
+| An ordinary end of the stream | The goodbye of TLS, `close_notify`, and then the end of the connection. |
+| A reset | The reset of the connection under TLS, and no goodbye. |
+
+So a TLS stream that ends with no `close_notify` in it did not end on its own.
+A client must read it as a reset.
+The Python SDK does this.
+The daemon gives the write of the `close_notify` 5 seconds, which is the bound in Go.
+A client that reads nothing for longer than that at the very end can thus miss it, and read a whole answer as a reset.
+
+Some answers have no length of their own, such as an answer of HTTP/1.0.
+A client of those reads to the end of the stream.
+Such a client must not read a part of an answer as the whole of it.
+
+A reset drops the bytes that the client did not read yet.
+Those bytes are the end of an answer that is cut short in any case.
+
+The clients of the project report the reset.
+`boxfork port-forward` passes it on to its local client, and it writes the reason to its error output.
+The Go client gives an error that wraps `client.ErrBridgeCut`, and the Python SDK raises `boxfork.BridgeCut`.
+
+#### Why it answers before the upgrade
+
+The daemon asks the sandbox to open the connection first, and it answers `101` only after the sandbox says that the port is open.
+Thus a client that asks for a port with nothing on it reads an error with a code.
+A daemon that answers `101` first hands over a connection and then closes it without a word.
+
+#### The rules of the sandbox
+
+A connection takes a lease on the sandbox, as a command and a terminal session do:
+
+- It wakes a suspended sandbox.
+- It keeps the sandbox from a suspension while it is open.
+  The idle time of the sandbox starts again when it ends.
+- The timeout of the sandbox still ends it.
+- A kill or a reset of the sandbox ends it.
+- One sandbox can have many connections at the same time, to one port or to several.
+
+#### Errors
+
+The daemon answers an error before the upgrade, as an ordinary error with a status code and a code:
+
+| Status | Code | Reason |
+|---|---|---|
+| 400 | `upgrade_required` | The request does not carry the two headers of the upgrade. The daemon starts nothing. |
+| 400 | `invalid_request` | `{port}` is not a whole number from 1 to 65535, or the body has a field in it. The daemon starts nothing. |
+| 401 | `unauthorized` | The API key is absent or wrong. |
+| 404 | `sandbox_not_found` | No sandbox has that id. |
+| 409 | `sandbox_paused` | The sandbox is paused. Resume it first. |
+| 409 | `sandbox_reset` | The sandbox was reset to a snapshot while the connection opened. |
+| 409 | `helper_too_old` | The sandbox carries a helper of a build before this route, which does not know the command. Create the sandbox again, or make it again from a snapshot of it. |
+| 500 | `internal` | The sandbox did not say whether the port is open. The message gives what went wrong: no answer in 30 seconds, an answer longer than 4 KiB with no end of a line, an answer that is neither `OK` nor `ERR`, or a helper that could not run at all. |
+| 502 | `port_closed` | Nothing in the sandbox listens on that port. The message gives what the sandbox said. Start the program that serves the port, and then open the bridge again. |
+| 501 | `unsupported` | This engine holds no connection that lasts into a sandbox. Kubernetes answers this. |
+| 503 | `daemon_stopping` | The daemon stops. It ends the connections that it has, so it opens no new one. The sandboxes keep running. |
+
+A sandbox can give the 500 to itself.
+The code under test in it can replace the helper, and a helper that answers nothing gets this answer.
+It reaches no other sandbox and no other client.
+
+A control service also answers 501 with `unsupported`: open the connection on the daemon of the cluster of the sandbox.
+See [Through a control service](#through-a-control-service).
+
+#### Clients
+
+`curl` cannot drive this route: it sends a request and reads an answer, and a connection to a port is neither.
+These clients of the project speak it, and each is a short read:
+
+- The CLI, `boxfork port-forward`. [cmd/boxfork/portforward.go](../../cmd/boxfork/portforward.go) is the whole command.
+- The Python SDK, `Sandbox.forward` and `Sandbox.open_port`. See [python-sdk.md](python-sdk.md#ports).
+- The Go client, `client.Bridge`. [internal/client/ports.go](../../internal/client/ports.go) opens the connection.
+
+The TypeScript SDK does not have this route yet.
+
+#### Example
+
+This is the request and the answer of the upgrade. The bytes of the port follow the empty line, in both directions.
+
+```text
+POST /v1/sandboxes/sbx_7f3a/ports/8000 HTTP/1.1
+Host: 127.0.0.1:7070
+Authorization: Bearer abx_...
+Connection: Upgrade
+Upgrade: boxfork-port
+Content-Length: 0
+
+HTTP/1.1 101 Switching Protocols
+Upgrade: boxfork-port
+Connection: Upgrade
+
+```
+
+#### Limits
+
+- A client that goes away without a word keeps the connection open.
+  The daemon finds such a client when it next writes to it, which is the first thing the port sends after that.
+  Where the port sends nothing, the timeout of the sandbox is what ends the connection.
+  A terminal session has the same limit; [decisions.md](../decisions.md#26-a-port-bridge-is-an-exec-of-the-helper-on-one-connection-with-raw-bytes) gives the reason.
+- A program in the sandbox that keeps its connection open after the end of its input keeps the bridge open as well.
+- A connection of a client that breaks also reaches the program in the sandbox as the end of its input.
+  The daemon closes its end of the stream of the helper for such a client.
+  The helper reads that as the end of what the client sends.
+  So a program that reads its input to the end and then answers can answer a request that is cut short.
+  A protocol with a length or a terminator of its own, as HTTP and a WebSocket have, does not have this limit.
+- The bridge carries TCP only. A port of UDP is not reached.
 
 ## Files
 

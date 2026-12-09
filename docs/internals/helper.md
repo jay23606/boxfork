@@ -41,7 +41,8 @@ On the test machine, a command after the first in a sandbox then took a median o
 | File | Contents |
 |---|---|
 | [cmd/boxfork-guest/main.go](../../cmd/boxfork-guest/main.go) | The `main` function. It calls `guest.Main`. |
-| [internal/guest/main.go](../../internal/guest/main.go) | `Main` (the switch of modes), `Version`, `runInit`, `runDial`. |
+| [internal/guest/main.go](../../internal/guest/main.go) | `Main` (the switch of modes), `Version`, `runInit`, `runDial`, `runListen`. |
+| [internal/guest/bridge.go](../../internal/guest/bridge.go) | `runBridge` (`bridge`), `dialLoopback`, `BridgeOK`, `BridgeErr`. |
 | [internal/guest/proto.go](../../internal/guest/proto.go) | Frame types, `WriteFrame`, `ReadFrame`, `WriteMux`, `ReadMux`, the JSON types, `Path`. |
 | [internal/guest/run.go](../../internal/guest/run.go) | `start`, `command.wait`, `command.lose`, `runCmd` (`run`), `runServe` (`serve`), `ParseSignal`. |
 | [internal/guest/fs.go](../../internal/guest/fs.go) | `runFS`, `fsRead`, `fsWrite`, `EncodeFSSpec`. |
@@ -53,6 +54,7 @@ On the test machine, a command after the first in a sandbox then took a median o
 | [internal/sandbox/run.go](../../internal/sandbox/run.go) | The daemon side of `run`: `Manager.Exec`, `Process`, `Manager.Run`. |
 | [internal/sandbox/kept.go](../../internal/sandbox/kept.go) | The daemon side of `serve`: `openKept`, `cmdConn`, `Manager.runKept`. |
 | [internal/sandbox/files.go](../../internal/sandbox/files.go) | The daemon side of `fs`: `Manager.fsOp`, `answer`, `Manager.WriteFile`. |
+| [internal/sandbox/bridge.go](../../internal/sandbox/bridge.go) | The daemon side of `bridge`: `Manager.Bridge`, `Bridge`, `BridgeError`. |
 | [internal/sandbox/manager.go](../../internal/sandbox/manager.go) | `Manager.boot`, `Manager.probe`, `Manager.askAs`, `Manager.setDNS`, `Manager.giveVolumes`, `Manager.checkGPUs`. |
 
 ## How the build makes the helper for two chip types
@@ -122,6 +124,7 @@ With a mode that it does not know, it writes `guest: unknown command "<mode>"` a
 | `serve` | none | Multiplexed frames | Multiplexed frames | `openKept` |
 | `fs` | One spec, see "File operations" | For `write`: plain frames | One JSON line. For `read`: then the bytes of the file | `Manager.fsOp`, `helperFS` |
 | `dial` | A port, or `host:port` | Bytes for the TCP connection | One line, `OK` or `ERR <reason>`, then bytes from the TCP connection | None in this tree |
+| `bridge` | A port, from 1 to 65535 | Bytes for the connection to that port | One line, `OK` or `ERR <reason>`, then bytes from that connection | `Manager.Bridge` |
 | `procs` | none | The directory `/proc` | One line: a number | `Manager.suspend` |
 | `gpus` | none | The output of `nvidia-smi`, or the directory `/dev` | One line | `Manager.checkGPUs` |
 | `dns` | Zero or more IP addresses | The file `/etc/resolv.conf` | It writes the file again. One line | `Manager.setDNS`, as user `0` |
@@ -511,6 +514,10 @@ Three details of `read` and `write` are important:
 | Read of `/etc/resolv.conf` | `maxResolv` | 64 KiB | [resolv.go](../../internal/guest/resolv.go) |
 | Name servers in the file | `maxNameServers` | 3 | [resolv.go](../../internal/guest/resolv.go) |
 | Wait for a TCP connection in `dial` | none, in `runDial` | 5 s | [main.go](../../internal/guest/main.go) |
+| Wait for a TCP connection in `bridge` | `bridgeDial` | 5 s | [bridge.go](../../internal/guest/bridge.go) |
+| Answer line of `bridge` that the daemon reads | `maxBridgeAnswer` | 4 KiB | [bridge.go](../../internal/sandbox/bridge.go) |
+| Error output of `bridge` that the daemon keeps | `maxBridgeStderr` | 4 KiB | [bridge.go](../../internal/sandbox/bridge.go) |
+| Wait for the answer line of `bridge` | `bridgeOpen` | 30 s | [bridge.go](../../internal/sandbox/bridge.go) |
 | Standard input through the kept connection | `keptStdin` | 1 MiB | [kept.go](../../internal/sandbox/kept.go) |
 | Wait for `FrameHello` | `keptHello` | 15 s | [kept.go](../../internal/sandbox/kept.go) |
 | Wait for the helper to take or answer a frame | `keptStall` | 10 s | [kept.go](../../internal/sandbox/kept.go) |
@@ -523,7 +530,7 @@ Three details of `read` and `write` are important:
 
 ## The version constant and a helper of an earlier build
 
-The constant `Version` in [internal/guest/main.go](../../internal/guest/main.go) is `"2"`.
+The constant `Version` in [internal/guest/main.go](../../internal/guest/main.go) is `"4"`.
 The helper reports it in two places: the `version` mode and `FrameHello`.
 The daemon does not compare the value at this time.
 `Manager.probe` only makes sure that a line comes.
@@ -543,6 +550,12 @@ Thus a new daemon build can meet a helper of an earlier build.
 The last row comes from `Manager.setupOf` in [internal/sandbox/pool.go](../../internal/sandbox/pool.go).
 `setupOf` makes a hash that includes the bytes of the two helper programs.
 The daemon does not hand out a waiting sandbox with a different hash.
+
+A helper that has no `bridge` mode is a different case: nothing of the image does that work, so there is no second path.
+`Manager.Bridge` reads the answer line of the helper, and a helper that does not know the mode answers none.
+It writes `guest: unknown command "bridge"` to its error output instead, which the daemon keeps for its log.
+The daemon finds `UnknownCommand` in that text and gives `BridgeError` with the code `helper_too_old`, which says to make the sandbox again.
+A helper that answers no line for another reason is not that case, and the daemon reports its own failure.
 
 The daemon handles a helper that has no `serve` mode in `openKept`:
 

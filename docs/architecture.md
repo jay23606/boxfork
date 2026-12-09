@@ -64,6 +64,7 @@ Four kinds of process do the work: the daemon, the engine with its containers, t
 | first process | The entrypoint of the container: `/.boxfork/guest init` | `runInit` collects the exit status of each child process that lost its parent, and stops on `SIGTERM` or `SIGINT`. It does nothing else. |
 | helper for one operation | `Engine.Exec`, one call for each operation | Does one operation and stops. See the table of modes below. |
 | helper in `serve` mode | `Engine.Exec`, called from `openKept` | Serves the kept connection: it starts each command that the daemon sends as a frame, and stops when the daemon closes the connection. |
+| helper in `bridge` mode | `Engine.ExecPipes`, called from `Manager.Bridge` | Carries one connection to a port of the sandbox. It stops when the program on that port closes its side, or when the hangup of the daemon reaches it. |
 | MCP server | The command `boxfork mcp`, which the agent starts | Speaks the Model Context Protocol on its standard input and output. It is a client of the daemon. |
 
 The daemon never opens a network connection to a sandbox.
@@ -83,6 +84,7 @@ The helper is one program, `/.boxfork/guest`, and its first argument selects its
 | `dns [server...]` | `Manager.setDNS`, as user 0 | Writes name servers in `/etc/resolv.conf` of the sandbox. |
 | `own [path...]` | `Manager.giveVolumes`, as user 0 | Gives an empty new volume to the user of the sandbox. |
 | `procs` | `Manager.suspend` | One line: the number of processes that run in the sandbox. |
+| `bridge <port>` | `Manager.Bridge` | One connection to a port of the sandbox's own loopback. It answers one line, and then it carries bytes in the two directions. |
 | `dial <port>` | No caller | Connects standard input and output to a TCP port in the sandbox. The daemon does not use this mode at this time. |
 
 ### The clients
@@ -1221,6 +1223,17 @@ Read the cost before you change a decision, and see [docs/decisions.md](decision
 - **Cost.** The entrypoint of the image does not run, because the helper is the entrypoint. The directory `/.boxfork` is in each sandbox and in each snapshot.
 
 Source: [internal/guest/proto.go](../internal/guest/proto.go), `boot` in [internal/sandbox/manager.go](../internal/sandbox/manager.go).
+
+### A port of a sandbox through the helper, and no port of the host
+
+- **Choice.** A client reaches a TCP port of a sandbox with `POST /v1/sandboxes/{id}/ports/{port}`. The daemon runs `guest bridge <port>` with `Engine.ExecPipes` and splices that exec to the connection of the client.
+- **Reason.** Decision 5 still holds: the daemon opens no network connection into a sandbox, and the engine publishes no port of a container. The bridge is one more exec of the helper, as every other operation is. A sandbox with no network is reached in the same way, because the loopback of a sandbox is there without a network.
+- **Reason.** The helper dials the loopback only. A client that names a host reaches whatever the sandbox reaches, with the API key alone.
+- **Cost.** One exec for each connection, about 10 ms. A client that keeps its connection open pays it once.
+- **Cost.** A client that goes away without a word keeps the connection open, as a client of a terminal session does. The daemon finds it at its next write, and otherwise the timeout of the sandbox ends the connection.
+- **Cost.** TCP only. A port of UDP is not reached.
+
+Source: [internal/sandbox/bridge.go](../internal/sandbox/bridge.go), [internal/api/ports.go](../internal/api/ports.go), [internal/guest/bridge.go](../internal/guest/bridge.go). [decisions.md](decisions.md#26-a-port-bridge-is-an-exec-of-the-helper-on-one-connection-with-raw-bytes) has the record.
 
 ### One JSON state file
 

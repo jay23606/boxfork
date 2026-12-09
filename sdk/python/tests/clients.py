@@ -58,7 +58,7 @@ def close():
 
 
 _ASYNC = (aio.AsyncSandbox, aio.AsyncCommands, aio.AsyncFiles, aio.AsyncSnapshot, aio.AsyncVolume, aio.AsyncPool,
-          AsyncConnection, Response)
+          aio.AsyncPortForward, aio.AsyncPortStream, AsyncConnection, Response)
 
 
 def _bridged(value):

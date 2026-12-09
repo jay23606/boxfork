@@ -529,6 +529,8 @@ type Manager struct {
 	// processes of the old container have stopped, when the engine did not
 	// remove that container.
 	stopWait time.Duration
+	// bridgeWait is how long the helper has to say whether a port is open.
+	bridgeWait time.Duration
 
 	// pools are the pools of sandboxes kept ready, and poolKick asks the
 	// loop that fills them for a pass.
@@ -554,6 +556,7 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 		volPending: map[string]int{}, volDeleting: map[string]bool{},
 		pools: map[string]*poolRecord{}, poolKick: make(chan struct{}, 1),
 		helloWait: keptHello, stall: keptStall, openRetry: keptRetry, stopWait: 10 * time.Second,
+		bridgeWait: bridgeOpen,
 	}
 	m.setup = m.setupOf()
 	if err := m.ensureDefaultVolumes(ctx); err != nil {
