@@ -405,6 +405,30 @@ func init() {
 	}
 	commands["pause"] = &command{most: 1, usage: "pause <sandbox>", about: "freeze a sandbox; its timeout stops with it", run: pauseOrResume(false)}
 	commands["resume"] = &command{most: 1, usage: "resume <sandbox>", about: "let a paused sandbox run again", run: pauseOrResume(true)}
+	commands["timeout"] = &command{
+		usage: "timeout <sandbox> <duration>", most: 2, about: "set how long a sandbox lives from now; 0 means no timeout",
+		run: func(ctx context.Context, c *client.Client, args []string, asJSON bool) error {
+			if err := need(args, 2, "a sandbox id and a duration"); err != nil {
+				return err
+			}
+			d, err := time.ParseDuration(args[1])
+			if err != nil {
+				return fmt.Errorf("duration %q: %w", args[1], err)
+			}
+			if d < 0 {
+				return fmt.Errorf("duration %q must not be negative", args[1])
+			}
+			sb, err := c.SetTimeout(ctx, args[0], d)
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				return printJSON(sb)
+			}
+			fmt.Println(sb.ID, expires(sb))
+			return nil
+		},
+	}
 	commands["snapshot"] = &command{
 		usage: "snapshot <sandbox>", most: 1, about: "save a sandbox's files and print the snapshot's id",
 		run: func(ctx context.Context, c *client.Client, args []string, asJSON bool) error {
