@@ -92,6 +92,28 @@ Give the pool the same `cpus`, `memory_mb` and `network` that the providers ask 
 The daemon hands out a waiting sandbox only for a request of exactly that kind.
 The provider never deletes a pool, because a pool outlives one environment.
 
+## Train with TRL
+
+[examples/trl_grpo.py](examples/trl_grpo.py) runs GRPO of TRL on the echo environment, with one sandbox for each rollout:
+
+```sh
+python3 examples/trl_grpo.py rollouts      # no model, no GPU
+python3 examples/trl_grpo.py train         # GRPO with TRL
+```
+
+TRL takes an `environment_factory`, a callable that gives one environment for each rollout.
+That argument reached TRL in 0.29.0, and TRL raises an `ImportError` for it on transformers older than 5.2.0.
+TRL calls the feature experimental and warns that its API can change.
+
+Three rules follow from the way TRL reads such an environment:
+
+- **Every public method of the instance becomes a tool that the policy can call**, `reset` apart, and `get_reward` apart from TRL 1.8.0. TRL renders each one with `transformers.utils.get_json_schema`, which needs a type hint on every argument and a docstring with a line for every argument. A method without them stops the run before the first step.
+- **A method whose name starts with `_` is not a tool.** The close of the environment needs that underscore. A public `close` is a tool, and the policy can then kill its own sandbox in the middle of a rollout.
+- **TRL closes no environment.** No release that takes `environment_factory` has a hook for it. TRL 1.x keeps the instances in a pool and resets them for the next batch. The run owns the close, or every sandbox stays alive for the whole of its `timeout`.
+
+Name the tool after the tool of the environment it passes the work to.
+The policy reads one name in the observation that `reset` returns and another in the tool schema, and it will call the wrong one.
+
 ## Options
 
 | Option | Default | Meaning |
@@ -208,6 +230,10 @@ Thus a pool helps a short episode much more than it helps a cold start of a trai
 - The image that OpenEnv publishes for the echo environment is amd64 only. The proof builds the same environment for arm64 from the published Space.
 - A GPU for an environment is not tested. `BoxforkProvider` takes no `gpu` option at this time.
 - The provider runs against the daemon of one machine. A control service is not tested, and a forward through one is refused.
+- `train` of [examples/trl_grpo.py](examples/trl_grpo.py) ran for one optimiser step on a CPU. It used `Qwen/Qwen2.5-0.5B-Instruct`, trl 1.19.0 and transformers 5.27.0, against the real API of the daemon on the engine in memory of `make testserver`. The policy called the tool, the environment answered, and the reward of the rollout came from that answer. A GPU, vLLM, a run of many steps, and the example against a container engine are not tested.
+- The sandboxes of that engine are ordinary processes of one machine and share its network. So the two environments of that run reached one server through two forwards. [openenv.sh](../../scripts/proof/openenv.sh) proves many environments with a server of their own, under gVisor. It drives the client of OpenEnv and not the example.
+- The reward of an echo is 1 for every well formed call. A group whose rollouts all call the tool thus has no spread of reward, and the step moves no weight. The example proves the path and not a task to learn from.
+- The floor of `trl>=0.29` comes from reading every wheel from 0.24.0 to 1.19.0. The run itself used trl 1.19.0.
 
 ## Tests
 

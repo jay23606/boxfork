@@ -66,8 +66,16 @@ def imports_from_boxfork():
 
 
 def git(*args):
-    """What a git command printed. None when git could not run it."""
-    done = subprocess.run(("git", "-C", ROOT) + args, capture_output=True, text=True)
+    """What a git command printed. None when git could not run it.
+
+    A machine without git, and a copy of these files that is not a
+    repository, both give None. The test then says what it needed, rather
+    than showing a traceback of `subprocess`.
+    """
+    try:
+        done = subprocess.run(("git", "-C", ROOT) + args, capture_output=True, text=True)
+    except OSError:
+        return None
     return done.stdout if done.returncode == 0 else None
 
 
