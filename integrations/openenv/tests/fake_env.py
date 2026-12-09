@@ -4,10 +4,12 @@ It answers the routes that the provider and the tests need, and nothing
 more. A real environment also speaks a WebSocket, which the live proof
 covers: scripts/proof/openenv.sh.
 
-    python3 fake_env.py <port> [ready|sick]
+    python3 fake_env.py <port> [ready|sick|mute]
 
 `ready` answers 200 on /health. `sick` answers 503 on it for ever, which is
-a server that runs and never becomes ready.
+a server that runs and never becomes ready. `mute` takes a connection and
+answers nothing at all, which is the server that a poll of /health waits the
+whole of its own timeout for.
 
 The server writes one line to its output at the start. A test reads that
 line back from the log of the provider.
@@ -15,6 +17,7 @@ line back from the log of the provider.
 
 import json
 import os
+import socket
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -65,9 +68,33 @@ class Handler(BaseHTTPRequestHandler):
         reads, and a line for each request would push the first line out."""
 
 
+def mute(port):
+    """Take every connection and answer nothing, for ever.
+
+    A poll of `/health` then waits the whole of its own timeout, five
+    seconds, and the wait of the provider must still keep to the time that
+    its caller gave it. The connections are kept so that none of them is
+    closed, which would be an answer of a kind.
+    """
+    listener = socket.create_server(("127.0.0.1", port))
+    held = []
+    print(HELLO, flush=True)
+    try:
+        while True:
+            held.append(listener.accept()[0])
+    finally:
+        listener.close()
+
+
 def main(argv):
     port = int(argv[0])
-    Handler.healthy = (len(argv) < 2 or argv[1] == "ready")
+    mode = argv[1] if len(argv) > 1 else "ready"
+    if mode not in ("ready", "sick", "mute"):
+        raise SystemExit("fake_env.py: %r is not a mode; give ready, sick or mute" % mode)
+    if mode == "mute":
+        mute(port)
+        return
+    Handler.healthy = (mode == "ready")
     print(HELLO, flush=True)
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     try:

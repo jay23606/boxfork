@@ -64,6 +64,14 @@ LOG_CHARS = 2000
 #: OpenEnv for Docker polls every 0.5 s, and the one for Modal every 1 s.
 POLL_DELAYS = (0.25, 0.5, 1.0)
 
+#: Seconds that one poll of `/health` waits for its answer. A server that
+#: takes a connection and answers nothing holds a poll for the whole of it.
+POLL_TIMEOUT = 5.0
+
+#: The shortest poll. A wait whose deadline has nearly come still asks once,
+#: because a server that answers at the last moment is a ready server.
+MIN_POLL = 0.05
+
 # The options that start_container takes. A caller that names anything else
 # gets a failure, and not a sandbox that quietly differs from the one the
 # caller asked for. `env` is not in the list on purpose: an environment
@@ -244,7 +252,7 @@ def shorten(text: str) -> str:
 _OPENER: Optional[urllib.request.OpenerDirector] = None
 
 
-def answers_200(url: str, timeout: float = 5.0) -> bool:
+def answers_200(url: str, timeout: float = POLL_TIMEOUT) -> bool:
     """Whether a GET of the address answers 200.
 
     The request asks no proxy. The local port of a forward is on the loopback
@@ -596,8 +604,20 @@ class BoxforkProvider(ContainerProvider):
         deadline = time.monotonic() + timeout_s
         wait = delays()
         while True:
-            if answers_200(health):
+            # No poll waits past the deadline. A server that takes a
+            # connection and answers nothing holds a poll for the whole
+            # timeout of the poll, five seconds, and a wait of three
+            # seconds then took about eight.
+            left = deadline - time.monotonic()
+            if answers_200(health, timeout=max(MIN_POLL, min(POLL_TIMEOUT, left))):
                 return
+            # The deadline is read before the exec that reads the server,
+            # because that exec is a call to the daemon and takes its own
+            # time.
+            if time.monotonic() >= deadline:
+                raise TimeoutError(
+                    f"the environment did not answer 200 on /health in {timeout_s} s.\n"
+                    f"{self.server_output()}")
             # A server that stopped never answers. Report that at once,
             # rather than after the whole wait: the output of the server
             # says why it stopped.
@@ -605,11 +625,8 @@ class BoxforkProvider(ContainerProvider):
                 raise ServerDied(
                     "the server of the environment stopped while the provider waited "
                     f"for it.\n{self.server_output()}")
-            if time.monotonic() >= deadline:
-                raise TimeoutError(
-                    f"the environment did not answer 200 on /health in {timeout_s} s.\n"
-                    f"{self.server_output()}")
-            time.sleep(next(wait))
+            # No sleep runs past the deadline either.
+            time.sleep(max(0.0, min(next(wait), deadline - time.monotonic())))
 
     def stop_container(self) -> None:
         """Close the forward and kill the sandbox.

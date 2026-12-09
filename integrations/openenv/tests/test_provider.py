@@ -278,6 +278,19 @@ class TestTheWaitForTheEnvironment(Base):
         self.assertLess(took, 30, "a server that stopped must not wait out the whole timeout")
         self.assertIsInstance(caught.exception, RuntimeError)
 
+    def test_a_server_that_answers_nothing_does_not_hold_the_wait_past_its_time(self):
+        """A poll of a server that takes a connection and answers nothing
+        waits the whole of its own timeout, five seconds. The deadline was
+        read after that poll and after an exec of the helper, so a wait of
+        two seconds took about eight."""
+        provider, base_url = self.starting("mute")
+        began = time.monotonic()
+        with self.assertRaises(TimeoutError):
+            provider.wait_for_ready(base_url, timeout_s=2)
+        took = time.monotonic() - began
+        self.assertLess(took, 4.0,
+                        "the wait must keep to the %g s that its caller gave it" % 2)
+
     def test_the_value_of_a_variable_does_not_reach_a_failure(self):
         port = free_port()
         provider = bo.BoxforkProvider(
