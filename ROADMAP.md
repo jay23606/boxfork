@@ -153,6 +153,29 @@ These items make the project easy to contribute to and safe to publish.
 | Tool output: the count of the text left out is in bytes, but the text says characters ([#53](https://github.com/mvplab-ai/boxfork/issues/53)) | Open. Good first issue. |
 | Decide if the saved files of a suspended sandbox show in the list of snapshots ([#62](https://github.com/mvplab-ai/boxfork/issues/62)) | Open. Needs a decision. |
 
+## Security hardening
+
+The goal: people try to break a sandbox, and they do not get through.
+No sandbox is proven to have no defect.
+So the plan is more than one layer, a safe default, and proof by attack.
+The full plan and its order are in issue [#124](https://github.com/mvplab-ai/boxfork/issues/124), with the items of the other tables that belong to it.
+
+| Item | State |
+|---|---|
+| Secure by default: the daemon refuses where it now only warns ([#111](https://github.com/mvplab-ai/boxfork/issues/111)) | Open. Needs a decision. |
+| Keep gVisor current: one tested version, a check at the start, a fast update ([#113](https://github.com/mvplab-ai/boxfork/issues/113)) | Open |
+| An attack suite: CI tries to break a sandbox for each pull request ([#120](https://github.com/mvplab-ai/boxfork/issues/120)) | Open |
+| Fuzz each piece of code that reads data from a sandbox ([#118](https://github.com/mvplab-ai/boxfork/issues/118)) | Open |
+| CI checks the dependencies and the images for known vulnerabilities ([#119](https://github.com/mvplab-ai/boxfork/issues/119)) | Open |
+| A second layer under gVisor: fewer capabilities, a user namespace and tighter profiles ([#112](https://github.com/mvplab-ai/boxfork/issues/112)) | Open. Needs a design. |
+| The daemon runs with the least rights that its work needs ([#117](https://github.com/mvplab-ai/boxfork/issues/117)) | Open. Needs a design. |
+| A limit on the disk of a sandbox ([#114](https://github.com/mvplab-ai/boxfork/issues/114)) | Open. Needs a design. |
+| Images: a list of permitted registries, a pull by digest, and a design for signatures ([#115](https://github.com/mvplab-ai/boxfork/issues/115)) | Open. Needs a design. |
+| Change the API key without a stop of the daemon ([#116](https://github.com/mvplab-ai/boxfork/issues/116)) | Open |
+| Clear the memory of a GPU between two sandboxes ([#121](https://github.com/mvplab-ai/boxfork/issues/121)) | Open. Needs a GPU machine. |
+| An independent security audit with a public report ([#122](https://github.com/mvplab-ai/boxfork/issues/122)) | Open. Needs a decision about the cost. It comes after the attack suite and the second layer. |
+| A public challenge: anybody can try to break a sandbox, with a reward ([#123](https://github.com/mvplab-ai/boxfork/issues/123)) | Open. Needs a decision about the reward and the machine. It comes last. |
+
 ## Version 3: clusters and Kubernetes
 
 Versions 1 and 2 run on one machine.
