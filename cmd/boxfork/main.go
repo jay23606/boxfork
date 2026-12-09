@@ -201,6 +201,28 @@ func serve(args []string) error {
 		log.Warn("gVisor is not in use: sandboxes share the host kernel. Run only code you trust, or install gVisor (runsc).")
 	}
 
+	// Which name servers sandboxes get, and where they come from. The
+	// resolver files of the machine are read once, here: a change to them
+	// needs a restart of the daemon, which also replaces the sandboxes that
+	// wait in pools, because they hold the servers of before.
+	servers, from := nameServers(dns, iso == sandbox.IsolationGVisor, hostResolv, stubResolv)
+	// Only what the machine named is a fallback. What --dns named is given
+	// to every sandbox, through Config.DNS.
+	var hostDNS []string
+	if from != fromFlag {
+		hostDNS = servers
+	}
+	switch from {
+	case fromFlag:
+		log.Info("sandboxes get the name servers of --dns", "name_servers", strings.Join(servers, " "))
+	case fromEngine:
+		log.Info("sandboxes keep the name servers the container engine gives them")
+	case fromNone:
+		log.Warn("names will not resolve in sandboxes unless the container engine names a name server a sandbox can reach: the resolver files of this machine name none. Start the daemon with --dns <address> for each name server sandboxes should use.")
+	default:
+		log.Info("sandboxes get the name servers the container engine forwards to, and these of this machine where it forwards to none a sandbox can reach", "name_servers", strings.Join(servers, " "), "source", from)
+	}
+
 	alloc, err := gpu.NewAllocator(ctx, gpu.NvidiaSMI{}, *gpuBusyMB)
 	if err != nil {
 		return fmt.Errorf("reading this host's GPUs: %w", err)
@@ -253,6 +275,7 @@ func serve(args []string) error {
 		Version:        version,
 		DefaultVolumes: defaultVolumes,
 		DNS:            dns,
+		HostDNS:        hostDNS,
 		Log:            log,
 	})
 	if err != nil {
@@ -285,7 +308,7 @@ func serve(args []string) error {
 	}
 	srv := &api.Server{
 		Manager: mgr, GPUs: alloc, Key: key, Log: log, MetadataBlocked: guard.Blocked,
-		Info: api.Info{Version: version, Isolation: iso, NetworkIsolated: netIsolated, Snapshots: noSnapshots == "", Engine: einfo.Product, EngineVersion: einfo.Version, GPUs: gpus},
+		Info: api.Info{Version: version, Isolation: iso, NetworkIsolated: netIsolated, Snapshots: noSnapshots == "", Engine: einfo.Product, EngineVersion: einfo.Version, GPUs: gpus, NameServers: servers, NameServersFrom: from},
 	}
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {

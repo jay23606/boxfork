@@ -42,6 +42,15 @@ type Info struct {
 	EngineVersion string `json:"engine_version"`
 	GPUs          int    `json:"gpus"`
 	Sandboxes     int    `json:"sandboxes"`
+	// NameServers are the name servers a new sandbox is given where the
+	// container engine names none it can reach. It is empty where every
+	// sandbox keeps the ones the engine gave it.
+	NameServers []string `json:"name_servers,omitempty"`
+	// NameServersFrom says where NameServers came from: the flag "--dns",
+	// the path of a resolver file of the machine, "the container engine"
+	// where a sandbox keeps what the engine gave it, or "none". A daemon of
+	// a build before this field leaves it out.
+	NameServersFrom string `json:"name_servers_from,omitempty"`
 }
 
 // Server serves the API.

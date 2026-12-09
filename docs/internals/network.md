@@ -16,7 +16,7 @@ The table below is the summary of the page: one row for each destination.
 | The internet | Permitted, if the sandbox has networking on | The bridge network `boxfork` of the engine | `Docker.EnsureNetwork` |
 | A different sandbox | Blocked on Docker. Permitted on Podman | The bridge option `com.docker.network.bridge.enable_icc=false` | `Docker.EnsureNetwork` |
 | The metadata service of a cloud | Blocked, where the daemon can set the host firewall | The chain `BOXFORK-METADATA` in `iptables` | `hostfw.Block`, `metadataGuard` |
-| A name server | Permitted. The helper corrects the resolver file under gVisor | The mode `dns` of the helper | `Manager.setDNS`, `fixResolv` |
+| A name server | Permitted. The helper corrects the resolver file under gVisor | The mode `dns` of the helper | `Manager.setDNS`, `fixResolv`, `nameServers` |
 | A service that listens on the host | Permitted. Not blocked | None | See "Limits" |
 | Anything, from a sandbox with networking off | No network | `NetworkMode` `none` | `Manager.boot` |
 
@@ -40,9 +40,10 @@ flowchart LR
 |---|---|
 | [internal/engine/docker.go](../../internal/engine/docker.go) | `EnsureNetwork`, `networkIsolated`, `NetworkSubnets`, `Remote`, the dropped capabilities in `Create`. |
 | [internal/sandbox/manager.go](../../internal/sandbox/manager.go) | `NetworkName`, `Manager.CheckNetwork`, the network part of `Manager.boot`, `Manager.setDNS`. |
+| [cmd/boxfork/hostdns.go](../../cmd/boxfork/hostdns.go) | `nameServers`, `hostNameServers`, `readNameServers`: the name servers of the machine. |
 | [internal/hostfw/hostfw.go](../../internal/hostfw/hostfw.go) | `Block`, `Unblock`, `Blocked`, `Blocked6`, `Chain`. |
 | [cmd/boxfork/metadata.go](../../cmd/boxfork/metadata.go) | `metadataGuard` and `addrFlag`. |
-| [internal/guest/resolv.go](../../internal/guest/resolv.go) | The mode `dns` of the helper: `fixResolv`, `readResolv`, `extServers`, `usable`. |
+| [internal/guest/resolv.go](../../internal/guest/resolv.go) | The mode `dns` of the helper: `fixResolv`, `readResolv`, `extServers`, `Usable`. |
 | [cmd/boxfork/main.go](../../cmd/boxfork/main.go) | The flags `--listen`, `--tls-cert`, `--tls-key`, `--dns`, `--block-metadata`, and the functions `tlsConfig`, `serveOn`, `isLoopback`. |
 
 ## The network that the daemon creates
@@ -245,6 +246,38 @@ Thus no name resolves in such a sandbox until the resolver file changes.
 It waits a maximum of 30 seconds for one line.
 The addresses are those of `Config.DNS`. With no `--dns` flag, there are none.
 
+If the answer is `NONE`, and `Config.DNS` is empty, and `Config.HostDNS` is not empty, `setDNS` runs the helper a second time.
+The second run gives the addresses of `Config.HostDNS`, the name servers of the machine itself.
+Thus the order of preference is the flag, then the servers that the engine asks, then the servers of the machine.
+The second run happens only for a sandbox that has no name server after the first run, so a machine that needs none pays nothing.
+
+### The name servers of the machine
+
+[cmd/boxfork/hostdns.go](../../cmd/boxfork/hostdns.go) reads the two resolver files of the machine, one time, at the start of the daemon.
+`nameServers` applies the order of preference, and `hostNameServers` reads the files:
+
+| Condition | Result |
+|---|---|
+| `--dns` has one or more addresses | Those addresses, from `--dns`. |
+| The isolation is `container` | No addresses. The name server of the engine answers in the sandbox. |
+| `/etc/resolv.conf` names a usable address | The addresses of that file. |
+| That file names no usable address | The addresses of `/run/systemd/resolve/resolv.conf`. |
+| Neither file names one | No addresses, and a warning at the start. |
+
+A usable address is what `guest.Usable` keeps: not a loopback address, not the unspecified address, not a multicast address and not a broadcast address.
+The function also keeps IPv4 before IPv6, removes a duplicate and keeps a maximum of three addresses.
+The daemon follows a link for these two files, because Ubuntu makes `/etc/resolv.conf` a link to the file of systemd-resolved.
+A file that the daemon cannot read names no address, and the next condition applies.
+
+The daemon reads the files one time only.
+After a change to a file, a restart of the daemon is necessary.
+`Config.HostDNS` is a part of `Manager.setupOf`, thus the restart also replaces the waiting sandboxes of each pool.
+
+The daemon writes one line at its start that gives the result: the addresses and the file that they come from.
+`Info.NameServers` and `Info.NameServersFrom` give the same two values to a client, and `boxfork info` shows them.
+The daemon copies no `search` line and no `options` line from the files of the machine.
+The engine writes the lines of the machine in the file of the sandbox, and `fixResolv` keeps them.
+
 ### What the helper does
 
 `fixResolv` in [internal/guest/resolv.go](../../internal/guest/resolv.go) works on `/etc/resolv.conf`.
@@ -256,7 +289,7 @@ flowchart TD
     B -->|no| C{"A line: nameserver 127.0.0.11?"}
     C -->|no| K["Answer KEPT, change nothing"]
     C -->|yes| U["Use the addresses of the line # ExtServers"]
-    S --> F["usable: remove bad addresses, IPv4 first, a maximum of 3"]
+    S --> F["Usable: remove bad addresses, IPv4 first, a maximum of 3"]
     U --> F
     F --> G{"One or more addresses left?"}
     G -->|no| N["Answer NONE, change nothing"]
@@ -267,7 +300,7 @@ The engine writes the comment line `# ExtServers: [...]` in the file.
 It lists the name servers to which the resolver of the engine sends its questions.
 `extServers` reads the list and removes the form `host(...)` around an address.
 
-`usable` drops an address in these cases:
+`Usable` drops an address in these cases:
 
 - It is not an IP address.
 - It has a zone, such as `fe80::1%eth0`.
@@ -288,7 +321,7 @@ The helper protects the write, because code in a sandbox can replace the file:
 |---|---|---|
 | `OK <addresses>` | `DNSSet` | Nothing. |
 | `KEPT` | `DNSKept` | Nothing. The file did not name the resolver of the engine. |
-| `NONE` | `DNSNone` | It writes one warning for the life of the daemon. The warning names the flag `--dns`. |
+| `NONE` | `DNSNone` | It runs the helper again with `Config.HostDNS`, where that is not empty and `Config.DNS` is. Else it writes one warning for the life of the daemon, which names the flag `--dns`. |
 | `ERR <reason>` | `DNSErr` | It writes a warning for the sandbox. |
 | No line, or a timeout | none | It writes a warning for the sandbox. |
 
@@ -352,6 +385,8 @@ A change must keep these rules.
 - Only one pass of the guard runs at a time.
 - In `require` mode, no sandbox goes on the network when the rules cannot be set.
 - The helper writes the resolver file only as a regular file and never through a link.
+- The daemon gives a sandbox no loopback address and no unspecified address as a name server.
+- `Config.HostDNS` applies only where `Config.DNS` is empty and the helper answers `NONE`.
 - A failure of `setDNS` does not fail the create request.
 - A daemon with a TLS flag does not start on plain HTTP.
 
@@ -368,7 +403,8 @@ A change must keep these rules.
 | Something removes the network and the engine makes it again with a new range | `ensure` sets the rules for the new range before the sandbox starts. |
 | The network has no address range | `ErrUnavailable`: "the sandbox network has no subnet". |
 | The engine is at a `tcp` address on a different machine | The guard does not try. `metadata_blocked` is false. |
-| The engine names no usable name server under gVisor | The helper answers `NONE`. Names do not resolve until the operator sets `--dns`. |
+| The engine names no usable name server under gVisor | The helper answers `NONE`. The daemon gives the name servers of the machine. |
+| The engine and the machine both name no usable name server | Names do not resolve until the operator sets `--dns`. |
 | The resolver file is a link or a device | The helper answers `ERR`. The daemon writes a warning. |
 
 ## How to change it
@@ -394,11 +430,14 @@ The next pass of the guard replaces the full chain.
 
 ### Change the name server logic
 
-1. Change `fixResolv` or `usable` in [internal/guest/resolv.go](../../internal/guest/resolv.go).
+1. Change `fixResolv` or `Usable` in [internal/guest/resolv.go](../../internal/guest/resolv.go).
 2. Keep the first word of each answer line, because the daemon of a later build reads it.
 3. If you add an answer word, handle it in `Manager.setDNS`.
-4. Change the tests in [internal/guest/resolv_test.go](../../internal/guest/resolv_test.go) and [internal/sandbox/dns_test.go](../../internal/sandbox/dns_test.go).
-5. Run `make build`, because the helper is embedded in the daemon.
+4. For the name servers of the machine, change `nameServers` or `hostNameServers` in [cmd/boxfork/hostdns.go](../../cmd/boxfork/hostdns.go).
+5. Give each test the paths of its own files. A test must not read the resolver file of the machine that runs it.
+6. Change the tests in [internal/guest/resolv_test.go](../../internal/guest/resolv_test.go), [internal/sandbox/dns_test.go](../../internal/sandbox/dns_test.go) and [cmd/boxfork/hostdns_test.go](../../cmd/boxfork/hostdns_test.go).
+7. Change the check in [scripts/proof/journey.sh](../../scripts/proof/journey.sh), which proves that a name resolves in a sandbox.
+8. Run `make build`, because the helper is embedded in the daemon.
 
 ### Add a new network rule for a sandbox
 
@@ -417,8 +456,9 @@ The next pass of the guard replaces the full chain.
 | [cmd/boxfork/metadata_test.go](../../cmd/boxfork/metadata_test.go) | `TestMetadataGuard`: the three modes, the watch, the step before a sandbox, a remote engine, one pass at a time. `TestNameServerFlag`. |
 | [cmd/boxfork/main_test.go](../../cmd/boxfork/main_test.go) | `TestIsLoopback`, `TestTLSConfig`, `TestServeOnWithoutACertificate`, `TestServeRefusesAWordThatIsNotAFlag`. |
 | [internal/engine/docker_test.go](../../internal/engine/docker_test.go) | `TestANetworkThatDoesNotIsolateIsReported`, `TestNetworkSubnets`, `TestListInspectCommitAndNetwork`, and the dropped capabilities in `TestCreateSendsLimitsHardeningAndGPUs`. |
-| [internal/guest/resolv_test.go](../../internal/guest/resolv_test.go) | `fixResolv`, `usable` and `readResolv` on files that the test makes. |
-| [internal/sandbox/dns_test.go](../../internal/sandbox/dns_test.go) | When the daemon calls the mode `dns`, and what it does with each answer. |
+| [internal/guest/resolv_test.go](../../internal/guest/resolv_test.go) | `fixResolv`, `Usable` and `readResolv` on files that the test makes. |
+| [internal/sandbox/dns_test.go](../../internal/sandbox/dns_test.go) | When the daemon calls the mode `dns`, what it does with each answer, and the order of preference of the name servers. |
+| [cmd/boxfork/hostdns_test.go](../../cmd/boxfork/hostdns_test.go) | `hostNameServers` and `nameServers` on resolver files that the test makes. |
 | [internal/sandbox/manager_test.go](../../internal/sandbox/manager_test.go) | `TestCheckNetwork`. |
 | [internal/sandbox/review5_test.go](../../internal/sandbox/review5_test.go) | `TestTheHostIsAskedBeforeASandboxJoinsTheNetwork`: the order of `NetworkReady` and `Create`. |
 

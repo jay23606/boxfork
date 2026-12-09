@@ -116,6 +116,72 @@ func TestNameServersOutsideGVisor(t *testing.T) {
 	}
 }
 
+// noServerOfItsOwn is a helper that finds no name server it can reach when
+// it is given none, as it does on a machine whose engine forwards to a
+// loopback address. Given servers, it writes them.
+func noServerOfItsOwn(e *env) func(string) string {
+	return func(string) string {
+		calls := e.eng.DNSCalls()
+		given := calls[len(calls)-1].Servers
+		if len(given) == 0 {
+			return guest.DNSNone
+		}
+		return guest.DNSSet + " " + strings.Join(given, ",")
+	}
+}
+
+// A machine whose only name server is on a loopback address leaves the engine
+// with none a sandbox can reach. The sandbox then asks the machine's own
+// servers, which the engine's resolver asked for it before.
+func TestASandboxGetsTheNameServersOfTheMachine(t *testing.T) {
+	host := []string{"168.63.129.16"}
+	e, logged := gvisor(t, func(c *Config) { c.HostDNS = host })
+	e.eng.DNSAnswer = noServerOfItsOwn(e)
+	mustCreate(t, e.m, CreateRequest{})
+	container := e.eng.Containers()[0].ID
+	// First with no servers, so that the engine's own come first, and then
+	// with the machine's, which only the daemon knows.
+	want := []enginetest.DNSCall{
+		{ID: container, User: "0", Servers: []string{}},
+		{ID: container, User: "0", Servers: host},
+	}
+	if got := e.eng.DNSCalls(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("asked to set name servers: %+v", got)
+	}
+	if logged.Len() != 0 {
+		t.Fatalf("logged: %s", logged.String())
+	}
+}
+
+// The servers the engine forwards to come before the machine's own: the
+// engine knows which ones its networks are set up with.
+func TestTheNameServersOfTheEngineComeFirst(t *testing.T) {
+	e, logged := gvisor(t, func(c *Config) { c.HostDNS = []string{"168.63.129.16"} })
+	mustCreate(t, e.m, CreateRequest{})
+	// The helper found a server of its own, so it was asked once only.
+	if got := e.eng.DNSCalls(); len(got) != 1 || len(got[0].Servers) != 0 {
+		t.Fatalf("asked to set name servers: %+v", got)
+	}
+	if logged.Len() != 0 {
+		t.Fatalf("logged: %s", logged.String())
+	}
+}
+
+// And --dns comes before both: a daemon that was given name servers uses
+// those, whatever the engine and the machine name.
+func TestTheDNSFlagComesBeforeTheNameServersOfTheMachine(t *testing.T) {
+	given := []string{"10.0.0.2"}
+	e, logged := gvisor(t, func(c *Config) { c.DNS = given; c.HostDNS = []string{"168.63.129.16"} })
+	e.eng.DNSAnswer = func(string) string { return guest.DNSNone }
+	mustCreate(t, e.m, CreateRequest{})
+	if got := e.eng.DNSCalls(); len(got) != 1 || !reflect.DeepEqual(got[0].Servers, given) {
+		t.Fatalf("asked to set name servers: %+v", got)
+	}
+	if !strings.Contains(logged.String(), "names will not resolve in sandboxes") {
+		t.Fatalf("logged: %s", logged.String())
+	}
+}
+
 // A sandbox whose name servers could not be set is still handed over: it
 // reaches the network by address, and the log says what is wrong.
 func TestNameServersThatCannotBeSet(t *testing.T) {
@@ -129,12 +195,16 @@ func TestNameServersThatCannotBeSet(t *testing.T) {
 	}
 
 	// No server to use: said once, with what to do, however many sandboxes.
+	// The text names the machine too, which named none either.
 	e.eng.DNSAnswer = func(string) string { return guest.DNSNone }
 	for i := 0; i < 3; i++ {
 		mustCreate(t, e.m, CreateRequest{})
 	}
 	if n := strings.Count(logged.String(), "names will not resolve in sandboxes"); n != 1 || !strings.Contains(logged.String(), "--dns") {
 		t.Fatalf("with no server to use, logged %d times: %s", n, logged.String())
+	}
+	if !strings.Contains(logged.String(), "this machine names none") {
+		t.Fatalf("the warning does not say that the machine named none: %s", logged.String())
 	}
 	logged.Reset()
 

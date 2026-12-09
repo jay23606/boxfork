@@ -47,7 +47,7 @@ On the test machine, a command after the first in a sandbox then took a median o
 | [internal/guest/fs.go](../../internal/guest/fs.go) | `runFS`, `fsRead`, `fsWrite`, `EncodeFSSpec`. |
 | [internal/guest/procs.go](../../internal/guest/procs.go) | `runProcs`, `countProcs`. |
 | [internal/guest/gpus.go](../../internal/guest/gpus.go) | `runGPUs`, `visibleGPUs`, `deviceFiles`. |
-| [internal/guest/resolv.go](../../internal/guest/resolv.go) | `runDNS`, `fixResolv`, `usable`. |
+| [internal/guest/resolv.go](../../internal/guest/resolv.go) | `runDNS`, `fixResolv`, `Usable`. |
 | [internal/guest/own.go](../../internal/guest/own.go) | `runOwn`, `giveVolumes`. |
 | [internal/guestbin/guestbin.go](../../internal/guestbin/guestbin.go) | The embedded helper programs and `For`. |
 | [internal/sandbox/run.go](../../internal/sandbox/run.go) | The daemon side of `run`: `Manager.Exec`, `Process`, `Manager.Run`. |

@@ -24,6 +24,7 @@ Each error text on this page is a copy of the text in the code, so a search find
 | **A command fails** | | |
 | A command fails with `the command's connection to the sandbox was lost` | The container stopped, or a process in the sandbox killed the helper. | [A command fails: the connection was lost](#a-command-fails-the-connection-was-lost) |
 | A command fails with `the sandbox's helper did not answer for the command` | A process in the sandbox stopped or replaced the helper. | [A command fails: the helper did not answer](#a-command-fails-the-helper-did-not-answer) |
+| A command cannot resolve a name, so `pip install` or `git clone` fails | Docker and the machine name no name server that a sandbox can reach. | [A sandbox does not resolve names](#a-sandbox-does-not-resolve-names) |
 | **A sandbox or a snapshot is not where you expect** | | |
 | A call fails with `no sandbox with that id` | The timeout of the sandbox ended. The default timeout is 5 minutes. | [A sandbox disappeared](#a-sandbox-disappeared) |
 | `boxfork ls` shows the state `suspended` | The sandbox was idle for its idle time. | [A sandbox is suspended](#a-sandbox-is-suspended) |
@@ -365,8 +366,9 @@ Thus a pool can have fewer waiting sandboxes for a short time after a restart.
 
 ## A command fails
 
-The sandbox exists, but a command in it ends with an error from the daemon.
-In both cases below, the command possibly ran, and the daemon does not run it again.
+The sandbox exists, but a command in it fails.
+In the first two cases the daemon gives the error, and the command possibly ran: the daemon does not run it again.
+In the third case the command gives the error itself, because a name does not resolve in the sandbox.
 
 ### A command fails: the connection was lost
 
@@ -430,6 +432,58 @@ To correct the problem:
 
 The flag `--connection-idle 0` of `boxfork serve` gives each command its own connection, so no kept connection exists.
 But each command then takes more time. [internals/kept-connection.md](internals/kept-connection.md#the-retire-behavior) gives the behavior and the measurements.
+
+### A sandbox does not resolve names
+
+A command in a sandbox cannot resolve a name, so `pip install`, `npm install` or `git clone` fails.
+A connection to an IP address works, because only the name lookup fails.
+Under gVisor, a sandbox cannot reach the name server that Docker runs at `127.0.0.11`.
+Thus the daemon gives each sandbox name servers that the sandbox can reach.
+See [install.md](install.md#name-servers) for the three sources of these name servers, in their order.
+
+To see which name servers a sandbox has, read its resolver file:
+
+```sh
+boxfork exec <sandbox> -- cat /etc/resolv.conf
+```
+
+The first line is `# Written by boxfork.` when the daemon set the name servers.
+A file that names `127.0.0.11` is the file of Docker, which the daemon left as it is.
+A sandbox without gVisor keeps that file, and the name server of Docker answers in it.
+
+To see which name servers the daemon gives to a new sandbox, run `boxfork info`.
+The line `name servers for sandboxes` gives the addresses and the file that they come from.
+The same two values are the fields `name_servers` and `name_servers_from` of `GET /v1/info`.
+
+To see what the daemon found at its start, read its log:
+
+```sh
+journalctl -u boxfork | grep -i "name server"
+```
+
+| The line of the log | What it means |
+|---|---|
+| `sandboxes get the name servers of --dns` | The daemon gives each sandbox the addresses of the flag. |
+| `sandboxes get the name servers the container engine forwards to, and these of this machine` | The line also gives the addresses and the file that they come from. |
+| `sandboxes keep the name servers the container engine gives them` | The isolation is `container`, so the name server of Docker answers. |
+| `names will not resolve in sandboxes` | Docker names no name server that a sandbox can reach, and the machine names none. |
+
+To correct the problem:
+
+1. Run `boxfork exec <sandbox> -- getent hosts example.com`. An address proves that names resolve.
+2. If the command prints nothing, read the resolver file of the sandbox.
+3. If the file names an address, try that address from the sandbox:
+   `boxfork exec <sandbox> -- bash -c 'exec 3<>/dev/tcp/<address>/53'`.
+   An error means that the sandbox cannot reach that name server. Give another one with `--dns`.
+4. Read the file `/etc/resolv.conf` of the machine. A loopback address is of no use to a sandbox.
+5. If the machine runs systemd-resolved, read the file `/run/systemd/resolve/resolv.conf`.
+6. If one of the two files names a name server, restart the daemon with `systemctl restart boxfork`.
+7. If no file of the machine names one, give the name servers yourself.
+8. Put `BOXFORK_EXTRA_ARGS="--dns 1.1.1.1"` in `/etc/boxfork/boxfork.env`, and restart the daemon.
+9. Create a new sandbox. A sandbox that exists keeps the name servers from its create.
+
+The daemon reads the files of the machine once, at its start.
+The file [cmd/boxfork/hostdns.go](../cmd/boxfork/hostdns.go) reads them, and `Manager.setDNS` in [internal/sandbox/manager.go](../internal/sandbox/manager.go) gives them to a sandbox.
 
 ## A sandbox or a snapshot is not where you expect
 

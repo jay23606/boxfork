@@ -188,6 +188,8 @@ This route describes the daemon. Status: 200.
 | `engine_version` | string | The version of the engine. |
 | `gpus` | integer | The number of GPUs on the host. |
 | `sandboxes` | integer | The number of sandboxes that the list shows. |
+| `name_servers` | array of strings | The name servers that a new sandbox gets where the engine names none that the sandbox can reach. The field is absent where each sandbox keeps the name servers of the engine. |
+| `name_servers_from` | string | Where those name servers come from: `--dns`, the path of a resolver file of the machine, `the container engine`, or `none`. A daemon of a build before this field does not give it. |
 
 ```sh
 curl -H "Authorization: Bearer $BOXFORK_API_KEY" http://127.0.0.1:7070/v1/info
@@ -203,7 +205,9 @@ curl -H "Authorization: Bearer $BOXFORK_API_KEY" http://127.0.0.1:7070/v1/info
   "engine": "docker",
   "engine_version": "29.1.0",
   "gpus": 0,
-  "sandboxes": 2
+  "sandboxes": 2,
+  "name_servers": ["168.63.129.16"],
+  "name_servers_from": "/run/systemd/resolve/resolv.conf"
 }
 ```
 

@@ -110,6 +110,7 @@ The column "Flag" gives the flag of `boxfork serve` that sets the field, in [cmd
 | `MaxVolumes` | 0 | `--max-volumes` | The maximum number of volumes. Zero means no maximum. |
 | `DefaultVolumes` | nil | `--volume` | The mounts that each new sandbox gets. See [volumes.md](volumes.md). |
 | `DNS` | nil | `--dns` | The name servers of each sandbox that has a network. |
+| `HostDNS` | nil | none | The name servers of the machine, which `serve` reads at its start. A sandbox gets them where `DNS` is empty and the engine names none that the sandbox can reach. See [network.md](network.md#the-name-servers-of-the-machine). |
 | `Log` | a logger that discards | none | The logger. |
 | `Now` | `time.Now` | none | The clock. The tests replace it. |
 
@@ -402,7 +403,10 @@ See [gpu.md](gpu.md) for the allocator and for `checkGPUs`.
 It runs `guest dns <servers>` as the user `0` and waits a maximum of 30 seconds.
 A failure does not fail the create. The daemon writes a warning, and the sandbox reaches the network by address only.
 
-If the helper answers that it found no server, the daemon writes one warning for the life of the process. See [helper.md](helper.md).
+If the helper answers that it found no server, `setDNS` runs the helper a second time with `Config.HostDNS`.
+It does this only where `Config.DNS` is empty and `Config.HostDNS` is not empty.
+If the helper answers a second time that it found no server, the daemon writes one warning for the life of the process.
+See [helper.md](helper.md) and [network.md](network.md#the-name-servers-of-the-machine).
 
 **Volumes.** `giveVolumes` runs `guest own <paths>` as the user `0` for the mounts that are not read-only.
 A failure does not fail the create. The daemon writes a warning. See [volumes.md](volumes.md).

@@ -141,8 +141,8 @@ func TestUsableNameServers(t *testing.T) {
 		{"fe80::1%eth0 10.0.0.2", "10.0.0.2"},
 		{"255.255.255.255 10.0.0.2", "10.0.0.2"},
 	} {
-		if got := strings.Join(usable(strings.Fields(tc.in)), " "); got != tc.want {
-			t.Errorf("usable(%q) = %q, want %q", tc.in, got, tc.want)
+		if got := strings.Join(Usable(strings.Fields(tc.in)), " "); got != tc.want {
+			t.Errorf("Usable(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
 }
