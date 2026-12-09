@@ -1,0 +1,146 @@
+package client_test
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"strings"
+	"testing"
+
+	"boxfork/internal/client"
+)
+
+// servePort puts a program on a port of this machine. The helper of a
+// sandbox of the test daemon reaches it: the engine of that daemon runs the
+// helper in this process.
+func servePort(t *testing.T, serve func(net.Conn)) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go serve(c)
+		}
+	}()
+	return ln.Addr().(*net.TCPAddr).Port
+}
+
+// A bridge of the client is the two directions of a connection to a port of
+// the sandbox, and nothing of the bridge itself is in the bytes.
+func TestTheClientCarriesBytesToAPortOfASandbox(t *testing.T) {
+	c, _ := start(t, 0)
+	sb, err := c.Create(ctx, client.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := servePort(t, func(conn net.Conn) { io.Copy(conn, conn); conn.Close() })
+
+	b, err := c.Bridge(ctx, sb.ID, port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	if _, err := io.WriteString(b, "hello"); err != nil {
+		t.Fatal(err)
+	}
+	got := within(t, "the port answering", func() string {
+		p := make([]byte, 5)
+		if _, err := io.ReadFull(b, p); err != nil {
+			t.Errorf("reading the port: %v", err)
+			return ""
+		}
+		return string(p)
+	})
+	if got != "hello" {
+		t.Fatalf("the port answered %q, want \"hello\"", got)
+	}
+}
+
+// EndInput says that nothing more follows, and the program in the sandbox
+// can still answer.
+func TestTheClientSaysWhenItsInputEnded(t *testing.T) {
+	c, _ := start(t, 0)
+	sb, err := c.Create(ctx, client.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := servePort(t, func(conn net.Conn) {
+		got, _ := io.ReadAll(conn)
+		fmt.Fprintf(conn, "read %d bytes", len(got))
+		conn.Close()
+	})
+
+	b, err := c.Bridge(ctx, sb.ID, port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	if _, err := io.WriteString(b, "0123456789"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.EndInput(); err != nil {
+		t.Fatalf("saying that the input ended: %v", err)
+	}
+	got := within(t, "the answer of the port", func() string {
+		p, err := io.ReadAll(b)
+		if err != nil && !errors.Is(err, io.EOF) {
+			t.Errorf("reading the answer: %v", err)
+		}
+		return string(p)
+	})
+	if got != "read 10 bytes" {
+		t.Fatalf("the port answered %q, want \"read 10 bytes\"", got)
+	}
+}
+
+// A port that nothing listens on is an error with the code of the API, and
+// not a connection that answers nothing.
+func TestAPortWithNothingOnItIsAnErrorOfTheClient(t *testing.T) {
+	c, _ := start(t, 0)
+	sb, err := c.Create(ctx, client.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := free.Addr().(*net.TCPAddr).Port
+	free.Close()
+
+	_, err = c.Bridge(ctx, sb.ID, port)
+	var apiErr *client.Error
+	if !errors.As(err, &apiErr) || apiErr.Code != "port_closed" {
+		t.Fatalf("a bridge to a port with nothing on it gave %v, want the code port_closed", err)
+	}
+	if !strings.Contains(apiErr.Message, fmt.Sprint(port)) {
+		t.Fatalf("the message %q does not name the port", apiErr.Message)
+	}
+}
+
+// A sandbox that is gone, and a port that no port can be, are errors of the
+// client as well.
+func TestABridgeToSomethingThatIsNotThereSaysSo(t *testing.T) {
+	c, _ := start(t, 0)
+	var apiErr *client.Error
+	if _, err := c.Bridge(ctx, "sbx_nothing", 8000); !errors.As(err, &apiErr) || apiErr.Code != "sandbox_not_found" {
+		t.Fatalf("a bridge in a sandbox that is gone gave %v, want the code sandbox_not_found", err)
+	}
+	sb, err := c.Create(ctx, client.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, port := range []int{0, -1, 65536} {
+		if _, err := c.Bridge(ctx, sb.ID, port); err == nil {
+			t.Fatalf("the client opened a bridge to port %d", port)
+		}
+	}
+}

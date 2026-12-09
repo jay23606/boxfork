@@ -192,7 +192,7 @@ var commands = map[string]*command{}
 var parsed *flag.FlagSet
 
 // order is the order commands are listed in.
-var order = []string{"run", "create", "ls", "exec", "shell", "cp", "kill", "pause", "resume", "snapshot", "snapshots", "rmsnapshot", "fork", "reset", "mkvolume", "volumes", "rmvolume", "pool", "pools", "rmpool", "gpus", "info"}
+var order = []string{"run", "create", "ls", "exec", "shell", "port-forward", "cp", "kill", "pause", "resume", "snapshot", "snapshots", "rmsnapshot", "fork", "reset", "mkvolume", "volumes", "rmvolume", "pool", "pools", "rmpool", "gpus", "info"}
 
 func init() {
 	keep := func(fl *flag.FlagSet) { parsed = fl }
@@ -344,6 +344,11 @@ func init() {
 			fl.Var(opt.env, "env", "environment variable NAME=value; may be repeated")
 		},
 		run: runShell,
+	}
+	commands["port-forward"] = &command{
+		usage: "port-forward <sandbox> <ports>", most: 2,
+		about: "reach a port in a sandbox from this machine; <ports> is [LOCAL_ADDR:]LOCAL_PORT:SANDBOX_PORT, or SANDBOX_PORT for a free local port",
+		run:   runPortForward,
 	}
 	commands["cp"] = &command{
 		usage: "cp [flags] <from> <to>", most: 2,

@@ -1,0 +1,128 @@
+package client
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strconv"
+	"time"
+
+	"boxfork/internal/api"
+)
+
+// A port bridge is the connection to a port of a sandbox: raw bytes in both
+// directions, with nothing of the bridge itself in them. It is not a
+// terminal session (shell.go): there are no frames here, because there is
+// no size of a terminal to send and no exit status to read.
+
+// Bridge is an open connection to a port of a sandbox. Read gives what the
+// program in the sandbox sent, Write sends to it, and EndInput says that
+// nothing more follows. The caller closes it.
+type Bridge struct {
+	body io.ReadWriteCloser
+	// conn is the connection under the answer. EndInput needs it: the body
+	// of an upgraded answer offers no way to close one half.
+	conn net.Conn
+}
+
+// Bridge opens a connection to a port of a sandbox. The daemon hands the
+// connection over, so ctx bounds only the opening: the bridge then lasts
+// until it is closed.
+//
+// The daemon answers before anything is handed over, so a port that nothing
+// listens on is an error here and not a connection that answers nothing.
+func (c *Client) Bridge(ctx context.Context, id string, port int) (*Bridge, error) {
+	if port < 1 || port > 65535 {
+		return nil, fmt.Errorf("the port is %d; a port of a sandbox is from 1 to 65535", port)
+	}
+	taken := make(chan net.Conn, 1)
+	req, err := http.NewRequestWithContext(ctx, "POST", c.URL+sb(id)+"/ports/"+strconv.Itoa(port), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.Key)
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", api.PortUpgrade)
+	res, err := bridging(c.HTTP, taken).Do(req)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("the boxfork daemon at %s could not be reached (%w); is \"boxfork serve\" running?", c.URL, unwrapURL(err))
+	}
+	if res.StatusCode != http.StatusSwitchingProtocols {
+		defer res.Body.Close()
+		return nil, answerErr(res)
+	}
+	body, ok := res.Body.(io.ReadWriteCloser)
+	if !ok {
+		res.Body.Close()
+		return nil, errors.New("the daemon answered 101 but did not hand the connection over")
+	}
+	b := &Bridge{body: body}
+	select {
+	case b.conn = <-taken:
+	default:
+	}
+	return b, nil
+}
+
+// bridging is HTTP for one port bridge: the rules of an upgraded request,
+// and a dialer that hands the connection over.
+//
+// EndInput needs the connection itself. This transport keeps no connection
+// of its own, so its dialer runs for this one request and what it hands
+// over is this bridge's connection.
+func bridging(hc *http.Client, taken chan<- net.Conn) *http.Client {
+	up := upgradeHTTP(hc)
+	tr, ok := up.Transport.(*http.Transport)
+	if !ok {
+		// A transport of somebody else's: whoever set it decides how it
+		// dials, and EndInput then says that it cannot close one half.
+		return up
+	}
+	tr = tr.Clone()
+	tr.DisableKeepAlives = true
+	dial := tr.DialContext
+	if dial == nil {
+		dial = (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	}
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		conn, err := dial(ctx, network, addr)
+		if err == nil {
+			select {
+			case taken <- conn:
+			default:
+			}
+		}
+		return conn, err
+	}
+	return &http.Client{Transport: tr, CheckRedirect: up.CheckRedirect}
+}
+
+// Read gives what the program in the sandbox sent. It ends with io.EOF once
+// that program closed its side of the connection, and with an error for a
+// bridge that the sandbox ended: a kill, a reset or the timeout of the
+// sandbox.
+func (b *Bridge) Read(p []byte) (int, error) { return b.body.Read(p) }
+
+// Write sends bytes to the port in the sandbox.
+func (b *Bridge) Write(p []byte) (int, error) { return b.body.Write(p) }
+
+// EndInput says that nothing more follows from this side. The program in
+// the sandbox then reads the end of its input and can still answer, as a
+// program whose caller closed the write half of its connection does.
+func (b *Bridge) EndInput() error {
+	if cw, ok := b.conn.(interface{ CloseWrite() error }); ok {
+		return cw.CloseWrite()
+	}
+	return errors.New("this connection cannot be closed one way, so the program in the sandbox cannot be told that the input ended")
+}
+
+// Close ends the bridge. The helper in the sandbox ends with it.
+func (b *Bridge) Close() error { return b.body.Close() }
+
+var _ io.ReadWriteCloser = (*Bridge)(nil)
