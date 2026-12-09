@@ -7,17 +7,38 @@ its clients, so that a test sees what goes over the wire.
 import asyncio
 import contextlib
 import os
+import socket
 import subprocess
 import threading
 import urllib.parse
+
+_PEEK = socket.MSG_PEEK | getattr(socket, "MSG_DONTWAIT", 0)
+
+
+def _closed_by_the_client(sock):
+    """True once the client closed its end of a connection: a peek reads no
+    bytes then. The kernel answers from the close itself, so it answers for
+    every connection the client closed before it opened the one it opens next.
+
+    The peek is on a copy of the socket, closed again at once: a copy that
+    stayed open would hold the connection open after the relay closed it."""
+    try:
+        with sock.dup() as copy:
+            return copy.recv(1, _PEEK) == b""
+    except BlockingIOError:
+        return False
+    except OSError:
+        return True
 
 
 class Relay:
     def __init__(self, test, tls=None, target=None):
         parts = urllib.parse.urlsplit(target or os.environ["BOXFORK_URL"])
         self._to = (parts.hostname, parts.port)
-        #: Connections accepted, open now, and open at most at one time.
-        self.accepted = self.open = self.most = 0
+        #: Connections accepted, and open at most at one time.
+        self.accepted = self.most = 0
+        #: The client's socket of each connection that counts as open.
+        self._sockets = set()
         self._writers = set()
         self._tasks = set()
         self._loop = asyncio.new_event_loop()
@@ -30,20 +51,52 @@ class Relay:
         self.url = "%s://127.0.0.1:%d" % ("https" if tls else "http", self.port)
         test.addCleanup(self.close)
 
+    @property
+    def open(self):
+        """How many connections are open. A connection the client closed
+        leaves the count at the next accept, where the count must be exact,
+        and when the relay reaches the end of the connection."""
+        return len(self._sockets)
+
+    @contextlib.contextmanager
+    def held(self):
+        """Stop the relay's loop while the block runs. What a client does in
+        the block then reaches the relay in one wake-up, as it does on a busy
+        machine: a close and the connection that follows it arrive together."""
+        held, go = threading.Event(), threading.Event()
+
+        def stop():
+            held.set()
+            go.wait()
+        self._loop.call_soon_threadsafe(stop)
+        held.wait(10)
+        try:
+            yield
+        finally:
+            go.set()
+
     def _call(self, coro):
         return asyncio.run_coroutine_threadsafe(coro, self._loop).result()
 
     async def _serve(self, reader, writer):
         self._tasks.add(asyncio.current_task())
         self.accepted += 1
-        self.open += 1
-        self.most = max(self.most, self.open)
+        sock = writer.get_extra_info("socket")
+        # The count has to be exact here, where it grows, because `most` is
+        # taken from it. A connection the client closed is not open, also
+        # before this relay reached the end of it: it reaches that end some
+        # steps after the close, once both halves of the connection are
+        # finished. A client closes a connection and opens the next one in
+        # the same breath, and the closed one must not count towards it.
+        self._sockets -= {s for s in self._sockets if _closed_by_the_client(s)}
+        self._sockets.add(sock)
+        self.most = max(self.most, len(self._sockets))
         try:
             up_reader, up_writer = await asyncio.open_connection(*self._to)
             self._writers |= {writer, up_writer}
             await asyncio.gather(self._pipe(reader, up_writer), self._pipe(up_reader, writer))
         finally:
-            self.open -= 1
+            self._sockets.discard(sock)
             writer.close()
 
     @staticmethod
