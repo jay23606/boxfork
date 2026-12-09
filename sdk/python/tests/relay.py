@@ -58,6 +58,23 @@ class Relay:
         and when the relay reaches the end of the connection."""
         return len(self._sockets)
 
+    @contextlib.contextmanager
+    def held(self):
+        """Stop the relay's loop while the block runs. What a client does in
+        the block then reaches the relay in one wake-up, as it does on a busy
+        machine: a close and the connection that follows it arrive together."""
+        held, go = threading.Event(), threading.Event()
+
+        def stop():
+            held.set()
+            go.wait()
+        self._loop.call_soon_threadsafe(stop)
+        held.wait(10)
+        try:
+            yield
+        finally:
+            go.set()
+
     def _call(self, coro):
         return asyncio.run_coroutine_threadsafe(coro, self._loop).result()
 
