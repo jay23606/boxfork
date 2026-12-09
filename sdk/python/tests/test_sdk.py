@@ -1947,6 +1947,66 @@ class TestPortsOfTheSyncClient(Base):
             with self.assertRaises(OSError):
                 socket.create_connection(f.address, timeout=5).close()
 
+    def test_a_connection_whose_second_thread_cannot_start_is_closed(self):
+        """A connection needs both of its threads.
+
+        The second one carries what the local client sends. Without it a
+        client of HTTP or of a WebSocket waits for the answer to a request
+        that never reached the program in the sandbox. So the connection
+        ends, as it does when the first thread cannot start.
+        """
+        echo = InTheSandbox(self, _echo)
+        started = threading.Thread.start
+
+        def refuse(worker):
+            if worker.name == "boxfork-to-port":
+                raise RuntimeError("can't start new thread")
+            started(worker)
+
+        with self.Sandbox.create() as sbx:
+            with sbx.forward(echo.port) as f:
+                with mock.patch.object(threading.Thread, "start", refuse):
+                    with socket.create_connection(f.address, timeout=30) as sock:
+                        sock.settimeout(20)
+                        sock.sendall(b"ping")
+                        self.assertEqual(sock.recv(16), b"",
+                                         "the connection stayed open with nothing to carry what the client sends")
+                    for _ in range(500):
+                        if f.last_error is not None:
+                            break
+                        time.sleep(0.02)
+                self.assertIsInstance(f.last_error, RuntimeError)
+
+    def test_closing_a_forward_waits_once_and_not_for_each_worker(self):
+        """close() comes back while connections are still opening.
+
+        A worker that waits for the daemon is not woken: the daemon can be
+        waking a suspended sandbox, and a bridge has no timeout. The wait
+        for the workers is one wait for all of them, so a forward with
+        many of them does not hold close() for the wait of each one.
+        """
+        hold = threading.Event()
+        self.addCleanup(hold.set)
+        opening = threading.Semaphore(0)
+
+        def hang(*_args, **_kwargs):
+            opening.release()
+            hold.wait(120)
+            raise BoxforkError("the test let this bridge go")
+
+        with self.Sandbox.create() as sbx:
+            f = sbx.forward(free_port())
+            with mock.patch.object(sbx._conn, "open_port", hang):
+                socks = [socket.create_connection(f.address, timeout=30) for _ in range(3)]
+                for sock in socks:
+                    self.addCleanup(sock.close)
+                for _ in socks:
+                    self.assertTrue(opening.acquire(timeout=30), "a worker did not reach the daemon")
+                started = time.monotonic()
+                f.close()
+                waited = time.monotonic() - started
+        self.assertLess(waited, 15, "close() waited %.1f s, which is the wait of one worker after the other" % waited)
+
 
 class TestPortsOfTheAsyncClient(Base):
     """What a bridge of the async client does over HTTPS.

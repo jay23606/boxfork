@@ -92,6 +92,21 @@ def end_both(sock: socket.socket) -> None:
         socket.socket.shutdown(sock, socket.SHUT_RDWR)
 
 
+def end_and_close(sock: socket.socket) -> None:
+    """End both sides of a connection and then close it.
+
+    In that order, and never the close alone. A close does not wake a read
+    or a write of the same socket in another thread on Linux, because the
+    call that waits holds the socket; the shutdown wakes it. A close also
+    frees the number of the socket at once, and a write under TLS that is
+    part way through its records would put the rest of them into whatever
+    connection takes that number.
+    """
+    end_both(sock)
+    with contextlib.suppress(OSError):
+        sock.close()
+
+
 def end_read(sock: socket.socket) -> None:
     """End the read side of a connection, so that a read of it in another
     thread wakes and nothing goes out on the wire.

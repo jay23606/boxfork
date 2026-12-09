@@ -16,7 +16,7 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Seque
 from . import _api
 from ._api import (GPU, CommandResult, Entry, Mount, PoolFields, PortForwardFields, SandboxInfo, SnapshotFields,
                    VolumeFields)
-from ._http import Connection, end_both, end_read, end_write, sandbox_path
+from ._http import Connection, end_and_close, end_both, end_read, end_write, sandbox_path
 from .errors import BoxforkError, NotFound
 
 
@@ -292,7 +292,7 @@ class PortForward(PortForwardFields):
         self._last_error = None
         with self._lock:
             if self._closed:
-                bridge.close()
+                end_and_close(bridge)
                 local.close()
                 return
             self._open.append((local, bridge))
@@ -300,10 +300,18 @@ class PortForward(PortForwardFields):
         try:
             to_port.start()
         except RuntimeError as e:
-            # The same limit of threads. What the local client sends goes
-            # nowhere from here, and the answer of the port below still
-            # reaches it.
+            # The same limit of threads. Nothing would carry what the local
+            # client sends, so this connection cannot do its work: a client
+            # of HTTP or of a WebSocket waits for the answer to a request
+            # that never reached the program in the sandbox. So it ends
+            # here, as a connection whose worker cannot start does.
             self._last_error = e
+            with self._lock:
+                self._open = [pair for pair in self._open if pair[0] is not local]
+            end_and_close(bridge)
+            end_read(local)
+            local.close()
+            return
         try:
             # What the port sent, to the local client.
             ended = _pour(bridge, local)
@@ -327,9 +335,10 @@ class PortForward(PortForwardFields):
                 # that drops them.
                 with contextlib.suppress(OSError):
                     local.shutdown(socket.SHUT_WR)
-            # The bridge is closed first: a reader that waits in a write to
-            # it is freed by that, and the timeout alone would not free it.
-            bridge.close()
+            # The bridge is read to its end, so every byte of the port is
+            # out and it ends here: a thread that waits in a write to it is
+            # freed by that, and the timeout alone would not free it.
+            end_and_close(bridge)
             if not cut:
                 with contextlib.suppress(OSError):
                     local.settimeout(_api.FORWARD_LINGER)
@@ -342,8 +351,7 @@ class PortForward(PortForwardFields):
             # wake it, because the call itself holds the socket. Only the
             # read side of the local connection ends, so that a reset of it
             # is still a reset.
-            end_both(bridge)
-            bridge.close()
+            end_and_close(bridge)
             end_read(local)
             local.close()
 
@@ -391,8 +399,14 @@ class PortForward(PortForwardFields):
                 bridge.close()
             with contextlib.suppress(OSError):
                 local.close()
+        # One wait for every worker, and not one wait for each of them. A
+        # worker that waits in open_port is not woken: a bridge has no
+        # timeout of its own, and the daemon can be waking a suspended
+        # sandbox. Such a worker closes both of its sockets when it sees
+        # that the forward is closed, so nothing leaks after this wait.
+        deadline = time.monotonic() + _api.FORWARD_LINGER
         for worker in workers:
-            _join(worker, _api.FORWARD_LINGER)
+            _join(worker, max(0.0, deadline - time.monotonic()))
 
     def __enter__(self) -> "PortForward":
         return self
