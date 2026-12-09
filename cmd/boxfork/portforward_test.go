@@ -317,6 +317,54 @@ func TestPortForwardCarriesTheEndOfALocalClientsInput(t *testing.T) {
 	}
 }
 
+// A local client that keeps sending after the program in the sandbox
+// closed its side gets the whole answer, and its write does not stop.
+//
+// The command reads what it can no longer carry and drops it. Two reasons:
+// a close while input is unread is a reset on the other side, which drops
+// the last of the answer; and a reader that stopped would fill the
+// connection up and leave the local client waiting in its write.
+func TestPortForwardReadsAwayWhatAClientSendsAfterTheAnswer(t *testing.T) {
+	c := newCLI(t)
+	id := c.ok("create", "--timeout", "10m")
+	const answer = "the whole answer of the port"
+	// The program closes its side at once, so what the client sends after
+	// that has nowhere to go.
+	port := servePort(t, func(conn net.Conn) { io.WriteString(conn, answer); conn.Close() })
+
+	r := c.start("port-forward", id, strconv.Itoa(port))
+	addr := awaitAddress(t, r)
+	conn, err := net.DialTimeout("tcp", addr, commandWait)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	// More than the connection holds, so a command that stops reading
+	// leaves this write waiting.
+	sent := make(chan error, 1)
+	go func() {
+		conn.SetWriteDeadline(time.Now().Add(commandWait))
+		_, err := conn.Write(make([]byte, 8<<20))
+		sent <- err
+	}()
+	conn.SetReadDeadline(time.Now().Add(commandWait))
+	got, err := io.ReadAll(conn)
+	if err != nil {
+		t.Fatalf("reading the answer of the port: %v", err)
+	}
+	if string(got) != answer {
+		t.Fatalf("the client read %q of the %d bytes the port sent", got, len(answer))
+	}
+	select {
+	case err := <-sent:
+		if err != nil {
+			t.Fatalf("what the client sent after the program closed its side: %v", err)
+		}
+	case <-time.After(commandWait):
+		t.Fatalf("the client could not send for %v after the program closed its side: the command stopped reading", commandWait)
+	}
+}
+
 // A bridge that the sandbox ended reaches the local client as a reset, and
 // not as the end of the stream that a program closing its side gives: a
 // local client that reads an answer to the end of a stream must not take a

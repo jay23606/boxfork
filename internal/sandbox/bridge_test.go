@@ -223,6 +223,14 @@ func TestAPortBridgeToAPortWithNothingOnItIsRefused(t *testing.T) {
 	if open := e.eng.BridgesOpen(); open != 0 {
 		t.Fatalf("%d bridges are open in the engine after the refusal, want 0", open)
 	}
+	// And what the refused bridge left in the sandbox is ended. Nothing
+	// will close a bridge that was never handed over, and a helper that
+	// could not run at all, or that is stuck, stays until a signal reaches
+	// it: the hangup is what sends one.
+	calls := e.eng.HangUps()
+	if len(calls) != 1 || !strings.HasPrefix(calls[0].Mark, SessionEnv+"=port_") {
+		t.Fatalf("the daemon sent %+v after the refusal, want one hangup for the bridge it could not open", calls)
+	}
 	// And the lease of the refused bridge is gone: a lease that stayed
 	// would keep the sandbox from a suspension for ever.
 	e.clock.Advance(2 * time.Minute)
