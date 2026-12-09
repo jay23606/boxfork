@@ -126,6 +126,7 @@ func (s *Server) Handler() http.Handler {
 	route("POST /v1/sandboxes/{id}/snapshot", s.snapshot)
 	route("POST /v1/sandboxes/{id}/fork", s.fork)
 	route("POST /v1/sandboxes/{id}/shell", s.noShell)
+	route("POST /v1/sandboxes/{id}/ports/{port}", s.noPort)
 	// Commands, files, pause, resume and timeout.
 	route("/v1/sandboxes/{id}/{rest...}", s.forward(store.Sandbox))
 	route("GET /v1/snapshots", s.list(store.Snapshot))
@@ -416,6 +417,16 @@ func (s *Server) forward(kind store.Kind) http.HandlerFunc {
 func (s *Server) noShell(w http.ResponseWriter, _ *http.Request) {
 	api.WriteError(w, http.StatusNotImplemented, "unsupported",
 		"a terminal session is not available through a control service; open it on the daemon of the sandbox's own cluster. "+
+			"GET /v1/clusters gives the name of that cluster; the address of its daemon is not known here, because a cluster opens the connection to this service")
+}
+
+// noPort refuses a connection to a port of a sandbox, for the reasons of
+// noShell: it is an upgraded connection that lasts as long as its client
+// needs the port, and nothing proves that the tunnel of a cluster keeps one
+// open that long.
+func (s *Server) noPort(w http.ResponseWriter, _ *http.Request) {
+	api.WriteError(w, http.StatusNotImplemented, "unsupported",
+		"a connection to a port of a sandbox is not available through a control service; open it on the daemon of the sandbox's own cluster. "+
 			"GET /v1/clusters gives the name of that cluster; the address of its daemon is not known here, because a cluster opens the connection to this service")
 }
 
