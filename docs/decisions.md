@@ -1021,6 +1021,13 @@ Decision 24 made a terminal session, which is the closest relative: one exec of 
   So the call raises over HTTPS, and a forward of the async client does not pass the end of a local client's input on.
   The bridge stays open and loses no byte.
   A program that answers only at the end of its input needs the sync client over HTTPS.
+- **A local client of the async forward that closes its connection over HTTPS is the same case.**
+  `asyncio` reads a close and a half-close of a local client as one thing, so neither is passed on.
+  The bridge, the helper and the lease then stay until the program closes its side or writes to that connection.
+  A close of the forward and the timeout of the sandbox end it as well.
+  A server of HTTP ends an idle connection after a few seconds, and a WebSocket ends with its handshake.
+  So both of those end the bridge in normal use.
+  [reference/python-sdk.md](reference/python-sdk.md#sandboxforward) gives the four ends.
 - **The helper of a bridge needs the hangup.** The helper waits in its read of the port, so the end of the daemon's stream does not always end it.
   The daemon sends `SIGHUP` to the mark of the bridge, as it does for a terminal session.
 - **TCP only.** A port of UDP is not reached. OpenEnv needs none.
