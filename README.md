@@ -161,6 +161,7 @@ There are guides for [AWS](docs/aws.md), [Google Cloud](docs/gcp.md) and [three 
 boxfork create --image python:3.12       # prints a sandbox id
 boxfork exec <id> -- python3 -c 'print(6 * 7)'
 boxfork shell <id>                       # a terminal in the sandbox
+boxfork port-forward <id> 8080:8000      # a local port for a port in the sandbox
 boxfork cp ./data.csv <id>:/work/data.csv
 boxfork fork <id> --count 3
 boxfork kill <id>
