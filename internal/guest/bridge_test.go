@@ -3,6 +3,7 @@ package guest
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"io"
 	"net"
 	"strconv"
@@ -37,20 +38,15 @@ func echoOn(t *testing.T, network, address string) (port string, ok bool) {
 	return port, true
 }
 
-// freePort is a port that nothing listens on.
-func freePort(t *testing.T) string {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, port, err := net.SplitHostPort(ln.Addr().String())
-	ln.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return port
-}
+// closedPort is a port that nothing listens on, and that nothing of this
+// machine can start to listen on while a test runs: a port under 1024 needs
+// the privileges of root, and nothing of this project asks for one.
+//
+// A port that the kernel hands out instead is free at the moment a test asks
+// for it, and whatever runs beside the test can be listening there a moment
+// later. A test of a port with nothing on it then reads the answer of that
+// other program.
+const closedPort = "1"
 
 // bridged is one run of the bridge command: its input, its output and the
 // code it ended with.
@@ -216,7 +212,7 @@ func TestTheBridgeEndsWhenThePortClosesItsSide(t *testing.T) {
 // client with a connection that answers nothing.
 func TestABridgeToAPortWithNothingOnItSaysSo(t *testing.T) {
 	var out bytes.Buffer
-	code := Main([]string{"bridge", freePort(t)}, strings.NewReader(""), &out, io.Discard)
+	code := Main([]string{"bridge", closedPort}, strings.NewReader(""), &out, io.Discard)
 	if code == 0 {
 		t.Fatalf("the bridge ended with 0 for a port with nothing on it; it answered %q", out.String())
 	}
@@ -363,18 +359,49 @@ func otherAddress(t *testing.T) string {
 	return ""
 }
 
+// refuseIPv4 makes the dial of the IPv4 loopback fail, and leaves the dial
+// of the IPv6 one as it is.
+//
+// The two addresses of dialLoopback are addresses of the machine the test
+// runs on. The port of a listener on "[::1]" is a port of the IPv4 loopback
+// as well, and whatever else runs on the machine can be listening there: a
+// test of the IPv6 address that needed that port to be free on the IPv4 one
+// would read whatever answered first. This says which of the two refuses,
+// so nothing of the machine decides the test.
+func refuseIPv4(t *testing.T) {
+	t.Helper()
+	real := dialTCP
+	t.Cleanup(func() { dialTCP = real })
+	dialTCP = func(address string) (net.Conn, error) {
+		host, _, err := net.SplitHostPort(address)
+		if err != nil {
+			t.Errorf("the bridge dialled %q, which is not an address and a port: %v", address, err)
+			return nil, err
+		}
+		if host == "127.0.0.1" {
+			return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errRefusedByTest}
+		}
+		return real(address)
+	}
+}
+
+// errRefusedByTest is what the dial of a refused address gives.
+var errRefusedByTest = errors.New("connection refused")
+
 // A program that listens only on the IPv6 loopback is reached as well: a
 // client asks for a port of the sandbox and not for an address of it.
 //
-// On a machine with no IPv6 loopback the second address has nothing to
-// reach, and the rule is then the other half of the same one: the answer
-// gives the failure of the IPv4 address, which is the address a client
-// means, and not a failure about IPv6.
+// The IPv4 address refuses for certain here, so this is the IPv6 address
+// alone. A machine with no IPv6 loopback has nothing to reach there, and
+// the rule is then the other half of the same one: the answer gives the
+// failure of the IPv4 address, which is the address a client means, and not
+// a failure about IPv6.
 func TestABridgeReachesAPortOnTheIPv6Loopback(t *testing.T) {
+	refuseIPv4(t)
 	port, ok := echoOn(t, "tcp6", "[::1]:0")
 	if !ok {
 		var out bytes.Buffer
-		Main([]string{"bridge", freePort(t)}, strings.NewReader(""), &out, io.Discard)
+		Main([]string{"bridge", closedPort}, strings.NewReader(""), &out, io.Discard)
 		if !strings.Contains(out.String(), "127.0.0.1") {
 			t.Fatalf("this machine has no IPv6 loopback, and the answer %q does not give the failure of the IPv4 address", out.String())
 		}
