@@ -679,8 +679,11 @@ Use it for a program in the sandbox that serves a port, such as an HTTP server o
 
 ```sh
 sbx="$(boxfork create --image python:3.12-slim --timeout 30m)"
-boxfork exec "$sbx" 'nohup python3 -m http.server 8000 >/tmp/log 2>&1 &'
+# The server needs a moment to listen, so the command waits for it: the
+# first connection to a port that nothing listens on is an error.
+boxfork exec "$sbx" 'nohup python3 -m http.server 8000 >/tmp/log 2>&1 & until grep -q "Serving HTTP" /tmp/log; do sleep 0.1; done'
 boxfork port-forward "$sbx" 8080:8000 &
+until curl -sS http://127.0.0.1:8080/ >/dev/null 2>&1; do sleep 0.2; done
 curl -sS http://127.0.0.1:8080/
 ```
 

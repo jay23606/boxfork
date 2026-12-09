@@ -306,6 +306,8 @@ What the bridge does not give:
 - **No other host.** The helper refuses an address and takes a port.
   It dials `127.0.0.1` and then `::1`, so the bridge reaches the sandbox itself and nothing that the sandbox can reach.
   `TestABridgeReachesOnlyTheLoopbackOfTheSandbox` in [internal/guest/bridge_test.go](../internal/guest/bridge_test.go) is the test.
+  It counts what a listener at the address it gives the helper accepts, which is nothing.
+  It also checks that a port of another address of the machine is not reached.
 - **No port of the host.** The daemon publishes no port of a container, and the bridge opens no port of the machine that the daemon runs on.
 - **No way in without the key.** The route needs the API key, as every route does.
 

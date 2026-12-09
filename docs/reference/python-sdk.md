@@ -401,11 +401,34 @@ A client of HTTP, a client of a WebSocket or a program of your own all work.
 import urllib.request
 
 with Sandbox.create("python:3.12-slim") as sbx:
-    sbx.run("nohup python3 -m http.server 8000 >/tmp/log 2>&1 &")
+    # The server needs a moment to listen, and the first connection to a
+    # port that nothing listens on is an error. So the command waits for it.
+    sbx.run("nohup python3 -m http.server 8000 >/tmp/log 2>&1 & "
+            "until grep -q 'Serving HTTP' /tmp/log; do sleep 0.1; done")
     with sbx.forward(8000) as ports:
         print(ports.url)                                  # http://127.0.0.1:52341
         with urllib.request.urlopen(ports.url) as answer:
             print(answer.status)
+```
+
+A program of your own can wait for the port with `open_port` instead.
+A provider of OpenEnv does that before it gives the address to a trainer:
+
+```python
+import time
+from boxfork import APIError
+
+def wait_for_port(sbx, port, seconds=30):
+    """Wait until a program in the sandbox listens on the port."""
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            sbx.open_port(port).close()
+            return
+        except APIError as e:
+            if e.code != "port_closed" or time.monotonic() > deadline:
+                raise
+            time.sleep(0.1)
 ```
 
 | Parameter | Type | Default | Meaning |
@@ -428,7 +451,12 @@ The rules of a forward:
 - It takes connections in a thread of its own, so the call comes back as soon as the local port is open.
 - Each local connection it takes opens one connection to the port of the sandbox.
 - `close()`, and the end of a `with` block, stops the listener and ends each connection that is open.
+  A local client that keeps a connection open, such as a client of a WebSocket, does not hold `close()`.
 - The end of a local connection is the end of the input of the program in the sandbox. That program can still answer.
+  This works over an HTTPS daemon as well: the write side of the socket under TLS is what ends.
+- A bridge that the sandbox ended reaches the local client as a **reset** of its connection, and not as the end of its stream.
+  Thus a client that reads an answer to the end of a stream does not read a part of it as the whole of it.
+  `last_error` then holds `BridgeCut`.
 - A local port that is taken makes `forward` raise `OSError`.
 
 A listener cannot raise into your code, so a connection that gets no bridge is closed and `last_error` says why.
@@ -465,6 +493,33 @@ with sbx.open_port(8000) as stream:
 | `close()` | `None` | End the connection. |
 | `raw` | `socket.socket` | The socket under the stream, for code that takes one. |
 
+`end_input()` works over an HTTPS daemon as well.
+The write side of the socket under TLS is what ends, and the TLS session stays.
+So the rest of the answer arrives as the bytes of the port.
+`sendall` after `end_input()` raises `BoxforkError`: the write side is gone, and the bytes reach nothing.
+
+`recv` gives `b""` at the end of the stream of the program in the sandbox.
+That is the one end which means that the answer is whole.
+A bridge that the sandbox ended raises `BridgeCut` instead: the sandbox was killed or reset, it reached its timeout, or the daemon stopped.
+A client that reads an answer to the end of a stream must read the two ends apart.
+
+```python
+from boxfork import BridgeCut
+
+with sbx.open_port(8000) as stream:
+    stream.sendall(b"GET /state HTTP/1.0\r\n\r\n")
+    stream.end_input()
+    try:
+        answer = b""
+        while True:
+            piece = stream.recv()
+            if not piece:
+                break
+            answer += piece
+    except BridgeCut as cut:
+        print("the answer is not whole:", cut)
+```
+
 A port that nothing listens on raises `APIError` with the code `port_closed`.
 The daemon answers that before it hands any connection over, so you never get a connection that answers nothing.
 A sandbox of a build before this route raises `APIError` with the code `helper_too_old`.
@@ -480,7 +535,8 @@ from boxfork import AsyncSandbox
 
 async def main():
     async with AsyncSandbox.create("python:3.12-slim") as sbx:
-        await sbx.run("nohup python3 -m http.server 8000 >/tmp/log 2>&1 &")
+        await sbx.run("nohup python3 -m http.server 8000 >/tmp/log 2>&1 & "
+                      "until grep -q 'Serving HTTP' /tmp/log; do sleep 0.1; done")
         async with sbx.forward(8000) as ports:
             print(ports.url)
             reader, writer = (await sbx.open_port(8000)).raw
@@ -499,6 +555,11 @@ The differences:
 - `end_input()` is not a coroutine: it is one system call and nothing waits for its answer.
 - `raw` of `AsyncPortStream` is the reader and the writer of `asyncio`, as `(reader, writer)`.
 
+A bridge of the async client opens a connection of its own.
+It takes no connection of the set that the client shares, which `BOXFORK_MAX_CONNECTIONS` bounds,
+so a bridge that lasts for hours starves no other call.
+The number of bridges at one time is bounded by nothing but the limits of the machine.
+
 ### Limits of the two calls
 
 - A bridge carries TCP. A port of UDP is not reached.
@@ -506,6 +567,9 @@ The differences:
 - A client that goes away without a word keeps the connection open.
   The daemon finds such a client when it next writes to it.
   For a port that sends nothing, the timeout of the sandbox ends the connection.
+- A local connection of a forward that breaks reaches the program in the sandbox as the end of its input, and not as an error.
+  So a program that reads its input to the end and then answers can answer a request that is cut short.
+  A protocol with a length or a terminator of its own, as HTTP and a WebSocket have, does not have this limit.
 - A connection takes a lease on the sandbox: it wakes a suspended sandbox, and it keeps the sandbox from a suspension while it is open.
   The timeout of the sandbox still ends it, and a kill or a reset ends it.
 - One sandbox takes many connections at the same time. Each is one exec of the engine, about 10 ms.
@@ -716,6 +780,7 @@ BoxforkError
 │   ├── Unauthorized
 │   ├── GPUUnavailable
 │   └── SandboxReset
+├── BridgeCut
 └── CommandError
 ```
 
@@ -728,6 +793,7 @@ BoxforkError
 | `Unauthorized` | The status is 401. The API key is missing or wrong. | The same as `APIError`. |
 | `GPUUnavailable` | The code is `gpu_unavailable`. | The same as `APIError`. |
 | `SandboxReset` | The code is `sandbox_reset`. A reset of the sandbox stopped the command or the file operation. Run it again if necessary. | The same as `APIError`. |
+| `BridgeCut` | A connection to a port of a sandbox ended before the program in the sandbox closed its side. What was read is not a whole answer. | none |
 | `CommandError` | A command with `check=True` failed. | `result` (`CommandResult`) |
 
 `code` is the error code of the HTTP API. [http-api.md](http-api.md) lists the codes.

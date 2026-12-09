@@ -516,6 +516,9 @@ The SDK uses only the standard library of Python. It has no dependencies.
   - TLS, and an HTTP proxy for a daemon on a different machine.
 - It keeps the rules of the sync client. It does not follow a redirect. It does not use a proxy for a local daemon. The API key does not go to a proxy.
 - The calls of one event loop to one address share connections. At most `BOXFORK_MAX_CONNECTIONS` connections are open at one time, 100 if the variable is not set. A call above the limit waits for a free connection.
+  A bridge to a port of a sandbox (decision 26) is outside that set.
+  It opens a connection of its own, because it lasts as long as its client needs the port.
+  A connection of the set that a bridge held is a connection no other call can have.
 - A connection goes back to the shared set only when the client read its answer to the end. When no call is in progress, the client closes all connections.
 - A cancelled call closes its connection. The daemon then stops the command of the call.
 - [sdk/python/src/boxfork/_api.py](../sdk/python/src/boxfork/_api.py) is the one place for the shapes. It makes each request, reads each answer and changes each error answer into an exception, for the two clients. It does no input or output.
@@ -932,6 +935,23 @@ Decision 24 made a terminal session, which is the closest relative: one exec of 
 - The daemon reads the answer line of the helper before it answers `101`.
   A port that nothing listens on is thus 502 with the code `port_closed`, before the upgrade.
   A sandbox with a helper of an earlier build is 409 with the code `helper_too_old`, which says to make the sandbox again.
+  The daemon knows that build by the words `unknown command` on the error output of the helper.
+  A helper that answers nothing for another reason gives 500, with its own failure in the message.
+  A sandbox at its limit of processes is such a reason.
+- **The way the connection ends says whether the answer is whole.**
+  An ordinary end of the stream means that the program in the sandbox closed its side.
+  A reset means that the bridge did not end on its own.
+  Five ends give it: a kill, a reset, the timeout of the sandbox, a daemon that stopped, and a cut stream.
+  The daemon sets `SetLinger(0)` on the connection it hands over and closes it for those ends.
+  For a daemon that serves HTTPS it closes the connection under TLS, whose own close writes the goodbye of TLS first.
+- **What the client sends after the program closed its side is read away.**
+  The daemon reads it and drops it until the client closes its own side or 10 seconds pass, as a terminal session does (decision 24).
+  A close while input is unread is a reset on the other side.
+  That reset drops the last of an answer that the client did not read yet.
+- **The end of an input goes under TLS.**
+  A client of HTTPS shuts the write side of the socket under TLS down and reads on.
+  TLS has no half-close of its own in the standard library of Python or of Go.
+  The daemon reads the end of the stream under TLS as the end of an input, at a boundary of a record.
 - The bridge follows the rules of a session.
   It wakes a suspended sandbox, and it keeps the sandbox from a suspension while it is open.
   The timeout of the sandbox ends it, and a kill or a reset ends it.
@@ -972,6 +992,15 @@ Decision 24 made a terminal session, which is the closest relative: one exec of 
   The daemon finds a client that is really gone when it next writes to it, which is the first thing the port sends after it.
   Where the port sends nothing, the timeout of the sandbox ends the bridge.
   Decision 24 records the same limit for a terminal session.
+- **A connection of a client that breaks reaches the program in the sandbox as the end of its input.**
+  The daemon closes its end of the stream of the helper for such a client.
+  That close is the end of the helper's own input.
+  The helper cannot tell it from a client that said that its input ended, because the hangup of the daemon comes after that close.
+  So a program that reads its input to the end and then answers can answer a request that is cut short.
+  A protocol with a length or a terminator of its own, as HTTP and a WebSocket have, does not have this limit.
+- **A bridge of the async client of Python takes no connection of the set that decision 22 bounds.**
+  It opens a connection of its own, so a bridge that lasts for hours starves no other call.
+  The number of bridges is bounded by nothing but the limits of the machine.
 - **The helper of a bridge needs the hangup.** The helper waits in its read of the port, so the end of the daemon's stream does not always end it.
   The daemon sends `SIGHUP` to the mark of the bridge, as it does for a terminal session.
 - **TCP only.** A port of UDP is not reached. OpenEnv needs none.
