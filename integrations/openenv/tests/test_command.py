@@ -519,6 +519,29 @@ class TestTheOutputOfTheServer(bound.TestCase):
         self.assertIn("***", got)
         self.assertIn("refused", got)
 
+    def test_one_value_that_holds_another_leaves_no_tail_of_the_longer_one(self):
+        """The shortest value replaced first leaves the tail of a longer one
+        in the text: `hf_abc` taken out of `hf_abc123456` leaves `123456`.
+        The order of the values is the caller's, so the replacement must not
+        depend on it."""
+        sbx = FakeSandbox(answers={"tail -n": Result(stdout="token=hf_abc123456 refused\n")})
+        got = bo.server_output(sbx, ["hf_abc", "hf_abc123456"])
+        self.assertNotIn("hf_abc", got)
+        self.assertNotIn("123456", got)
+        self.assertIn("refused", got)
+
+    def test_an_escape_sequence_of_the_server_does_not_reach_the_reader(self):
+        """The output is the bytes of an image that the caller did not
+        write, and it reaches the terminal of a trainer and the log of CI.
+        An escape sequence in it would drive that terminal."""
+        sbx = FakeSandbox(answers={"tail -n": Result(
+            stdout="\x1b[2J\x1b[1;1Hthe server stopped\x07\r\n")})
+        got = bo.server_output(sbx)
+        self.assertIn("the server stopped", got)
+        for hidden in ("\x1b", "\x07", "\r"):
+            self.assertNotIn(hidden, got, "a control character must not reach the reader")
+        self.assertIn("\n", got, "a line of the output is still a line")
+
     def test_a_log_that_cannot_be_read_says_why(self):
         class Broken(FakeSandbox):
             def run(self, cmd, **options):

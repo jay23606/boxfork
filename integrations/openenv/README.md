@@ -53,8 +53,9 @@ finally:
 
 `close()` of the client, and the end of a `with` block, kill the sandbox.
 A start that fails kills it too, and so does a wait that ends in a timeout, in a server that stopped, or in Ctrl-C.
-One end is beyond a provider: a run that `SIGKILL` stops runs no code of its own, so its sandboxes stay until their `timeout` ends them, four hours by default.
-Give `timeout` a shorter life for a run that you may have to kill that way.
+One end is beyond a provider.
+A run that `SIGKILL` stops runs no code of its own, so its sandboxes stay until their `timeout` ends them, four hours by default.
+Give `timeout` a shorter life for a run that you must be able to kill that way.
 
 ## Many environments at the same time
 
@@ -111,9 +112,25 @@ It never puts them in the request that creates the sandbox.
 - The daemon writes no variable of the caller to its state file.
 - A pool can serve the sandbox. The daemon never hands out a waiting sandbox for a create that carries `env`.
 
+### What a failure reports, and what it hides
+
 A failure of the start reports the last lines of the output of the server.
-The provider replaces each value that it put in the environment, so a token of the caller does not reach the log of a trainer.
-The match is exact: a server that prints a part of a value defeats it.
+That output is the bytes of an image that you did not write, and it reaches your terminal and the log of your CI.
+No message of the provider holds a value of `env_vars`.
+
+The provider replaces, in that output:
+
+- Each value that it put in the environment, matched exactly, longest value first.
+- Each character that drives a terminal, such as an escape sequence that clears a screen. A newline and a tab stay.
+
+It does not replace:
+
+- A value that the server changed. A part of a value, a value in another form such as base64, and a value with anything between its characters all defeat the match.
+- A value of one or two characters. Such a value, the `1` of `DEBUG=1` for example, replaces every place those characters appear. That makes the output hard to read and hides nothing.
+
+The default is `network=True`, and a server with the network can send a token anywhere.
+So the replacement matters for `network=False`, and for a log that other people read.
+An environment whose image you do not trust is an environment whose output you do not publish.
 
 ## How it works
 

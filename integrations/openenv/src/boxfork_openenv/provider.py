@@ -214,9 +214,9 @@ def server_runs(sandbox: Any) -> bool:
 def server_output(sandbox: Any, secrets: Iterable[str] = ()) -> str:
     """The last lines of the output of the server in the sandbox.
 
-    Each value in `secrets` is replaced in the text. The match is exact, thus
-    a server that prints a part of a value, or the value in another form,
-    defeats it.
+    Each value in `secrets` is replaced, and :func:`hide` says what that
+    does and does not cover. The characters that drive a terminal go as
+    well; see :func:`plain`.
     """
     try:
         text = sandbox.run(f"tail -n {LOG_LINES} {LOG_PATH} 2>/dev/null").stdout
@@ -229,15 +229,38 @@ def server_output(sandbox: Any, secrets: Iterable[str] = ()) -> str:
         return (f"the server wrote nothing to {LOG_PATH} in the sandbox. A server that "
                 "the kernel stopped for memory or for processes writes nothing: give the "
                 "sandbox more with memory_mb, or start fewer environments at the same time.")
-    return f"The last lines of {LOG_PATH} in the sandbox:\n{shorten(hide(text, secrets))}"
+    return (f"The last lines of {LOG_PATH} in the sandbox:\n"
+            f"{shorten(plain(hide(text, secrets)))}")
 
 
 def hide(text: str, secrets: Iterable[str]) -> str:
-    """Each value of `secrets` in the text, replaced by three stars."""
-    for value in secrets:
-        if value:
-            text = text.replace(value, "***")
+    """Each value of `secrets` in the text, replaced by three stars.
+
+    The longest value goes first, so that one value which holds another
+    leaves no tail: `hf_abc` taken out of `hf_abc123456` first would leave
+    `123456` in the text.
+
+    **The match is exact, and that is the whole of it.** A server that
+    prints a part of a value, the value in another form, or the value with
+    anything between its characters defeats this. A value of one or two
+    characters, such as the `1` of `DEBUG=1`, replaces every place those
+    characters appear.
+    """
+    for value in sorted({value for value in secrets if value}, key=len, reverse=True):
+        text = text.replace(value, "***")
     return text
+
+
+def plain(text: str) -> str:
+    """The text without the characters that drive a terminal.
+
+    The output of the server is the bytes of an image that the caller did
+    not write, and it reaches the terminal of a trainer and the log of CI.
+    An escape sequence there clears a screen or hides a line. A newline and
+    a tab stay; every other character that does not print becomes `?`, so
+    that the reader sees something was taken out.
+    """
+    return "".join(c if c in "\n\t" or c.isprintable() else "?" for c in text)
 
 
 def shorten(text: str) -> str:
