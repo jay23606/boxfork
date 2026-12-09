@@ -460,7 +460,8 @@ The rules of a forward:
   Thus a client that reads an answer to the end of a stream does not read a part of it as the whole of it.
   `last_error` then holds `BridgeCut`.
   [http-api.md](http-api.md#how-the-connection-ends) gives the ends that this covers, and the one end that it does not.
-- `close()` ends each local connection with the end of its stream and not with a reset.
+- `close()` ends each local connection and sends no reset of its own.
+  A local client that reads to the end of a stream thus reads the end of its stream and not a cut.
   You asked for the close, and a reset drops the bytes that the local client did not read yet.
 - A local port that is taken makes `forward` raise `OSError`.
 
