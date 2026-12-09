@@ -26,8 +26,8 @@ import warnings
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 import boxfork  # noqa: E402
-from boxfork import (BoxforkError, APIError, BridgeCut, CommandError, DaemonUnreachable, GPUUnavailable,  # noqa: E402
-                      Mount, NotFound, Pool, Sandbox, Snapshot, Toolkit, Unauthorized, Volume)
+from boxfork import (BoxforkError, APIError, CommandError, DaemonUnreachable, GPUUnavailable, NotFound,  # noqa: E402
+                      BridgeCut, Mount, Pool, Sandbox, Snapshot, Toolkit, Unauthorized, Volume)
 import clients
 from relay import Relay, certificate
 
@@ -1472,11 +1472,13 @@ class TestPorts(Base):
             waited = time.monotonic() - started
             self.assertLess(waited, 5, "close() waited %.1f s for the connections it could not wake" % waited)
             try:
-                self.assertEqual(sock.recv(65536), b"", "the local connection carried bytes after close()")
+                left = sock.recv(65536)
             except ConnectionResetError:
-                pass
+                # A reset of the connection is an end of it as well.
+                left = b""
             except socket.timeout:
                 self.fail("the local connection of the forward is still open after close()")
+            self.assertEqual(left, b"", "the local connection carried bytes after close()")
 
     def test_a_forward_takes_the_local_port_it_is_given(self):
         echo = InTheSandbox(self, _echo)
