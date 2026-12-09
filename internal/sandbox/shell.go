@@ -132,19 +132,11 @@ type Shell struct {
 // program work. Without one the program reads a stream, which is what a
 // client whose own input is a pipe or a file gives it.
 func (m *Manager) Shell(ctx context.Context, id string, req ShellRequest) (*Shell, error) {
-	// Before the sandbox is touched: a daemon that stops ends the sessions
-	// it has, and an engine that holds no session at all must not wake a
-	// suspended sandbox, and start its files again, only to refuse.
-	m.mu.Lock()
-	stopping := m.stopping
-	m.mu.Unlock()
-	if stopping {
-		return nil, ErrStopping
-	}
-	if no, ok := m.cfg.Engine.(engine.NoSessions); ok {
-		if why := no.NoSessions(); why != "" {
-			return nil, fmt.Errorf("%w: %s", engine.ErrUnsupported, why)
-		}
+	// Before the sandbox is touched: an engine that holds no session at all
+	// must not wake a suspended sandbox, and start its files again, only to
+	// refuse.
+	if err := m.sessionsOpen(); err != nil {
+		return nil, err
 	}
 	if err := checkEnv(req.Env); err != nil {
 		return nil, err
@@ -178,17 +170,56 @@ func (m *Manager) Shell(ctx context.Context, id string, req ShellRequest) (*Shel
 		env = append(env, k+"="+v)
 	}
 
+	spec := engine.ExecSpec{Argv: argv, Env: env, WorkingDir: req.Cwd}
+	sh, err := m.openSession(ctx, id, mark, func(ctx context.Context, containerID string) (*engine.ExecStream, error) {
+		if req.Terminal {
+			return m.cfg.Engine.ExecTTY(ctx, containerID, spec, cols, rows)
+		}
+		return m.cfg.Engine.ExecPipes(ctx, containerID, spec)
+	})
+	if err != nil {
+		return nil, err
+	}
+	m.cfg.Log.Info("a session was opened in a sandbox", "id", id, "terminal", req.Terminal, "cols", cols, "rows", rows)
+	return sh, nil
+}
+
+// sessionsOpen says whether the daemon opens a session at all. The caller
+// asks before it touches the sandbox: a daemon that stops ends the sessions
+// it has, and a suspended sandbox must not be woken, and its files started
+// again, only to be refused.
+func (m *Manager) sessionsOpen() error {
+	m.mu.Lock()
+	stopping := m.stopping
+	m.mu.Unlock()
+	if stopping {
+		return ErrStopping
+	}
+	if no, ok := m.cfg.Engine.(engine.NoSessions); ok {
+		if why := no.NoSessions(); why != "" {
+			return fmt.Errorf("%w: %s", engine.ErrUnsupported, why)
+		}
+	}
+	return nil
+}
+
+// openSession starts the one process of a session in a sandbox and makes
+// the session of it: the lease that holds the sandbox, and the record that
+// the stop of the daemon reads.
+//
+// start gets the container to run in. The process it starts must carry mark
+// in SessionEnv, so that one hangup ends what the session left and nothing
+// else. The caller asked sessionsOpen first.
+//
+// A terminal session and a port bridge are the two kinds of session. They
+// differ in the process that start begins; every rule below holds for both.
+func (m *Manager) openSession(ctx context.Context, id, mark string,
+	start func(ctx context.Context, containerID string) (*engine.ExecStream, error)) (*Shell, error) {
 	l, err := m.use(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	spec := engine.ExecSpec{Argv: argv, Env: env, WorkingDir: req.Cwd}
-	var stream *engine.ExecStream
-	if req.Terminal {
-		stream, err = m.cfg.Engine.ExecTTY(ctx, l.containerID, spec, cols, rows)
-	} else {
-		stream, err = m.cfg.Engine.ExecPipes(ctx, l.containerID, spec)
-	}
+	stream, err := start(ctx, l.containerID)
 	if err != nil {
 		l.done()
 		if errors.Is(err, engine.ErrSessionStarted) {
@@ -200,7 +231,7 @@ func (m *Manager) Shell(ctx context.Context, id string, req ShellRequest) (*Shel
 			herr := m.HangUp(hctx, id, SessionEnv+"="+mark)
 			cancel()
 			if herr != nil {
-				m.cfg.Log.Warn("a terminal session that could not be opened left a program running", "sandbox", id, "error", herr)
+				m.cfg.Log.Warn("a session that could not be opened left a program running", "sandbox", id, "error", herr)
 			}
 		}
 		return nil, m.leaseErr(l, err)
@@ -213,9 +244,9 @@ func (m *Manager) Shell(ctx context.Context, id string, req ShellRequest) (*Shel
 	if m.stopping {
 		// The daemon stopped while the engine started this program, so
 		// EndSessions took its list without this session in it and nothing
-		// would ever end it. The check at the top of Shell cannot see this
-		// one: the stop came after it. The registration below and the list
-		// of EndSessions take the same lock, so a session is either refused
+		// would ever end it. The check of sessionsOpen cannot see this one:
+		// the stop came after it. The registration below and the list of
+		// EndSessions take the same lock, so a session is either refused
 		// here or known there.
 		m.mu.Unlock()
 		sh.Close()
@@ -232,7 +263,6 @@ func (m *Manager) Shell(ctx context.Context, id string, req ShellRequest) (*Shel
 	}
 	m.shells[sh] = struct{}{}
 	m.mu.Unlock()
-	m.cfg.Log.Info("a session was opened in a sandbox", "id", id, "terminal", req.Terminal, "cols", cols, "rows", rows)
 	return sh, nil
 }
 
