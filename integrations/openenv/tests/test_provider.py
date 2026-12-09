@@ -260,7 +260,7 @@ class TestTheWaitForTheEnvironment(Base):
             provider.wait_for_ready(base_url, timeout_s=3)
         said = str(caught.exception)
         self.assertIn("did not answer 200", said)
-        self.assertIn(bo.LOG_PATH, said)
+        self.assertIn(bo.FILE_PREFIX, said, "the failure says where the output is")
         self.assertIn("the server of the environment started", said,
                       "the failure must hold the last lines of the output of the server")
 
@@ -312,10 +312,10 @@ class TestWhenTheLogOfTheServerCannotBeWritten(Base):
     """The reason reaches the caller, and not a message about memory."""
 
     def test_a_log_that_cannot_be_written_says_so_and_leaves_no_sandbox(self):
-        bad = "/boxfork-openenv-no-such-directory/server.log"
-        real = bo.provider.LOG_PATH
-        bo.provider.LOG_PATH = bad
-        self.addCleanup(setattr, bo.provider, "LOG_PATH", real)
+        bad = "/boxfork-openenv-no-such-directory/server"
+        real = bo.provider.FILE_PREFIX
+        bo.provider.FILE_PREFIX = bad
+        self.addCleanup(setattr, bo.provider, "FILE_PREFIX", real)
         port = free_port()
         provider = bo.BoxforkProvider(image="python:3.12", cmd=self.command(port), port=port)
         self.addCleanup(provider.stop_container)
@@ -485,6 +485,33 @@ class TestWhatTheProviderLeaves(Base):
 
         provider.stop_container()       # the owner of the first environment
         self.assertNotIn(sandbox_id, sandbox_ids())
+
+    def test_the_end_of_a_with_block_kills_it_after_a_caught_second_start(self):
+        """`close()` is not the stop that OpenEnv runs for a refused start.
+
+        OpenEnv answers a start that raised with `stop_container()`, and
+        only the `__exit__` of its base class calls `close()`. So `close()`
+        is the caller, or that `__exit__`, saying it is done, and it kills
+        whatever the guard armed.
+        """
+        port = free_port()
+        provider = bo.BoxforkProvider(image="python:3.12", cmd=self.command(port), port=port)
+        self.addCleanup(provider.stop_container)
+        with provider:
+            provider.start_container()
+            sandbox_id = provider.sandbox_id
+            with self.assertRaises(RuntimeError):
+                provider.start_container(image="python:3.12")
+        self.assertNotIn(sandbox_id, sandbox_ids(),
+                         "the end of a with block must kill the sandbox")
+
+    def test_close_kills_it_after_a_caught_second_start(self):
+        provider, base_url = self.started()
+        sandbox_id = provider.sandbox_id
+        with self.assertRaises(RuntimeError):
+            provider.start_container(image="python:3.12")
+        provider.close()
+        self.assertNotIn(sandbox_id, sandbox_ids(), "close() must kill the sandbox")
 
     def test_a_refused_second_start_arms_one_stop_and_not_every_stop(self):
         """A provider that started an environment again after a refusal

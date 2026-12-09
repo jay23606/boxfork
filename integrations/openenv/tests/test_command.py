@@ -190,13 +190,13 @@ class TestTheServerKeepsRunning(bound.TestCase):
         cmd, options = sbx.commands[0]
         self.assertIn("nohup sh -c ", cmd)
         self.assertIn("exec python -m uvicorn app:app", cmd)
-        self.assertTrue(cmd.rstrip().endswith(f"echo $! > {bo.PID_PATH}"))
+        self.assertTrue(cmd.rstrip().endswith("echo $! > %s" % bo.pid_path(sbx.id)))
 
     def test_the_output_of_the_server_goes_to_a_file_and_no_pipe(self):
         sbx = FakeSandbox()
         bo.start_server(sbx, "python -m uvicorn app:app")
         cmd = sbx.commands[0][0]
-        self.assertIn(f"{bo.LOG_PATH} 2>&1 &", cmd)
+        self.assertIn("%s 2>&1 &" % bo.log_path(sbx.id), cmd)
 
     def test_the_log_file_is_made_in_the_foreground_so_its_failure_is_read(self):
         """A `/tmp` that cannot be written made the redirection of the job
@@ -207,7 +207,7 @@ class TestTheServerKeepsRunning(bound.TestCase):
         sbx = FakeSandbox()
         bo.start_server(sbx, "python -m uvicorn app:app")
         first = sbx.commands[0][0].strip().splitlines()[0]
-        self.assertIn(bo.LOG_PATH, first, "the first line makes the log file")
+        self.assertIn(bo.log_path(sbx.id), first, "the first line makes the log file")
         self.assertNotIn("&", first, "and it makes it in the foreground")
         self.assertIn("exit 1", first, "so that a failure is the status of the command")
 
@@ -275,6 +275,10 @@ class Recorder(FakeSandbox):
         return True
 
 
+class DaemonGone(OSError):
+    """What the SDK raises when the daemon cannot be reached."""
+
+
 class StandInSandbox(bound.TestCase):
     """A test that puts a stand-in in place of `boxfork.Sandbox`.
 
@@ -295,6 +299,20 @@ class StandInSandbox(bound.TestCase):
 
     def put_back(self):
         p.Sandbox, p.Pool = self.real_sandbox, self.real_pool
+
+    def stubborn(self, kills_that_fail):
+        """A stand-in whose kill raises the first `kills_that_fail` times."""
+        class Stubborn(Recorder):
+            left = kills_that_fail
+
+            def kill(self):
+                if Stubborn.left > 0:
+                    Stubborn.left -= 1
+                    raise DaemonGone("the daemon is restarting")
+                return super().kill()
+
+        p.Sandbox = Stubborn
+        return Stubborn
 
     def started(self, **options):
         provider = bo.BoxforkProvider(image="echo-env:latest", **options)
@@ -382,6 +400,64 @@ class TestWhatTheCreateOfTheSandboxCarries(StandInSandbox):
         self.assertIn("gone with the sandbox", provider.server_output())
 
 
+class TestWhenTheCleanupOfAWaitAlsoFails(StandInSandbox):
+    """The exit of the user wins over a kill that could not run.
+
+    `wait_for_ready` kills the sandbox on any exit but a ready server. When
+    that kill raises, which a daemon that restarts gives, the interrupt of
+    the user must still reach the caller: a trainer answers an `Exception`
+    with a retry, and `DaemonUnreachable` in place of `KeyboardInterrupt`
+    would swallow the Ctrl-C and the user would press it again for nothing.
+    """
+
+    def interrupted(self, kind=KeyboardInterrupt):
+        """A provider whose next poll of `/health` raises, and whose kill
+        raises too."""
+        def pressed(url, timeout=5.0):
+            raise kind("the user pressed Ctrl-C")
+        real = p.answers_200
+        p.answers_200 = pressed
+        self.addCleanup(setattr, p, "answers_200", real)
+        self.stubborn(1)
+        provider = bo.BoxforkProvider(image="echo-env:latest")
+        return provider, provider.start_container()
+
+    def test_a_ctrl_c_reaches_the_caller_and_not_the_failure_of_the_kill(self):
+        provider, base_url = self.interrupted()
+        with self.assertRaises(KeyboardInterrupt) as caught:
+            provider.wait_for_ready(base_url, timeout_s=60)
+        rode_with_it = caught.exception.__context__
+        self.assertIsInstance(rode_with_it, bo.LeftBehind,
+                              "the failure of the kill rides with the interrupt")
+        self.assertIn(Recorder.created[-1].id, str(rode_with_it),
+                      "and it names the sandbox that is left")
+        self.assertIn("stop_container()", str(rode_with_it),
+                      "and says what to call when the daemon answers")
+
+    def test_an_exit_of_the_program_reaches_the_caller_too(self):
+        provider, base_url = self.interrupted(SystemExit)
+        with self.assertRaises(SystemExit):
+            provider.wait_for_ready(base_url, timeout_s=60)
+
+    def test_a_failure_of_the_kill_is_the_louder_of_two_ordinary_failures(self):
+        """A timeout and a kill that raised are both `Exception`s, and
+        OpenEnv answers either one the same way, so the cleanup speaks."""
+        self.stubborn(1)
+        provider = bo.BoxforkProvider(image="echo-env:latest", ready_timeout=0)
+        base_url = provider.start_container()
+        with self.assertRaises(DaemonGone):
+            provider.wait_for_ready(base_url)
+
+    def test_the_sandbox_of_an_interrupted_wait_whose_kill_failed_is_kept(self):
+        """The provider still holds it, so a retry of the stop kills it."""
+        provider, base_url = self.interrupted()
+        with self.assertRaises(KeyboardInterrupt):
+            provider.wait_for_ready(base_url, timeout_s=60)
+        self.assertIs(provider.sandbox, Recorder.created[-1])
+        provider.stop_container()
+        self.assertTrue(Recorder.created[-1].killed)
+
+
 class TestTheWorkersThatFromEnvPassesOn(StandInSandbox):
     """`from_env` of OpenEnv lifts `port`, `env_vars` and `workers` out of
     its keyword arguments and gives them to `start_container`. So
@@ -413,10 +489,6 @@ class TestTheWorkersThatFromEnvPassesOn(StandInSandbox):
                          "the check comes before the create, as every option check does")
 
 
-class DaemonGone(OSError):
-    """What the SDK raises when the daemon cannot be reached."""
-
-
 class TestWhatAStopThatFailedLeaves(StandInSandbox):
     """Only a kill that worked discharges the duty to kill the sandbox.
 
@@ -426,20 +498,6 @@ class TestWhatAStopThatFailedLeaves(StandInSandbox):
     forgot the sandbox answers that retry without error, OpenEnv records the
     cleanup as done, and the sandbox runs out its timeout.
     """
-
-    def stubborn(self, kills_that_fail):
-        """A stand-in whose kill raises the first `kills_that_fail` times."""
-        class Stubborn(Recorder):
-            left = kills_that_fail
-
-            def kill(self):
-                if Stubborn.left > 0:
-                    Stubborn.left -= 1
-                    raise DaemonGone("the daemon is restarting")
-                return super().kill()
-
-        p.Sandbox = Stubborn
-        return Stubborn
 
     def test_a_kill_that_raised_is_tried_again_by_the_next_stop(self):
         self.stubborn(1)
@@ -536,7 +594,7 @@ class TestTheOutputOfTheServer(bound.TestCase):
         sbx = FakeSandbox(answers={"tail -n": Result(stdout="ImportError: no module torch\n")})
         got = bo.server_output(sbx)
         self.assertIn("ImportError: no module torch", got)
-        self.assertIn(bo.LOG_PATH, got)
+        self.assertIn(bo.log_path(sbx.id), got)
 
     def test_a_log_that_is_empty_says_so(self):
         sbx = FakeSandbox(answers={"tail -n": Result(stdout="   \n")})

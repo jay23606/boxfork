@@ -40,11 +40,14 @@ DEFAULT_TIMEOUT = 4 * 60 * 60
 #: pulls an image and then starts a server.
 DEFAULT_READY_TIMEOUT = 120.0
 
-#: Where the server writes its output in the sandbox.
-LOG_PATH = "/tmp/boxfork-openenv-server.log"
-
-#: Where the provider writes the process id of the server in the sandbox.
-PID_PATH = "/tmp/boxfork-openenv-server.pid"
+#: The start of the names that the provider writes in the sandbox. The id of
+#: the sandbox follows it, so that two sandboxes never share a file.
+#:
+#: A sandbox of a container engine has a `/tmp` of its own, and one name
+#: would do. A sandbox of the test server is a process of the host, and
+#: there every sandbox of every run of the tests writes the same `/tmp`. One
+#: name made two suites running at the same time read each other's output.
+FILE_PREFIX = "/tmp/boxfork-openenv-server"
 
 #: Where the CLI of OpenEnv puts `openenv.yaml` in an image that it builds.
 ENV_YAML = "/app/env/openenv.yaml"
@@ -92,8 +95,28 @@ START_OPTIONS = frozenset({
 WORKERS_OF_UVICORN = 1
 
 
+def log_path(sandbox_id: str) -> str:
+    """Where the server of that sandbox writes its output."""
+    return f"{FILE_PREFIX}-{sandbox_id}.log"
+
+
+def pid_path(sandbox_id: str) -> str:
+    """Where the provider writes the process id of that sandbox's server."""
+    return f"{FILE_PREFIX}-{sandbox_id}.pid"
+
+
 class ServerDied(RuntimeError):
     """The server of the environment stopped while the provider waited for it."""
+
+
+class LeftBehind(RuntimeError):
+    """A sandbox that the provider could not kill, and its id.
+
+    It never reaches a caller on its own. It rides as the context of an
+    exit that must win, which is a `KeyboardInterrupt` or a `SystemExit` of
+    the user during the wait, so that the traceback still names the sandbox
+    that stays.
+    """
 
 
 # ----------------------------------------------------------------------
@@ -197,9 +220,10 @@ def start_server(sandbox: Any, cmd: str, env_vars: Optional[Mapping[str, str]] =
         RuntimeError: The command that starts the server failed, or the log
             file of the server could not be made.
     """
-    start = (f": > {LOG_PATH} || exit 1\n"
-             f"nohup sh -c {shlex.quote(cmd)} >> {LOG_PATH} 2>&1 &\n"
-             f"echo $! > {PID_PATH}\n")
+    log, pid = log_path(sandbox.id), pid_path(sandbox.id)
+    start = (f": > {log} || exit 1\n"
+             f"nohup sh -c {shlex.quote(cmd)} >> {log} 2>&1 &\n"
+             f"echo $! > {pid}\n")
     result = sandbox.run(start, env=env_vars)
     if not result.ok:
         raise RuntimeError(
@@ -215,7 +239,7 @@ def server_runs(sandbox: Any) -> bool:
     """
     try:
         seen = sandbox.run(
-            f"kill -0 $(cat {PID_PATH}) 2>/dev/null && echo RUNS || echo GONE")
+            f"kill -0 $(cat {pid_path(sandbox.id)}) 2>/dev/null && echo RUNS || echo GONE")
     except Exception:
         return True
     return "GONE" not in seen.stdout
@@ -228,18 +252,19 @@ def server_output(sandbox: Any, secrets: Iterable[str] = ()) -> str:
     does and does not cover. The characters that drive a terminal go as
     well; see :func:`plain`.
     """
+    log = log_path(sandbox.id)
     try:
-        text = sandbox.run(f"tail -n {LOG_LINES} {LOG_PATH} 2>/dev/null").stdout
+        text = sandbox.run(f"tail -n {LOG_LINES} {log} 2>/dev/null").stdout
     except Exception as e:
-        return f"the provider could not read {LOG_PATH} in the sandbox: {e}"
+        return f"the provider could not read {log} in the sandbox: {e}"
     if not text.strip():
         # A server that the kernel stopped writes nothing at all. That is
         # what a machine without enough memory or without enough processes
         # gives, and the message must not leave the reader with no next step.
-        return (f"the server wrote nothing to {LOG_PATH} in the sandbox. A server that "
+        return (f"the server wrote nothing to {log} in the sandbox. A server that "
                 "the kernel stopped for memory or for processes writes nothing: give the "
                 "sandbox more with memory_mb, or start fewer environments at the same time.")
-    return (f"The last lines of {LOG_PATH} in the sandbox:\n"
+    return (f"The last lines of {log} in the sandbox:\n"
             f"{shorten(plain(hide(text, secrets)))}")
 
 
@@ -626,7 +651,7 @@ class BoxforkProvider(ContainerProvider):
         """
         try:
             self._wait_until_ready(base_url, timeout_s)
-        except BaseException:
+        except BaseException as first:
             # OpenEnv answers an `Exception` of its own start with
             # stop_container, and nothing else. A `KeyboardInterrupt` or a
             # `SystemExit` goes past that, and the wait is where the seconds
@@ -636,9 +661,26 @@ class BoxforkProvider(ContainerProvider):
             # cores for the whole timeout, four hours by default.
             #
             # stop_container kills in a `finally`, so the sandbox goes even
-            # when the close of the forward fails, and Python keeps the first
-            # failure as the context of a failure of the cleanup.
-            self.stop_container()
+            # when the close of the forward fails.
+            left = self._sandbox.id if self._sandbox is not None else ""
+            try:
+                self.stop_container()
+            except Exception as cleanup:
+                if isinstance(first, Exception):
+                    # A failure of the cleanup is the louder of two
+                    # failures of the same kind, and OpenEnv answers either
+                    # one the same way.
+                    raise
+                # The exit of the user wins. A `KeyboardInterrupt` that
+                # reached a trainer as a `DaemonUnreachable` would be
+                # swallowed by its `except Exception: retry`, and the user
+                # would press Ctrl-C again for nothing. The failure of the
+                # cleanup rides with the interrupt as its context, and it
+                # names the sandbox that is left.
+                first.__context__ = LeftBehind(
+                    f"the provider could not kill the sandbox {left} after the wait "
+                    f"ended: {cleanup!r}. It stays until its timeout. Call "
+                    "stop_container() again once the daemon answers.")
             raise
 
     def _wait_until_ready(self, base_url: str, timeout_s: Optional[float]) -> None:
@@ -715,7 +757,14 @@ class BoxforkProvider(ContainerProvider):
         OpenEnv calls this method at the end of a `with` block on a provider.
         A caller that holds a plain `ContainerProvider` calls it to release
         the sandbox.
+
+        **It kills whatever a refused start armed.** `EnvClient` of OpenEnv
+        answers a start that raised with `stop_container()`, and only the
+        `__exit__` of `ContainerProvider` calls `close()`. So this method is
+        the caller saying it is done, and the one stop that does nothing is
+        never this one.
         """
+        self._one_stop_is_not_mine = False
         self.stop_container()
 
     # ------------------------------------------------------------------

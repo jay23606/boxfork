@@ -144,8 +144,8 @@ def check_one(image):
         # The server has the variable of the caller, and the sandbox itself
         # does not: the create of the sandbox carried none of them.
         seen = provider.sandbox.run(
-            "tr '\\0' '\\n' < /proc/$(cat /tmp/boxfork-openenv-server.pid)/environ"
-            " | grep -c OPENENV_PROOF_TOKEN=" + token)
+            "tr '\\0' '\\n' < /proc/$(cat %s)/environ | grep -c OPENENV_PROOF_TOKEN=%s"
+            % (bo.pid_path(provider.sandbox_id), token))
         say("token_in_the_server", seen.stdout.strip())
         shell = provider.sandbox.run("echo [$OPENENV_PROOF_TOKEN]")
         say("token_in_the_sandbox", shell.stdout.strip())

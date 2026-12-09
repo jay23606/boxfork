@@ -317,7 +317,7 @@ class TestWhatAFailedStartLeaves(Base):
         # against a server that starts in milliseconds; a real server of
         # OpenEnv needs a second to write its first line, and a test that
         # asserted that line here would race the deadline of the wait.
-        self.assertIn(bo.LOG_PATH, said)
+        self.assertIn(bo.FILE_PREFIX, said)
         self.assertEqual(self.left(), set(),
                          "OpenEnv stopped the provider, so no sandbox is left")
         with self.assertRaises(RuntimeError):
