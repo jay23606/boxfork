@@ -101,6 +101,78 @@ func TestTheClientSaysWhenItsInputEnded(t *testing.T) {
 	}
 }
 
+// A bridge that the sandbox ended is an error that says so, and not the
+// io.EOF of a program that closed its side. The two ends look the same in a
+// stream of raw bytes unless the daemon resets the connection, and a client
+// that read an answer to the end of a stream would otherwise take a part of
+// it for the whole of it.
+// Each way a sandbox can go is tested against the daemon itself, in
+// internal/api; here it is the one kind of end that matters to a caller.
+func TestABridgeThatTheSandboxEndedIsAnErrorAndNotIoEOF(t *testing.T) {
+	c, _ := start(t, 0)
+	sb, err := c.Create(ctx, client.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A port that holds its connection open and sends nothing, so that the
+	// kill is the only end of the bridge.
+	held := make(chan struct{})
+	t.Cleanup(func() { close(held) })
+	port := servePort(t, func(conn net.Conn) {
+		conn.Write([]byte("hi"))
+		<-held
+		conn.Close()
+	})
+	b, err := c.Bridge(ctx, sb.ID, port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	p := make([]byte, 2)
+	if _, err := io.ReadFull(b, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Kill(ctx, sb.ID); err != nil {
+		t.Fatal(err)
+	}
+	rerr := within(t, "the end of the bridge", func() error {
+		_, err := io.ReadAll(b)
+		return err
+	})
+	if rerr == nil || errors.Is(rerr, io.EOF) {
+		t.Fatalf("after a kill the client read a clean end of stream (%v), the same as a program that closed its side", rerr)
+	}
+	if !errors.Is(rerr, client.ErrBridgeCut) {
+		t.Fatalf("the bridge ended with %v, want an error that wraps ErrBridgeCut", rerr)
+	}
+}
+
+// A program in the sandbox that closes its side is the one end that is
+// io.EOF, so a client knows that it read a whole answer.
+func TestAPortThatClosesItsSideEndsTheBridgeWithIoEOF(t *testing.T) {
+	c, _ := start(t, 0)
+	sb, err := c.Create(ctx, client.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := servePort(t, func(conn net.Conn) { conn.Write([]byte("hello")); conn.Close() })
+	b, err := c.Bridge(ctx, sb.ID, port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	got := within(t, "the answer of the port", func() string {
+		out, err := io.ReadAll(b)
+		if err != nil {
+			t.Errorf("the bridge of a port that closed its side ended with %v, want io.EOF", err)
+		}
+		return string(out)
+	})
+	if got != "hello" {
+		t.Fatalf("the port answered %q, want \"hello\"", got)
+	}
+}
+
 // A port that nothing listens on is an error with the code of the API, and
 // not a connection that answers nothing.
 func TestAPortWithNothingOnItIsAnErrorOfTheClient(t *testing.T) {
