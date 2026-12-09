@@ -29,6 +29,14 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 PY="${PY:-python3 -I}"
 T="$(mktemp -d)"
 FAILS=0
+# The commands of port-forward that run in the background. A script that
+# ends early, by a failure or by a signal, must leave none of them: each
+# one holds a port of this machine.
+pfpid=""
+pf2pid=""
+pf3pid=""
+forwards_gone() { for p in $pfpid $pf2pid $pf3pid; do kill "$p" 2>/dev/null; done; }
+trap forwards_gone EXIT HUP INT TERM
 pass() { echo "PASS  $*"; }
 bad() { echo "FAIL  $*"; FAILS=$((FAILS + 1)); }
 check() { what="$1"; shift; if "$@" >/dev/null 2>&1; then pass "$what"; else bad "$what"; fi; }
