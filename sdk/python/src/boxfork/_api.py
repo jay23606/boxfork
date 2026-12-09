@@ -752,6 +752,14 @@ MAX_HEAD = 16 << 10
 #: a reset on the other side, and a reset drops the last of the answer.
 FORWARD_LINGER = 10.0
 
+#: How long close() of a bridge of the async client waits for the close to be
+#: done. The close sends what asyncio still holds and then says the goodbye
+#: of TLS, which waits for the daemon's own; the daemon sends that when the
+#: program in the sandbox closes its side. So a program that holds its side
+#: open is what reaches this bound, and asyncio finishes the close in the
+#: background after it.
+CLOSE_LINGER = 2.0
+
 
 #: What a client knows of a bridge that did not end on its own. The daemon
 #: resets the connection for that, which is the one thing it can say in a

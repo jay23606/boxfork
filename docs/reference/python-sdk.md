@@ -456,6 +456,21 @@ The rules of a forward:
 - The end of a local connection is the end of the input of the program in the sandbox. That program can still answer.
   The sync client does this over an HTTPS daemon as well: the write side of the socket under TLS is what ends.
   The async client does not pass it on over HTTPS; see [Ports in the async client](#ports-in-the-async-client).
+- A local client that **closes** its connection is the same end to `asyncio`.
+  So the async client does not pass that on over HTTPS either, and the bridge stays open.
+  The helper in the sandbox and the lease on the sandbox stay with it, until one of these four:
+
+  1. The program in the sandbox closes its side.
+  2. The program sends something, which fails on the local connection that is closed.
+  3. `close()` of the forward.
+  4. The timeout of the sandbox.
+
+  A server of HTTP ends an idle connection of its own after a few seconds.
+  A WebSocket ends with its closing handshake.
+  So both of those end the bridge.
+  A server that holds an idle connection open for ever does not end it.
+  It keeps one helper and one lease for each local client that went away.
+  The sync client over HTTPS, and both clients over HTTP, end the input of the program at once.
 - A bridge that did not end on its own reaches the local client as a **reset**, and not as the end of its stream.
   Thus a client that reads an answer to the end of a stream does not read a part of it as the whole of it.
   `last_error` then holds `BridgeCut`.
@@ -591,6 +606,7 @@ The number of bridges at one time is bounded by nothing but the limits of the ma
   It stops reading that local client and keeps the bridge open.
   The bytes that arrived are all out, and the answer of the port still reaches the local client.
   A program that answers only at the end of its input does not answer such a client.
+  A local client that **closes** its connection is the same case; see the rules of a forward above.
 
 Use the sync client for a program of that kind over HTTPS.
 A protocol with a length or a terminator of its own, as HTTP and a WebSocket have, needs no end of an input at all.
@@ -599,7 +615,22 @@ The reason is `asyncio` itself.
 Its TLS transport cannot write an end of a stream.
 The transport under it holds records that the TLS layer did not give it yet, so an end written there cuts those records off.
 The program in the sandbox then reads a clean end of an input that is short of its last bytes, and nothing says so.
-The async client loses no byte because it writes no such end.
+The async client writes no such end, so it cuts no input short.
+
+#### What `close()` of a bridge waits for
+
+`asyncio` holds bytes after `sendall` comes back, and `close()` sends them before it closes the connection.
+So the bytes of a client that sends and then closes, without a read, reach the program in the sandbox.
+
+`close()` waits a maximum of 2 seconds for the close to be done, and `asyncio` finishes it in the background after that.
+The goodbye of TLS is what can take longer.
+It waits for the daemon's own, and the daemon sends that when the program in the sandbox closes its side.
+A program that holds its side open, as a server of a WebSocket does, is thus what makes `close()` wait the 2 seconds.
+`close()` of the sync client is one system call and waits for nothing.
+
+A close while bytes of the port are unread is a reset of the connection, as it is for any client of TCP.
+A reset drops what was still to send.
+Read the answer of the port to its end, or `close()` while nothing of it is unread.
 
 ### Limits of the two calls
 

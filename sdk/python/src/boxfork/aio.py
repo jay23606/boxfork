@@ -292,10 +292,17 @@ class AsyncPortStream:
             self._ended = True
 
     async def close(self) -> None:
-        """End the connection."""
-        _drop(self._writer)
-        with contextlib.suppress(Exception):
-            await self._writer.wait_closed()
+        """End the connection.
+
+        What the caller already sent leaves first: the close of a stream
+        of asyncio sends what asyncio still holds and closes the
+        connection after it. This waits a maximum of
+        :data:`._api.CLOSE_LINGER` seconds for that to be done, and
+        asyncio finishes the rest of it in the background.
+        """
+        with contextlib.suppress(OSError, RuntimeError):
+            self._writer.close()
+        await _wait_closed(self._writer, _api.CLOSE_LINGER)
 
     async def __aenter__(self) -> "AsyncPortStream":
         return self
@@ -482,6 +489,29 @@ def _end_input(writer: asyncio.StreamWriter) -> None:
             "of a connection under TLS. Use the sync client, which does, or a protocol with a length or a "
             "terminator of its own, or an http:// daemon")
     writer.write_eof()
+
+
+async def _wait_closed(writer: asyncio.StreamWriter, seconds: float) -> None:
+    """Wait a bounded time for a stream that is closing to be closed.
+
+    The close of the stream is what sends the bytes that asyncio still
+    holds, and nothing here cuts that short: the wait of the caller is
+    what this bounds, and the close goes on in the background after it.
+
+    The bound is for the goodbye of TLS, which waits for the daemon's own.
+    The daemon sends that when the program in the sandbox closes its side,
+    so a program that holds its side open, as a server of a WebSocket
+    does, would otherwise hold this call for the shutdown timeout of
+    asyncio, which is 30 seconds.
+
+    The wait is a task that swallows what it gets, so a close that fails
+    after the bound leaves no failure for asyncio to report to nobody.
+    """
+    async def quietly() -> None:
+        with contextlib.suppress(Exception):
+            await writer.wait_closed()
+
+    await asyncio.wait([asyncio.ensure_future(quietly())], timeout=seconds)
 
 
 def _drop(writer: asyncio.StreamWriter) -> None:
