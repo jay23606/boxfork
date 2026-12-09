@@ -70,6 +70,8 @@ The order comes from measurements. See [docs/performance.md](docs/performance.md
 | Do not hold the lock of the manager while the state file goes to disk ([#44](https://github.com/mvplab-ai/boxfork/issues/44)) | Open. Measure first. |
 | Measure and tune the settings of gVisor ([#56](https://github.com/mvplab-ai/boxfork/issues/56)) | Open. Measure first. |
 | Pull the default image before the first create ([#57](https://github.com/mvplab-ai/boxfork/issues/57)) | Open |
+| A pool for sandboxes with environment variables, volumes or a GPU ([#108](https://github.com/mvplab-ai/boxfork/issues/108)) | Open. Needs a design. These creates do not come from a pool now. Asked for by users. |
+| A check in CI that fails when the start of a sandbox gets slower ([#109](https://github.com/mvplab-ai/boxfork/issues/109)) | Open. Measure first. Asked for by users. |
 
 ### 2. Kit for reinforcement learning (Python)
 
@@ -80,8 +82,8 @@ The kit gives boxfork as a provider of [OpenEnv](https://github.com/huggingface/
 |---|---|
 | Reset a sandbox to a snapshot ([#13](https://github.com/mvplab-ai/boxfork/issues/13)) | Built on a daemon. Not built on Kubernetes: the API service refuses it. Not proven with a GPU. See [internals/reset.md](docs/internals/reset.md). |
 | Async Python SDK ([#14](https://github.com/mvplab-ai/boxfork/issues/14)) | Built. `AsyncSandbox` has each call of `Sandbox`. 100 sandboxes from one thread took 7 to 12 s on a laptop, the same as 100 threads; the start of the containers is the limit. The tool kit stays sync only. See decision 22 in [decisions.md](docs/decisions.md). |
-| A port bridge: a client reaches a port in a sandbox through the daemon, and never over the network | In progress |
-| A provider of OpenEnv for boxfork ([#98](https://github.com/mvplab-ai/boxfork/issues/98)) | Open. Needs the port bridge. |
+| A port bridge: a client reaches a port in a sandbox through the daemon, and never over the network | Built on a daemon: `boxfork port-forward`, and `forward` and `open_port` in the Python SDK. See decision 26 in [decisions.md](docs/decisions.md). Not in a release yet. Not built on Kubernetes ([#99](https://github.com/mvplab-ai/boxfork/issues/99)). |
+| A provider of OpenEnv for boxfork ([#98](https://github.com/mvplab-ai/boxfork/issues/98)) | In progress. The port bridge that it needs is built. |
 | The port bridge and terminal sessions on Kubernetes and through `boxfork-control` ([#99](https://github.com/mvplab-ai/boxfork/issues/99)) | Open. Needs a design. |
 | Measure a few hundred environments of OpenEnv on one cluster ([#100](https://github.com/mvplab-ai/boxfork/issues/100)) | Open. Needs the provider and machines. |
 | Environment wrapper with `reset()` and `step()`, on top of the provider, for a user who does not use OpenEnv ([#15](https://github.com/mvplab-ai/boxfork/issues/15)) | Open |
@@ -100,6 +102,8 @@ The kit gives boxfork as a provider of [OpenEnv](https://github.com/huggingface/
 | Snapshots that agents make through MCP are never deleted ([#49](https://github.com/mvplab-ai/boxfork/issues/49)) | Open. Needs a design. |
 | Limit the GPUs that one MCP session can take ([#60](https://github.com/mvplab-ai/boxfork/issues/60)) | Open |
 | Decide if an MCP session can see and use the sandboxes of other sessions ([#61](https://github.com/mvplab-ai/boxfork/issues/61)) | Open. Needs a decision. |
+| An allowlist for what a sandbox can reach on the network ([#106](https://github.com/mvplab-ai/boxfork/issues/106)) | Open. Needs a design. Asked for by users. |
+| An audit log: a record of what was done to each sandbox ([#107](https://github.com/mvplab-ai/boxfork/issues/107)) | Open. Needs a design. Asked for by users. |
 
 ### 4. Reach
 
@@ -127,6 +131,7 @@ These items make the project easy to contribute to and safe to publish.
 | Keep the lists of break-it checks in the repository ([#30](https://github.com/mvplab-ai/boxfork/issues/30)) | Open |
 | Decide the future of the TypeScript SDK ([#31](https://github.com/mvplab-ai/boxfork/issues/31)) | Decided on 5 December 2026: it stays, and [#55](https://github.com/mvplab-ai/boxfork/issues/55) brings it level with the Python SDK. |
 | Turn on private vulnerability reporting before the repository is public ([#54](https://github.com/mvplab-ai/boxfork/issues/54)) | Done on 5 December 2026. |
+| The README says what isolates a sandbox and what an escape can reach ([#105](https://github.com/mvplab-ai/boxfork/issues/105)) | Open. The question that users asked most after the launch. |
 
 ## Known limits that have an item
 
@@ -147,6 +152,29 @@ These items make the project easy to contribute to and safe to publish.
 | The trial container for gVisor does not hide the GPUs ([#52](https://github.com/mvplab-ai/boxfork/issues/52)) | Open. The last check needs a GPU machine. |
 | Tool output: the count of the text left out is in bytes, but the text says characters ([#53](https://github.com/mvplab-ai/boxfork/issues/53)) | Open. Good first issue. |
 | Decide if the saved files of a suspended sandbox show in the list of snapshots ([#62](https://github.com/mvplab-ai/boxfork/issues/62)) | Open. Needs a decision. |
+
+## Security hardening
+
+The goal: people try to break a sandbox, and they do not get through.
+No sandbox is proven to have no defect.
+So the plan is more than one layer, a safe default, and proof by attack.
+The full plan and its order are in issue [#124](https://github.com/mvplab-ai/boxfork/issues/124), with the items of the other tables that belong to it.
+
+| Item | State |
+|---|---|
+| Secure by default: the daemon refuses where it now only warns ([#111](https://github.com/mvplab-ai/boxfork/issues/111)) | Open. Needs a decision. |
+| Keep gVisor current: one tested version, a check at the start, a fast update ([#113](https://github.com/mvplab-ai/boxfork/issues/113)) | Open |
+| An attack suite: CI tries to break a sandbox for each pull request ([#120](https://github.com/mvplab-ai/boxfork/issues/120)) | Open |
+| Fuzz each piece of code that reads data from a sandbox ([#118](https://github.com/mvplab-ai/boxfork/issues/118)) | Open |
+| CI checks the dependencies and the images for known vulnerabilities ([#119](https://github.com/mvplab-ai/boxfork/issues/119)) | Open |
+| A second layer under gVisor: fewer capabilities, a user namespace and tighter profiles ([#112](https://github.com/mvplab-ai/boxfork/issues/112)) | Open. Needs a design. |
+| The daemon runs with the least rights that its work needs ([#117](https://github.com/mvplab-ai/boxfork/issues/117)) | Open. Needs a design. |
+| A limit on the disk of a sandbox ([#114](https://github.com/mvplab-ai/boxfork/issues/114)) | Open. Needs a design. |
+| Images: a list of permitted registries, a pull by digest, and a design for signatures ([#115](https://github.com/mvplab-ai/boxfork/issues/115)) | Open. Needs a design. |
+| Change the API key without a stop of the daemon ([#116](https://github.com/mvplab-ai/boxfork/issues/116)) | Open |
+| Clear the memory of a GPU between two sandboxes ([#121](https://github.com/mvplab-ai/boxfork/issues/121)) | Open. Needs a GPU machine. |
+| An independent security audit with a public report ([#122](https://github.com/mvplab-ai/boxfork/issues/122)) | Open. Needs a decision about the cost. It comes after the attack suite and the second layer. |
+| A public challenge: anybody can try to break a sandbox, with a reward ([#123](https://github.com/mvplab-ai/boxfork/issues/123)) | Open. Needs a decision about the reward and the machine. It comes last. |
 
 ## Version 3: clusters and Kubernetes
 
