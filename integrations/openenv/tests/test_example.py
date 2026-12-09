@@ -45,12 +45,17 @@ class FakePool:
     """A stand-in for the pool of the example."""
 
     made = []
+    #: Set to raise from `wait`, as `Pool.wait` does for a sandbox that the
+    #: daemon could not start, and after its own timeout.
+    wait_raises = None
 
     def __init__(self, image, kwargs):
         self.image, self.kwargs = image, kwargs
         self.deleted = False
 
     def wait(self, timeout=120.0):
+        if FakePool.wait_raises is not None:
+            raise FakePool.wait_raises
         return self
 
     def delete(self):
@@ -87,6 +92,9 @@ class FakeClient:
     """A stand-in for MCPToolClient. It takes the provider and ignores it."""
 
     closed = 0
+    #: How many of the next closes raise, as a close does when the daemon
+    #: restarts. Every close is still tried.
+    closes_that_fail = 0
 
     def __init__(self, provider):
         self.provider = provider
@@ -103,6 +111,9 @@ class FakeClient:
 
     def __exit__(self, kind, value, trace):
         FakeClient.closed += 1
+        if FakeClient.closes_that_fail > 0:
+            FakeClient.closes_that_fail -= 1
+            raise RuntimeError("the daemon is restarting")
         return False
 
 
@@ -113,8 +124,10 @@ class TestWhatTheExampleAsksFor(bound.TestCase):
     def setUp(self):
         super().setUp()
         FakePool.made = []
+        FakePool.wait_raises = None
         FakeProvider.made = []
         FakeClient.closed = 0
+        FakeClient.closes_that_fail = 0
         self.example = load_example()
         self.example.MCPToolClient = FakeClient
         self.example.BoxforkProvider = FakeProvider
@@ -166,6 +179,31 @@ class TestWhatTheExampleAsksFor(bound.TestCase):
         self.assertEqual(self.rollouts(), 0)
         self.assertTrue(FakePool.made[0].deleted, "the trainer that made the pool deletes it")
         self.assertEqual(FakeClient.closed, 2, "every environment of the run is closed")
+
+    def test_a_wait_for_the_pool_that_raises_still_deletes_the_pool(self):
+        """`Pool.wait` raises for a sandbox the daemon could not start, for
+        example a wrong OPENENV_IMAGE, and after its own timeout, for
+        example a 1.6 GB image on a slow link. A Ctrl-C does the same. The
+        pool outlives the caller, so the daemon would keep WORKERS
+        sandboxes of that image started until somebody deleted it by hand.
+        This is the first command a new user runs."""
+        FakePool.wait_raises = TimeoutError("the pool was not ready in 600 s")
+        with self.assertRaises(TimeoutError):
+            self.rollouts()
+        self.assertEqual(len(FakePool.made), 1)
+        self.assertTrue(FakePool.made[0].deleted,
+                        "a wait that raised must still leave no pool")
+
+    def test_every_environment_is_closed_even_when_one_close_raises(self):
+        """A close that raises, which a daemon that restarts gives, must not
+        leave the environments after it open for the whole of their
+        timeout."""
+        FakeClient.closes_that_fail = 1
+        with self.assertRaises(RuntimeError):
+            self.rollouts()
+        self.assertEqual(FakeClient.closed, 2,
+                         "every environment is closed, and the first error raised after")
+        self.assertTrue(FakePool.made[0].deleted)
 
     def test_a_failure_in_the_middle_still_closes_and_deletes(self):
         def breaks(self_of_env, **kwargs):

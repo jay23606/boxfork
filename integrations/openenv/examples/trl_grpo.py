@@ -139,9 +139,11 @@ class SandboxedEnv:
         """
         self.reward = 0.0
         self.env.reset()
-        names = sorted(tool.name for tool in self.env.list_tools())
-        return ("\n\nCall the echo_message tool with a short message. The "
-                "environment gives these tools: " + ", ".join(names))
+        # Only the tools of this class reach the policy, and TRL puts their
+        # schemas in the prompt. Naming a tool of the environment that this
+        # class does not pass on, such as echo_with_length, would teach the
+        # policy a name that TRL then refuses.
+        return "\n\nCall the echo_message tool with a short message."
 
     def echo_message(self, message: str) -> str:
         """Send a message to the environment, which echoes it back.
@@ -185,10 +187,18 @@ class Environments:
 
     def __exit__(self, kind, value, trace) -> None:
         made = len(self.made)
+        # Each close in its own try: one that raises, which a daemon that
+        # restarts gives, must not leave the rest open for their TIMEOUT.
+        failures = []
         while self.made:
-            self.made.pop()._close()
+            try:
+                self.made.pop()._close()
+            except Exception as e:
+                failures.append(e)
         if made:
             print("closed %d environments" % made)
+        if failures:
+            raise failures[0]
 
 
 def rollouts() -> int:
@@ -196,10 +206,14 @@ def rollouts() -> int:
     pool = pooled_sandboxes(IMAGE, WORKERS, cpus=CPUS, memory_mb=MEMORY_MB,
                             network=NETWORK)
     print("a pool of %d sandboxes of %s" % (WORKERS, IMAGE))
-    pool.wait(timeout=600)
     steps = 0
     began = time.monotonic()
     try:
+        # The wait is inside: it raises for a sandbox that the daemon could
+        # not start, and after its own timeout, and a pool outlives its
+        # caller. A pool that nobody deletes keeps WORKERS sandboxes of the
+        # image started.
+        pool.wait(timeout=600)
         with Environments() as environments:
             for n in range(WORKERS):
                 started = time.monotonic()
