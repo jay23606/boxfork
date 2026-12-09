@@ -883,6 +883,30 @@ func TestVanishedContainer(t *testing.T) {
 	}
 }
 
+// The trial container runs an image that may ask for every GPU, so it must hide them.
+func TestTrialContainerHidesGPUs(t *testing.T) {
+	ctx := context.Background()
+	helper := func(string) ([]byte, error) { return []byte("helper"), nil }
+	const image = "nvidia/cuda:12.4.0-base-ubuntu22.04"
+	eng := enginetest.New(image)
+	eng.Runtimes = []string{"runc", "runsc"}
+	var seen []string
+	eng.OnRemove = func(id string) {
+		for _, c := range eng.Containers() {
+			if c.ID == id {
+				seen = append(seen, c.Spec.Env[gpuEnv])
+			}
+		}
+	}
+	d, err := Detect(ctx, eng, "auto", image, helper)
+	if err != nil || d.Runtime != "runsc" {
+		t.Fatalf("detect: %+v, %v", d, err)
+	}
+	if len(seen) != 1 || seen[0] != "void" {
+		t.Errorf("trial container %s = %q, want \"void\"", gpuEnv, seen)
+	}
+}
+
 func TestDetect(t *testing.T) {
 	ctx := context.Background()
 	helper := func(string) ([]byte, error) { return []byte("helper"), nil }
