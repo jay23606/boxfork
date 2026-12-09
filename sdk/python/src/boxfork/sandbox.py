@@ -431,9 +431,10 @@ def _pour(src: socket.socket, dst: socket.socket, *, end: Optional[socket.socket
 
     What comes back is the failure of the first socket, or None where it
     reached the end of what it sends or the second one stopped taking what
-    it is given. A caller passes a ``ConnectionResetError`` on: a reset is
-    the one thing a raw stream says that is not an end of a stream, and
-    only the first socket's own reset is that.
+    it is given. A caller reads it against :data:`._api.BRIDGE_CUT_ERRORS`:
+    a bridge that did not end on its own is the one thing a raw stream says
+    that is not an end of a stream, and only the first socket's own end is
+    that.
 
     ``end`` is the socket whose write side the end of the first one passes
     on to, for the way from the local client to the port: the program in

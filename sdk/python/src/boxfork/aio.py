@@ -503,9 +503,10 @@ async def _pour(src: asyncio.StreamReader, dst: asyncio.StreamWriter, *, end: bo
 
     What comes back is the failure of the first stream, or None where it
     reached the end of what it sends or the other side stopped taking what
-    it is given. A caller passes a ``ConnectionResetError`` on: a reset is
-    the one thing a raw stream says that is not an end of a stream, and
-    only the first stream's own reset is that.
+    it is given. A caller reads it against :data:`._api.BRIDGE_CUT_ERRORS`:
+    a bridge that did not end on its own is the one thing a raw stream says
+    that is not an end of a stream, and only the first stream's own end is
+    that.
 
     ``end`` passes the end of the first stream on to the write side of the
     second one, for the way from the local client to the port: the program
