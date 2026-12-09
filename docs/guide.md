@@ -30,6 +30,7 @@ This page tells you how the features work together and what to expect from them.
 - [Volumes](#volumes)
 - [GPUs](#gpus)
 - [Give it to an agent](#give-it-to-an-agent)
+- [Long tasks, and a sandbox that ends in the middle of one](#long-tasks-and-a-sandbox-that-ends-in-the-middle-of-one)
 - [What a sandbox can reach](#what-a-sandbox-can-reach)
 - [What it does not do yet](#what-it-does-not-do-yet)
 
@@ -549,6 +550,161 @@ These are the ten tools:
 
 [reference/mcp-and-tools.md](reference/mcp-and-tools.md) gives each tool and its fields.
 
+## Long tasks, and a sandbox that ends in the middle of one
+
+By default, a sandbox is made for short work.
+It lives for 5 minutes, and a command lives as long as the request of its client.
+A task of hours needs three things from you now.
+It needs a longer timeout, a program that does not need its client, and a place for its results that stays.
+This section says what ends a sandbox, what your program sees then, and how to continue the work.
+
+### How long a sandbox lives
+
+- A sandbox ends when its timeout passes. The default is 5 minutes, and `--default-timeout` of the daemon changes it.
+- Give a longer one at the start: `boxfork create --timeout 12h`, or `timeout=43200` in the Python SDK.
+- `0` asks for a sandbox that never ends. A host with `--max-timeout` refuses `0` and each timeout over its limit.
+- Change the timeout of a sandbox that runs with `set_timeout` in the Python SDK, or with `POST /v1/sandboxes/{id}/timeout`. The new time counts from that moment.
+- A sandbox of `boxfork run` lives for 4 hours when you give no `--timeout`.
+
+The timeout does not look at what the sandbox does. A sandbox that is in the middle of a task ends at its timeout as each other sandbox does.
+
+### A command needs its client
+
+A command that you start through the API lives as long as its request.
+If your program stops, or the connection breaks, the daemon stops the command and each process that the command started.
+
+For a task that must continue without you, start the program in the background and send its output to a file:
+
+```sh
+boxfork exec "$sb" -- sh -c 'nohup python3 train.py > /tmp/log 2>&1 &'
+boxfork exec "$sb" -- tail -n 5 /tmp/log
+```
+
+The program then runs until it ends or the sandbox ends.
+It keeps its sandbox from a suspension while it runs, and a restart of the daemon does not touch it.
+You must look yourself if it still runs and how it ended. A job that the daemon follows for you is not built yet ([#131](https://github.com/mvplab-ai/boxfork/issues/131)).
+
+### What ends a sandbox
+
+| Event | What happens |
+|---|---|
+| The timeout passes | The sandbox ends. |
+| You kill it | The sandbox ends. |
+| The sandbox uses all its memory | The sandbox ends. The log of the daemon has `sandbox ended on its own` with `oom_killed=true`. |
+| The daemon restarts, or you upgrade it | Nothing. The sandboxes continue to run, and the daemon finds them again. |
+| The engine restarts, or the machine restarts | Each sandbox ends. At its start, the daemon drops each sandbox whose container is gone. |
+| A node of Kubernetes is drained | With `--move-on-drain`, the sandbox moves to a different node, with its files and its identifier. Its processes do not move. |
+| A pod of Kubernetes is lost | The Sandbox object goes to `Failed`. The operator makes no new pod. |
+
+When a sandbox ends, its files and its processes are gone.
+Two things stay: a **volume**, and a **snapshot** that you made before.
+
+### What your program sees
+
+The daemon keeps no record of a sandbox that ended. So the answers do not say why:
+
+- After a kill or a timeout, a command that was running and each later call get 404 `sandbox_not_found`. The Python SDK raises `NotFound`.
+- When the container stops on its own, a command that was running gets 500 `internal` with the message `the command's connection to the sandbox was lost`.
+  The Python SDK raises `APIError`.
+- For a maximum of 20 seconds after that, the sandbox is still in the list, and each call on it gets 500 `internal`.
+  Then the daemon removes the sandbox, and each call gets 404 `sandbox_not_found`.
+- The reason is only in the log of the daemon. [troubleshooting.md](troubleshooting.md#a-command-fails-the-connection-was-lost) tells you how to read it.
+
+These answers come from a run on gVisor with release 0.3.0, in which the container of a sandbox was stopped during a command.
+A record of the end, with its reason, is not built yet ([#130](https://github.com/mvplab-ai/boxfork/issues/130)).
+
+### Continue a task after its sandbox ended
+
+A snapshot saves the files of a sandbox, and a new sandbox can start from it.
+So the pattern has three parts.
+Do the task in steps, and make a snapshot after each step.
+When the sandbox ended, start a new sandbox from the last snapshot.
+
+```python
+from boxfork import BoxforkError, Sandbox
+
+IMAGE = "python:3.12"
+STEPS = [
+    "mkdir -p /work && echo one >> /work/progress",
+    "sleep 20 && echo two >> /work/progress",
+    "echo three >> /work/progress",
+]
+
+
+def start(snapshot):
+    """A new sandbox, with the files of the snapshot if there is one."""
+    if snapshot is None:
+        return Sandbox.create(IMAGE, timeout=3600)
+    return Sandbox.create(snapshot=snapshot, timeout=3600)
+
+
+def is_there(sandbox):
+    """True if the sandbox still runs a command."""
+    try:
+        return sandbox.run("true").exit_code == 0
+    except BoxforkError:
+        return False
+
+
+snapshots = []  # the last one has the files after the last step that completed
+sandbox = start(None)
+step = 0
+new_starts = 0
+try:
+    while step < len(STEPS):
+        print("step", step + 1, flush=True)
+        try:
+            result = sandbox.run(STEPS[step])
+        except BoxforkError:
+            if is_there(sandbox):
+                raise  # the sandbox runs, so the error is about the command
+            new_starts += 1
+            if new_starts > 3:
+                raise
+            sandbox = start(snapshots[-1] if snapshots else None)
+            continue  # run the same step again, from the files of the snapshot
+        if result.exit_code != 0:
+            raise SystemExit(f"step {step + 1} failed: {result.stderr}")
+        snapshots.append(sandbox.snapshot())
+        step += 1
+    print(sandbox.run("cat /work/progress").stdout, end="")
+    print("new starts:", new_starts)
+finally:
+    try:
+        sandbox.kill()
+    except BoxforkError:
+        pass  # it ended already
+    # A snapshot cannot be deleted while a sandbox that started from it runs.
+    for snapshot in snapshots:
+        snapshot.delete()
+```
+
+This example ran as it is on gVisor. The container of its sandbox was stopped in the middle of step 2.
+The program started a new sandbox from the snapshot of step 1, and did step 2 again and then step 3.
+It printed `one`, `two`, `three` and `new starts: 1`.
+It left no sandbox and no snapshot.
+
+Four rules make the pattern safe:
+
+- **A step can run two times.** The snapshot is from the end of the step before. Write a step so that a second run from that state gives the same result.
+- **A snapshot has files, not processes.** A program that keeps its state only in memory loses it. Write the state to a file before the step ends.
+- **Tell an end of the sandbox from an error of the command.** The example asks the sandbox to run `true`. If that works, the error is about the command, and a new sandbox does not help.
+- **Delete the snapshots at the end.** The daemon refuses to delete a snapshot while a sandbox that started from it runs, so the example deletes them after the kill.
+
+A volume is the second way: files on a volume stay when the sandbox ends, and the next sandbox mounts the same volume.
+Use it for results and for large data, such as the checkpoints of a model. [Volumes](#volumes) tells you how.
+
+### What is not built yet
+
+The daemon does not do this work for you yet. Issue [#137](https://github.com/mvplab-ai/boxfork/issues/137) has the plan:
+
+- A record of a sandbox that ended, with the reason ([#130](https://github.com/mvplab-ai/boxfork/issues/130)).
+- A job that runs without its client, with its output and its exit status ([#131](https://github.com/mvplab-ai/boxfork/issues/131)).
+- Snapshots on a schedule ([#132](https://github.com/mvplab-ai/boxfork/issues/132)), and a sandbox that comes back from the last one ([#133](https://github.com/mvplab-ai/boxfork/issues/133)).
+- A timeout that does not end a sandbox in the middle of a task ([#134](https://github.com/mvplab-ai/boxfork/issues/134)).
+- A helper in the Python SDK for the pattern above ([#135](https://github.com/mvplab-ai/boxfork/issues/135)).
+- A proof of a sandbox that runs for days ([#136](https://github.com/mvplab-ai/boxfork/issues/136)). No sandbox of boxfork ran for longer than hours in a test.
+
 ## What a sandbox can reach
 
 A sandbox often runs code that you do not trust, so it is important to know what it can reach on the network.
@@ -597,5 +753,7 @@ boxfork has these limits now:
   [install.md](install.md#on-kubernetes), [k3s.md](k3s.md) and [clusters.md](clusters.md) tell you how.
   GPU nodes on Kubernetes are not proven, and a managed cluster such as EKS or GKE is not proven.
   `boxfork-control` on two real machines is not proven.
+- The daemon keeps no record of a sandbox that ended, follows no job for you, and brings no sandbox back.
+  [Long tasks](#long-tasks-and-a-sandbox-that-ends-in-the-middle-of-one) gives what you can do now, and issue [#137](https://github.com/mvplab-ai/boxfork/issues/137) has the plan.
 - You cannot run Docker in a sandbox.
 - The daemon has one API key, so each client of the daemon sees all sandboxes.
