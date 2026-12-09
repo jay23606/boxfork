@@ -74,12 +74,17 @@ The order comes from measurements. See [docs/performance.md](docs/performance.md
 ### 2. Kit for reinforcement learning (Python)
 
 Many environments run at the same time, and each episode starts from the same state.
+The kit gives boxfork as a provider of [OpenEnv](https://github.com/huggingface/OpenEnv), the shared contract of environments that TRL, SkyRL and other trainers use.
 
 | Item | State |
 |---|---|
 | Reset a sandbox to a snapshot ([#13](https://github.com/mvplab-ai/boxfork/issues/13)) | Built on a daemon. Not built on Kubernetes: the API service refuses it. Not proven with a GPU. See [internals/reset.md](docs/internals/reset.md). |
 | Async Python SDK ([#14](https://github.com/mvplab-ai/boxfork/issues/14)) | Built. `AsyncSandbox` has each call of `Sandbox`. 100 sandboxes from one thread took 7 to 12 s on a laptop, the same as 100 threads; the start of the containers is the limit. The tool kit stays sync only. See decision 22 in [decisions.md](docs/decisions.md). |
-| Environment wrapper with `reset()` and `step()` ([#15](https://github.com/mvplab-ai/boxfork/issues/15)) | Open |
+| A port bridge: a client reaches a port in a sandbox through the daemon, and never over the network | In progress |
+| A provider of OpenEnv for boxfork ([#98](https://github.com/mvplab-ai/boxfork/issues/98)) | Open. Needs the port bridge. |
+| The port bridge and terminal sessions on Kubernetes and through `boxfork-control` ([#99](https://github.com/mvplab-ai/boxfork/issues/99)) | Open. Needs a design. |
+| Measure a few hundred environments of OpenEnv on one cluster ([#100](https://github.com/mvplab-ai/boxfork/issues/100)) | Open. Needs the provider and machines. |
+| Environment wrapper with `reset()` and `step()`, on top of the provider, for a user who does not use OpenEnv ([#15](https://github.com/mvplab-ai/boxfork/issues/15)) | Open |
 | A "trusted" isolation level for your own code, which the administrator must permit ([#16](https://github.com/mvplab-ai/boxfork/issues/16)) | Open |
 | Shared-GPU mode for trusted sandboxes ([#17](https://github.com/mvplab-ai/boxfork/issues/17)) | Open |
 | Prove a simulator that uses the GPU, under gVisor and under the trusted level ([#59](https://github.com/mvplab-ai/boxfork/issues/59)) | Open. Needs a GPU machine and a choice of simulator. |
@@ -158,6 +163,13 @@ The mode with one machine stays as it is: one binary, no database, no Kubernetes
 | 3 | A guide for a few plain machines with k3s ([#75](https://github.com/mvplab-ai/boxfork/issues/75)) | Written: [docs/k3s.md](docs/k3s.md). On 6 December 2026, all its steps ran on 3 Google Cloud VMs with k3s 1.37, and 46 live checks passed: gVisor on each node, the network policies of kube-router, a fork onto 3 nodes, and a drain that moved 2 sandboxes with their files. The run found two defects, both fixed: the network check took a rejected connection for a reached one, and flannel sends the pulls of the registry from tunnel addresses. Not proven: a run by a person other than the author, GPU nodes, arm64 nodes, other network plugins. |
 | 4 | More than one cluster or cloud under one control service, with one SQLite file ([#38](https://github.com/mvplab-ai/boxfork/issues/38)) | Built: `boxfork-control`, the join of a daemon or of the API service of a Kubernetes cluster, `placement` ([docs/clusters.md](docs/clusters.md)). An independent review of the part for daemons found 8 defects, and a review of the join of a cluster found 5. All are fixed, each with a test. 21 checks pass with test servers. 32 checks pass with two kind clusters and a test server, all on one computer. Not proven: two machines, a real network, a cloud cluster, GPUs. The API service of a cluster reports no GPUs. |
 | 5 | The operator keeps sandboxes safe through node drains, upgrades and changes to GPU node pools ([#76](https://github.com/mvplab-ai/boxfork/issues/76)) | Built: a budget for each sandbox, and the operator moves the sandboxes of a cordoned node with their files ([decision 20](docs/decisions.md#20-a-drain-moves-the-sandboxes-of-a-node-a-budget-refuses-the-eviction-and-the-operator-moves-each-sandbox-when-the-node-is-marked)). Two independent reviews found 13 defects. All are fixed, each with a test. 60 live checks pass on a kind cluster with two worker nodes: `kubectl drain` moved 4 sandboxes in 15 seconds, and no write that the client saw succeed was lost. Not proven: a cloud cluster, the cluster autoscaler, Karpenter, GPU nodes, volumes, large sandboxes. |
+
+Next for clusters:
+
+| Item | State |
+|---|---|
+| Find the limits of one cluster and of the control service ([#101](https://github.com/mvplab-ai/boxfork/issues/101)) | Open. The largest test so far is a cluster with two workers, three VMs with k3s, and two daemons behind one control service. |
+| A control service with more than one process ([#102](https://github.com/mvplab-ai/boxfork/issues/102)) | Open. Needs a design. |
 
 ## Later
 
