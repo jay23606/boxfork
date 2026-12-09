@@ -386,6 +386,42 @@ func TestAPortBridgeInASandboxWithAnOlderHelperSaysToMakeItAgain(t *testing.T) {
 	}
 }
 
+// A helper that answers nothing and does not say that the command is
+// unknown could not run: a sandbox at its limit of processes, a helper file
+// that is gone, an exec the engine could not start. Such a sandbox is not
+// one to make again, so the caller is told what the sandbox said.
+func TestAPortBridgeWhoseHelperCouldNotRunSaysWhatHappened(t *testing.T) {
+	const why = "fork/exec /.boxfork/guest: resource temporarily unavailable"
+	c := newServer(t, nil)
+	sb := c.create(nil)
+	c.eng.TTYHook = func(_ string, spec engine.ExecSpec, _, _ uint16) *engine.ExecStream {
+		if !strings.Contains(strings.Join(spec.Argv, " "), "bridge") {
+			return nil
+		}
+		ended := false
+		return &engine.ExecStream{
+			Stdin: io.Discard,
+			Next: func(p []byte) (int, bool, error) {
+				if ended {
+					return 0, false, io.EOF
+				}
+				ended = true
+				return copy(p, why+"\n"), true, nil
+			},
+			Stderr:   func() string { return "" },
+			EndInput: func() error { return nil },
+			Closer:   closerOf(func() error { return nil }),
+		}
+	}
+	status, body := c.askPort(sb.ID, "8000", nil)
+	if status != http.StatusInternalServerError || errCode(t, body) == "helper_too_old" {
+		t.Fatalf("a helper that could not run: status %d (%s)", status, body)
+	}
+	if !strings.Contains(string(body), "resource temporarily unavailable") {
+		t.Fatalf("the message %s does not say what the sandbox said", body)
+	}
+}
+
 // closerOf makes an io.Closer of a function.
 type closerOf func() error
 

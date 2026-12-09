@@ -188,16 +188,25 @@ func (b *Bridge) says(line string, rerr error) error {
 			"the sandbox could not reach port %d of its own loopback (%s); start the program that serves that port, and then open the bridge again", b.port, detail)}
 	case line == "":
 		// No answer line at all. A helper that knows the command answers
-		// one, OK or ERR; a helper of a build before the bridge writes its
-		// usage to the error output and answers nothing. So the answer of
-		// the protocol says which build this sandbox has, and the words of
-		// the message are not read. Nothing of the image can do this work,
-		// so there is no other way.
+		// one, OK or ERR; a helper of a build before the bridge does not
+		// know the command, writes that to its error output and answers
+		// nothing. Anything else that answers nothing is a helper that
+		// could not run: a sandbox at its limit of processes, a helper file
+		// that is gone, an engine that could not start the exec. Such a
+		// sandbox is not one to make again, so its own failure is what the
+		// caller is told.
 		if why := b.Ended(rerr); why != nil {
 			return why
 		}
-		return &BridgeError{Code: CodeHelperTooOld, Message: fmt.Sprintf(
-			"the helper of this sandbox cannot reach a port of it: the sandbox was made by a daemon of an earlier build. Create the sandbox again, or make it again from a snapshot of it, and the daemon puts the helper of this build in it")}
+		said := b.Stderr()
+		if strings.Contains(said, guest.UnknownCommand) {
+			return &BridgeError{Code: CodeHelperTooOld, Message: fmt.Sprintf(
+				"the helper of this sandbox cannot reach a port of it: the sandbox was made by a daemon of an earlier build. Create the sandbox again, or make it again from a snapshot of it, and the daemon puts the helper of this build in it")}
+		}
+		if said != "" {
+			return fmt.Errorf("the sandbox did not say whether port %d is open; its helper wrote %q", b.port, said)
+		}
+		return fmt.Errorf("the sandbox did not say whether port %d is open: its helper answered nothing at all", b.port)
 	default:
 		return fmt.Errorf("the sandbox answered %q, which is neither %s nor %s", line, guest.BridgeOK, guest.BridgeErr)
 	}

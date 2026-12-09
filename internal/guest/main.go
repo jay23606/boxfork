@@ -76,9 +76,19 @@ func Main(args []string, in io.Reader, out, errOut io.Writer) int {
 		fmt.Fprintln(out, Version)
 		return 0
 	}
-	fmt.Fprintf(errOut, "guest: unknown command %q\n", args[0])
+	fmt.Fprintf(errOut, "guest: %s %q\n", UnknownCommand, args[0])
 	return 2
 }
+
+// UnknownCommand is what the helper writes to its error output for a command
+// it does not know.
+//
+// The daemon reads it to tell a sandbox of an earlier build, whose helper
+// does not know the bridge command, from a helper that could not run at all:
+// the first is a sandbox to make again, and the second is a failure to
+// report as it is. The words are part of what the daemon reads, so a helper
+// of an earlier build says them too.
+const UnknownCommand = "unknown command"
 
 // runInit is PID 1 of a sandbox. It does nothing but collect the exit status
 // of orphaned processes, so a sandbox that ran a thousand commands does not
