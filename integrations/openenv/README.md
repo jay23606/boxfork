@@ -20,6 +20,11 @@ The package needs Python 3.10 or a later version, which is what OpenEnv asks for
 It depends on `boxfork`, on `openenv` and on PyYAML.
 The Python SDK of boxfork itself keeps no dependency.
 
+**It needs boxfork 0.3 or a later version, the SDK and the daemon both.**
+The provider reaches the server of the environment through the port bridge, which arrived in 0.3.
+An SDK of 0.2 has no `Sandbox.forward`, and a daemon of 0.2 answers no port of a sandbox.
+A sandbox that an earlier daemon made answers the code `helper_too_old`: make the sandbox again.
+
 You also need a daemon. [install.md](../../docs/install.md) gives the one command that installs it.
 The provider reads `$BOXFORK_URL` and `$BOXFORK_API_KEY`, and finds a daemon on your own machine without them.
 

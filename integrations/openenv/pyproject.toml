@@ -22,7 +22,10 @@ classifiers = [
 ]
 dependencies = [
     # The Python SDK of this repository. The SDK itself keeps no dependency.
-    "boxfork>=0.2",
+    # 0.3 is the floor because the provider needs the port bridge:
+    # `PortForward` and `Sandbox.forward` reached the SDK after 0.2.0, which
+    # is the release that `boxfork>=0.2` would let pip install.
+    "boxfork>=0.3",
     # ContainerProvider, and the from_docker_image that takes a provider and
     # gives both a synchronous and an asynchronous client. 0.5.0 is the first
     # version that has the second one.
