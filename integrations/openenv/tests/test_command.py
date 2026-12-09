@@ -1,0 +1,503 @@
+"""The command of the server, and where the provider sends what.
+
+These tests need no daemon. Each one gives the functions of the module a
+stand-in for a sandbox, which records what the provider asked of it. The
+test server is no use here: its sandboxes are not isolated, so a path such
+as /app/env/openenv.yaml is a path of the machine that runs the tests.
+"""
+
+import inspect
+import os
+import shlex
+import sys
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "sdk", "python", "src"))
+
+import boxfork_openenv as bo
+from boxfork_openenv import provider as p
+
+ECHO_YAML = """\
+spec_version: 1
+name: echo_env
+version: 0.1.0
+type: space
+runtime: fastapi
+app: server.app:app
+port: 8000
+"""
+
+
+class Result:
+    """What a command gave, in the shape that CommandResult has."""
+
+    def __init__(self, stdout="", stderr="", exit_code=0):
+        self.stdout, self.stderr, self.exit_code = stdout, stderr, exit_code
+        self.signal, self.timed_out, self.truncated = "", False, False
+
+    @property
+    def ok(self):
+        return self.exit_code == 0 and not self.signal and not self.timed_out
+
+
+class Files:
+    def __init__(self, sandbox):
+        self._sb = sandbox
+
+    def exists(self, path):
+        self._sb.asked.append(("exists", path))
+        return path in self._sb.files_there
+
+    def read(self, path):
+        self._sb.asked.append(("read", path))
+        return self._sb.files_there[path]
+
+
+class FakeSandbox:
+    """A stand-in for a sandbox that records each command and each file."""
+
+    def __init__(self, files_there=None, answers=None, fail=False):
+        self.id = "sbx_fake"
+        self.files_there = dict(files_there or {})
+        self.answers = dict(answers or {})
+        self.fail = fail
+        self.asked = []
+        self.commands = []
+        self.files = Files(self)
+
+    def run(self, cmd, **options):
+        self.commands.append((cmd, options))
+        if self.fail:
+            return Result(stderr="no such file or directory", exit_code=127)
+        for text, answer in self.answers.items():
+            if text in cmd:
+                return answer
+        return Result()
+
+
+class TestTheAppField(unittest.TestCase):
+    """openenv_app reads the app field of an openenv.yaml."""
+
+    def test_the_app_field_of_a_real_openenv_yaml(self):
+        self.assertEqual(bo.openenv_app(ECHO_YAML), "server.app:app")
+
+    def test_a_comment_and_a_quoted_value_do_not_change_the_field(self):
+        text = '# the app\napp: "pkg.mod:api"   # the ASGI app\nport: 8000\n'
+        self.assertEqual(bo.openenv_app(text), "pkg.mod:api")
+
+    def test_a_nested_app_field_is_not_the_app(self):
+        self.assertIsNone(bo.openenv_app("validation:\n  app: wrong\n"))
+
+    def test_a_file_without_the_field_gives_nothing(self):
+        self.assertIsNone(bo.openenv_app("name: echo_env\nport: 8000\n"))
+
+    def test_a_file_that_is_not_yaml_gives_nothing(self):
+        self.assertIsNone(bo.openenv_app("app: [unclosed\n  - broken: : :\n"))
+
+    def test_a_file_that_is_not_a_mapping_gives_nothing(self):
+        self.assertIsNone(bo.openenv_app("- one\n- two\n"))
+
+    def test_an_app_field_that_is_not_text_gives_nothing(self):
+        self.assertIsNone(bo.openenv_app("app: 8000\n"))
+
+    def test_an_empty_app_field_gives_nothing(self):
+        self.assertIsNone(bo.openenv_app('app: "   "\n'))
+
+
+class TestWhereOpenenvYamlIs(unittest.TestCase):
+    """env_yaml_path finds the file of the new layout and of the old one."""
+
+    def test_the_path_of_the_layout_that_the_cli_builds(self):
+        sbx = FakeSandbox(files_there={bo.ENV_YAML: ECHO_YAML})
+        self.assertEqual(bo.env_yaml_path(sbx), bo.ENV_YAML)
+        self.assertEqual(sbx.commands, [], "the fast path runs no command")
+
+    def test_an_image_of_an_older_layout_is_found_with_find(self):
+        sbx = FakeSandbox(answers={"find /app": Result(stdout="/app/openenv.yaml\n")})
+        self.assertEqual(bo.env_yaml_path(sbx), "/app/openenv.yaml")
+
+    def test_a_message_of_find_is_not_taken_for_a_path(self):
+        sbx = FakeSandbox(answers={"find /app": Result(stdout="find: /app: No such file\n")})
+        self.assertIsNone(bo.env_yaml_path(sbx))
+
+    def test_an_image_without_the_file_gives_nothing(self):
+        self.assertIsNone(bo.env_yaml_path(FakeSandbox()))
+
+
+class TestTheCommandOfTheServer(unittest.TestCase):
+    """server_command builds the command that the provider for Modal builds."""
+
+    def test_the_command_for_the_layout_that_the_cli_builds(self):
+        sbx = FakeSandbox(files_there={bo.ENV_YAML: ECHO_YAML})
+        self.assertEqual(
+            bo.server_command(sbx, 8000),
+            "cd /app/env && exec python -m uvicorn server.app:app --host 0.0.0.0 --port 8000")
+
+    def test_the_root_of_the_environment_is_the_directory_of_the_file(self):
+        sbx = FakeSandbox(answers={"find /app": Result(stdout="/app/inner/openenv.yaml\n")})
+        sbx.files_there["/app/inner/openenv.yaml"] = ECHO_YAML
+        self.assertIn("cd /app/inner && ", bo.server_command(sbx))
+
+    def test_the_port_reaches_the_command(self):
+        sbx = FakeSandbox(files_there={bo.ENV_YAML: ECHO_YAML})
+        self.assertTrue(bo.server_command(sbx, 9123).endswith("--port 9123"))
+
+    def test_the_command_serves_every_address_of_the_sandbox(self):
+        sbx = FakeSandbox(files_there={bo.ENV_YAML: ECHO_YAML})
+        self.assertIn("--host 0.0.0.0", bo.server_command(sbx))
+
+    def test_an_image_without_openenv_yaml_says_to_give_the_command(self):
+        with self.assertRaises(ValueError) as caught:
+            bo.server_command(FakeSandbox())
+        said = str(caught.exception)
+        self.assertIn("cmd", said)
+        self.assertIn("no CMD of an image", said)
+
+    def test_a_file_without_an_app_field_says_to_give_the_command(self):
+        sbx = FakeSandbox(files_there={bo.ENV_YAML: "name: echo_env\n"})
+        with self.assertRaises(ValueError) as caught:
+            bo.server_command(sbx)
+        self.assertIn("no app field", str(caught.exception))
+
+    def test_a_name_with_a_space_cannot_break_out_of_the_command(self):
+        sbx = FakeSandbox(answers={"find /app": Result(stdout="/app/an env/openenv.yaml\n")})
+        sbx.files_there["/app/an env/openenv.yaml"] = "app: 'a b:app'\n"
+        got = bo.server_command(sbx)
+        self.assertIn("cd '/app/an env' && ", got)
+        self.assertIn("uvicorn 'a b:app' ", got)
+
+
+class TestTheServerKeepsRunning(unittest.TestCase):
+    """start_server uses the form that the documentation of the SDK gives for
+    a job that keeps running after the command returns."""
+
+    def test_the_command_leaves_the_server_in_the_background(self):
+        sbx = FakeSandbox()
+        bo.start_server(sbx, "exec python -m uvicorn app:app")
+        cmd, options = sbx.commands[0]
+        self.assertIn("nohup sh -c ", cmd)
+        self.assertIn("exec python -m uvicorn app:app", cmd)
+        self.assertTrue(cmd.rstrip().endswith(f"echo $! > {bo.PID_PATH}"))
+
+    def test_the_output_of_the_server_goes_to_a_file_and_no_pipe(self):
+        sbx = FakeSandbox()
+        bo.start_server(sbx, "python -m uvicorn app:app")
+        cmd = sbx.commands[0][0]
+        self.assertIn(f"> {bo.LOG_PATH} 2>&1 &", cmd)
+
+    def test_a_command_with_a_quotation_mark_stays_one_command(self):
+        sbx = FakeSandbox()
+        bo.start_server(sbx, "python -c 'print(1)'; touch /tmp/escaped")
+        cmd = sbx.commands[0][0]
+        # The whole command of the server is one argument of sh -c.
+        self.assertIn(shlex.quote("python -c 'print(1)'; touch /tmp/escaped"), cmd)
+
+    def test_the_environment_variables_reach_the_command_of_the_server(self):
+        sbx = FakeSandbox()
+        bo.start_server(sbx, "python -m uvicorn app:app", {"HF_TOKEN": "secret"})
+        self.assertEqual(sbx.commands[0][1]["env"], {"HF_TOKEN": "secret"})
+
+    def test_a_start_that_failed_says_the_exit_code_and_the_output(self):
+        sbx = FakeSandbox(fail=True)
+        with self.assertRaises(RuntimeError) as caught:
+            bo.start_server(sbx, "python -m uvicorn app:app")
+        said = str(caught.exception)
+        self.assertIn("127", said)
+        self.assertIn("no such file or directory", said)
+
+
+class Forward:
+    """A stand-in for a forward of a port."""
+
+    def __init__(self, sandbox, port, local_port):
+        self.sandbox_id, self.port, self.local_port = sandbox.id, port, local_port
+        self.closed = False
+
+    @property
+    def url(self):
+        return "http://127.0.0.1:%d" % (self.local_port or 52341)
+
+    def close(self):
+        self.closed = True
+
+
+class Recorder(FakeSandbox):
+    """A stand-in for boxfork.Sandbox that records what created it."""
+
+    created = []
+    pools = []
+
+    def __init__(self, image, kwargs):
+        super().__init__(files_there={bo.ENV_YAML: ECHO_YAML})
+        self.image, self.create_options = image, kwargs
+        self.killed = False
+        self.forwards = []
+
+    @classmethod
+    def create(cls, image=None, **kwargs):
+        made = cls(image, kwargs)
+        cls.created.append(made)
+        return made
+
+    def forward(self, port, local_port=0):
+        made = Forward(self, port, local_port)
+        self.forwards.append(made)
+        return made
+
+    def kill(self):
+        self.killed = True
+        return True
+
+
+class TestWhatTheCreateOfTheSandboxCarries(unittest.TestCase):
+    """The request that creates the sandbox carries no environment variable
+    of the caller. The command that starts the server carries them all.
+
+    The test puts a stand-in in place of `boxfork.Sandbox`, because the
+    request itself is the thing to check. The test server cannot show this:
+    its engine is in memory, and a sandbox there is not a container.
+    """
+
+    def setUp(self):
+        Recorder.created = []
+        Recorder.pools = []
+        self.real_sandbox, self.real_pool = p.Sandbox, p.Pool
+        p.Sandbox = Recorder
+        p.Pool = FakePool
+        FakePool.made = []
+        self.addCleanup(self.put_back)
+
+    def put_back(self):
+        p.Sandbox, p.Pool = self.real_sandbox, self.real_pool
+
+    def started(self, **options):
+        provider = bo.BoxforkProvider(image="echo-env:latest", **options)
+        base_url = provider.start_container()
+        return provider, base_url, Recorder.created[-1]
+
+    def test_the_create_carries_no_environment_variable_of_the_caller(self):
+        provider, base_url, sandbox = self.started(env_vars={"HF_TOKEN": "a-secret"})
+        self.assertNotIn("env", sandbox.create_options)
+        self.assertNotIn("a-secret", repr(sandbox.create_options))
+
+    def test_the_command_of_the_server_carries_every_variable_of_the_caller(self):
+        provider, base_url, sandbox = self.started(env_vars={"HF_TOKEN": "a-secret",
+                                                             "STAGE": "test"})
+        starts = [(cmd, options) for cmd, options in sandbox.commands if "nohup" in cmd]
+        self.assertEqual(len(starts), 1)
+        self.assertEqual(starts[0][1]["env"], {"HF_TOKEN": "a-secret", "STAGE": "test"})
+
+    def test_the_commands_that_look_for_openenv_yaml_carry_no_variable(self):
+        provider, base_url, sandbox = self.started(env_vars={"HF_TOKEN": "a-secret"})
+        for cmd, options in sandbox.commands:
+            if "nohup" not in cmd:
+                self.assertIsNone(options.get("env"), cmd)
+
+    def test_the_create_carries_the_options_of_the_sandbox(self):
+        provider, base_url, sandbox = self.started(
+            cpus=2, memory_mb=2048, timeout=1800, network=False, metadata={"run": "7"})
+        self.assertEqual(sandbox.image, "echo-env:latest")
+        self.assertEqual(sandbox.create_options["cpus"], 2)
+        self.assertEqual(sandbox.create_options["memory_mb"], 2048)
+        self.assertEqual(sandbox.create_options["timeout"], 1800)
+        self.assertEqual(sandbox.create_options["network"], False)
+        self.assertEqual(sandbox.create_options["metadata"], {"run": "7"})
+
+    def test_the_life_of_the_sandbox_is_four_hours_as_boxfork_run_uses(self):
+        provider, base_url, sandbox = self.started()
+        self.assertEqual(sandbox.create_options["timeout"], 4 * 60 * 60)
+
+    def test_the_network_is_on_because_an_environment_fetches_things(self):
+        provider, base_url, sandbox = self.started()
+        self.assertEqual(sandbox.create_options["network"], True)
+
+    def test_the_forward_reaches_the_port_of_the_server(self):
+        provider, base_url, sandbox = self.started(port=8123)
+        self.assertEqual(sandbox.forwards[0].port, 8123)
+        self.assertIn("--port 8123", sandbox.commands[-1][0])
+        self.assertEqual(base_url, sandbox.forwards[0].url)
+
+    def test_the_pool_has_the_kind_that_the_create_asks_for(self):
+        provider, base_url, sandbox = self.started(pool=8, cpus=2, memory_mb=2048,
+                                                   network=False)
+        self.assertEqual(len(FakePool.made), 1)
+        image, options = FakePool.made[0]
+        self.assertEqual(image, "echo-env:latest")
+        self.assertEqual(options["size"], 8)
+        for key in ("cpus", "memory_mb", "network"):
+            self.assertEqual(options[key], sandbox.create_options[key],
+                             f"a pool of a different {key} never serves the create")
+
+    def test_no_pool_is_asked_for_when_the_caller_asks_for_none(self):
+        self.started()
+        self.assertEqual(FakePool.made, [])
+
+    def test_stop_closes_the_forward_and_kills_the_sandbox(self):
+        provider, base_url, sandbox = self.started()
+        provider.stop_container()
+        self.assertTrue(sandbox.forwards[0].closed)
+        self.assertTrue(sandbox.killed)
+
+    def test_a_forward_that_fails_leaves_no_sandbox_and_no_values(self):
+        class Breaks(Recorder):
+            def forward(self, port, local_port=0):
+                raise OSError("the local port is taken")
+
+        p.Sandbox = Breaks
+        provider = bo.BoxforkProvider(image="echo-env:latest", env_vars={"HF_TOKEN": "x"})
+        with self.assertRaises(OSError):
+            provider.start_container()
+        self.assertTrue(Breaks.created[-1].killed, "the sandbox of a failed start must go")
+        self.assertIn("gone with the sandbox", provider.server_output())
+
+
+class FakePool:
+    """A stand-in for boxfork.Pool that records each pool it is asked for."""
+
+    made = []
+
+    @classmethod
+    def create(cls, image=None, **kwargs):
+        cls.made.append((image, kwargs))
+        return cls()
+
+    def wait(self, timeout=120.0):
+        return self
+
+
+class TestWhetherTheServerRuns(unittest.TestCase):
+    def test_a_server_that_answers_runs(self):
+        sbx = FakeSandbox(answers={"kill -0": Result(stdout="RUNS\n")})
+        self.assertTrue(bo.server_runs(sbx))
+
+    def test_a_server_that_stopped_does_not_run(self):
+        sbx = FakeSandbox(answers={"kill -0": Result(stdout="GONE\n")})
+        self.assertFalse(bo.server_runs(sbx))
+
+    def test_a_check_that_itself_failed_counts_as_a_server_that_runs(self):
+        class Broken(FakeSandbox):
+            def run(self, cmd, **options):
+                raise OSError("the daemon is gone")
+
+        self.assertTrue(bo.server_runs(Broken()))
+
+
+class TestTheOutputOfTheServer(unittest.TestCase):
+    def test_the_last_lines_of_the_log_come_back(self):
+        sbx = FakeSandbox(answers={"tail -n": Result(stdout="ImportError: no module torch\n")})
+        got = bo.server_output(sbx)
+        self.assertIn("ImportError: no module torch", got)
+        self.assertIn(bo.LOG_PATH, got)
+
+    def test_a_log_that_is_empty_says_so(self):
+        sbx = FakeSandbox(answers={"tail -n": Result(stdout="   \n")})
+        said = bo.server_output(sbx)
+        self.assertIn("wrote nothing", said)
+        # A server that the kernel stopped writes nothing, so the message
+        # must leave the reader with a next step.
+        self.assertIn("memory_mb", said)
+
+    def test_a_value_of_an_environment_variable_does_not_reach_the_text(self):
+        sbx = FakeSandbox(answers={"tail -n": Result(stdout="token=hf_abc123 refused\n")})
+        got = bo.server_output(sbx, {"hf_abc123"})
+        self.assertNotIn("hf_abc123", got)
+        self.assertIn("***", got)
+        self.assertIn("refused", got)
+
+    def test_a_log_that_cannot_be_read_says_why(self):
+        class Broken(FakeSandbox):
+            def run(self, cmd, **options):
+                raise OSError("the sandbox is gone")
+
+        self.assertIn("the sandbox is gone", bo.server_output(Broken()))
+
+    def test_only_the_end_of_a_very_long_log_comes_back(self):
+        sbx = FakeSandbox(answers={"tail -n": Result(stdout="x" * 9000 + "the last line")})
+        got = bo.server_output(sbx)
+        self.assertIn("the last line", got)
+        self.assertIn("the start is left out", got)
+        self.assertLess(len(got), 2600)
+
+
+class TestThePollsGetFurtherApart(unittest.TestCase):
+    """A poll that finds no server costs one exec of the helper, so a wait
+    that gets long polls less often."""
+
+    def test_the_first_polls_are_quick_and_the_last_one_repeats(self):
+        wait = bo.provider.delays((0.05, 0.2, 1.0))
+        self.assertEqual([next(wait) for _ in range(5)], [0.05, 0.2, 1.0, 1.0, 1.0])
+
+    def test_the_wait_never_polls_more_than_four_times_a_second(self):
+        """A poll opens a connection, and that is one exec of the helper and
+        two threads. 64 environments that start together make the cost real."""
+        self.assertGreaterEqual(min(bo.provider.POLL_DELAYS), 0.25)
+        self.assertEqual(max(bo.provider.POLL_DELAYS), bo.provider.POLL_DELAYS[-1])
+
+
+class TestTheOptionsOfStartContainer(unittest.TestCase):
+    """The provider refuses an option it does not know, rather than start a
+    sandbox that quietly differs from the one the caller asked for."""
+
+    def test_an_option_that_the_provider_does_not_know_is_refused(self):
+        with self.assertRaises(ValueError) as caught:
+            bo.BoxforkProvider(image="x").start_container(gpu=1, volumes={})
+        said = str(caught.exception)
+        self.assertIn("gpu", said)
+        self.assertIn("volumes", said)
+        self.assertIn("cmd", said, "the message names the options that it takes")
+
+    def test_env_is_not_an_option_and_the_message_says_where_they_go(self):
+        with self.assertRaises(ValueError) as caught:
+            bo.BoxforkProvider(image="x").start_container(env={"HF_TOKEN": "secret"})
+        said = str(caught.exception)
+        self.assertIn("env_vars", said)
+        self.assertNotIn("secret", said, "no message holds the value of a variable")
+
+    def test_a_provider_without_an_image_says_where_to_give_one(self):
+        with self.assertRaises(ValueError) as caught:
+            bo.BoxforkProvider().start_container()
+        self.assertIn("needs an image", str(caught.exception))
+
+    def test_a_port_that_is_not_a_port_is_refused_before_a_sandbox_starts(self):
+        for bad in (0, 65536, -1, "8000", True, 8000.0):
+            with self.subTest(port=bad):
+                with self.assertRaises(ValueError):
+                    bo.BoxforkProvider(port=bad)
+
+    def test_the_contract_of_openenv_needs_no_argument_of_start_container(self):
+        """A client of OpenEnv that owns the start calls start_container()
+        with no argument, and refuses a provider whose method needs one."""
+        signature = inspect.signature(bo.BoxforkProvider().start_container)
+        needed = [name for name, parameter in signature.parameters.items()
+                  if parameter.default is inspect.Parameter.empty
+                  and parameter.kind not in (inspect.Parameter.VAR_POSITIONAL,
+                                             inspect.Parameter.VAR_KEYWORD)]
+        self.assertEqual(needed, [])
+
+
+class TestTheProviderIsOneOfOpenenv(unittest.TestCase):
+    def test_the_provider_is_a_container_provider_of_openenv(self):
+        from openenv.core.containers.runtime.providers import ContainerProvider
+
+        self.assertTrue(issubclass(bo.BoxforkProvider, ContainerProvider))
+
+    def test_a_provider_with_no_sandbox_has_no_address_and_says_so(self):
+        provider = bo.BoxforkProvider(image="x")
+        for read in ("base_url", "sandbox", "sandbox_id"):
+            with self.subTest(read=read):
+                with self.assertRaises(RuntimeError):
+                    getattr(provider, read)
+
+    def test_stop_container_without_a_sandbox_does_nothing_and_raises_nothing(self):
+        provider = bo.BoxforkProvider(image="x")
+        provider.stop_container()
+        provider.stop_container()
+        provider.close()
+
+    def test_the_output_of_a_server_that_is_gone_says_so(self):
+        self.assertIn("gone with the sandbox", bo.BoxforkProvider(image="x").server_output())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,362 @@
+"""The provider against the test server of boxfork and a fake environment.
+
+The test server runs the real HTTP API of the daemon on an in-memory engine.
+That engine runs the real helper, so a port bridge goes through the true
+protocol of the helper and reaches a port of the machine that runs the
+tests. Thus these tests prove the forward, the wait for a server, and what
+the provider leaves behind, with no container engine.
+
+The sandboxes of that server are not isolated: a path is a path of this
+machine. These tests therefore give the command of the server as `cmd`.
+`test_command.py` proves the command that the provider reads from
+`openenv.yaml`.
+"""
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import time
+import unittest
+import urllib.error
+import urllib.parse
+import urllib.request
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "sdk", "python", "src"))
+
+import boxfork
+import boxfork_openenv as bo
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+FAKE_ENV = os.path.join(HERE, "fake_env.py")
+SERVER = None
+
+
+def setUpModule():
+    """Start the test server and point the SDK at it."""
+    global SERVER
+    binary = os.environ.get("BOXFORK_TESTSERVER") or os.path.join(
+        HERE, "..", "..", "..", "bin", "boxfork-testserver")
+    SERVER = subprocess.Popen([binary, "--gpus", "0"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    hello = json.loads(SERVER.stdout.readline())
+    os.environ["BOXFORK_URL"], os.environ["BOXFORK_API_KEY"] = hello["url"], hello["key"]
+
+
+def tearDownModule():
+    SERVER.stdin.close()
+    SERVER.wait(timeout=10)
+    SERVER.stdout.close()
+
+
+def free_port():
+    """A port of this machine that nothing listens on."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def get_json(url, timeout=30):
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(url, timeout=timeout) as answer:
+        return answer.status, json.loads(answer.read())
+
+
+def post_json(url, body=b"{}", timeout=30):
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    request = urllib.request.Request(url, data=body, method="POST",
+                                     headers={"Content-Type": "application/json"})
+    with opener.open(request, timeout=timeout) as answer:
+        return answer.status, json.loads(answer.read())
+
+
+def sandbox_ids():
+    return {info.id for info in boxfork.Sandbox.list()}
+
+
+def address_of(base_url):
+    """The host and the port of an address that the provider returned."""
+    parts = urllib.parse.urlsplit(base_url)
+    return parts.hostname, parts.port
+
+
+def fake_env_cmd(port, mode="ready"):
+    """The command that starts the fake environment on a port."""
+    return "exec %s -I %s %d %s" % (sys.executable, FAKE_ENV, port, mode)
+
+
+class Base(unittest.TestCase):
+    """Each test leaves no sandbox, whatever it proved."""
+
+    def setUp(self):
+        self.before = sandbox_ids()
+        self.addCleanup(self.nothing_is_left)
+
+    def nothing_is_left(self):
+        left = sandbox_ids() - self.before
+        for sandbox_id in left:
+            boxfork.Sandbox.connect(sandbox_id).kill()
+        self.assertEqual(left, set(), "the test left a sandbox")
+
+    def started(self, **options):
+        """A provider with a fake environment of its own, started and ready."""
+        provider, base_url = self.starting(**options)
+        provider.wait_for_ready(base_url, timeout_s=60)
+        return provider, base_url
+
+    def starting(self, mode="ready", **options):
+        """A provider with a fake environment of its own, started."""
+        port = options.pop("port", None) or free_port()
+        provider = bo.BoxforkProvider(image="python:3.12", cmd=fake_env_cmd(port, mode),
+                                      port=port, **options)
+        self.addCleanup(provider.stop_container)
+        self.env_port = port
+        return provider, provider.start_container()
+
+
+class TestTheForward(Base):
+    """The provider gives OpenEnv a local address that reaches the port of
+    the environment in the sandbox."""
+
+    def test_the_address_is_a_local_port_and_not_the_port_of_the_environment(self):
+        provider, base_url = self.started()
+        host, local_port = address_of(base_url)
+        self.assertEqual(host, "127.0.0.1", "nobody else on the network reaches the port")
+        self.assertEqual(base_url, provider.base_url)
+        self.assertNotEqual(local_port, self.env_port,
+                            "the local port is not the port inside the sandbox")
+
+    def test_reset_and_step_answer_through_the_forward(self):
+        provider, base_url = self.started()
+        status, body = post_json(base_url + "/reset")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["reward"], 0.0)
+        for _ in range(3):
+            status, body = post_json(base_url + "/step")
+            self.assertEqual(status, 200)
+            self.assertEqual(body["observation"]["message"], "echo")
+
+    def test_the_state_of_the_environment_answers_through_the_forward(self):
+        provider, base_url = self.started()
+        status, body = get_json(base_url + "/state")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["episode_id"], "e1")
+
+    def test_a_caller_can_ask_for_the_local_port(self):
+        want = free_port()
+        provider, base_url = self.started(local_port=want)
+        self.assertEqual(base_url, "http://127.0.0.1:%d" % want)
+
+    def test_the_local_port_is_gone_when_the_provider_stops(self):
+        provider, base_url = self.started()
+        address = address_of(base_url)
+        provider.stop_container()
+        with self.assertRaises(OSError):
+            socket.create_connection(address, timeout=5).close()
+
+
+class TestTheEnvironmentVariables(Base):
+    """A variable of the caller reaches the server of the environment, and
+    the request that creates the sandbox carries none of them."""
+
+    def test_a_variable_reaches_the_server_of_the_environment(self):
+        provider, base_url = self.started(env_vars={"OPENENV_TOKEN": "a-secret", "STAGE": "test"})
+        status, body = get_json(base_url + "/whoami")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["token"], "a-secret")
+        self.assertEqual(body["stage"], "test")
+
+    # The sandbox of the test server is not a container, so its engine does
+    # not give an exec the environment of a create. Thus a test here cannot
+    # show that the create carried no variable.
+    # `test_command.TestWhatTheCreateOfTheSandboxCarries` reads the request
+    # itself, and `scripts/proof/openenv.sh` 5 reads the environment of a
+    # sandbox on a real engine under gVisor.
+
+    def test_a_variable_of_the_caller_does_not_stop_a_pool_from_serving(self):
+        """The daemon never hands out a waiting sandbox for a create that
+        carries `env`. The provider puts the variables in the command of the
+        server, so a pool still serves the environment."""
+        self.addCleanup(self.remove_pools)
+        provider, base_url = self.started(pool=1, env_vars={"OPENENV_TOKEN": "a-secret"})
+        self.assertEqual(get_json(base_url + "/whoami")[1]["token"], "a-secret")
+        pool = boxfork.Pool.list()[0]
+        self.assertEqual(pool.image, provider.sandbox.info.image)
+        self.assertEqual(pool.cpus, provider.sandbox.info.cpus)
+        self.assertEqual(pool.memory_mb, provider.sandbox.info.memory_mb)
+        self.assertEqual(pool.network, provider.sandbox.info.network)
+
+    def remove_pools(self):
+        for pool in boxfork.Pool.list():
+            pool.delete()
+
+
+class TestTheWaitForTheEnvironment(Base):
+    """wait_for_ready returns on 200, and says why when it cannot."""
+
+    def test_the_wait_returns_when_health_answers_200(self):
+        port = free_port()
+        provider = bo.BoxforkProvider(image="python:3.12", cmd=fake_env_cmd(port), port=port)
+        self.addCleanup(provider.stop_container)
+        base_url = provider.start_container()
+        provider.wait_for_ready(base_url, timeout_s=60)
+        self.assertEqual(get_json(base_url + "/health")[1]["status"], "ok")
+
+    def test_a_server_that_never_becomes_ready_gives_a_timeout_with_its_output(self):
+        provider, base_url = self.starting("sick")
+        with self.assertRaises(TimeoutError) as caught:
+            provider.wait_for_ready(base_url, timeout_s=3)
+        said = str(caught.exception)
+        self.assertIn("did not answer 200", said)
+        self.assertIn(bo.LOG_PATH, said)
+        self.assertIn("the server of the environment started", said,
+                      "the failure must hold the last lines of the output of the server")
+
+    def test_a_server_that_stopped_is_reported_at_once_with_its_output(self):
+        port = free_port()
+        provider = bo.BoxforkProvider(
+            image="python:3.12", port=port,
+            cmd="echo 'ModuleNotFoundError: no module named torch' >&2; exit 1")
+        self.addCleanup(provider.stop_container)
+        base_url = provider.start_container()
+        began = time.monotonic()
+        with self.assertRaises(bo.ServerDied) as caught:
+            provider.wait_for_ready(base_url, timeout_s=60)
+        took = time.monotonic() - began
+        said = str(caught.exception)
+        self.assertIn("ModuleNotFoundError", said)
+        self.assertLess(took, 30, "a server that stopped must not wait out the whole timeout")
+        self.assertIsInstance(caught.exception, RuntimeError)
+
+    def test_the_value_of_a_variable_does_not_reach_a_failure(self):
+        port = free_port()
+        provider = bo.BoxforkProvider(
+            image="python:3.12", port=port, env_vars={"OPENENV_TOKEN": "hf_abc123"},
+            cmd="echo \"refused the token $OPENENV_TOKEN\" >&2; exit 1")
+        self.addCleanup(provider.stop_container)
+        base_url = provider.start_container()
+        with self.assertRaises(bo.ServerDied) as caught:
+            provider.wait_for_ready(base_url, timeout_s=60)
+        said = str(caught.exception)
+        self.assertIn("refused the token", said)
+        self.assertNotIn("hf_abc123", said)
+        self.assertIn("***", said)
+
+
+class TestWhatTheProviderLeaves(Base):
+    """A provider that stops, or that fails, leaves no sandbox."""
+
+    def test_stop_container_kills_the_sandbox(self):
+        provider, base_url = self.started()
+        sandbox_id = provider.sandbox_id
+        self.assertIn(sandbox_id, sandbox_ids())
+        provider.stop_container()
+        self.assertNotIn(sandbox_id, sandbox_ids())
+
+    def test_stop_container_a_second_time_changes_nothing(self):
+        provider, base_url = self.started()
+        provider.stop_container()
+        provider.stop_container()
+        provider.close()
+        with self.assertRaises(RuntimeError):
+            provider.base_url
+
+    def test_the_end_of_a_with_block_on_the_provider_kills_the_sandbox(self):
+        port = free_port()
+        with bo.BoxforkProvider(image="python:3.12", cmd=fake_env_cmd(port), port=port) as provider:
+            provider.start_container()
+            sandbox_id = provider.sandbox_id
+        self.assertNotIn(sandbox_id, sandbox_ids())
+
+    def test_an_exception_of_the_caller_in_a_with_block_leaves_no_sandbox(self):
+        port = free_port()
+        provider = bo.BoxforkProvider(image="python:3.12", cmd=fake_env_cmd(port), port=port)
+        sandbox_id = None
+        with self.assertRaises(ZeroDivisionError):
+            with provider:
+                provider.start_container()
+                sandbox_id = provider.sandbox_id
+                1 / 0
+        self.assertIsNotNone(sandbox_id)
+        self.assertNotIn(sandbox_id, sandbox_ids())
+
+    def test_a_start_that_fails_after_the_create_leaves_no_sandbox(self):
+        """A local port that is taken makes the forward fail, after the
+        provider created the sandbox and started the server. Nothing stays."""
+        taken = socket.create_server(("127.0.0.1", 0))
+        self.addCleanup(taken.close)
+        before = sandbox_ids()
+        port = free_port()
+        provider = bo.BoxforkProvider(image="python:3.12", cmd=fake_env_cmd(port), port=port,
+                                      local_port=taken.getsockname()[1])
+        with self.assertRaises(OSError):
+            provider.start_container()
+        self.assertEqual(sandbox_ids() - before, set())
+        with self.assertRaises(RuntimeError):
+            provider.sandbox
+
+    def test_a_second_start_is_refused_rather_than_leave_a_sandbox_running(self):
+        provider, base_url = self.started()
+        with self.assertRaises(RuntimeError) as caught:
+            provider.start_container(image="python:3.12")
+        self.assertIn("already has a sandbox", str(caught.exception))
+        # The first sandbox is still the one of the provider.
+        self.assertEqual(provider.base_url, base_url)
+
+    def test_a_provider_that_stopped_can_start_another_environment(self):
+        provider, first = self.started()
+        first_id = provider.sandbox_id
+        provider.stop_container()
+        port = free_port()
+        second = provider.start_container(cmd=fake_env_cmd(port), port=port)
+        self.addCleanup(provider.stop_container)
+        provider.wait_for_ready(second, timeout_s=60)
+        self.assertNotEqual(provider.sandbox_id, first_id)
+        self.assertEqual(get_json(second + "/health")[1]["status"], "ok")
+
+
+class TestThePool(Base):
+    """A pool of the image serves the create of the sandbox."""
+
+    def test_the_provider_asks_for_a_pool_of_the_kind_that_it_creates(self):
+        port = free_port()
+        provider = bo.BoxforkProvider(image="python:3.12", cmd=fake_env_cmd(port),
+                                      port=port, pool=1, memory_mb=512)
+        self.addCleanup(provider.stop_container)
+        self.addCleanup(self.remove_pools)
+        base_url = provider.start_container()
+        provider.wait_for_ready(base_url, timeout_s=60)
+        pools = boxfork.Pool.list()
+        self.assertEqual(len(pools), 1)
+        self.assertEqual(pools[0].image, "python:3.12")
+        self.assertEqual(pools[0].memory_mb, 512)
+        self.assertEqual(provider.sandbox.info.memory_mb, 512,
+                         "the sandbox must have the kind of the pool, or no pool serves it")
+
+    def test_pooled_sandboxes_keeps_sandboxes_of_one_image_started(self):
+        self.addCleanup(self.remove_pools)
+        pool = bo.pooled_sandboxes("python:3.12", 2).wait(timeout=60)
+        self.assertEqual(pool.size, 2)
+        self.assertEqual(pool.ready, 2)
+        self.assertEqual(pool.image, "python:3.12")
+
+    def test_a_pool_stays_when_the_provider_stops(self):
+        """A pool outlives one environment, so the provider never deletes
+        it. The trainer that made it deletes it."""
+        self.addCleanup(self.remove_pools)
+        port = free_port()
+        provider = bo.BoxforkProvider(image="python:3.12", cmd=fake_env_cmd(port),
+                                      port=port, pool=1)
+        self.addCleanup(provider.stop_container)
+        provider.start_container()
+        provider.stop_container()
+        self.assertEqual(len(boxfork.Pool.list()), 1)
+
+    def remove_pools(self):
+        for pool in boxfork.Pool.list():
+            pool.delete()
+
+
+if __name__ == "__main__":
+    unittest.main()
