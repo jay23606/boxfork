@@ -286,6 +286,38 @@ The gaps of [What is not protected](#what-is-not-protected) apply to a run as we
 Three of them matter most for an agent.
 These are one API key for all clients, the files of a snapshot, and the terminal of the person.
 
+## A port bridge
+
+A client with the API key opens a connection to a TCP port of a sandbox: `POST /v1/sandboxes/{id}/ports/{port}`.
+The daemon runs the helper's bridge command in the sandbox.
+The bytes pass through the input and the output of that process.
+[decisions.md](decisions.md#26-a-port-bridge-is-an-exec-of-the-helper-on-one-connection-with-raw-bytes) gives the design.
+
+What the bridge gives a holder of the API key:
+
+- **Any loopback port of any sandbox.** There is no list of permitted ports and no port of a sandbox that the daemon keeps back.
+  A program in a sandbox that listens on `127.0.0.1` is reached by each holder of the key.
+  A port that a program in a sandbox opened to talk to itself is reached in the same way.
+- **The bytes as they are.** The daemon reads nothing of the stream and changes nothing in it.
+  A client of a port thus speaks whatever the program in the sandbox speaks.
+
+What the bridge does not give:
+
+- **No other host.** The helper refuses an address and takes a port.
+  It dials `127.0.0.1` and then `::1`, so the bridge reaches the sandbox itself and nothing that the sandbox can reach.
+  `TestABridgeReachesOnlyTheLoopbackOfTheSandbox` in [internal/guest/bridge_test.go](../internal/guest/bridge_test.go) is the test.
+- **No port of the host.** The daemon publishes no port of a container, and the bridge opens no port of the machine that the daemon runs on.
+- **No way in without the key.** The route needs the API key, as every route does.
+
+**Caution:** `boxfork port-forward` with an address that is not the loopback of your machine gives the port of the sandbox to everybody who reaches that address.
+Such a client needs no API key: the local port is open to each of them.
+The command prints one warning line for such an address.
+Use the default, `127.0.0.1`, unless you mean to publish the port.
+
+The reach of a sandbox does not change.
+A sandbox that a client creates with `network: false` has no network.
+The bridge works there all the same: the loopback of a sandbox is there without a network.
+
 ## What comes back from a sandbox is not trusted
 
 `boxfork run --out <dir>` and `boxfork cp <sandbox>:<dir> <dir>` copy a directory of a sandbox to the machine of the person.
@@ -457,6 +489,9 @@ This list is as important as the lists above: each item is a gap that boxfork do
 - **Plain HTTP.** Without TLS on an address that is not loopback, a person on the network can read the key. The daemon only warns.
 - **Local users.** A user of the host who can use the engine socket can do all that the daemon can do.
   The environment variables of a sandbox are in the configuration of its container, and such a user can read them.
+- **Every loopback port of every sandbox.** A holder of the API key reaches each of them with a port bridge. See [A port bridge](#a-port-bridge).
+- **A forwarded port on an address of others.** `boxfork port-forward` on an address that is not your loopback hands the port of the sandbox to each client that reaches that address.
+  Such a client needs no API key.
 - **Snapshots.** A snapshot is an image on the engine, and it contains all files of the sandbox, also secrets that a command wrote to a file.
 - **Two daemons on one engine.** The second daemon removes the sandboxes of the first one, and no code refuses the second daemon.
 - **Images.** The daemon does not verify a signature of an image. It pulls the reference that the client gives.
@@ -483,6 +518,8 @@ This list is as important as the lists above: each item is a gap that boxfork do
   A job that a session left in the background carries the mark of that session for as long as it runs.
   Such a job is work that a user meant to leave running.
   A timeout on each sandbox is thus the one bound that always holds.
+
+  The same holds for the helper of a port bridge: it carries the mark of its bridge, and the daemon sends the hangup to it.
 
   A paused sandbox takes no command, so a hangup for one waits for the resume of that sandbox.
   Two limits come with that wait:

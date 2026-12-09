@@ -194,6 +194,8 @@ for info in Sandbox.list():
 | `resume()` | `None` | Resume a paused sandbox. |
 | `set_timeout(seconds)` | `None` | Make the sandbox end this number of seconds from now. `0` means never. |
 | `kill()` | `bool` | Kill the sandbox. `False` if the sandbox was gone before the call. |
+| `forward(port, local_port=0)` | `PortForward` | Listen on a local port and give each connection to a port in the sandbox. See [Ports](#ports). |
+| `open_port(port)` | `PortStream` | One connection to a port in the sandbox. See [Ports](#ports). |
 
 The parameters of `fork`:
 
@@ -372,6 +374,142 @@ if sbx.files.exists("/work/out/run.sh"):
 | `size` | `int` | The size in bytes. |
 | `mode` | `str` | The permission bits as octal text, for example `"0644"`. |
 | `modified_at` | `Optional[datetime]` | The time of the last change. |
+
+## Ports
+
+A program in a sandbox can serve a TCP port, and these two calls reach it.
+They are what an environment of OpenEnv needs: such an environment serves `reset`, `step` and `state` over HTTP and over a WebSocket on port 8000.
+
+The port is a port of the sandbox's own loopback, from 1 to 65535.
+A sandbox without a network has its loopback, so both calls work there.
+The daemon opens no network connection into a sandbox.
+The bytes pass through the helper.
+[http-api.md](http-api.md#post-v1sandboxesidportsport) gives the route, and [../security.md](../security.md#a-port-bridge) gives what the bridge allows.
+
+| Method | Returns | Meaning |
+|---|---|---|
+| `forward(port, local_port=0)` | `PortForward` | Listen on a local port and give each connection to `port` in the sandbox. |
+| `open_port(port)` | `PortStream` | One connection to `port` in the sandbox, with no local listener. |
+
+### `Sandbox.forward`
+
+`forward` gives you a local address.
+Anything that speaks to that address speaks to the port in the sandbox.
+A client of HTTP, a client of a WebSocket or a program of your own all work.
+
+```python
+import urllib.request
+
+with Sandbox.create("python:3.12-slim") as sbx:
+    sbx.run("nohup python3 -m http.server 8000 >/tmp/log 2>&1 &")
+    with sbx.forward(8000) as ports:
+        print(ports.url)                                  # http://127.0.0.1:52341
+        with urllib.request.urlopen(ports.url) as answer:
+            print(answer.status)
+```
+
+| Parameter | Type | Default | Meaning |
+|---|---|---|---|
+| `port` | `int` | Necessary | The port inside the sandbox, from 1 to 65535. |
+| `local_port` | `int` | `0` | The local port. `0` asks for a free one. |
+
+| Member | Type | Meaning |
+|---|---|---|
+| `address` | `Tuple[str, int]` | The local address, as `(host, port)`. |
+| `url` | `str` | The same address as `http://127.0.0.1:<port>`. |
+| `port` | `int` | The port inside the sandbox. |
+| `sandbox_id` | `str` | The sandbox. |
+| `last_error` | `Optional[BaseException]` | Why the last local connection got no bridge, or `None`. |
+| `close()` | `None` | Stop listening and end the connections that are open. |
+
+The rules of a forward:
+
+- It listens on `127.0.0.1` only. Nobody else on the network reaches the local port.
+- It takes connections in a thread of its own, so the call comes back as soon as the local port is open.
+- Each local connection it takes opens one connection to the port of the sandbox.
+- `close()`, and the end of a `with` block, stops the listener and ends each connection that is open.
+- The end of a local connection is the end of the input of the program in the sandbox. That program can still answer.
+- A local port that is taken makes `forward` raise `OSError`.
+
+A listener cannot raise into your code, so a connection that gets no bridge is closed and `last_error` says why.
+A port that nothing listens on in the sandbox is the usual reason: start the program first, and open the connection again.
+
+```python
+with sbx.forward(8000) as ports:
+    ...
+    if ports.last_error is not None:
+        print("a connection failed:", ports.last_error)
+```
+
+### `Sandbox.open_port`
+
+`open_port` gives one connection, for code that speaks the protocol of the port itself and wants no local listener.
+
+```python
+with sbx.open_port(8000) as stream:
+    stream.sendall(b"GET /state HTTP/1.0\r\n\r\n")
+    stream.end_input()
+    answer = b""
+    while True:
+        piece = stream.recv()
+        if not piece:
+            break
+        answer += piece
+```
+
+| Member | Returns | Meaning |
+|---|---|---|
+| `recv(size=65536)` | `bytes` | Up to `size` bytes of what the port sent. `b""` at its end. |
+| `sendall(data)` | `None` | Send every byte of `data` to the port. |
+| `end_input()` | `None` | Say that nothing more follows. The program can still answer. |
+| `close()` | `None` | End the connection. |
+| `raw` | `socket.socket` | The socket under the stream, for code that takes one. |
+
+A port that nothing listens on raises `APIError` with the code `port_closed`.
+The daemon answers that before it hands any connection over, so you never get a connection that answers nothing.
+A sandbox of a build before this route raises `APIError` with the code `helper_too_old`.
+Create such a sandbox again, or make it again from a snapshot of it.
+
+### Ports in the async client
+
+`AsyncSandbox` has the same two calls. `forward` gives an object to `await`, or to use in an `async with` block, as `AsyncSandbox.create` does.
+
+```python
+import asyncio
+from boxfork import AsyncSandbox
+
+async def main():
+    async with AsyncSandbox.create("python:3.12-slim") as sbx:
+        await sbx.run("nohup python3 -m http.server 8000 >/tmp/log 2>&1 &")
+        async with sbx.forward(8000) as ports:
+            print(ports.url)
+            reader, writer = (await sbx.open_port(8000)).raw
+            writer.write(b"GET / HTTP/1.0\r\n\r\n")
+            await writer.drain()
+            print(await reader.read(64))
+            writer.close()
+
+asyncio.run(main())
+```
+
+`AsyncPortForward` and `AsyncPortStream` have the members of their sync twins.
+The differences:
+
+- `recv`, `sendall` and `close` are coroutines. Use `await`.
+- `end_input()` is not a coroutine: it is one system call and nothing waits for its answer.
+- `raw` of `AsyncPortStream` is the reader and the writer of `asyncio`, as `(reader, writer)`.
+
+### Limits of the two calls
+
+- A bridge carries TCP. A port of UDP is not reached.
+- A bridge does not go through an HTTP proxy. A proxy that this machine names for the address of the daemon makes both calls raise `BoxforkError` that says so. The other calls of the SDK go through one.
+- A client that goes away without a word keeps the connection open.
+  The daemon finds such a client when it next writes to it.
+  For a port that sends nothing, the timeout of the sandbox ends the connection.
+- A connection takes a lease on the sandbox: it wakes a suspended sandbox, and it keeps the sandbox from a suspension while it is open.
+  The timeout of the sandbox still ends it, and a kill or a reset ends it.
+- One sandbox takes many connections at the same time. Each is one exec of the engine, about 10 ms.
+- A control service and a cluster on Kubernetes refuse both calls with `APIError` and the code `unsupported`.
 
 ## `SandboxInfo`
 
@@ -634,6 +772,7 @@ The async client has the calls of the sync client for `asyncio`. Use it to contr
 | `Snapshot` | `AsyncSnapshot` |
 | `Volume` | `AsyncVolume` |
 | `Pool` | `AsyncPool` |
+| `PortForward`, `PortStream` | `AsyncPortForward`, `AsyncPortStream` |
 | `boxfork.gpus`, `boxfork.host_info` | `boxfork.aio.gpus`, `boxfork.aio.host_info` |
 | `sbx.commands`, `sbx.files` | `sbx.commands`, `sbx.files`, with the same methods |
 

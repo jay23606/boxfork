@@ -111,7 +111,7 @@ Thus a request that stops also stops a start that the engine does not complete. 
 
 ### The hello
 
-The helper in `serve` mode first writes one `FrameHello` frame with command number 0. The payload is `{"version":"2"}` (`guest.Version`).
+The helper in `serve` mode first writes one `FrameHello` frame with command number 0. The payload is `{"version":"4"}` (`guest.Version`).
 The daemon does not compare the version. It only makes sure that the payload is JSON.
 
 ### A helper of an earlier build

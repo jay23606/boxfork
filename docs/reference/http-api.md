@@ -30,6 +30,7 @@ Source:
 | `POST /v1/sandboxes/{id}/timeout` | Set a new timeout. |
 | `POST /v1/sandboxes/{id}/exec` | Run a command. |
 | `POST /v1/sandboxes/{id}/shell` | Open a terminal in a sandbox. |
+| `POST /v1/sandboxes/{id}/ports/{port}` | Open a connection to a port of a sandbox. |
 | `GET /v1/sandboxes/{id}/files` | Download a file. |
 | `PUT /v1/sandboxes/{id}/files` | Upload a file. |
 | `DELETE /v1/sandboxes/{id}/files` | Remove a file or a directory. |
@@ -135,6 +136,8 @@ An error answer has a status code of 400 or more and this body:
 | `sandbox_paused` | 409 | The sandbox is paused. Resume it first. |
 | `sandbox_reset` | 409 | A reset of the sandbox stopped the command or the file operation. The sandbox now has the files of the snapshot. Send the request again if necessary. |
 | `sandbox_stuck` | 409 | The sandbox is suspended and the daemon cannot wake it. The message tells you what to change. |
+| `helper_too_old` | 409 | The sandbox carries a helper of a build before the operation. Make the sandbox again. |
+| `port_closed` | 502 | Nothing in the sandbox listens on the port of the request. |
 | `already_exists` | 409 | A volume with that name exists. |
 | `in_use` | 409 | A sandbox or a pool uses the snapshot or the volume. |
 | `gpu_unavailable` | 409 | The host cannot give the GPUs that the request asks for. The message tells you why. |
@@ -786,6 +789,122 @@ Two clients of the project speak the frames, and each is a short read:
 - The Go client, `client.Shell`. [internal/client/shell.go](../../internal/client/shell.go) writes and reads the frames.
 
 The Python SDK and the TypeScript SDK do not have this route yet.
+
+## Ports
+
+### `POST /v1/sandboxes/{id}/ports/{port}`
+
+Open a connection to a TCP port of a sandbox.
+Use this route for a program in the sandbox that serves a port, such as an HTTP server or a WebSocket server.
+Use [`POST /v1/sandboxes/{id}/exec`](#post-v1sandboxesidexec) for a command that runs and ends.
+
+`{port}` is a whole number from 1 to 65535.
+It is a port of the sandbox's own loopback, `127.0.0.1` or `::1`.
+The bridge reaches a port of the sandbox. It is not a way into the networks that the sandbox can reach.
+
+A connection is two streams that last, not a request and an answer.
+On success the daemon answers `101 Switching Protocols`, and the connection then carries the bytes of that port in both directions.
+There are no frames: each byte of the connection is a byte of the port.
+
+Send these headers with the request:
+
+| Header | Value |
+|---|---|
+| `Connection` | `Upgrade` |
+| `Upgrade` | `boxfork-port` |
+
+The daemon reads the two headers as the HTTP rules have them: the case does not matter, and `Connection` can carry more tokens.
+A request without them gets 400 with the code `upgrade_required`, and the daemon starts nothing in the sandbox.
+
+The route has no options, so the request body is empty.
+A body with a field in it gets 400 with the code `invalid_request`.
+
+#### What the connection carries
+
+The connection is the connection to the port, and nothing is added to it:
+
+- What the client sends goes to the port in the sandbox, byte for byte.
+- What the program in the sandbox sends comes back, byte for byte.
+- The end of what the client sends is the end of the input of the program. That program can still answer.
+  A client says it with `shutdown` of the write side of its own connection.
+- The end of what the program sends ends the connection. The daemon closes the write side first, so the last bytes of the port reach the client.
+
+The error output of the helper does not go into the stream.
+The daemon writes it to its log, up to 4 KiB.
+
+#### Why it answers before the upgrade
+
+The daemon asks the sandbox to open the connection first, and it answers `101` only after the sandbox says that the port is open.
+Thus a client that asks for a port with nothing on it reads an error with a code.
+A daemon that answers `101` first hands over a connection and then closes it without a word.
+
+#### The rules of the sandbox
+
+A connection takes a lease on the sandbox, as a command and a terminal session do:
+
+- It wakes a suspended sandbox.
+- It keeps the sandbox from a suspension while it is open.
+  The idle time of the sandbox starts again when it ends.
+- The timeout of the sandbox still ends it.
+- A kill or a reset of the sandbox ends it.
+- One sandbox can have many connections at the same time, to one port or to several.
+
+#### Errors
+
+The daemon answers an error before the upgrade, as an ordinary error with a status code and a code:
+
+| Status | Code | Reason |
+|---|---|---|
+| 400 | `upgrade_required` | The request does not carry the two headers of the upgrade. The daemon starts nothing. |
+| 400 | `invalid_request` | `{port}` is not a whole number from 1 to 65535, or the body has a field in it. The daemon starts nothing. |
+| 401 | `unauthorized` | The API key is absent or wrong. |
+| 404 | `sandbox_not_found` | No sandbox has that id. |
+| 409 | `sandbox_paused` | The sandbox is paused. Resume it first. |
+| 409 | `helper_too_old` | The sandbox carries a helper of a build before this route. Create the sandbox again, or make it again from a snapshot of it. |
+| 502 | `port_closed` | Nothing in the sandbox listens on that port. The message gives what the sandbox said. Start the program that serves the port, and then open the bridge again. |
+| 501 | `unsupported` | This engine holds no connection that lasts into a sandbox. Kubernetes answers this. |
+| 503 | `daemon_stopping` | The daemon stops. It ends the connections that it has, so it opens no new one. The sandboxes keep running. |
+
+A control service also answers 501 with `unsupported`: open the connection on the daemon of the cluster of the sandbox.
+See [Through a control service](#through-a-control-service).
+
+#### Clients
+
+`curl` cannot drive this route: it sends a request and reads an answer, and a connection to a port is neither.
+These clients of the project speak it, and each is a short read:
+
+- The CLI, `boxfork port-forward`. [cmd/boxfork/portforward.go](../../cmd/boxfork/portforward.go) is the whole command.
+- The Python SDK, `Sandbox.forward` and `Sandbox.open_port`. See [python-sdk.md](python-sdk.md#ports).
+- The Go client, `client.Bridge`. [internal/client/ports.go](../../internal/client/ports.go) opens the connection.
+
+The TypeScript SDK does not have this route yet.
+
+#### Example
+
+This is the request and the answer of the upgrade. The bytes of the port follow the empty line, in both directions.
+
+```text
+POST /v1/sandboxes/sbx_7f3a/ports/8000 HTTP/1.1
+Host: 127.0.0.1:7070
+Authorization: Bearer abx_...
+Connection: Upgrade
+Upgrade: boxfork-port
+Content-Length: 0
+
+HTTP/1.1 101 Switching Protocols
+Upgrade: boxfork-port
+Connection: Upgrade
+
+```
+
+#### Limits
+
+- A client that goes away without a word keeps the connection open.
+  The daemon finds such a client when it next writes to it, which is the first thing the port sends after that.
+  Where the port sends nothing, the timeout of the sandbox is what ends the connection.
+  A terminal session has the same limit; [decisions.md](../decisions.md#26-a-port-bridge-is-an-exec-of-the-helper-on-one-connection-with-raw-bytes) gives the reason.
+- A program in the sandbox that keeps its connection open after the end of its input keeps the bridge open as well.
+- The bridge carries TCP only. A port of UDP is not reached.
 
 ## Files
 

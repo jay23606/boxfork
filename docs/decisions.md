@@ -34,6 +34,7 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 23 | Releases on GitHub Releases and GHCR, attested with the artifact attestations of GitHub | Accepted on 6 December 2026. No release is published yet. |
 | 24 | A terminal session is an exec of the engine on a terminal, over one upgraded connection with frames | Accepted on 7 December 2026. On a daemon only. |
 | 25 | One command puts an agent in a sandbox: a CLI feature, a snapshot as its cache, and the key only in the session | Accepted on 8 December 2026 |
+| 26 | A port bridge is an exec of the helper on one connection with raw bytes | Accepted on 8 December 2026. On a daemon only. |
 
 ## 1. Sandboxes for agents first, open source, on your own machine
 
@@ -903,3 +904,91 @@ The question is where that one command belongs, and what it is permitted to keep
   `boxfork exec` shows a command and its status to the person already.
 - `--out` by default, or `--rm` by default. Not selected: the first writes to the directory of the person without a word, and the second destroys the work.
 - An image for each agent, built by the project. Not selected: a build tool, a registry and a release of each image, for what one setup line does.
+
+## 26. A port bridge is an exec of the helper on one connection with raw bytes
+
+**Context.** boxfork is a provider of OpenEnv for reinforcement learning.
+An environment of OpenEnv is a container image that serves `reset`, `step` and `state` over HTTP and over a WebSocket on port 8000.
+A trainer must reach that port.
+
+Decision 5 says that the daemon opens no network connection into a sandbox.
+Thus nothing outside a sandbox reached a port inside one.
+Decision 24 made a terminal session, which is the closest relative: one exec of the engine over one upgraded connection.
+
+**Decision.**
+
+- The helper gets the command `guest bridge <port>`.
+  It dials the sandbox's own loopback, `127.0.0.1` and then `::1`, and copies bytes both ways between that connection and its own input and output.
+  It answers one line first, `OK` or `ERR <reason>`.
+  `Version` of the helper is now 4.
+- Only a port. The helper refuses an address. A client that names a host reaches whatever the sandbox reaches, with the API key alone.
+- The daemon runs that command with `Engine.ExecPipes`, the exec without a terminal, and splices the exec's input and output to the connection of the client.
+  A port bridge and a terminal session are the two kinds of session.
+  Each is one exec, one lease on the sandbox, and one mark that the hangup ends it by.
+  `Manager.openSession` in [../internal/sandbox/shell.go](../internal/sandbox/shell.go) is the part they share.
+- The route is `POST /v1/sandboxes/{id}/ports/{port}`.
+  It answers `101 Switching Protocols` with `Upgrade: boxfork-port`, and the connection then carries the bytes of the port in both directions.
+- Raw bytes, with no frames.
+- The daemon reads the answer line of the helper before it answers `101`.
+  A port that nothing listens on is thus 502 with the code `port_closed`, before the upgrade.
+  A sandbox with a helper of an earlier build is 409 with the code `helper_too_old`, which says to make the sandbox again.
+- The bridge follows the rules of a session.
+  It wakes a suspended sandbox, and it keeps the sandbox from a suspension while it is open.
+  The timeout of the sandbox ends it, and a kill or a reset ends it.
+  One sandbox takes many bridges at the same time.
+- A control service and a cluster on Kubernetes refuse the route with the code `unsupported`, as they refuse a terminal session.
+- The CLI has `boxfork port-forward`. The Python SDK has `Sandbox.forward` and `Sandbox.open_port`, in both clients.
+
+**Reason.**
+
+- **The helper, not a port of the engine.** The engine can publish a port of a container to the host.
+  That opens a port of the machine for each sandbox, which decision 5 keeps closed.
+  It also needs the number of the port at the moment the container is created.
+  The helper needs nothing of the kind: the bridge is one more exec, as every other operation is.
+- **Raw bytes, not frames.** A terminal session carries more than the terminal: the size goes up it and the exit status comes down it, so it has frames.
+  A bridge carries one thing, and there is no size and no status.
+  A client of a port speaks HTTP, a WebSocket or a protocol of its own, so each byte must arrive as it is.
+  Frames also make every client of the route write and read them, and a program that speaks HTTP alone cannot.
+- **The answer line before the upgrade.** A port with nothing on it is the first mistake that a user makes: the program in the sandbox is not started yet.
+  An answer with a code says that. A connection that is handed over and closed says nothing, and the client cannot tell it from a program that answered nothing.
+- **One command of the helper, not the existing `dial`.** `guest dial` takes a host and a port, and it has no half-close.
+  The network checks of Kubernetes use it, and the protocol of the helper must stay compatible (see [../CONTRIBUTING.md](../CONTRIBUTING.md#the-protocol-of-the-helper)).
+- **No path for a helper of an earlier build.** The hangup of decision 24 has one, a line of shell.
+  A bridge has nothing of the kind: `nc` and `socat` are not in an image, and a line of shell carries no bytes.
+  So the answer says to make the sandbox again, which gives it the helper of this build.
+- **A lease, not a rule of its own.** The rules of a command are already in the lease.
+- **The local listener in the SDK, not in the daemon.** `Sandbox.forward` listens on 127.0.0.1 of the machine of the client.
+  A listener in the daemon is a port of the host for each sandbox, which is what decision 5 refuses.
+
+**Cost.**
+
+- **Half-close in one direction only, in the end.** The end of the input of the client is the end of the input of the program in the sandbox.
+  That program can still answer.
+  The end of what the program sends ends the whole bridge, and with it the other direction.
+  A program that closes its write side and reads on does not get what the client sends after that.
+  A client that is gone is the reason: the daemon then has nothing to put the bytes of the port into.
+- **A client that goes away is not seen at once.** A close and a half-close of a TCP connection are the same thing to the side that reads: both are the end of the stream.
+  So the daemon reads the end of the client's input as the end of an input, and the bridge stays open for the answer.
+  The daemon finds a client that is really gone when it next writes to it, which is the first thing the port sends after it.
+  Where the port sends nothing, the timeout of the sandbox ends the bridge.
+  Decision 24 records the same limit for a terminal session.
+- **The helper of a bridge needs the hangup.** The helper waits in its read of the port, so the end of the daemon's stream does not always end it.
+  The daemon sends `SIGHUP` to the mark of the bridge, as it does for a terminal session.
+- **TCP only.** A port of UDP is not reached. OpenEnv needs none.
+- **One exec for each connection.** A trainer that opens one connection for each step pays one exec for each step, about 10 ms.
+  A client that keeps its connection open pays it once.
+- **The route is not a request and an answer.** `curl` cannot drive it, and a proxy in front of the daemon must pass an upgrade through.
+  A control service cannot carry it.
+- **A bridge of the Python SDK does not go through an HTTP proxy.** A proxy named for the address of the daemon is refused with a message that says so.
+  The other calls of the SDK go through one.
+- **Anybody with the API key reaches any loopback port of any sandbox.**
+  [security.md](security.md#a-port-bridge) gives what that means.
+
+**Other choices.**
+
+- A port of the container, published by the engine. Not selected: see the reason above.
+- Frames, as a terminal session has. Not selected: see the reason above.
+- A WebSocket for the route. Not selected: the project has no dependency outside the standard library (decision 3), and the clients of a port speak their own protocol already.
+- `guest dial` with a half-close added. Not selected: the protocol of the helper must stay compatible.
+- A route for each byte, such as a request that sends and reads. Not selected: a port is a stream, and a request for each piece gives no order and no end of input.
+- A listener in the daemon, as `docker run -p` makes one. Not selected: see the reason above.
