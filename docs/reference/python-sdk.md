@@ -455,9 +455,12 @@ The rules of a forward:
 - The end of a local connection is the end of the input of the program in the sandbox. That program can still answer.
   The sync client does this over an HTTPS daemon as well: the write side of the socket under TLS is what ends.
   The async client does not pass it on over HTTPS; see [Ports in the async client](#ports-in-the-async-client).
-- A bridge that the sandbox ended reaches the local client as a **reset** of its connection, and not as the end of its stream.
+- A bridge that did not end on its own reaches the local client as a **reset**, and not as the end of its stream.
   Thus a client that reads an answer to the end of a stream does not read a part of it as the whole of it.
   `last_error` then holds `BridgeCut`.
+  [http-api.md](http-api.md#how-the-connection-ends) gives the ends that this covers, and the one end that it does not.
+- `close()` ends each local connection with the end of its stream and not with a reset.
+  You asked for the close, and a reset drops the bytes that the local client did not read yet.
 - A local port that is taken makes `forward` raise `OSError`.
 
 A listener cannot raise into your code, so a connection that gets no bridge is closed and `last_error` says why.
@@ -508,8 +511,15 @@ The async client raises over HTTPS; see [Ports in the async client](#ports-in-th
 
 `recv` gives `b""` at the end of the stream of the program in the sandbox.
 That is the one end which means that the answer is whole.
-A bridge that the sandbox ended raises `BridgeCut` instead: the sandbox was killed or reset, it reached its timeout, or the daemon stopped.
+A bridge that did not end on its own raises `BridgeCut` instead.
+The sandbox was killed or reset, it reached its timeout, the daemon stopped, or the program in the sandbox reset its connection.
 A client that reads an answer to the end of a stream must read the two ends apart.
+
+One end is outside this rule: a daemon that `SIGKILL` or a crash of its machine ends.
+Such a daemon resets nothing, and the system closes its connections.
+Over HTTP `recv` then gives `b""`, as it does for a whole answer.
+Over HTTPS the sync client raises `BridgeCut`, because the goodbye of TLS is absent.
+The async client gives `b""` there as well: `asyncio` reads a TLS stream that ends without the goodbye as an ordinary end.
 
 ```python
 from boxfork import BridgeCut

@@ -722,6 +722,10 @@ What the command does with each connection:
 - It copies the bytes in both directions, and it changes nothing in them.
 - The end of what the local client sends is the end of the input of the program in the sandbox. That program can still answer.
 - The end of what the program sends ends the local connection.
+- A bridge that did not end on its own gives the local connection a **reset**.
+  The reason goes on the standard error.
+  Thus a local client that reads to the end of a stream does not read a part of an answer as the whole of it.
+  See [http-api.md](http-api.md#how-the-connection-ends) for the ends that this covers.
 
 `Ctrl-C` and `SIGTERM` end the command. It stops listening, ends the connections that are open, and waits for them.
 

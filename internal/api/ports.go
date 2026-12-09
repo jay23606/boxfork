@@ -11,6 +11,7 @@ import (
 	"os"
 	"strconv"
 	"sync/atomic"
+	"time"
 
 	"boxfork/internal/sandbox"
 )
@@ -44,6 +45,11 @@ const PortUpgrade = "boxfork-port"
 // portPiece is how much of the bytes of the port the daemon carries at one
 // time. It is the size that a session reads with as well.
 const portPiece = 32 << 10
+
+// portExitWait bounds the read of the helper's exit status. The output of
+// the helper ended, so its process is ending and the engine answers at
+// once; this is the bound for an engine that does not answer at all.
+const portExitWait = 5 * time.Second
 
 // portOf reads the port from the path. It is the port of a TCP connection
 // and nothing else: the daemon starts nothing for a value that no port can
@@ -145,11 +151,17 @@ func (s *Server) port(w http.ResponseWriter, r *http.Request) error {
 		// read what it has as a whole answer.
 		s.Log.Info("a port bridge ended without the port", "id", id, "port", port, "reason", why)
 		s.resetStream(conn, id, port)
-	case errors.Is(rerr, io.EOF):
+	case errors.Is(rerr, io.EOF) && s.portEndedWell(ctx, id, port, b):
 		// The program in the sandbox closed its side, and the helper left
 		// with it. The client gets the end of the connection in an order
 		// that is not a reset, so the last bytes of the port reach it.
 		s.endStream(conn, b, reader)
+	case errors.Is(rerr, io.EOF):
+		// The output of the helper ended, but not because the program
+		// closed its side: it reset its connection, the helper was killed
+		// inside the sandbox, or the container went. What the client has is
+		// not a whole answer.
+		s.resetStream(conn, id, port)
 	default:
 		// The stream of the helper did not end: it stopped in the middle,
 		// so what the client has is not a whole answer either. The helper
@@ -164,6 +176,37 @@ func (s *Server) port(w http.ResponseWriter, r *http.Request) error {
 		s.Log.Info("the helper of a port bridge wrote to its error output", "id", id, "port", port, "message", msg)
 	}
 	return nil
+}
+
+// portEndedWell says whether the end of the helper's output is the end of
+// the stream of the program in the sandbox.
+//
+// The exit status of the helper is what says it. The record of the sandbox
+// says nothing about these ends, because the daemon made none of them: a
+// program that reset its connection, a helper that was killed inside the
+// sandbox by the memory killer or by a signal, and a container that died by
+// itself all end the output of the helper while the sandbox is a sandbox
+// that runs. The helper ends with 0 for one thing only, which is the end of
+// the port's own stream, so a status of 0 is the signal and every other
+// status is a bridge that did not end on its own.
+//
+// A status that cannot be read is not an ordinary end either: the daemon
+// cannot say that the answer is whole, so it says the other thing.
+func (s *Server) portEndedWell(ctx context.Context, id string, port int, b *sandbox.Bridge) bool {
+	wctx, cancel := context.WithTimeout(ctx, portExitWait)
+	defer cancel()
+	status, err := b.Status(wctx)
+	switch {
+	case err != nil:
+		s.Log.Info("the exit status of the helper of a port bridge could not be read",
+			"id", id, "port", port, "error", err)
+		return false
+	case status != 0:
+		s.Log.Info("the helper of a port bridge ended with a status of its own",
+			"id", id, "port", port, "status", status)
+		return false
+	}
+	return true
 }
 
 // pump gives the bytes of the port to the client. It gives the error that

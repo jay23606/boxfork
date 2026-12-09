@@ -283,6 +283,17 @@ func (b *Bridge) EndInput() error { return b.sh.EndInput() }
 // the reading.
 func (b *Bridge) Ended(rerr error) error { return b.sh.Ended(rerr) }
 
+// Status gives the exit status of the helper. The caller asks for it once
+// the output of the helper ended, which is when its process is ending.
+//
+// 0 is the one status that says that the program in the sandbox closed its
+// side and that every byte of its answer is out: the helper ends with 0 for
+// nothing else. Any other status is an end that the program did not make.
+// The program reset its connection, the helper was killed inside the
+// sandbox, or the container went: in each of those the record of the
+// sandbox says nothing, because the daemon ended none of them.
+func (b *Bridge) Status(ctx context.Context) (int, error) { return b.sh.Wait(ctx) }
+
 // HangUp ends what the bridge left running in the sandbox. The caller calls
 // it when the bridge ended and the helper in the sandbox did not: the
 // client went away.

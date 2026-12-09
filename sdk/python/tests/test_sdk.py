@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -1327,6 +1328,20 @@ def _a_part_then_silence(conn):
         pass
 
 
+def _a_part_then_a_reset(release):
+    """A program that sends a part of an answer and then resets its
+    connection, as a program that crashes with its input unread does.
+
+    The reset waits for ``release``: a reset drops what the other side did
+    not read yet, and the part must reach the client first.
+    """
+    def serve(conn):
+        conn.sendall(_PART)
+        release.wait(60)
+        conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    return serve
+
+
 def _page(conn):
     """An HTTP answer, as a program in a sandbox gives one."""
     head = b""
@@ -1730,6 +1745,25 @@ class TestPorts(Base):
                     break
                 time.sleep(0.02)
             self.assertIsInstance(f.last_error, BridgeCut)
+
+    def test_a_program_that_resets_its_connection_is_not_an_ordinary_end(self):
+        """The program did not close its side, so the answer is not whole.
+
+        Over a connection of its own a client of such a program reads a
+        reset. Through a bridge it must read the same thing, and not the
+        end of the stream, which says that every byte arrived.
+        """
+        release = threading.Event()
+        self.addCleanup(release.set)
+        crashes = InTheSandbox(self, _a_part_then_a_reset(release))
+        with self.Sandbox.create() as sbx:
+            with sbx.open_port(crashes.port) as stream:
+                got = b""
+                while len(got) < len(_PART):
+                    got += stream.recv()
+                release.set()
+                with self.assertRaises(BridgeCut):
+                    answer_of(self, stream)
 
     def test_a_bridge_that_the_sandbox_ended_over_https_is_an_error(self):
         """The daemon serves TLS, and the kind of end still arrives.

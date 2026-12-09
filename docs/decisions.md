@@ -941,8 +941,15 @@ Decision 24 made a terminal session, which is the closest relative: one exec of 
 - **The way the connection ends says whether the answer is whole.**
   An ordinary end of the stream means that the program in the sandbox closed its side.
   A reset means that the bridge did not end on its own.
-  Five ends give it: a kill, a reset, the timeout of the sandbox, a daemon that stopped, and a cut stream.
+  Six ends give it: a kill, a reset, the timeout of the sandbox, a daemon that stopped, a cut stream.
+  A helper that did not end with the status 0 is the sixth.
   The daemon sets `SetLinger(0)` on the connection it hands over and closes it for those ends.
+- **The exit status of the helper decides between the two ends.**
+  The helper ends with 0 only where the program in the sandbox closed its side of the connection to the port.
+  A program that reset its connection gives another status, and so do a killed helper and a container that died.
+  The record of the sandbox says nothing about those three: the daemon ended none of them.
+  So the daemon reads the status, with a bound of 5 seconds, before it ends a bridge in the ordinary way.
+  A status that does not arrive is a reset as well.
 - **Over HTTPS the goodbye of TLS is the mark of an ordinary end.**
   An ordinary end sends it, with `tls.Conn.CloseWrite`.
   A reset closes the connection under TLS and sends none: a close of the connection of TLS itself sends one first.

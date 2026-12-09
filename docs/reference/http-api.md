@@ -846,12 +846,30 @@ There are two ways, and a client must read them apart:
 | An ordinary end of the stream | The program in the sandbox closed its side of the connection. Every byte of its answer arrived. |
 | A reset | The bridge did not end on its own. What arrived is not a whole answer. |
 
-The daemon resets the connection for four ends:
+The daemon resets the connection for five ends:
 
 - A sandbox that was killed or reset.
 - A sandbox that reached its timeout.
 - A daemon that stopped.
 - A stream of the helper that was cut short.
+- A helper that did not end with the exit status 0.
+
+The exit status is how the daemon knows the first end from the last one.
+The helper ends with 0 for one thing only: the program in the sandbox closed its side of the connection to the port.
+A program that reset its connection gives another status.
+A helper that a signal killed inside the sandbox, and a container that died by itself, give one as well.
+The record of the sandbox says nothing about those three, because the daemon ended none of them.
+
+So the daemon reads the status before it ends a bridge in the ordinary way.
+It gives the engine 5 seconds for the status.
+A status that does not arrive is not an ordinary end either.
+
+**What an ordinary end does not promise.**
+A daemon that is killed outright, with `SIGKILL` or by a crash of the machine, resets nothing.
+The system closes its connections, and a client of HTTP then reads the end of its stream.
+A closed connection of TCP holds nothing that tells that end from the end of a whole answer.
+Over HTTPS the goodbye of TLS is absent, so a client that reads the TLS stream strictly reads a reset.
+The sync client of the Python SDK is such a client.
 
 Over HTTPS the two ends are the two ends of the TLS stream:
 
