@@ -1277,8 +1277,8 @@ class InTheSandbox:
     engine of that server runs the helper in its own process, on this
     machine, so a port of this machine is a port of the sandbox."""
 
-    def __init__(self, test, serve):
-        self._sock = socket.create_server(("127.0.0.1", 0))
+    def __init__(self, test, serve, port=0):
+        self._sock = socket.create_server(("127.0.0.1", port))
         self.port = self._sock.getsockname()[1]
         self._serve = serve
         test.addCleanup(self._sock.close)
@@ -1421,6 +1421,33 @@ class TestPorts(Base):
             # The forward is closed, so the local port is gone with it.
             with self.assertRaises(OSError):
                 socket.create_connection(address, timeout=5).close()
+
+    def test_last_error_says_what_happened_to_the_last_connection(self):
+        """A connection that gets its bridge clears it.
+
+        A caller must be able to tell a failure that is now from one that
+        is over: a forward that kept the first failure for its whole life
+        says nothing about the connection the caller is asking about.
+        """
+        port = free_port()
+        with self.Sandbox.create() as sbx:
+            with sbx.forward(port) as f:
+                # Nothing listens on the port yet, so this connection gets
+                # no bridge.
+                with socket.create_connection(f.address, timeout=30) as sock:
+                    sock.settimeout(30)
+                    self.assertEqual(sock.recv(16), b"")
+                for _ in range(500):
+                    if f.last_error is not None:
+                        break
+                    time.sleep(0.02)
+                self.assertIsInstance(f.last_error, APIError)
+                self.assertEqual(f.last_error.code, "port_closed")
+                # The program starts, and the next connection gets a bridge.
+                InTheSandbox(self, _page, port)
+                with urllib.request.urlopen(f.url + "/page", timeout=60) as answer:
+                    self.assertEqual(answer.read(), b"hello from the sandbox")
+                self.assertIsNone(f.last_error, "last_error kept a failure that is over")
 
     def test_a_forward_closes_while_a_local_connection_is_open(self):
         """A keep-alive client and a WebSocket hold their connection open.
@@ -1695,6 +1722,48 @@ class TestPorts(Base):
             finally:
                 for stream in streams:
                     stream.close()
+
+
+class TestPortsOfTheSyncClient(Base):
+    """What only the client with threads of its own can meet.
+
+    This class is not in CONTRACT: the async client carries each
+    connection in a task of an event loop, and there is no thread to
+    start.
+    """
+
+    def test_a_connection_whose_worker_cannot_start_is_closed_and_said(self):
+        """A machine at its limit of threads cannot carry a connection.
+
+        The local client then learns from the closed connection,
+        last_error says why, and close() comes back: it must be safe
+        whatever state a worker is in, and a thread that never started
+        cannot be joined.
+        """
+        echo = InTheSandbox(self, _echo)
+        started = threading.Thread.start
+
+        def refuse(worker):
+            if worker.name == "boxfork-bridge":
+                raise RuntimeError("can't start new thread")
+            started(worker)
+
+        with self.Sandbox.create() as sbx:
+            f = sbx.forward(echo.port)
+            with mock.patch.object(threading.Thread, "start", refuse):
+                with socket.create_connection(f.address, timeout=30) as sock:
+                    sock.settimeout(20)
+                    self.assertEqual(sock.recv(16), b"",
+                                     "a worker that could not start carried the connection")
+                for _ in range(500):
+                    if f.last_error is not None:
+                        break
+                    time.sleep(0.02)
+            self.assertIsInstance(f.last_error, RuntimeError)
+            # It must not raise on the worker that never started.
+            f.close()
+            with self.assertRaises(OSError):
+                socket.create_connection(f.address, timeout=5).close()
 
 
 class TestTransport(Base):

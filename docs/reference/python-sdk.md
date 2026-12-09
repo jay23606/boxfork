@@ -442,7 +442,7 @@ def wait_for_port(sbx, port, seconds=30):
 | `url` | `str` | The same address as `http://127.0.0.1:<port>`. |
 | `port` | `int` | The port inside the sandbox. |
 | `sandbox_id` | `str` | The sandbox. |
-| `last_error` | `Optional[BaseException]` | Why the last local connection got no bridge, or `None`. |
+| `last_error` | `Optional[BaseException]` | Why the last local connection failed. `None` when the last one did not fail. |
 | `close()` | `None` | Stop listening and end the connections that are open. |
 
 The rules of a forward:
@@ -462,11 +462,17 @@ The rules of a forward:
 A listener cannot raise into your code, so a connection that gets no bridge is closed and `last_error` says why.
 A port that nothing listens on in the sandbox is the usual reason: start the program first, and open the connection again.
 
+`last_error` is about the last connection and not about the life of the forward.
+A connection that gets its bridge clears it, so a failure that is over does not read as one that is now.
+A connection whose bridge the sandbox ended puts `BridgeCut` there.
+With several connections at one time it holds the failure of the last one that failed.
+The next connection to get a bridge clears it.
+
 ```python
 with sbx.forward(8000) as ports:
     ...
     if ports.last_error is not None:
-        print("a connection failed:", ports.last_error)
+        print("the last connection failed:", ports.last_error)
 ```
 
 ### `Sandbox.open_port`

@@ -875,13 +875,20 @@ class PortForwardFields:
     #: The failure of the last local connection, or None: one that could
     #: not be given a bridge, and one whose bridge the sandbox ended. A
     #: listener cannot raise into the caller, so the local connection is
-    #: closed or reset and the reason is kept here.
+    #: closed or reset and the reason is kept here. A connection that gets
+    #: its bridge clears it, so a failure that is over does not read as one
+    #: that is now.
     _last_error: Optional[BaseException] = None
 
     @property
     def last_error(self) -> Optional[BaseException]:
-        """Why the last local connection got no bridge, or why the sandbox
-        ended its bridge (:class:`~boxfork.BridgeCut`); None for neither."""
+        """Why the last local connection failed; None when the last one did
+        not fail.
+
+        It holds the failure of a connection that got no bridge, and
+        :class:`~boxfork.BridgeCut` for a connection whose bridge the
+        sandbox ended. A connection that gets its bridge clears it.
+        """
         return self._last_error
 
     @property

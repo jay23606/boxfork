@@ -241,7 +241,13 @@ class PortForward(PortForwardFields):
         self._open: List[Tuple[socket.socket, socket.socket]] = []
         self._workers: List[threading.Thread] = []
         self._accepting = threading.Thread(target=self._accept, name="boxfork-forward", daemon=True)
-        self._accepting.start()
+        try:
+            self._accepting.start()
+        except RuntimeError:
+            # A machine at its limit of threads. Nothing would take the
+            # connections of this listener, so it does not stay open.
+            self._listener.close()
+            raise
 
     def _accept(self) -> None:
         while True:
@@ -257,7 +263,17 @@ class PortForward(PortForwardFields):
                     return
                 self._workers = [w for w in self._workers if w.is_alive()]
                 self._workers.append(worker)
-            worker.start()
+            try:
+                worker.start()
+            except RuntimeError as e:
+                # A machine at its limit of threads: nothing carries this
+                # connection. The local client learns from the close,
+                # last_error says why, and the thread that never started
+                # leaves the list, because such a thread cannot be joined.
+                self._last_error = e
+                with self._lock:
+                    self._workers = [w for w in self._workers if w is not worker]
+                local.close()
 
     def _carry(self, local: socket.socket) -> None:
         """Give one local connection to the port in the sandbox."""
@@ -269,6 +285,9 @@ class PortForward(PortForwardFields):
             self._last_error = e
             local.close()
             return
+        # This connection has its bridge, so the failure of an earlier one
+        # is over: last_error says what happened to the last connection.
+        self._last_error = None
         with self._lock:
             if self._closed:
                 bridge.close()
@@ -276,7 +295,13 @@ class PortForward(PortForwardFields):
                 return
             self._open.append((local, bridge))
         to_port = threading.Thread(target=self._to_port, args=(local, bridge), name="boxfork-to-port", daemon=True)
-        to_port.start()
+        try:
+            to_port.start()
+        except RuntimeError as e:
+            # The same limit of threads. What the local client sends goes
+            # nowhere from here, and the answer of the port below still
+            # reaches it.
+            self._last_error = e
         try:
             # What the port sent, to the local client.
             ended = _pour(bridge, local)
@@ -302,7 +327,7 @@ class PortForward(PortForwardFields):
             if not cut:
                 with contextlib.suppress(OSError):
                     local.settimeout(_api.FORWARD_LINGER)
-                to_port.join(_api.FORWARD_LINGER + 1)
+                _join(to_port, _api.FORWARD_LINGER + 1)
         finally:
             with self._lock:
                 self._open = [pair for pair in self._open if pair[0] is not local]
@@ -337,14 +362,14 @@ class PortForward(PortForwardFields):
         # connections after close.
         with contextlib.suppress(OSError):
             self._listener.shutdown(socket.SHUT_RDWR)
-        self._accepting.join(1.0)
+        _join(self._accepting, 1.0)
         if self._accepting.is_alive():
             # A connection of our own ends the wait, whatever the system
             # does with a shutdown of a listener. The thread sees that the
             # forward is closed and leaves.
             with contextlib.suppress(OSError):
                 socket.create_connection(self.address, timeout=5.0).close()
-            self._accepting.join(_api.FORWARD_LINGER)
+            _join(self._accepting, _api.FORWARD_LINGER)
         self._listener.close()
         # Each side of each connection ends before it closes, for the same
         # reason as the listener: a close does not wake a read of the same
@@ -361,13 +386,24 @@ class PortForward(PortForwardFields):
             with contextlib.suppress(OSError):
                 local.close()
         for worker in workers:
-            worker.join(_api.FORWARD_LINGER)
+            _join(worker, _api.FORWARD_LINGER)
 
     def __enter__(self) -> "PortForward":
         return self
 
     def __exit__(self, *exc: Any) -> None:
         self.close()
+
+
+def _join(worker: threading.Thread, seconds: float) -> None:
+    """Wait for a worker of a forward, whatever state it is in.
+
+    A worker that never started cannot be joined at all, and one that
+    ended needs no wait. A machine at its limit of threads leaves a
+    forward with such a worker, and close() must come back all the same.
+    """
+    if worker.is_alive():
+        worker.join(seconds)
 
 
 def _pour(src: socket.socket, dst: socket.socket, *, end: Optional[socket.socket] = None) -> Optional[OSError]:

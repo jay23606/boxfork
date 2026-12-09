@@ -352,6 +352,9 @@ class AsyncPortForward(PortForwardFields):
         finally:
             if task is not None and self._closed:
                 self._carrying.discard(task)
+        # This connection has its bridge, so the failure of an earlier one
+        # is over: last_error says what happened to the last connection.
+        self._last_error = None
         if self._closed:
             _end_stream(writer, bridge)
             local.close()
