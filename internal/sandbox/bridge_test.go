@@ -44,17 +44,15 @@ func echoPort(t *testing.T) int {
 	return servePort(t, func(c net.Conn) { io.Copy(c, c); c.Close() })
 }
 
-// closedPort is a port that nothing listens on.
-func closedPort(t *testing.T) int {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	ln.Close()
-	return port
-}
+// closedPort is a port that nothing listens on, and that nothing of this
+// machine can start to listen on while a test runs: a port under 1024 needs
+// the privileges of root, and nothing of this project asks for one.
+//
+// A port that the kernel hands out instead is free at the moment a test asks
+// for it, and whatever runs beside the test can be listening there a moment
+// later. A test of a port with nothing on it then reads the answer of that
+// other program.
+const closedPort = 1
 
 func openBridge(t *testing.T, m *Manager, id string, port int) *Bridge {
 	t.Helper()
@@ -210,14 +208,14 @@ func TestAPortThatClosesItsSideEndsTheBridge(t *testing.T) {
 func TestAPortBridgeToAPortWithNothingOnItIsRefused(t *testing.T) {
 	e := setup(t, 0, nil)
 	sb := mustCreate(t, e.m, CreateRequest{SuspendAfter: dur(time.Minute)})
-	port := closedPort(t)
+	port := closedPort
 
 	_, err := e.m.Bridge(context.Background(), sb.ID, port)
 	var berr *BridgeError
 	if !errors.As(err, &berr) || berr.Code != CodePortClosed {
 		t.Fatalf("a bridge to a port with nothing on it gave %v, want the code %s", err, CodePortClosed)
 	}
-	if !strings.Contains(berr.Message, fmt.Sprint(port)) {
+	if !strings.Contains(berr.Message, fmt.Sprintf("port %d", port)) {
 		t.Fatalf("the message %q does not name the port %d", berr.Message, port)
 	}
 	if open := e.eng.BridgesOpen(); open != 0 {

@@ -52,17 +52,15 @@ func echoPort(t *testing.T) int {
 	return servePort(t, func(c net.Conn) { io.Copy(c, c); c.Close() })
 }
 
-// closedPort is a port of this machine that nothing listens on.
-func closedPort(t *testing.T) int {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	ln.Close()
-	return port
-}
+// closedPort is a port that nothing listens on, and that nothing of this
+// machine can start to listen on while a test runs: a port under 1024 needs
+// the privileges of root, and nothing of this project asks for one.
+//
+// A port that the kernel hands out instead is free at the moment a test asks
+// for it, and whatever runs beside the test can be listening there a moment
+// later. A test of a port with nothing on it then reads the answer of that
+// other program.
+const closedPort = 1
 
 // bridge is an open connection to a port of a sandbox, over the connection
 // the daemon handed over. It is a plain socket, so a test says outright
@@ -344,12 +342,12 @@ func TestAPortBridgeTakesNoOptions(t *testing.T) {
 func TestAPortWithNothingOnItIsAnErrorBeforeTheUpgrade(t *testing.T) {
 	c := newServer(t, nil)
 	sb := c.create(nil)
-	port := closedPort(t)
+	port := closedPort
 	status, body := c.askPort(sb.ID, strconv.Itoa(port), nil)
 	if status != http.StatusBadGateway || errCode(t, body) != "port_closed" {
 		t.Fatalf("a port with nothing on it: status %d (%s)", status, body)
 	}
-	if !strings.Contains(string(body), strconv.Itoa(port)) {
+	if !strings.Contains(string(body), fmt.Sprintf("port %d", port)) {
 		t.Fatalf("the message %s does not name the port", body)
 	}
 	if open := c.eng.BridgesOpen(); open != 0 {

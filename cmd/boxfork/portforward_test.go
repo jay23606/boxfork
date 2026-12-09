@@ -103,6 +103,16 @@ func servePort(t *testing.T, serve func(net.Conn)) int {
 	return ln.Addr().(*net.TCPAddr).Port
 }
 
+// closedPort is a port that nothing listens on, and that nothing of this
+// machine can start to listen on while a test runs: a port under 1024 needs
+// the privileges of root, and nothing of this project asks for one.
+//
+// A port that the kernel hands out instead is free at the moment a test asks
+// for it, and whatever runs beside the test can be listening there a moment
+// later. A test of a port with nothing on it then reads the answer of that
+// other program.
+const closedPort = 1
+
 // A forwarded port is a port of this machine that reaches a port in the
 // sandbox. The address is one line of the output, so a script reads it.
 func TestPortForwardGivesALocalPortToAPortInTheSandbox(t *testing.T) {
@@ -243,13 +253,7 @@ func TestPortForwardOnAnAddressOfOthersWarnsOnce(t *testing.T) {
 func TestPortForwardSaysWhenNothingListensOnThePort(t *testing.T) {
 	c := newCLI(t)
 	id := c.ok("create", "--timeout", "10m")
-	// A port of this machine that nothing listens on.
-	free, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := free.Addr().(*net.TCPAddr).Port
-	free.Close()
+	port := closedPort
 
 	r := c.start("port-forward", id, strconv.Itoa(port))
 	addr := awaitAddress(t, r)

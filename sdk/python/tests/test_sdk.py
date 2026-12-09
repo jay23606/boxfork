@@ -1418,9 +1418,23 @@ def _count_this_many_then_answer(count):
 
 
 def free_port():
-    """A port of this machine that nothing listens on."""
+    """A port of this machine that nothing listens on now.
+
+    Whatever runs beside the test can be listening there a moment later,
+    so this is for a test that binds the port itself. A test that needs a
+    port with nothing on it uses CLOSED_PORT.
+    """
     with socket.create_server(("127.0.0.1", 0)) as sock:
         return sock.getsockname()[1]
+
+
+#: A port that nothing listens on, and that nothing of this machine can
+#: start to listen on while a test runs: a port under 1024 needs the
+#: privileges of root, and nothing of this project asks for one. A port
+#: that the kernel hands out is free at the moment a test asks for it, and
+#: a test of a port with nothing on it would then read the answer of
+#: whatever took it.
+CLOSED_PORT = 1
 
 
 def answer_of(test, stream, timeout=20):
@@ -1634,7 +1648,7 @@ class TestPorts(Base):
     def test_a_forward_of_a_port_with_nothing_on_it_says_why(self):
         """A listener cannot raise into the caller, so the local connection
         is closed and last_error says what the daemon answered."""
-        closed = free_port()
+        closed = CLOSED_PORT
         with self.Sandbox.create() as sbx:
             with sbx.forward(closed) as f:
                 with socket.create_connection(f.address, timeout=30) as sock:
@@ -1836,12 +1850,12 @@ class TestPorts(Base):
                 self.assertIn("the input of this bridge ended", str(raised.exception))
 
     def test_a_port_with_nothing_on_it_is_an_error_with_a_code(self):
-        closed = free_port()
+        closed = CLOSED_PORT
         with self.Sandbox.create() as sbx:
             with self.assertRaises(APIError) as raised:
                 sbx.open_port(closed)
             self.assertEqual(raised.exception.code, "port_closed")
-            self.assertIn(str(closed), str(raised.exception))
+            self.assertIn("port %d" % closed, str(raised.exception))
 
     def test_a_port_that_is_not_a_port_is_refused_before_any_request(self):
         with self.Sandbox.create() as sbx:
