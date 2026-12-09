@@ -82,8 +82,8 @@ The kit gives boxfork as a provider of [OpenEnv](https://github.com/huggingface/
 |---|---|
 | Reset a sandbox to a snapshot ([#13](https://github.com/mvplab-ai/boxfork/issues/13)) | Built on a daemon. Not built on Kubernetes: the API service refuses it. Not proven with a GPU. See [internals/reset.md](docs/internals/reset.md). |
 | Async Python SDK ([#14](https://github.com/mvplab-ai/boxfork/issues/14)) | Built. `AsyncSandbox` has each call of `Sandbox`. 100 sandboxes from one thread took 7 to 12 s on a laptop, the same as 100 threads; the start of the containers is the limit. The tool kit stays sync only. See decision 22 in [decisions.md](docs/decisions.md). |
-| A port bridge: a client reaches a port in a sandbox through the daemon, and never over the network | In progress |
-| A provider of OpenEnv for boxfork ([#98](https://github.com/mvplab-ai/boxfork/issues/98)) | Open. Needs the port bridge. |
+| A port bridge: a client reaches a port in a sandbox through the daemon, and never over the network | Built on a daemon: `boxfork port-forward`, and `forward` and `open_port` in the Python SDK. See decision 26 in [decisions.md](docs/decisions.md). Not in a release yet. Not built on Kubernetes ([#99](https://github.com/mvplab-ai/boxfork/issues/99)). |
+| A provider of OpenEnv for boxfork ([#98](https://github.com/mvplab-ai/boxfork/issues/98)) | In progress. The port bridge that it needs is built. |
 | The port bridge and terminal sessions on Kubernetes and through `boxfork-control` ([#99](https://github.com/mvplab-ai/boxfork/issues/99)) | Open. Needs a design. |
 | Measure a few hundred environments of OpenEnv on one cluster ([#100](https://github.com/mvplab-ai/boxfork/issues/100)) | Open. Needs the provider and machines. |
 | Environment wrapper with `reset()` and `step()`, on top of the provider, for a user who does not use OpenEnv ([#15](https://github.com/mvplab-ai/boxfork/issues/15)) | Open |
