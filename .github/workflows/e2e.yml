@@ -195,6 +195,68 @@ jobs:
           fi
           echo "no container of boxfork is left"
 
+  # The provider of OpenEnv pulls an image of an environment and the openenv
+  # package from PyPI. A registry that is down or slow must not block every
+  # pull request, so this is a job of its own and not one of the required
+  # checks, as the recipes job is not. The runner has no GPU and needs none.
+  openenv:
+    name: a provider of OpenEnv
+    # Not for a release, for the reason that the recipes job gives.
+    if: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      URL: http://127.0.0.1:7070
+      # The image that OpenEnv publishes for its echo environment. It is
+      # amd64, which is the architecture of this runner.
+      IMAGE: registry.hf.space/openenv-echo-env:latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          # OpenEnv asks for 3.10 or a later version.
+          python-version: "3.12"
+
+      - name: install the provider and OpenEnv
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install ./sdk/python ./integrations/openenv
+
+      - name: "the tests of the package (make test-openenv)"
+        run: make test-openenv
+
+      - name: build and install a release
+        id: install
+        run: |
+          make dist VERSION="ci-${GITHUB_SHA::12}"
+          sudo sh dist/install.sh --from dist/boxfork-linux-amd64.tar.gz \
+            --isolation gvisor --require-daemon
+      - name: hide the API key in the logs
+        run: echo "::add-mask::$(sudo cat /var/lib/boxfork/api-key)"
+
+      - name: pull the image of the environment
+        run: sudo docker pull "$IMAGE"
+
+      - name: "an environment of OpenEnv under gVisor (scripts/proof/openenv.sh)"
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          sudo env URL="$URL" ISOLATION=gvisor IMAGE="$IMAGE" \
+            COUNT=8 COUNT2=0 EPISODES=2 PY="$(which python3) -I" \
+            sh -c 'KEY="$(cat /var/lib/boxfork/api-key)" exec sh scripts/proof/openenv.sh'
+
+      - name: nothing of boxfork is left
+        if: ${{ !cancelled() }}
+        run: |
+          left="$(sudo docker ps -aq --filter label=boxfork.managed=true)"
+          if [ -n "$left" ]; then
+            sudo docker ps -a --filter label=boxfork.managed=true
+            exit 1
+          fi
+          echo "no container of boxfork is left"
+
   clusters:
     name: control service with two daemons
     runs-on: ubuntu-24.04
