@@ -209,20 +209,28 @@ BoxforkProvider(cmd="cd /app && exec python -m uvicorn app:app --host 127.0.0.1 
 
 ## The numbers of one machine
 
-A run of [openenv.sh](../../scripts/proof/openenv.sh) on an arm64 machine with 9 cores, 11.9 GB of memory and gVisor:
+One run of [openenv.sh](../../scripts/proof/openenv.sh), with 8 environments and 3 episodes each:
 
 | What | Without a pool | With a pool |
 |---|---|---|
-| The create of one sandbox, 8 at the same time | 0.26 s | 0.01 s |
-| The start of one environment, 8 at the same time | 14.49 s | 14.55 s |
-| Steps each second, 8 environments, in the episodes | 41.0 | 34.2 |
+| The create of one sandbox, 8 at the same time | 0.27 s | 0.01 s |
+| The start of one environment, 8 at the same time | 15.35 s | 16.32 s |
+| Steps each second, 8 environments, in the episodes | 39.3 | 52.7 |
 
-One environment on its own started in 6.3 s, and one episode of three steps took 0.14 s.
+One environment on its own started in 7.4 s, and one episode of three steps took 0.16 s.
+At its peak it took the machine from 424 processes to 538.
 
-A pool removes the start of the container, and that is the whole 0.25 s of the create.
-It does not make the server of the environment start quicker, and that server is the rest of the 14 s.
-The image of the echo environment is 1.6 GB, and its server imports FastAPI, Gradio and OpenEnv before it answers.
-Thus a pool helps a short episode much more than it helps a cold start of a trainer.
+The machine: arm64, 9 cores, 11.9 GB of memory, gVisor (`runsc release-20261130.0`), docker 29.10.1.
+It is itself a container with `pids.max = 2048`, which is what holds the run to about 14 environments.
+The image is a local arm64 build of the echo environment of OpenEnv, 1.6 GB, because the image that OpenEnv publishes is amd64.
+
+A pool removes the start of the container, which is the whole 0.26 s of the create.
+It does not make the server of the environment start quicker, and that server is the rest of the 15 s.
+The server imports FastAPI, Gradio and OpenEnv before it answers.
+So a pool helps a short episode much more than it helps a cold start of a trainer.
+
+Read the steps each second as one run and not as a law.
+Three runs of the same check gave 41.0, 45.8 and 39.3 without a pool, and 34.2, 33.4 and 52.7 with one.
 
 ## Not proven
 
