@@ -625,6 +625,10 @@ The async client writes no such end, so it cuts no input short.
 So the bytes of a client that sends and then closes, without a read, reach the program in the sandbox.
 
 `close()` waits a maximum of 2 seconds for the close to be done, and `asyncio` finishes it in the background after that.
+On Python 3.11 and later, `asyncio` gives up the goodbye of TLS after 30 seconds and closes the socket.
+On Python 3.9 and 3.10, the socket stays open until the program in the sandbox closes its side.
+Until then, the bridge, the helper and the lease of the sandbox stay too, and the timeout of the sandbox is the last bound.
+
 The goodbye of TLS is what can take longer.
 It waits for the daemon's own, and the daemon sends that when the program in the sandbox closes its side.
 A program that holds its side open, as a server of a WebSocket does, is thus what makes `close()` wait the 2 seconds.
