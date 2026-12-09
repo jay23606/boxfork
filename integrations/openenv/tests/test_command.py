@@ -193,7 +193,20 @@ class TestTheServerKeepsRunning(bound.TestCase):
         sbx = FakeSandbox()
         bo.start_server(sbx, "python -m uvicorn app:app")
         cmd = sbx.commands[0][0]
-        self.assertIn(f"> {bo.LOG_PATH} 2>&1 &", cmd)
+        self.assertIn(f"{bo.LOG_PATH} 2>&1 &", cmd)
+
+    def test_the_log_file_is_made_in_the_foreground_so_its_failure_is_read(self):
+        """A `/tmp` that cannot be written made the redirection of the job
+        fail, and the status of the script was the status of the `echo` that
+        followed it: zero. So the real reason went nowhere, and the wait
+        reported a server that wrote nothing, which is what a sandbox
+        without enough memory gives."""
+        sbx = FakeSandbox()
+        bo.start_server(sbx, "python -m uvicorn app:app")
+        first = sbx.commands[0][0].strip().splitlines()[0]
+        self.assertIn(bo.LOG_PATH, first, "the first line makes the log file")
+        self.assertNotIn("&", first, "and it makes it in the foreground")
+        self.assertIn("exit 1", first, "so that a failure is the status of the command")
 
     def test_a_command_with_a_quotation_mark_stays_one_command(self):
         sbx = FakeSandbox()

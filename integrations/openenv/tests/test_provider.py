@@ -246,6 +246,29 @@ class TestTheWaitForTheEnvironment(Base):
         self.assertIn("***", said)
 
 
+class TestWhenTheLogOfTheServerCannotBeWritten(Base):
+    """The reason reaches the caller, and not a message about memory."""
+
+    def test_a_log_that_cannot_be_written_says_so_and_leaves_no_sandbox(self):
+        bad = "/boxfork-openenv-no-such-directory/server.log"
+        real = bo.provider.LOG_PATH
+        bo.provider.LOG_PATH = bad
+        self.addCleanup(setattr, bo.provider, "LOG_PATH", real)
+        port = free_port()
+        provider = bo.BoxforkProvider(image="python:3.12", cmd=fake_env_cmd(port), port=port)
+        self.addCleanup(provider.stop_container)
+
+        with self.assertRaises(RuntimeError) as caught:
+            provider.start_container()
+        said = str(caught.exception)
+        self.assertIn("the command that starts the server failed", said)
+        self.assertIn(bad, said, "the message names the file that could not be written")
+        self.assertNotIn("memory_mb", said,
+                         "that message is for a server that the kernel stopped")
+        with self.assertRaises(RuntimeError):
+            provider.sandbox
+
+
 class TestWhatAWaitThatDoesNotEndWellLeaves(Base):
     """A wait that does not reach a ready server leaves no sandbox.
 

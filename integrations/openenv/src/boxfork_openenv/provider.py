@@ -168,10 +168,19 @@ def start_server(sandbox: Any, cmd: str, env_vars: Optional[Mapping[str, str]] =
     The environment variables reach this command alone. The request that
     created the sandbox carried none of them.
 
+    The log file is made first, in the foreground. A redirection of the job
+    that fails, which an image with a `/tmp` that cannot be written gives,
+    is the failure of a job whose status nothing reads: the status of the
+    whole command would be the status of the `echo` that follows, zero. The
+    caller would then read `ServerDied` with the message of a server that
+    wrote nothing, which is what a sandbox without enough memory gives.
+
     Raises:
-        RuntimeError: The command that starts the server failed.
+        RuntimeError: The command that starts the server failed, or the log
+            file of the server could not be made.
     """
-    start = (f"nohup sh -c {shlex.quote(cmd)} > {LOG_PATH} 2>&1 &\n"
+    start = (f": > {LOG_PATH} || exit 1\n"
+             f"nohup sh -c {shlex.quote(cmd)} >> {LOG_PATH} 2>&1 &\n"
              f"echo $! > {PID_PATH}\n")
     result = sandbox.run(start, env=env_vars)
     if not result.ok:
