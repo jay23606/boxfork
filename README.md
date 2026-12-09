@@ -273,10 +273,12 @@ boxfork is new. The first release was on 6 December 2026.
 
 | When | What |
 |---|---|
-| **Now** | An environment wrapper with `reset()` and `step()` for reinforcement learning ([#15](https://github.com/mvplab-ai/boxfork/issues/15)) |
+| **Now** | Reinforcement learning: boxfork as a provider of [OpenEnv](https://github.com/huggingface/OpenEnv) ([#98](https://github.com/mvplab-ai/boxfork/issues/98)), on a port bridge that is built |
+| **Now** | Security hardening: people try to break a sandbox, and they do not get through ([#124](https://github.com/mvplab-ai/boxfork/issues/124)). It starts with a plain statement of the isolation ([#105](https://github.com/mvplab-ai/boxfork/issues/105)), safe defaults ([#111](https://github.com/mvplab-ai/boxfork/issues/111)) and an attack suite in CI ([#120](https://github.com/mvplab-ai/boxfork/issues/120)) |
+| **Next** | An allowlist for the network of a sandbox ([#106](https://github.com/mvplab-ai/boxfork/issues/106)), and an audit log ([#107](https://github.com/mvplab-ai/boxfork/issues/107)) |
 | **Next** | A trusted isolation level for your own code ([#16](https://github.com/mvplab-ai/boxfork/issues/16)), and one GPU for many sandboxes ([#17](https://github.com/mvplab-ai/boxfork/issues/17)) |
 | **Next** | Adapters for agent frameworks ([#73](https://github.com/mvplab-ai/boxfork/issues/73)), and the TypeScript SDK level with Python ([#55](https://github.com/mvplab-ai/boxfork/issues/55)) |
-| **Later** | A microVM backend, for snapshots that keep memory and processes |
+| **Later** | A microVM backend, for a kernel of its own for each sandbox and for snapshots that keep memory and processes ([#37](https://github.com/mvplab-ai/boxfork/issues/37)) |
 
 [ROADMAP.md](ROADMAP.md) has the full list, with an issue for each item.
 
