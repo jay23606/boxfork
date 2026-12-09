@@ -159,10 +159,14 @@ Its tests are not a part of `make test`. They need the `openenv` package from Py
 The required jobs of `fast` have neither.
 `make test-openenv` runs them, and the job `a provider of OpenEnv` of `e2e` runs that target.
 
-The tests are in two files, because the test engine shows one half and not the other:
+The tests are in six files, because each one needs a different thing of the engine:
 
 - [integrations/openenv/tests/test_command.py](../integrations/openenv/tests/test_command.py) needs no daemon. It gives the functions of the module a stand-in for a sandbox, and a stand-in for `boxfork.Sandbox` and `boxfork.Pool`. The stand-in records the request that creates the sandbox, which is how `TestWhatTheCreateOfTheSandboxCarries` proves that the request carries no environment variable of the caller.
-- [integrations/openenv/tests/test_provider.py](../integrations/openenv/tests/test_provider.py) uses the test server. Its engine runs the real helper for a port bridge. Thus a forward reaches a port of the computer that runs the tests. [integrations/openenv/tests/fake_env.py](../integrations/openenv/tests/fake_env.py) is a stand-in for the server of an environment. It answers `/health`, `/reset`, `/step` and `/state`.
+- [integrations/openenv/tests/test_provider.py](../integrations/openenv/tests/test_provider.py) uses the test server. Its engine runs the real helper for a port bridge. Thus a forward reaches a port of the computer that runs the tests. [integrations/openenv/tests/fake_env.py](../integrations/openenv/tests/fake_env.py) is a stand-in for the server of an environment. It answers `/health`, `/reset`, `/step` and `/state`, and its `mute` mode answers nothing at all.
+- [integrations/openenv/tests/test_real_env.py](../integrations/openenv/tests/test_real_env.py) drives the real client of OpenEnv, synchronous and asynchronous, over a real server of an environment that [integrations/openenv/tests/real_env.py](../integrations/openenv/tests/real_env.py) builds with `create_app` of OpenEnv. The client speaks a WebSocket, which `fake_env.py` does not.
+- [integrations/openenv/tests/test_example.py](../integrations/openenv/tests/test_example.py) runs the `rollouts` way of [examples/trl_grpo.py](../integrations/openenv/examples/trl_grpo.py) with a stand-in for the client and for the pool. It reads what the example asks each of them for, and which methods it gives TRL as tools.
+- [integrations/openenv/tests/test_packaging.py](../integrations/openenv/tests/test_packaging.py) reads the floor that `pyproject.toml` names for `boxfork`, the names that `provider.py` imports, and the SDK of each release tag of this repository. A floor that names a release without those names is a package that does not import.
+- [integrations/openenv/tests/bound.py](../integrations/openenv/tests/bound.py) bounds the time of one test, so a regression that hangs fails by name instead of holding the whole run. [integrations/openenv/tests/test_bound.py](../integrations/openenv/tests/test_bound.py) proves it.
 
 A sandbox of the test server is not a container, and its engine gives an exec no environment of a create.
 Thus a test there cannot show where the variables of the caller go.
@@ -638,6 +642,9 @@ It also makes sure that five pages of the site answer with 200.
 | A provider of OpenEnv | `openenv.sh` 1 to 4: the client of OpenEnv starts a real environment with `BoxforkProvider`, `reset` and the steps of two episodes give the right answers, the tools of the environment answer, the kernel in the sandbox is the kernel of gVisor, and the client leaves no sandbox. |
 | Where the variables of a trainer go | `openenv.sh` 3: the server of the environment has the variable of the caller, and the sandbox itself does not. The unit test `TestWhatTheCreateOfTheSandboxCarries` reads the request that creates the sandbox. |
 | Many environments of OpenEnv | `openenv.sh` 5, 6 and 7: environments at the same time, with a pool of the image and without one, each running its episodes. The script gives the time to start one and the steps each second. |
+| Where the server of an environment listens | `openenv.sh` 2b reads `/proc/net/tcp` of the sandbox: the server listens on `127.0.0.1` and on no other address. |
+| A pool that serves the providers | `openenv.sh` 4d: a create of the kind that the example asks for takes a sandbox from a pool of that kind, and a create of another kind does not. `test_provider.TestThePool` proves the same against the test server. |
+| The example of TRL | `openenv.sh` 4e runs its `rollouts` way on the engine. `test_example.py` runs it with stand-ins, and the `train` way was run by hand on a CPU for one step. |
 | The bytes of a port | `ports.sh` 4: one mebibyte each way, with a checksum of each direction. |
 | Many bridges at once | `ports.sh` 5: 32 connections to one sandbox, each one answering, and no helper of a bridge left after them. |
 | A port with nothing on it | `ports.sh` 6: the code `port_closed`, before the upgrade, with a message that names the port and says what to do. |

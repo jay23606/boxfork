@@ -422,13 +422,17 @@ envs = [MCPToolClient.from_docker_image(IMAGE, provider=BoxforkProvider()).sync(
 What to expect:
 
 - Give the pool the same `cpus`, `memory_mb` and `network` that the providers ask for. The daemon hands out a waiting sandbox only for a request of that kind.
-- The variables in `env_vars` reach the server of the environment and nothing else. The create of the sandbox carries none of them, which is also why a pool can serve it.
+- The variables in `env_vars` go to the command that starts the server. The create of the sandbox carries none of them, which is also why a pool can serve it. They reach the server and every process the server starts, as a container gives them.
 - A client of OpenEnv keeps one WebSocket open, so the steps of one episode share one bridge.
 - A control service and a cluster on Kubernetes refuse a forward. Point the provider at the daemon of one machine.
+- The package needs boxfork 0.3 or a later version, the SDK and the daemon both. The port bridge arrived in 0.3.
+- The local port asks for no key. Every process of the machine that runs the trainer reaches the environment while the forward is open.
 - Each environment uses about 85 processes and threads of the machine, and about 114 while a pool refills. The sandbox with gVisor uses about 30 of them, and the server of the environment and the forward use the rest.
 - A pool removes the start of the container, and not the start of the server of the environment. That server imports its packages, and it is most of the time of a start.
 
-[integrations/openenv/README.md](../integrations/openenv/README.md) gives the options, the limits and an example with TRL.
+[integrations/openenv/README.md](../integrations/openenv/README.md) gives the options and the limits.
+[examples/trl_grpo.py](../integrations/openenv/examples/trl_grpo.py) trains with GRPO of TRL on these environments.
+It needs `trl` 0.29 or later, which is the first version with `environment_factory`, and `transformers` 5.2 or later.
 
 ## Volumes
 
