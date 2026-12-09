@@ -35,7 +35,8 @@ FAILS=0
 pfpid=""
 pf2pid=""
 pf3pid=""
-forwards_gone() { for p in $pfpid $pf2pid $pf3pid; do kill "$p" 2>/dev/null; done; }
+pf4pid=""
+forwards_gone() { for p in $pfpid $pf2pid $pf3pid $pf4pid; do kill "$p" 2>/dev/null; done; }
 trap forwards_gone EXIT HUP INT TERM
 pass() { echo "PASS  $*"; }
 bad() { echo "FAIL  $*"; FAILS=$((FAILS + 1)); }
@@ -253,16 +254,63 @@ check "the local port of the killed command is gone" until_true 300 sh -c "! cur
 check "and no helper of a bridge is left after it" until_true 600 no_proc "$c" "guest bridge"
 same "the sandbox is still there after its bridges" "$(state "$sb")" "running"
 
-echo "== 9. a kill under open connections ends each of them"
+echo "== 9. a kill under open connections ends each of them, with a reset"
 victim="$(bx create --image "$IMAGE" --timeout 10m)"
 if sdk serve "$victim" "$HTTP" && sdk killed "$victim" "$HTTP"; then
 	same "three connections were open and answering" "$(sdkfield alive)" "3"
-	same "and the kill ended each of them" "$(sdkfield ended)" "$(sdkfield of)"
+	# A kill is not the end of the stream of the program in the sandbox. The
+	# daemon resets each connection, so a client that read a part of an
+	# answer does not read it as a whole answer.
+	same "the kill ended each of them with a reset" "$(sdkfield cut)" "$(sdkfield of)"
+	same "and none of them read a clean end of its stream" "$(sdkfield clean)" "0"
 else
 	bad "a kill under open connections"
 	bx kill "$victim" >/dev/null 2>&1
 fi
 same "the killed sandbox is gone" "$(api GET "/v1/sandboxes/$victim" >/dev/null; cat "$T/status")" "404"
+
+echo "== 9b. the same kill under a connection of boxfork port-forward"
+cut="$(bx create --image "$IMAGE" --timeout 10m)"
+cutaddr=""
+if sdk serve "$cut" "$HTTP"; then
+	"$BOXFORK" port-forward "$cut" "$HTTP" >"$T/pf4" 2>"$T/pf4.err" &
+	pf4pid=$!
+	until_true 600 test -s "$T/pf4" || bad "port-forward of the kill printed no address"
+	cutaddr="$(head -n 1 "$T/pf4" | tr -d ' \r')"
+fi
+if [ -n "$cutaddr" ] && sdk cutcli "$cut" "$HTTP" "$cutaddr"; then
+	same "the local client got the page before the kill" "$(sdkfield answered)" "yes"
+	same "and the kill reached it as a reset of its connection" "$(sdkfield end)" "a reset"
+	check "the command says why the bridge ended" until_true 300 grep -q "not a whole answer" "$T/pf4.err"
+else
+	bad "a kill under a connection of port-forward"
+	bx kill "$cut" >/dev/null 2>&1
+fi
+kill "$pf4pid" 2>/dev/null
+wait "$pf4pid" 2>/dev/null
+
+echo "== 9c. a forward that closes with a connection open"
+closer="$(bx create --image "$IMAGE" --timeout 10m)"
+if sdk serve "$closer" "$HTTP"; then
+	if sdk closes "$closer" "$HTTP"; then
+		same "the local client got the page" "$(sdkfield answered)" "yes"
+		lacks "close() ended the connection that was open" "$(sdkfield end)" "open"
+		check "and it came back at once ($(sdkfield closed_in) s)" awk "BEGIN{exit !($(sdkfield closed_in) < 5)}"
+	else
+		bad "close() of a forward with a connection open"
+	fi
+	if sdk acloses "$closer" "$HTTP"; then
+		same "the local client of the async forward got the page" "$(sdkfield answered)" "yes"
+		lacks "the async close() ended the connection that was open" "$(sdkfield end)" "open"
+		check "and the async one came back at once ($(sdkfield closed_in) s)" awk "BEGIN{exit !($(sdkfield closed_in) < 5)}"
+	else
+		bad "close() of an async forward with a connection open"
+	fi
+	check "no helper of a bridge is left after the closes" until_true 600 no_proc "$(cid "$closer")" "guest bridge"
+else
+	bad "the servers of the closes"
+fi
+bx kill "$closer" >/dev/null
 
 echo "== 10. a suspended sandbox wakes for a connection"
 sleeper="$(bx create --image "$IMAGE" --timeout 15m --suspend-after 10s)"
