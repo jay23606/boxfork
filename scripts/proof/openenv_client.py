@@ -9,6 +9,8 @@ status is not zero.
     python3 openenv_client.py one_async <image>
     python3 openenv_client.py create <image> <count> [pool]
     python3 openenv_client.py many <image> <count> <episodes> [pool]
+    python3 openenv_client.py pool_kinds <image>
+    python3 openenv_client.py example <image> <workers> <episodes>
 
 `one` starts one environment through BoxforkProvider, runs `reset` and
 several steps with the client of OpenEnv, and reads the kernel and the
@@ -30,6 +32,7 @@ import concurrent.futures
 import os
 import statistics
 import sys
+import threading
 import time
 import traceback
 
@@ -40,6 +43,7 @@ sys.path.insert(0, os.path.join(ROOT, "integrations", "openenv", "src"))
 sys.path.insert(0, os.path.join(ROOT, "sdk", "python", "src"))
 
 import boxfork
+import boxfork_openenv as bo
 from boxfork_openenv import BoxforkProvider, pooled_sandboxes
 
 #: The message that each step sends, and that the environment echoes.
@@ -128,6 +132,14 @@ def check_one(image):
 
         # The kernel of the sandbox. gVisor gives its own.
         say("kernel", provider.sandbox.run("uname -r").stdout.strip())
+
+        # Where the server listens, read inside the sandbox. /proc/net/tcp
+        # gives the address as hex, little-endian: 0100007F is 127.0.0.1 and
+        # 00000000 is every address. State 0A is a socket that listens.
+        say("listen_address", provider.sandbox.run(
+            "awk 'NR > 1 && $4 == \"0A\" { split($2, a, \":\"); "
+            "if (a[2] == \"%04X\") print a[1] }' /proc/net/tcp"
+            % bo.DEFAULT_PORT).stdout.strip() or "none")
 
         # The server has the variable of the caller, and the sandbox itself
         # does not: the create of the sandbox carried none of them.
@@ -223,6 +235,86 @@ def check_create(image, count, with_pool):
     return 0 if not failures else 1
 
 
+def check_pool_kinds(image):
+    """A pool serves a create of its own kind, and no create of another.
+
+    The daemon matches a pool on the image, the cores, the memory and the
+    network setting exactly, so a pool of one kind and providers of another
+    make the trainer run twice the sandboxes it needs. The kind here is the
+    one that the example of TRL asks for, read from the example itself.
+    """
+    module = example_module()
+    kind = {"cpus": module.CPUS, "memory_mb": module.MEMORY_MB, "network": module.NETWORK}
+    say("kind", ",".join("%s=%s" % (key, kind[key]) for key in sorted(kind)))
+    pool = pooled_sandboxes(image, 2, **kind).wait(timeout=900)
+    say("pool_ready", pool.ready)
+    try:
+        say("least_ready_for_the_kind_of_the_pool",
+            least_ready(pool, lambda: boxfork.Sandbox.create(image, timeout=600, **kind)))
+        pool.wait(timeout=900)
+        say("pool_ready_again", pool.refresh().ready)
+        other = dict(kind, cpus=kind["cpus"] + 1)
+        say("least_ready_for_another_kind",
+            least_ready(pool, lambda: boxfork.Sandbox.create(image, timeout=600, **other)))
+    finally:
+        pool.delete()
+    return 0
+
+
+def least_ready(pool, create):
+    """The fewest sandboxes the pool held ready while `create` ran.
+
+    A pool that served a create starts a replacement at once, so the dip
+    lasts only as long as that replacement takes: seconds on a container
+    engine, milliseconds on the engine in memory of the test server. A
+    thread reads the pool for the whole of the create, and the lowest
+    reading it took is the answer.
+    """
+    least, stop = [pool.size], threading.Event()
+
+    def watch():
+        while not stop.is_set():
+            least[0] = min(least[0], pool.refresh().ready)
+
+    eye = threading.Thread(target=watch)
+    eye.start()
+    try:
+        create().kill()
+    finally:
+        stop.set()
+        eye.join()
+    return least[0]
+
+
+def example_module():
+    """The example of TRL, as a module."""
+    import importlib.util
+
+    path = os.path.join(ROOT, "integrations", "openenv", "examples", "trl_grpo.py")
+    spec = importlib.util.spec_from_file_location("trl_grpo_of_the_proof", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def check_example(image, workers, episodes):
+    """The rollouts way of the example of TRL, on this engine.
+
+    The example is what a user runs first, so the proof runs it unchanged,
+    with its own pool serving its own providers.
+    """
+    module = example_module()
+    module.IMAGE = image
+    module.WORKERS = int(workers)
+    module.EPISODES = int(episodes)
+    began = time.monotonic()
+    code = module.rollouts()
+    say("example_exit", code)
+    say("example_seconds", "%.1f" % (time.monotonic() - began))
+    say("example_environments", module.WORKERS)
+    return code
+
+
 def one_environment(image, client_class, episodes, options):
     """The work of one environment of the check `many`.
 
@@ -306,6 +398,10 @@ def main(argv):
         if what == "many":
             return check_many(rest[0], int(rest[1]), int(rest[2]),
                               len(rest) > 3 and rest[3] == "pool")
+        if what == "pool_kinds":
+            return check_pool_kinds(rest[0])
+        if what == "example":
+            return check_example(rest[0], rest[1], rest[2])
         print("no check named %r" % what, file=sys.stderr)
         return 2
     except Exception:

@@ -133,6 +133,15 @@ if client one "$IMAGE"; then
 	fi
 	echo "      the sandbox ran $kernel, the host runs $(uname -r)"
 
+	echo "== 2b. the server listens on the loopback of the sandbox alone"
+	# /proc/net/tcp of the sandbox gives the address as hex, little-endian:
+	# 0100007F is 127.0.0.1 and 00000000 is every address of the sandbox.
+	# The bridge dials the loopback, so nothing else has to answer, and a
+	# server on every address is a server that other sandboxes reach
+	# wherever the engine does not separate them.
+	same "the server of the environment listens on 127.0.0.1" \
+		"$(value listen_address)" "0100007F"
+
 	echo "== 3. the variables of the caller reach the server and nothing else"
 	same "the server of the environment has the variable" "$(value token_in_the_server)" "1"
 	same "the sandbox itself does not have it" "$(value token_in_the_sandbox)" "[]"
@@ -159,6 +168,42 @@ else
 	rm -rf "$T"
 	echo "== done, $FAILS failed"
 	exit 1
+fi
+
+echo "== 4d. a pool serves a create of its own kind and no other"
+# The daemon matches a pool on the image, the cores, the memory and the
+# network setting exactly. The kind here is the one that the example of TRL
+# asks for, read from the example, so the example and its pool stay in step.
+if client pool_kinds "$IMAGE"; then
+	echo "      the kind of the example is $(value kind)"
+	same "the pool of that kind is ready" "$(value pool_ready)" "2"
+	least="$(value least_ready_for_the_kind_of_the_pool)"
+	if [ "$least" -lt 2 ]; then
+		pass "a create of the kind of the pool takes a sandbox from it"
+	else
+		bad "a create of the kind of the pool left the pool at $least of 2"
+	fi
+	same "the pool is ready again after it was served" "$(value pool_ready_again)" "2"
+	same "a create of another kind leaves the pool alone" \
+		"$(value least_ready_for_another_kind)" "2"
+	same "no pool of the kind checks is left" \
+		"$(bx pools 2>/dev/null | tail -n +2 | wc -l | tr -d ' ')" "0"
+else
+	bad "a pool of the kind of the example"
+fi
+same "no sandbox of the kind checks is left" "$(ids | wc -l | tr -d ' ')" "0"
+
+echo "== 4e. the example of TRL, its rollouts way"
+# The example is what a user runs first, and its own pool serves its own
+# providers.
+if client example "$IMAGE" 2 1; then
+	same "the example ran its episodes and ended well" "$(value example_exit)" "0"
+	echo "      $(value example_environments) environments of the example in $(value example_seconds) s"
+	same "no sandbox of the example is left" "$(ids | wc -l | tr -d ' ')" "0"
+	same "no pool of the example is left" \
+		"$(bx pools 2>/dev/null | tail -n +2 | wc -l | tr -d ' ')" "0"
+else
+	bad "the rollouts way of the example of TRL"
 fi
 
 echo "== 4c. the create of the sandbox alone, which is what a pool removes"
