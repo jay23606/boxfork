@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"sync/atomic"
 
@@ -197,27 +198,40 @@ func pump(b *sandbox.Bridge, to interface {
 // answer. A client that is really gone is thus found when the daemon next
 // writes to it, or at the timeout of the sandbox, as it is for a terminal
 // session.
+//
+// It reads on once the program is gone, as readShell does, because a close
+// while input is unread is a reset on the other side, which drops what the
+// client has not read yet; and a daemon that stopped reading would fill the
+// connection up and leave the client waiting in its write.
 func (s *Server) readPort(id string, port int, b *sandbox.Bridge, from io.Reader) (left bool) {
+	// gone is set once the program no longer takes what is sent.
+	gone := false
 	in := make([]byte, portPiece)
 	for {
 		n, rerr := from.Read(in)
-		if n > 0 {
+		if n > 0 && !gone {
 			if _, werr := b.Write(in[:n]); werr != nil {
 				// The helper is gone, not the client. What the client sends
-				// now has nowhere to go, and the other direction is what
+				// now is read and dropped, and the other direction is what
 				// ends the bridge.
-				return false
+				gone = true
 			}
 		}
 		if rerr == nil {
 			continue
 		}
 		if errors.Is(rerr, io.EOF) {
-			if err := b.EndInput(); err != nil {
-				// The helper is gone, which is the usual end of a bridge
-				// whose program closed its side first.
-				return false
+			if !gone {
+				// The helper that is gone is the usual end of a bridge whose
+				// program closed its side first, and nothing to write down.
+				b.EndInput()
 			}
+			return false
+		}
+		if gone || errors.Is(rerr, os.ErrDeadlineExceeded) || errors.Is(rerr, net.ErrClosed) {
+			// The bridge is ending: a client that sent nothing more before
+			// the linger of endStream ran out, and a connection that this
+			// daemon closed, are ordinary ends of a bridge.
 			return false
 		}
 		// The connection of the client broke.

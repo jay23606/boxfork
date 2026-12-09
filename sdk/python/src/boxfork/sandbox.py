@@ -316,12 +316,10 @@ class PortForward(PortForwardFields):
             local.close()
 
     def _to_port(self, local: socket.socket, bridge: socket.socket) -> None:
-        """What the local client sends, to the port in the sandbox."""
-        if _pour(local, bridge) is None:
-            # Its input ended, which is the end of the input of the program
-            # in the sandbox: that program can still answer.
-            with contextlib.suppress(OSError):
-                end_write(bridge)
+        """What the local client sends, to the port in the sandbox. The end
+        of its input is the end of the input of the program in the sandbox,
+        which can still answer."""
+        _pour(local, bridge, end=bridge)
 
     def close(self) -> None:
         """Stop listening and end the connections that are open."""
@@ -371,25 +369,44 @@ class PortForward(PortForwardFields):
         self.close()
 
 
-def _pour(src: socket.socket, dst: socket.socket) -> Optional[OSError]:
+def _pour(src: socket.socket, dst: socket.socket, *, end: Optional[socket.socket] = None) -> Optional[OSError]:
     """Bytes from one socket to the other, until the first one ends.
 
-    None means that the first socket reached the end of what it sends, which
-    is the one end to pass on as the end of an input. Anything else is the
-    failure that ended the copy, and a caller passes a ``ConnectionReset``
-    on: a reset is the one thing a raw stream says that is not an end of a
-    stream. A write to the second socket that fails with a reset of its own
-    gives the same answer, and the caller then resets a connection that is
-    already gone.
+    What comes back is the failure of the first socket, or None where it
+    reached the end of what it sends or the second one stopped taking what
+    it is given. A caller passes a ``ConnectionResetError`` on: a reset is
+    the one thing a raw stream says that is not an end of a stream, and
+    only the first socket's own reset is that.
+
+    ``end`` is the socket whose write side the end of the first one passes
+    on to, for the way from the local client to the port: the program in
+    the sandbox reads the end of its input and can still answer after it.
+    That way also goes on reading, and drops the bytes, once the bridge no
+    longer takes them, because a close while input is unread is a reset on
+    the other side, which drops the last of the answer, and a reader that
+    stopped would fill the connection up and leave the local client waiting
+    in its write.
     """
+    gone = False
     try:
         while True:
             piece = src.recv(_api.PORT_PIECE)
             if not piece:
-                return None
-            dst.sendall(piece)
+                break
+            if gone:
+                continue
+            try:
+                dst.sendall(piece)
+            except OSError:
+                if end is None:
+                    return None
+                gone = True
     except OSError as e:
         return e
+    if end is not None and not gone:
+        with contextlib.suppress(OSError):
+            end_write(end)
+    return None
 
 
 class Snapshot(SnapshotFields):

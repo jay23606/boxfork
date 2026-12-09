@@ -1488,6 +1488,52 @@ class TestPorts(Base):
                     sock.sendall(b"ping")
                     self.assertEqual(sock.recv(4), b"ping")
 
+    def test_a_forward_reads_away_what_a_client_sends_after_the_answer(self):
+        """A local client that keeps sending gets the whole answer.
+
+        A close while input is unread is a reset on the other side, which
+        drops the last of an answer the client has not read yet, and a
+        forward that stopped reading would fill the connection up and leave
+        the client waiting in its write.
+        """
+        answer = b"abcdefgh" * 2000
+
+        def answer_then_end_its_side(conn):
+            conn.sendall(answer)
+            # Its side is closed and what the client still sends is read
+            # away, as a program that answers and closes politely does.
+            conn.shutdown(socket.SHUT_WR)
+            while conn.recv(65536):
+                pass
+
+        port = InTheSandbox(self, answer_then_end_its_side).port
+        with self.Sandbox.create() as sbx:
+            with sbx.forward(port) as f:
+                with socket.create_connection(f.address, timeout=30) as sock:
+                    sock.settimeout(30)
+                    # More than the connection holds, so a forward that
+                    # stops reading leaves this waiting.
+                    sending = []
+
+                    def send():
+                        try:
+                            sock.sendall(bytes(8 << 20))
+                            # Nothing more follows, so the forward and the
+                            # daemon reach the end of what they read away.
+                            sock.shutdown(socket.SHUT_WR)
+                            sending.append(None)
+                        except BaseException as e:
+                            sending.append(e)
+
+                    sender = threading.Thread(target=send, name="sending-past-the-answer", daemon=True)
+                    sender.start()
+                    self.assertEqual(answer_on(self, sock, 30), answer)
+                    sender.join(20)
+                    self.assertFalse(sender.is_alive(),
+                                     "the client could not send after the port closed its side: "
+                                     "the forward stopped reading")
+                    self.assertIsNone(sending[0], "what the client sent after the answer: %r" % (sending[0],))
+
     def test_a_forward_of_a_port_with_nothing_on_it_says_why(self):
         """A listener cannot raise into the caller, so the local connection
         is closed and last_error says what the daemon answered."""

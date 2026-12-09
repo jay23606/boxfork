@@ -471,22 +471,37 @@ async def _pour(src: asyncio.StreamReader, dst: asyncio.StreamWriter, *,
                 end: Optional[PortTransport] = None) -> Optional[BaseException]:
     """Bytes from one stream to the other, until the first one ends.
 
-    None means that the first stream reached the end of what it sends;
-    anything else is the failure that ended the copy. ``end`` is the bridge
-    whose write side the end of the first stream passes on to, for the way
-    from the local client to the port: the program in the sandbox reads the
-    end of its input and can still answer after it.
+    What comes back is the failure of the first stream, or None where it
+    reached the end of what it sends or the other side stopped taking what
+    it is given. A caller passes a ``ConnectionResetError`` on: a reset is
+    the one thing a raw stream says that is not an end of a stream, and
+    only the first stream's own reset is that.
+
+    ``end`` is the bridge whose write side the end of the first stream
+    passes on to, for the way from the local client to the port: the
+    program in the sandbox reads the end of its input and can still answer
+    after it. That way also goes on reading, and drops the bytes, once the
+    bridge no longer takes them, because a close while input is unread is a
+    reset on the other side, which drops the last of the answer.
     """
+    gone = False
     try:
         while True:
             piece = await src.read(_api.PORT_PIECE)
             if not piece:
                 break
-            dst.write(piece)
-            await dst.drain()
+            if gone:
+                continue
+            try:
+                dst.write(piece)
+                await dst.drain()
+            except (OSError, RuntimeError):
+                if end is None:
+                    return None
+                gone = True
     except (OSError, asyncio.IncompleteReadError) as e:
         return e
-    if end is not None:
+    if end is not None and not gone:
         with contextlib.suppress(OSError, RuntimeError):
             end.end_input()
     return None

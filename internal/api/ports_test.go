@@ -431,6 +431,41 @@ func TestAPortThatClosesItsSideEndsTheConnectionOfTheClient(t *testing.T) {
 	}
 }
 
+// What a client sends after the program in the sandbox closed its side is
+// read away and dropped. A close while input is unread is a reset on the
+// other side, and a reset drops the last of an answer that the client has
+// not read yet; and a daemon that stopped reading would fill the connection
+// up and leave the client waiting in its write.
+func TestWhatAClientSendsAfterThePortClosedItsSideIsReadAway(t *testing.T) {
+	c := newServer(t, nil)
+	sb := c.create(nil)
+	answer := strings.Repeat("abcdefgh", 2000)
+	// The program answers and closes its side at once, so what the client
+	// sends has nowhere to go from then on.
+	port := servePort(t, func(conn net.Conn) { io.WriteString(conn, answer); conn.Close() })
+	b := c.openPort(sb.ID, port)
+
+	// More than the connection of the client holds, so a daemon that stops
+	// reading leaves this write waiting.
+	sent := make(chan error, 1)
+	go func() {
+		b.conn.SetWriteDeadline(time.Now().Add(frameWait))
+		_, err := b.conn.Write(make([]byte, 8<<20))
+		sent <- err
+	}()
+	if got := b.rest("everything the port sent"); got != answer {
+		t.Fatalf("the client read %d bytes of the %d the port sent", len(got), len(answer))
+	}
+	select {
+	case err := <-sent:
+		if err != nil {
+			t.Fatalf("what the client sent after the port closed its side: %v", err)
+		}
+	case <-time.After(frameWait):
+		t.Fatalf("the client could not send for %v after the port closed its side: the daemon stopped reading", frameWait)
+	}
+}
+
 // A kill under a bridge ends the connection of the client, and the daemon
 // leaves nothing of the bridge in the engine.
 func TestKillingASandboxEndsItsPortBridge(t *testing.T) {

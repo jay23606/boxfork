@@ -170,7 +170,14 @@ func carry(ctx context.Context, c *client.Client, id string, port int, local net
 			// Its input ended, which is the end of the input of the program
 			// in the sandbox: that program can still answer.
 			b.EndInput()
+			return
 		}
+		// The bridge no longer takes what the client sends. The reading
+		// goes on and the bytes are dropped, because a close while input is
+		// unread is a reset on the other side, which drops the last of the
+		// answer; and a reader that stopped would fill the connection up
+		// and leave the client waiting in its write.
+		io.Copy(io.Discard, local)
 	}()
 	// What the port sent, to the local client.
 	_, rerr := io.Copy(local, b)
