@@ -88,6 +88,7 @@ The name tells you what it does: a box, which is the sandbox, that you can fork.
 | **Python** | `pip install boxfork`. There is a client with threads and a client for `asyncio`. |
 | **TypeScript** | The [TypeScript SDK](sdk/typescript) in this repository. |
 | **A terminal or a different language** | The `boxfork` CLI and a plain [HTTP API](docs/reference/http-api.md). |
+| **OpenEnv, TRL and SkyRL** | `pip install boxfork-openenv` gives OpenEnv a provider, so each environment of a training run is a sandbox. See [integrations/openenv](integrations/openenv). |
 | **Kubernetes** | A Helm chart, an operator and a `Sandbox` resource. See [install.md](docs/install.md#on-kubernetes). |
 
 The daemon itself never calls a model.

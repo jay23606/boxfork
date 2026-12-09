@@ -152,6 +152,22 @@ The two Python clients have one set of tests:
 
 The TypeScript SDK tests use the same test server.
 
+### The provider of OpenEnv
+
+[integrations/openenv](../integrations/openenv) is a package of its own, `boxfork-openenv`.
+Its tests are not a part of `make test`. They need the `openenv` package from PyPI, and Python 3.10.
+The required jobs of `fast` have neither.
+`make test-openenv` runs them, and the job `a provider of OpenEnv` of `e2e` runs that target.
+
+The tests are in two files, because the test engine shows one half and not the other:
+
+- [integrations/openenv/tests/test_command.py](../integrations/openenv/tests/test_command.py) needs no daemon. It gives the functions of the module a stand-in for a sandbox, and a stand-in for `boxfork.Sandbox` and `boxfork.Pool`. The stand-in records the request that creates the sandbox, which is how `TestWhatTheCreateOfTheSandboxCarries` proves that the request carries no environment variable of the caller.
+- [integrations/openenv/tests/test_provider.py](../integrations/openenv/tests/test_provider.py) uses the test server. Its engine runs the real helper for a port bridge. Thus a forward reaches a port of the computer that runs the tests. [integrations/openenv/tests/fake_env.py](../integrations/openenv/tests/fake_env.py) is a stand-in for the server of an environment. It answers `/health`, `/reset`, `/step` and `/state`.
+
+A sandbox of the test server is not a container, and its engine gives an exec no environment of a create.
+Thus a test there cannot show where the variables of the caller go.
+`openenv.sh` 3 reads the environment of the server and of the sandbox on a real engine under gVisor.
+
 ### The installer
 
 [scripts/install_test.sh](../scripts/install_test.sh) runs [scripts/install.sh](../scripts/install.sh) and [scripts/cloud-startup.sh](../scripts/cloud-startup.sh).
@@ -524,6 +540,12 @@ Each recipe installs a real program from a real package registry, and a registry
 The job also does not run for a release, because [release.yml](../.github/workflows/release.yml) calls this workflow and waits for each job in it.
 The job `one daemon, end to end` proves the command itself with a stand-in for an agent.
 
+The job `a provider of OpenEnv` installs the package `integrations/openenv`, runs `make test-openenv`, installs a release and runs [scripts/proof/openenv.sh](../scripts/proof/openenv.sh).
+It is not one of the required checks, for the reason that the recipes job gives.
+It pulls the image of an environment and the `openenv` package from the internet.
+The job also does not run for a release.
+It runs eight environments at the same time, and not the 64 of the issue for large numbers, because a runner has two cores.
+
 The job `control service with two daemons` runs [scripts/proof/control-phase3.sh](../scripts/proof/control-phase3.sh). It needs no engine.
 
 gVisor works on the GitHub-hosted runner, and the e2e workflow runs all sandboxes under gVisor.
@@ -612,6 +634,9 @@ It also makes sure that five pages of the site answer with 200.
 | A client that reads slowly | `shell.sh` 12: a reader that reads nothing for 40 seconds gets all the output and the exit status, and the connection of a session has TCP keep-alive. |
 | A port bridge | `ports.sh` 1 and 2: an HTTP server in a sandbox answers through `boxfork port-forward`, through `Sandbox.forward` and through `AsyncSandbox.forward`. The local address is one line of the output, and the end of a forward closes the local port. |
 | A WebSocket through the bridge | `ports.sh` 3: a handshake and a text frame that comes back, against a server of the standard library in the sandbox. OpenEnv uses WebSockets. |
+| A provider of OpenEnv | `openenv.sh` 1 to 4: the client of OpenEnv starts a real environment with `BoxforkProvider`, `reset` and the steps of two episodes give the right answers, the tools of the environment answer, the kernel in the sandbox is the kernel of gVisor, and the client leaves no sandbox. |
+| Where the variables of a trainer go | `openenv.sh` 3: the server of the environment has the variable of the caller, and the sandbox itself does not. The unit test `TestWhatTheCreateOfTheSandboxCarries` reads the request that creates the sandbox. |
+| Many environments of OpenEnv | `openenv.sh` 5, 6 and 7: environments at the same time, with a pool of the image and without one, each running its episodes. The script gives the time to start one and the steps each second. |
 | The bytes of a port | `ports.sh` 4: one mebibyte each way, with a checksum of each direction. |
 | Many bridges at once | `ports.sh` 5: 32 connections to one sandbox, each one answering, and no helper of a bridge left after them. |
 | A port with nothing on it | `ports.sh` 6: the code `port_closed`, before the upgrade, with a message that names the port and says what to do. |
