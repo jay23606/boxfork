@@ -82,7 +82,7 @@ The kit gives boxfork as a provider of [OpenEnv](https://github.com/huggingface/
 |---|---|
 | Reset a sandbox to a snapshot ([#13](https://github.com/mvplab-ai/boxfork/issues/13)) | Built on a daemon. Not built on Kubernetes: the API service refuses it. Not proven with a GPU. See [internals/reset.md](docs/internals/reset.md). |
 | Async Python SDK ([#14](https://github.com/mvplab-ai/boxfork/issues/14)) | Built. `AsyncSandbox` has each call of `Sandbox`. 100 sandboxes from one thread took 7 to 12 s on a laptop, the same as 100 threads; the start of the containers is the limit. The tool kit stays sync only. See decision 22 in [decisions.md](docs/decisions.md). |
-| A port bridge: a client reaches a port in a sandbox through the daemon, and never over the network | Built on a daemon: `boxfork port-forward`, and `forward` and `open_port` in the Python SDK. See decision 26 in [decisions.md](docs/decisions.md). Not in a release yet. Not built on Kubernetes ([#99](https://github.com/mvplab-ai/boxfork/issues/99)). |
+| A port bridge: a client reaches a port in a sandbox through the daemon, and never over the network | Built on a daemon: `boxfork port-forward`, and `forward` and `open_port` in the Python SDK. See decision 26 in [decisions.md](docs/decisions.md). It is in release 0.3.0. Not built on Kubernetes ([#99](https://github.com/mvplab-ai/boxfork/issues/99)). |
 | A provider of OpenEnv for boxfork ([#98](https://github.com/mvplab-ai/boxfork/issues/98)) | In progress. The port bridge that it needs is built. |
 | The port bridge and terminal sessions on Kubernetes and through `boxfork-control` ([#99](https://github.com/mvplab-ai/boxfork/issues/99)) | Open. Needs a design. |
 | Measure a few hundred environments of OpenEnv on one cluster ([#100](https://github.com/mvplab-ai/boxfork/issues/100)) | Open. Needs the provider and machines. |
@@ -125,7 +125,7 @@ These items make the project easy to contribute to and safe to publish.
 | Item | State |
 |---|---|
 | CI: run the tests and the documentation check for each pull request ([#26](https://github.com/mvplab-ai/boxfork/issues/26)) | Open |
-| Publish releases: where the archives live, and how a user verifies them ([#27](https://github.com/mvplab-ai/boxfork/issues/27)) | Built, not published. A tag gives a GitHub Release, the images on GHCR and Sigstore attestations (decision 23, [docs/releasing.md](docs/releasing.md)). No release is published yet. |
+| Publish releases: where the archives live, and how a user verifies them ([#27](https://github.com/mvplab-ai/boxfork/issues/27)) | Done. A tag gives a GitHub Release, the images on GHCR, the Python SDK on PyPI and Sigstore attestations (decision 23, [docs/releasing.md](docs/releasing.md)). The first release was 0.1.0 on 6 December 2026, and 0.3.0 is the latest. |
 | Choose the final name of the project ([#28](https://github.com/mvplab-ai/boxfork/issues/28)) | Done. The name is boxfork (decision 16 in [docs/decisions.md](docs/decisions.md)). |
 | Make the repository public ([#29](https://github.com/mvplab-ai/boxfork/issues/29)) | Done on 5 December 2026. The project board is also public. |
 | Keep the lists of break-it checks in the repository ([#30](https://github.com/mvplab-ai/boxfork/issues/30)) | Open |
