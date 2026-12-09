@@ -406,6 +406,9 @@ class BoxforkProvider(ContainerProvider):
         self._sandbox: Optional[Sandbox] = None
         self._forward: Optional[PortForward] = None
         self._base_url: Optional[str] = None
+        # Set by a second start that the guard refused, and read by the one
+        # stop_container that OpenEnv runs for it.
+        self._one_stop_is_not_mine = False
         # The values that the provider put in the environment of the server.
         # A failure reports the output of the server, and these values must
         # not reach an error that the log of a trainer or of CI keeps.
@@ -464,10 +467,19 @@ class BoxforkProvider(ContainerProvider):
                 f"It takes {', '.join(sorted(START_OPTIONS))}. Environment variables go in "
                 "env_vars, which reaches the server of the environment and not the sandbox.")
         if self._sandbox is not None:
+            # OpenEnv answers a start that raised with stop_container(), and
+            # that call would kill the sandbox of the first environment,
+            # whose own client is still using it. The refusal thus arms one
+            # stop that does nothing. A stop after a start that worked kills
+            # the sandbox, as it always does.
+            self._one_stop_is_not_mine = True
             raise RuntimeError(
                 "this BoxforkProvider already has a sandbox. Call stop_container() or "
                 "close() before you start another one: a second start would leave the "
-                "first sandbox running. One environment needs one provider.")
+                "first sandbox running. One environment needs one provider. The first "
+                "stop_container() after this failure does nothing, because OpenEnv "
+                "runs one for a start that raised and the first sandbox is still in "
+                "use; call it again to kill that sandbox.")
 
         image = self._image if image is None else image
         if image is None:
@@ -598,7 +610,14 @@ class BoxforkProvider(ContainerProvider):
         and before the next start. A provider that forgot the sandbox would
         answer that retry without error and leave the sandbox to run out its
         timeout.
+
+        One stop does nothing: the one that OpenEnv runs for a second start
+        that this provider refused. The guard of :meth:`start_container`
+        says why.
         """
+        if self._one_stop_is_not_mine:
+            self._one_stop_is_not_mine = False
+            return
         self._base_url = None
         try:
             if self._forward is not None:

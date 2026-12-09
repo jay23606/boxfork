@@ -374,6 +374,48 @@ class TestWhatTheProviderLeaves(Base):
         self.assertIn("already has a sandbox", str(caught.exception))
         # The first sandbox is still the one of the provider.
         self.assertEqual(provider.base_url, base_url)
+        # The refusal arms one stop that does nothing, which is the one that
+        # OpenEnv runs for a start that raised. The next test proves why.
+        # The cleanup of `started` holds the first; this is the one that
+        # kills.
+        self.addCleanup(provider.stop_container)
+
+    def test_a_refused_second_start_leaves_the_first_environment_alone(self):
+        """OpenEnv answers a start that raised with `stop_container()`.
+
+        `from_docker_image(..., provider=one_that_has_a_sandbox)` is the way
+        a caller reaches this: the refusal says it protects the first
+        sandbox, so the stop that follows must not kill it. The client of
+        the first environment is still using it.
+        """
+        provider, base_url = self.started()
+        sandbox_id = provider.sandbox_id
+        with self.assertRaises(RuntimeError):
+            provider.start_container(image="python:3.12")
+
+        provider.stop_container()       # what OpenEnv does next
+        self.assertIn(sandbox_id, sandbox_ids(), "the first environment is still there")
+        self.assertEqual(get_json(base_url + "/health")[1]["status"], "ok",
+                         "and its client still reaches it")
+
+        provider.stop_container()       # the owner of the first environment
+        self.assertNotIn(sandbox_id, sandbox_ids())
+
+    def test_a_refused_second_start_arms_one_stop_and_not_every_stop(self):
+        """A provider that started an environment again after a refusal
+        answers the next stop as it always did."""
+        provider, first = self.started()
+        with self.assertRaises(RuntimeError):
+            provider.start_container(image="python:3.12")
+        provider.stop_container()       # the one that OpenEnv asked for
+        provider.stop_container()       # this one kills
+        port = free_port()
+        second = provider.start_container(cmd=fake_env_cmd(port), port=port)
+        self.addCleanup(provider.stop_container)
+        sandbox_id = provider.sandbox_id
+        provider.stop_container()
+        self.assertNotIn(sandbox_id, sandbox_ids(),
+                         "a stop after a start that worked kills the sandbox")
 
     def test_a_provider_that_stopped_can_start_another_environment(self):
         provider, first = self.started()
