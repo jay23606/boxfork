@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -389,6 +390,46 @@ func TestWhatIsBlocked(t *testing.T) {
 	}
 	if got := f.chains["ip6tables/"+Chain]; !slices.Equal(got, want6) {
 		t.Errorf("the IPv6 chain: %q", got)
+	}
+}
+
+// On Azure the name server of the machine is 168.63.129.16, and on Google
+// Cloud it is 169.254.169.254. Both are addresses that these rules keep a
+// sandbox from. A sandbox that was given one of them as its name server asks
+// it directly, so the rules must let a name lookup through and nothing else.
+// The addresses are named here one by one, because the lists above are read
+// from the code they shape.
+func TestTheNameServerOfACloudStillAnswersALookup(t *testing.T) {
+	f := newFW("iptables")
+	if err := Block(context.Background(), f.run, []string{"172.18.0.0/16"}); err != nil {
+		t.Fatal(err)
+	}
+	rules := f.chains["iptables/"+Chain]
+	for _, server := range []string{"168.63.129.16", "169.254.169.254"} {
+		addr, err := netip.ParseAddr(server)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The rules a packet to that address meets, in the order it meets
+		// them, each without its destination.
+		var met []string
+		for _, rule := range rules {
+			w := strings.Fields(rule)
+			if len(w) < 2 || w[0] != "-d" {
+				t.Fatalf("a rule of the chain is not for a destination: %q", rule)
+			}
+			p, err := netip.ParsePrefix(w[1])
+			if err != nil {
+				t.Fatalf("the destination of %q is not an address range: %v", rule, err)
+			}
+			if p.Contains(addr) {
+				met = append(met, strings.Join(w[2:], " "))
+			}
+		}
+		want := []string{"-p udp --dport 53 -j RETURN", "-p tcp --dport 53 -j RETURN", "-j REJECT"}
+		if !slices.Equal(met, want) {
+			t.Errorf("a packet to %s meets %q, want %q", server, met, want)
+		}
 	}
 }
 

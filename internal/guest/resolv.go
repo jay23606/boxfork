@@ -107,7 +107,7 @@ func fixResolv(path string, servers []string) string {
 		}
 		servers = upstream
 	}
-	servers = usable(servers)
+	servers = Usable(servers)
 	if len(servers) == 0 {
 		return DNSNone
 	}
@@ -150,11 +150,14 @@ func extServers(line string) []string {
 	return out
 }
 
-// usable keeps the addresses a sandbox can ask: real addresses that are not
+// Usable keeps the addresses a sandbox can ask: real addresses that are not
 // a loopback, which in a sandbox is the sandbox itself. IPv4 comes first,
 // since a sandbox's network may carry nothing else, and no more are kept
 // than a resolver reads.
-func usable(servers []string) []string {
+//
+// The daemon reads the machine's own resolver files with it, so that what it
+// offers a sandbox meets the same bar as what the helper finds for itself.
+func Usable(servers []string) []string {
 	var v4, v6 []string
 	seen := map[netip.Addr]bool{}
 	for _, s := range servers {

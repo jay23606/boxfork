@@ -1,11 +1,14 @@
 #!/bin/sh
 # Proves the features a user meets first, on a real engine, through the
 # boxfork CLI and the Python SDK (scripts/proof/sdk_cli.py): create, run,
-# streamed output, files, the timeout of a sandbox and of a command, kill,
-# snapshot, fork, reset, volumes, suspend and wake, a warm pool, the error
-# codes, and the isolation the daemon reports. Each check reads what a user
-# sees: output, files, ids, exit codes and error codes. The docker command
-# then makes sure of the state from the outside.
+# streamed output, a name that resolves, files, the timeout of a sandbox and
+# of a command, kill, snapshot, fork, reset, volumes, suspend and wake, a
+# warm pool, the error codes, and the isolation the daemon reports. Each
+# check reads what a user sees: output, files, ids, exit codes and error
+# codes. The docker command then makes sure of the state from the outside.
+#
+# Section 1a reaches a public name server, so it needs a machine that can
+# resolve a name. It needs no package registry.
 #
 #   URL=http://127.0.0.1:7070 KEY=abx_... ISOLATION=gvisor sh journey.sh
 #
@@ -75,6 +78,50 @@ if [ "$ISOLATION" = gvisor ]; then
 	inner="$(bx exec "$sb" uname -r)"
 	check "the sandbox sees a kernel that is not the host's ($inner, the host runs $(uname -r))" test -n "$inner" -a "$inner" != "$(uname -r)"
 fi
+
+echo "== 1a. a name resolves in a sandbox"
+# An agent in a sandbox runs pip install, npm install and git clone, and
+# each of them starts with a name. The check reads what a user sees: the
+# addresses that getent prints. A failure prints the facts, so that the
+# machine says why, and not a package manager later on.
+looked="$(bx exec "$sb" -- getent hosts example.com 2>&1)"
+case "$looked" in
+*[0-9a-f][.:][0-9a-f]*" example.com"*) pass "a sandbox resolves a public name" ;;
+*)
+	bad "a sandbox does not resolve a public name: [$looked]"
+	echo "      the name servers of the sandbox:"
+	bx exec "$sb" -- cat /etc/resolv.conf 2>&1 | sed 's/^/        /'
+	echo "      a connection by address, with no name (TCP 1.1.1.1:53):"
+	bx exec "$sb" -- bash -c 'if exec 3<>/dev/tcp/1.1.1.1/53; then echo "        open"; else echo "        not open"; fi' 2>&1 | tail -n 1
+	# The first name server of the sandbox and a connection to it: this says
+	# whether the sandbox was given an address it cannot reach, which is the
+	# one fact the rest does not give.
+	echo "      the first name server of the sandbox, and a connection to it:"
+	bx exec "$sb" -- bash -c 'ns=$(sed -n "s/^nameserver  *//p" /etc/resolv.conf | head -n 1); echo "$ns"; exec 3<>/dev/tcp/$ns/53 && echo "it answers on port 53"' 2>&1 | sed 's/^/        /'
+	echo "      what the daemon says a sandbox gets:"
+	bx info 2>&1 | grep -i "name server" | sed 's/^/        /'
+	echo "      the name servers of the machine:"
+	sed 's/^/        /' /etc/resolv.conf 2>&1 | grep -v '^        #'
+	if [ -r /run/systemd/resolve/resolv.conf ]; then
+		echo "      the name servers that systemd-resolved forwards to:"
+		grep -v '^#' /run/systemd/resolve/resolv.conf | sed 's/^/        /'
+	fi
+	echo "      what the daemon said about names:"
+	journalctl -u boxfork --no-pager 2>/dev/null | grep -i 'name server\|names \|resolve\|dns' | tail -n 5 | cut -c1-300 | sed 's/^/        /'
+	;;
+esac
+# A sandbox without a network resolves nothing. The daemon leaves its
+# resolver file to the engine and says nothing about it.
+nonet="$(bx create --no-network --timeout 5m)"
+same "a sandbox without a network runs a command" "$(bx exec "$nonet" -- echo ok)" ok
+noout="$(bx exec "$nonet" -- getent hosts example.com 2>&1)"
+case "$noout" in
+*" example.com"*) bad "a sandbox without a network resolved a name: [$noout]" ;;
+*) pass "a sandbox without a network does not resolve a name" ;;
+esac
+lacks "its resolver file is the one the engine wrote" "Written by boxfork" bx exec "$nonet" -- cat /etc/resolv.conf
+lacks "the daemon wrote no warning about its name servers" "$nonet" sh -c "journalctl -u boxfork --no-pager 2>/dev/null | grep -i 'name server'; true"
+bx kill "$nonet" >/dev/null
 
 echo "== 2. streamed output (CLI)"
 start="$(date +%s.%N)"

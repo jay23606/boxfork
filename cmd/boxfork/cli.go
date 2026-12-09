@@ -690,6 +690,7 @@ func init() {
 				fmt.Fprintf(w, "isolation\t%s\n", info.Isolation)
 				fmt.Fprintf(w, "sandboxes kept apart on the network\t%s\n", yes[info.NetworkIsolated])
 				fmt.Fprintf(w, "sandboxes kept from the cloud metadata service\t%s\n", yes[info.MetadataBlocked])
+				fmt.Fprintf(w, "name servers for sandboxes\t%s\n", nameServerLine(info))
 				fmt.Fprintf(w, "snapshot and fork\t%s\n", yes[info.Snapshots])
 				fmt.Fprintf(w, "GPUs\t%d\n", info.GPUs)
 				fmt.Fprintf(w, "sandboxes\t%d\n", info.Sandboxes)

@@ -426,6 +426,7 @@ def gpus(*, url: Optional[str] = None, api_key: Optional[str] = None) -> List[GP
 
 def host_info(*, url: Optional[str] = None, api_key: Optional[str] = None) -> Dict[str, Any]:
     """What the daemon runs on: version, isolation, engine, GPU count, whether snapshots work,
-    and whether sandboxes are kept apart from each other (``network_isolated``) and from the
-    cloud's metadata service (``metadata_blocked``)."""
+    whether sandboxes are kept apart from each other (``network_isolated``) and from the
+    cloud's metadata service (``metadata_blocked``), and the name servers a new sandbox gets
+    (``name_servers``, ``name_servers_from``)."""
     return Connection(url, api_key).send(_api.INFO)

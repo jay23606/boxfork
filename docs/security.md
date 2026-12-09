@@ -176,8 +176,12 @@ This section gives what the daemon stops, and [What is not protected](#what-is-n
 - **Into a sandbox.** The daemon publishes no port.
 - **The metadata service of a cloud.** [internal/hostfw](../internal/hostfw) sets firewall rules that block these addresses from the sandbox network:
   `169.254.0.0/16`, `168.63.129.16`, `100.100.100.200`, `192.0.0.192`, and the IPv6 addresses `fd00:ec2::254`, `fd20:ce::254` and `fd00:42::42`.
-  Port 53 stays open, because some clouds give their name server on such an address.
+  Port 53 stays open, because some clouds give their name server on such an address: Google Cloud at `169.254.169.254`, and Azure at `168.63.129.16`.
 - **Name servers.** The daemon refuses a `--dns` address that is a loopback address or the unspecified address.
+  Where Docker asks a name server that a sandbox cannot reach, the daemon gives the name servers of the machine.
+  It reads them from `/etc/resolv.conf`, and from `/run/systemd/resolve/resolv.conf` where that file names only loopback addresses.
+  These files belong to the machine, so the daemon trusts them.
+  The sandbox then asks directly what it asked through the forwarder of Docker before.
 
 The rules for the metadata service need Linux, root, `iptables` and the `DOCKER-USER` chain of Docker.
 The daemon sets them again each 30 seconds and before a sandbox goes on a new network range.

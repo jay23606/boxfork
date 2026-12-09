@@ -507,6 +507,8 @@ This list gives each destination and the rule for it:
   Such a program is a service of the machine itself, and the last item of this list applies to it.
 - **Names resolve.** Under gVisor, a sandbox cannot reach the built-in name server of Docker.
   Thus the daemon gives each sandbox the name servers that Docker itself asks.
+  Where Docker asks a name server that a sandbox cannot reach, the daemon gives the name servers of the machine.
+  A default Ubuntu machine is such a machine, because its name server is the stub of systemd-resolved at `127.0.0.53`.
   `serve --dns <address>` gives different name servers.
 - **The services of the machine itself.** A sandbox can reach these services where they listen on more than `127.0.0.1`, because for a sandbox the machine is one hop away.
   This includes the boxfork API when the daemon serves it to other machines, but the API still asks for the API key.

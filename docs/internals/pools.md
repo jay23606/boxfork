@@ -259,7 +259,7 @@ The mark is the first 16 hexadecimal characters of a SHA-256 hash of these value
 
 - `Config.Version`, the build of the daemon.
 - `Config.Isolation` and `Config.Runtime`.
-- `Config.DNS`.
+- `Config.DNS` and `Config.HostDNS`.
 - The default volumes, after `checkMounts`.
 - `Config.PidsLimit`.
 - The bytes of the helper for `amd64` and for `arm64`.

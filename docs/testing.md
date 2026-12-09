@@ -354,6 +354,7 @@ It starts a control service and two test servers, and does its checks through th
 - `curl`, and a `date` command that supports `%N`.
 - No sandbox and no pool at the start. The first check of each script fails if a container of boxfork runs.
 - Access to a registry for the image, `ubuntu:24.04` by default.
+- For `journey.sh` 1a: a machine that resolves a name, because the check resolves `example.com` in a sandbox.
 - For `pool.sh`: the default limit `--max-pooled 64`, and snapshots that work on the host.
 - For `run.sh`: the journal of the service, which it reads for a value that must not be there.
   It also needs `base64`, `find`, `stat` and `truncate`. Check 16 writes 1 GiB to the temporary directory.
@@ -590,6 +591,7 @@ It also makes sure that five pages of the site answer with 200.
 | Create | `journey.sh` 1: `create` prints an id, `ls` lists it, a container has its label. `mcp_e2e.py`: `sandbox_create`. |
 | Run a command | `journey.sh` 1: the output and the exit status. `mcp_e2e.py` and `toolkit_e2e.py`: the output and the exit code reach the agent. |
 | Stream the output | `journey.sh` 2: the first line arrives before the command ends. `reset.sh`: a streamed command gets the news of a reset. |
+| Names resolve | `journey.sh` 1a: `getent hosts example.com` in a sandbox prints an address. A sandbox without a network prints none, keeps the resolver file of the engine, and gets no warning in the log. A failure prints the name servers of the sandbox, a connection by address, the two resolver files of the machine and the lines of the log about names. |
 | Files | `journey.sh` 3: a binary file of 1 MiB goes in and out the same, through the CLI and the SDK. `mcp_e2e.py`: write and read. |
 | Timeout | `journey.sh` 4: a command past its timeout exits with 124. A sandbox past its timeout is gone, with `sandbox_not_found`. |
 | Kill | `journey.sh` 6: the sandbox and its container go, and the CLI and the SDK say why. `mcp_e2e.py`: `sandbox_kill`. |

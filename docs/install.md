@@ -282,10 +282,27 @@ sandboxes kept from the cloud metadata service  yes
 ## Name servers
 
 Under gVisor, a sandbox cannot reach the name server that Docker runs for its networks.
-Thus the daemon makes each new sandbox ask the name servers to which Docker itself forwards.
-If the log of the daemon says that names will not resolve, Docker gave no name server that the daemon can use.
-An example is a machine whose only name server is on `127.0.0.x`.
-In that case, give the name servers yourself with `--extra-args "--dns 10.0.0.2 --dns 1.1.1.1"`.
+Thus the daemon gives each new sandbox name servers that the sandbox can reach.
+It takes them from the first of these three sources:
+
+1. The addresses of `--dns`, when you give the flag.
+2. The name servers that Docker itself asks.
+3. The name servers of the machine.
+
+Source 3 covers a default Ubuntu machine, and needs no flag.
+Such a machine runs systemd-resolved, and its file `/etc/resolv.conf` names only the stub at `127.0.0.53`.
+For a sandbox that address is the sandbox itself, so Docker gives the daemon no address that a sandbox can use.
+The daemon then reads the file `/run/systemd/resolve/resolv.conf`, which names the name servers that the stub asks.
+A machine without systemd-resolved names its name servers in `/etc/resolv.conf`, and the daemon reads them there.
+
+The daemon reads the two files once, at its start, and writes one line that gives the result.
+The line gives the name servers and the file that they come from.
+After a change to the files, run `systemctl restart boxfork`.
+The restart also replaces the sandboxes that wait in a pool, because they hold the name servers from before.
+
+If the line says that names will not resolve, give the name servers yourself with `--extra-args "--dns 10.0.0.2 --dns 1.1.1.1"`.
+The daemon refuses a loopback address and the unspecified address, because for a sandbox those addresses are the sandbox itself.
+See [troubleshooting.md](troubleshooting.md#a-sandbox-does-not-resolve-names) when a sandbox does not resolve a name.
 
 ## One shared directory for all sandboxes
 

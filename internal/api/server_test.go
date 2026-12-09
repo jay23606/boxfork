@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -233,9 +234,22 @@ func TestSandboxLifecycle(t *testing.T) {
 	}
 
 	var info Info
-	json.Unmarshal(c.want(http.StatusOK, "GET", "/v1/info", nil), &info)
+	raw := c.want(http.StatusOK, "GET", "/v1/info", nil)
+	json.Unmarshal(raw, &info)
 	if info.Version != "test" || info.Sandboxes != 1 || info.GPUs != 1 || !info.NetworkIsolated || info.MetadataBlocked {
 		t.Fatalf("info = %+v", info)
+	}
+	// A daemon that named no name servers leaves both fields out, so a
+	// client of an earlier build sees the answer it saw before.
+	if strings.Contains(string(raw), "name_servers") {
+		t.Fatalf("info names name servers that the daemon has none of: %s", raw)
+	}
+	// What the daemon gives a sandbox, and where it came from.
+	srv.Info.NameServers = []string{"168.63.129.16"}
+	srv.Info.NameServersFrom = "/run/systemd/resolve/resolv.conf"
+	json.Unmarshal(c.want(http.StatusOK, "GET", "/v1/info", nil), &info)
+	if !reflect.DeepEqual(info.NameServers, []string{"168.63.129.16"}) || info.NameServersFrom != "/run/systemd/resolve/resolv.conf" {
+		t.Fatalf("info with name servers = %+v", info)
 	}
 	// Whether sandboxes are kept from the cloud's metadata service is asked
 	// anew each time: the rules behind it can come and go.

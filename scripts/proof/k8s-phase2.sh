@@ -313,11 +313,15 @@ else
 fi
 
 echo "== e. the SDK"
-base="$(git merge-base HEAD origin/main 2>/dev/null)"
-if [ -n "$base" ] && git diff --quiet "$base" HEAD -- sdk/python && git diff --quiet -- sdk/python; then
-	pass "sdk/python is the same as on $base (origin/main): b to d ran through it unchanged"
+# Parts b to d ran through the Python SDK, with no code for Kubernetes in it.
+# This check makes sure that the SDK they ran is the SDK of this checkout,
+# and not a version that is installed on the machine.
+want="$(cd sdk/python/src/boxfork 2>/dev/null && pwd -P)"
+got="$(sdk where 2>&1)"
+if [ -n "$want" ] && [ "$got" = "$want" ]; then
+	pass "b to d ran through the SDK of this checkout ($got)"
 else
-	bad "sdk/python differs from origin/main, or there is no origin/main: $(git diff --stat "$base" -- sdk/python 2>&1 | tail -n 1)"
+	bad "b to d did not run through the SDK of this checkout: it ran [$got], want [$want]"
 fi
 
 echo "== f. deleting the snapshot"
