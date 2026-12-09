@@ -173,6 +173,16 @@ func TestAPortThatClosesItsSideEndsTheBridgeWithIoEOF(t *testing.T) {
 	}
 }
 
+// closedPort is a port that nothing listens on, and that nothing of this
+// machine can start to listen on while a test runs: a port under 1024 needs
+// the privileges of root, and nothing of this project asks for one.
+//
+// A port that the kernel hands out instead is free at the moment a test asks
+// for it, and whatever runs beside the test can be listening there a moment
+// later. A test of a port with nothing on it then reads the answer of that
+// other program.
+const closedPort = 1
+
 // A port that nothing listens on is an error with the code of the API, and
 // not a connection that answers nothing.
 func TestAPortWithNothingOnItIsAnErrorOfTheClient(t *testing.T) {
@@ -181,19 +191,14 @@ func TestAPortWithNothingOnItIsAnErrorOfTheClient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	free, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	port := free.Addr().(*net.TCPAddr).Port
-	free.Close()
+	port := closedPort
 
 	_, err = c.Bridge(ctx, sb.ID, port)
 	var apiErr *client.Error
 	if !errors.As(err, &apiErr) || apiErr.Code != "port_closed" {
 		t.Fatalf("a bridge to a port with nothing on it gave %v, want the code port_closed", err)
 	}
-	if !strings.Contains(apiErr.Message, fmt.Sprint(port)) {
+	if !strings.Contains(apiErr.Message, fmt.Sprintf("port %d", port)) {
 		t.Fatalf("the message %q does not name the port", apiErr.Message)
 	}
 }
