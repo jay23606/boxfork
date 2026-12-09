@@ -118,6 +118,13 @@ var ErrBridgeCut = errors.New("the connection to the port of the sandbox ended b
 // wraps ErrBridgeCut for a bridge that ended any other way: a kill, a reset
 // or the timeout of the sandbox, a daemon that stopped, or a stream that
 // was cut short.
+//
+// Over HTTPS one end is outside that rule. A daemon that SIGKILL or a crash
+// of its machine ends resets nothing: the system closes its connections,
+// and crypto/tls gives io.EOF for the end of a TLS stream at a boundary of
+// a record, with or without the goodbye of TLS in it. So this client reads
+// that one end as the end of the program's own stream. Every end the daemon
+// itself makes still arrives as a reset.
 func (b *Bridge) Read(p []byte) (int, error) {
 	n, err := b.body.Read(p)
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, net.ErrClosed) {

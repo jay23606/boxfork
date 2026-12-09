@@ -727,6 +727,12 @@ What the command does with each connection:
   The reason goes on the standard error.
   Thus a local client that reads to the end of a stream does not read a part of an answer as the whole of it.
   See [http-api.md](http-api.md#how-the-connection-ends) for the ends that this covers.
+- Over HTTPS one end is outside that rule.
+  A daemon that `SIGKILL` or a crash of its machine ends resets nothing.
+  This command reads the end of such a TLS stream as the end of the program's own stream.
+  Its local client then gets the end of its stream, so it can read a part of an answer as the whole of it.
+  Every end the daemon itself makes still gives a reset.
+  The sync client of the Python SDK reads that one apart; [python-sdk.md](python-sdk.md#sandboxopenport) says how.
 
 `Ctrl-C` and `SIGTERM` end the command. It stops listening, ends the connections that are open, and waits for them.
 
