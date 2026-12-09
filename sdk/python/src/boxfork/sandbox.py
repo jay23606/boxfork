@@ -347,6 +347,15 @@ class PortForward(PortForwardFields):
                 socket.create_connection(self.address, timeout=5.0).close()
             self._accepting.join(_api.FORWARD_LINGER)
         self._listener.close()
+        # Each side of each connection ends before it closes, for the same
+        # reason as the listener: a close does not wake a read of the same
+        # socket in another thread and sends no end of the stream, because
+        # the call that waits holds the socket. The connection would stay
+        # open, and the bridge, the helper in the sandbox and the lease on
+        # the sandbox with it.
+        for local, bridge in open_now:
+            end_both(bridge)
+            end_both(local)
         for local, bridge in open_now:
             with contextlib.suppress(OSError):
                 bridge.close()

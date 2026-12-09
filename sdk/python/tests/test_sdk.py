@@ -1449,6 +1449,35 @@ class TestPorts(Base):
                 closing.join(20)
                 self.assertFalse(closing.is_alive(), "close() did not come back in 20 s with %s open" % what)
 
+    def test_closing_a_forward_ends_the_connections_that_are_open(self):
+        """The local client learns of it at once, on every platform.
+
+        On Linux a close does not wake a read of the same socket in another
+        thread and sends no end of the stream, because the call that waits
+        holds the socket: the connection would stay open, and the bridge,
+        the helper in the sandbox and the lease on the sandbox with it.
+        """
+        echo = InTheSandbox(self, _echo)
+        with self.Sandbox.create() as sbx:
+            f = sbx.forward(echo.port)
+            sock = socket.create_connection(f.address, timeout=30)
+            self.addCleanup(sock.close)
+            sock.settimeout(20)
+            # The answer says that the bridge carries this connection, so
+            # that the close below is what has to end it.
+            sock.sendall(b"ping")
+            self.assertEqual(sock.recv(4), b"ping")
+            started = time.monotonic()
+            f.close()
+            waited = time.monotonic() - started
+            self.assertLess(waited, 5, "close() waited %.1f s for the connections it could not wake" % waited)
+            try:
+                self.assertEqual(sock.recv(65536), b"", "the local connection carried bytes after close()")
+            except ConnectionResetError:
+                pass
+            except socket.timeout:
+                self.fail("the local connection of the forward is still open after close()")
+
     def test_a_forward_takes_the_local_port_it_is_given(self):
         echo = InTheSandbox(self, _echo)
         want = free_port()

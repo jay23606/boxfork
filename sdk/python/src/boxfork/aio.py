@@ -343,6 +343,12 @@ class AsyncPortForward(PortForwardFields):
             self._last_error = e
             local.close()
             return
+        except BaseException:
+            # Cancelled, which is how close() ends a connection that is
+            # still opening its bridge: the local client gets nothing more,
+            # so it learns from the closed connection here as well.
+            local.close()
+            raise
         finally:
             if task is not None and self._closed:
                 self._carrying.discard(task)
@@ -393,13 +399,19 @@ class AsyncPortForward(PortForwardFields):
         if self._closed:
             return
         self._closed = True
-        if self._server is not None:
-            self._server.close()
-        # The connections that are open end before the wait for the server.
-        # Since Python 3.12.1 ``wait_closed`` waits for every connection of
-        # the server, and these connections are ours to end: a local client
-        # that keeps one open, a WebSocket among them, would otherwise hold
-        # this call until the program in the sandbox closed its own side.
+        # The connections that are open end first, and the server closes
+        # last. Two reasons, both of asyncio:
+        #
+        # - Since Python 3.12.1 ``wait_closed`` waits for every connection
+        #   of the server, and these connections are ours to end: a local
+        #   client that keeps one open, a WebSocket among them, would
+        #   otherwise hold this call until the program in the sandbox
+        #   closed its own side.
+        # - A connection that has arrived and is not accepted yet is lost
+        #   where the server closes first: asyncio drops it without an end
+        #   of the stream, and the local client waits on a connection that
+        #   nothing holds. Every connection is carried now, and one that
+        #   comes after this ends at once, because the forward is closed.
         for writer in list(self._writers):
             with contextlib.suppress(OSError, RuntimeError):
                 writer.transport.abort()
@@ -410,6 +422,7 @@ class AsyncPortForward(PortForwardFields):
             await asyncio.gather(*list(self._carrying), return_exceptions=True)
         self._carrying.clear()
         if self._server is not None:
+            self._server.close()
             with contextlib.suppress(Exception):
                 await self._server.wait_closed()
 
