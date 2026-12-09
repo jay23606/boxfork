@@ -121,11 +121,18 @@ def env_yaml_path(sandbox: Any) -> Optional[str]:
 def server_command(sandbox: Any, port: int = DEFAULT_PORT) -> str:
     """The command that starts the server of the environment in the sandbox.
 
-    The command comes from the `app` field of `openenv.yaml`, as the provider
-    of OpenEnv for Modal builds it:
+    The command comes from the `app` field of `openenv.yaml`:
     `cd <root of the environment> && exec python -m uvicorn <app> --host
-    0.0.0.0 --port <port>`. The root of the environment is the directory of
+    127.0.0.1 --port <port>`. The root of the environment is the directory of
     `openenv.yaml`.
+
+    The server listens on the loopback of the sandbox alone. The bridge
+    dials `127.0.0.1` and then `::1` inside the sandbox (decision 26), so
+    nothing else has to reach the port. The provider of OpenEnv for Modal
+    gives `0.0.0.0`, which its tunnel needs; a sandbox needs no such thing,
+    and every address of the sandbox would also offer the server, which runs
+    the code of the policy, to other sandboxes wherever the engine does not
+    separate them.
 
     `exec` makes the server the process whose id the provider writes. Thus
     the check for a server that stopped reads the server itself.
@@ -140,7 +147,7 @@ def server_command(sandbox: Any, port: int = DEFAULT_PORT) -> str:
             "the provider found no openenv.yaml in the sandbox, and the API of "
             "the daemon reports no CMD of an image. Give the command of the "
             "server as cmd, for example cmd='cd /app/env && exec python -m "
-            "uvicorn server.app:app --host 0.0.0.0 --port 8000'.")
+            "uvicorn server.app:app --host 127.0.0.1 --port 8000'.")
     app = openenv_app(sandbox.files.read(path))
     if app is None:
         raise ValueError(
@@ -148,7 +155,7 @@ def server_command(sandbox: Any, port: int = DEFAULT_PORT) -> str:
             "build the command of the server. Give the command as cmd.")
     root = path.rsplit("/", 1)[0] or "/"
     return (f"cd {shlex.quote(root)} && exec python -m uvicorn {shlex.quote(app)} "
-            f"--host 0.0.0.0 --port {port}")
+            f"--host 127.0.0.1 --port {port}")
 
 
 def start_server(sandbox: Any, cmd: str, env_vars: Optional[Mapping[str, str]] = None) -> None:

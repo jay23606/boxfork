@@ -119,7 +119,7 @@ The match is exact: a server that prints a part of a value defeats it.
 
 1. The provider creates a sandbox from the image of the environment.
 2. It reads the `app` field of `/app/env/openenv.yaml` in the sandbox.
-3. It starts `python -m uvicorn <app> --host 0.0.0.0 --port 8000` in the background, with the variables of the caller.
+3. It starts `python -m uvicorn <app> --host 127.0.0.1 --port 8000` in the background, with the variables of the caller.
 4. It opens a forward to that port, and gives OpenEnv the local address.
 5. `wait_for_ready` polls `/health` through the forward until the answer is 200.
 
@@ -130,7 +130,7 @@ Thus the provider starts the server itself. The providers of OpenEnv for Modal a
 An image without `openenv.yaml` needs `cmd`:
 
 ```python
-BoxforkProvider(cmd="cd /app && exec python -m uvicorn app:app --host 0.0.0.0 --port 8000")
+BoxforkProvider(cmd="cd /app && exec python -m uvicorn app:app --host 127.0.0.1 --port 8000")
 ```
 
 ## Limits

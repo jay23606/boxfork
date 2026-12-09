@@ -134,7 +134,7 @@ class TestTheCommandOfTheServer(bound.TestCase):
         sbx = FakeSandbox(files_there={bo.ENV_YAML: ECHO_YAML})
         self.assertEqual(
             bo.server_command(sbx, 8000),
-            "cd /app/env && exec python -m uvicorn server.app:app --host 0.0.0.0 --port 8000")
+            "cd /app/env && exec python -m uvicorn server.app:app --host 127.0.0.1 --port 8000")
 
     def test_the_root_of_the_environment_is_the_directory_of_the_file(self):
         sbx = FakeSandbox(answers={"find /app": Result(stdout="/app/inner/openenv.yaml\n")})
@@ -145,9 +145,16 @@ class TestTheCommandOfTheServer(bound.TestCase):
         sbx = FakeSandbox(files_there={bo.ENV_YAML: ECHO_YAML})
         self.assertTrue(bo.server_command(sbx, 9123).endswith("--port 9123"))
 
-    def test_the_command_serves_every_address_of_the_sandbox(self):
+    def test_the_command_serves_the_loopback_of_the_sandbox_and_nothing_else(self):
+        """The bridge dials 127.0.0.1 and then ::1 inside the sandbox
+        (decision 26), so the loopback is the whole of what has to answer.
+        Every address of the sandbox also offers the server, which runs the
+        code of the policy, to other sandboxes wherever the engine does not
+        separate them; docs/security.md says Podman does not."""
         sbx = FakeSandbox(files_there={bo.ENV_YAML: ECHO_YAML})
-        self.assertIn("--host 0.0.0.0", bo.server_command(sbx))
+        got = bo.server_command(sbx)
+        self.assertIn("--host 127.0.0.1", got)
+        self.assertNotIn("0.0.0.0", got)
 
     def test_an_image_without_openenv_yaml_says_to_give_the_command(self):
         with self.assertRaises(ValueError) as caught:
