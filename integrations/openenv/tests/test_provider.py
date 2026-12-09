@@ -23,10 +23,12 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "sdk", "python", "src"))
 
 import boxfork
+import bound
 import boxfork_openenv as bo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -86,7 +88,7 @@ def fake_env_cmd(port, mode="ready"):
     return "exec %s -I %s %d %s" % (sys.executable, FAKE_ENV, port, mode)
 
 
-class Base(unittest.TestCase):
+class Base(bound.TestCase):
     """Each test leaves no sandbox, whatever it proved."""
 
     def setUp(self):
