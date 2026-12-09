@@ -16,6 +16,7 @@ import os
 import re
 import secrets
 import socket
+import ssl
 import struct
 import time
 import urllib.parse
@@ -759,6 +760,18 @@ FORWARD_LINGER = 10.0
 BRIDGE_CUT = ("the connection to the port of the sandbox ended before the program in the sandbox closed its side, "
               "so what was read is not a whole answer: the sandbox was killed or reset, it reached its timeout, "
               "or the daemon stopped")
+
+
+#: What a bridge that did not end on its own looks like to a client.
+#:
+#: A reset of the connection is one: that is what the daemon sends. Over
+#: HTTPS an end of the TLS stream with no goodbye of TLS in it is one as
+#: well. The daemon writes that goodbye for an ordinary end and never for a
+#: reset, so a TLS stream that ends without one did not end on its own.
+#: Both are in the list because a system does not report a reset under TLS
+#: the same way on every version of Python: 3.10, 3.11 and 3.12 give the
+#: end of the TLS stream where 3.9, 3.13 and later give the reset.
+BRIDGE_CUT_ERRORS = (ConnectionResetError, ssl.SSLEOFError)
 
 
 def bridge_cut(why: BaseException) -> BridgeCut:

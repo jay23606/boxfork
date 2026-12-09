@@ -171,11 +171,13 @@ class PortStream:
 
         A bridge that the sandbox ended raises :class:`~boxfork.BridgeCut`,
         so that the end of the stream of the program in the sandbox is the
-        only end that reads as one.
+        only end that reads as one. Over HTTPS the end of the TLS stream
+        with no goodbye of TLS in it is such an end; see
+        :data:`._api.BRIDGE_CUT_ERRORS`.
         """
         try:
             return self._sock.recv(size)
-        except ConnectionResetError as e:
+        except _api.BRIDGE_CUT_ERRORS as e:
             raise _api.bridge_cut(e) from None
 
     def sendall(self, data: bytes) -> None:
@@ -305,7 +307,11 @@ class PortForward(PortForwardFields):
         try:
             # What the port sent, to the local client.
             ended = _pour(bridge, local)
-            cut = isinstance(ended, ConnectionResetError)
+            # A forward that is closing ended this bridge itself, so the
+            # end of it says nothing about the sandbox: the local client
+            # gets the end of its stream, and the bytes it did not read
+            # yet reach it.
+            cut = isinstance(ended, _api.BRIDGE_CUT_ERRORS) and not self._closed
             if cut:
                 # The bridge did not end on its own, so what the local
                 # client has is not a whole answer: it gets a reset, which

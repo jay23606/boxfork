@@ -199,7 +199,13 @@ class Connection:
             raise DaemonUnreachable(unreachable_message(self.url, e)) from None
         try:
             if parts.scheme == "https":
-                sock = tls_context().wrap_socket(sock, server_hostname=host)
+                # suppress_ragged_eofs=False: an end of the TLS stream with
+                # no goodbye of TLS in it then raises in place of reading as
+                # the end of the stream of the port. The daemon writes that
+                # goodbye for an ordinary end of a bridge and never for the
+                # reset of one, so the two ends of a bridge stay apart over
+                # HTTPS as they do over HTTP. See _api.BRIDGE_CUT_ERRORS.
+                sock = tls_context().wrap_socket(sock, server_hostname=host, suppress_ragged_eofs=False)
             sock.sendall(head)
             status, reason, headers, length = parse_head(self.url, _read_head(sock))
             body = _read_body(sock, length) if status != 101 else b""

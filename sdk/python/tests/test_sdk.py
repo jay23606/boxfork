@@ -1731,6 +1731,46 @@ class TestPorts(Base):
                 time.sleep(0.02)
             self.assertIsInstance(f.last_error, BridgeCut)
 
+    def test_a_bridge_that_the_sandbox_ended_over_https_is_an_error(self):
+        """The daemon serves TLS, and the kind of end still arrives.
+
+        The daemon resets the connection under TLS and writes no goodbye
+        of TLS on it. So the TLS session ends with nothing to say that it
+        ended on purpose, and that is what a client reads as the cut.
+        """
+        held = InTheSandbox(self, _a_part_then_silence)
+        sbx = self.Sandbox.create(url=self.over_https())
+        with sbx.open_port(held.port) as stream:
+            got = b""
+            while len(got) < len(_PART):
+                got += stream.recv()
+            sbx.kill()
+            with self.assertRaises(BridgeCut) as raised:
+                answer_of(self, stream)
+            self.assertIn("not a whole answer", str(raised.exception))
+
+    def test_a_forward_over_https_passes_on_a_bridge_that_the_sandbox_ended(self):
+        """The local client of a forward over HTTPS gets a reset as well."""
+        held = InTheSandbox(self, _a_part_then_silence)
+        sbx = self.Sandbox.create(url=self.over_https())
+        with sbx.forward(held.port) as f:
+            with socket.create_connection(f.address, timeout=30) as sock:
+                sock.settimeout(20)
+                got = b""
+                while len(got) < len(_PART):
+                    got += sock.recv(65536)
+                sbx.kill()
+                with self.assertRaises(ConnectionResetError):
+                    while True:
+                        if not sock.recv(65536):
+                            self.fail("the local connection ended with the end of its stream, "
+                                      "which is what a program that closed its side gives")
+            for _ in range(500):
+                if f.last_error is not None:
+                    break
+                time.sleep(0.02)
+            self.assertIsInstance(f.last_error, BridgeCut)
+
     def test_nothing_goes_to_the_port_after_the_input_ended(self):
         """Both clients say so, and neither drops the bytes without a word."""
         echo = InTheSandbox(self, _echo)

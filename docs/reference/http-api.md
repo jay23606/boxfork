@@ -853,6 +853,19 @@ The daemon resets the connection for four ends:
 - A daemon that stopped.
 - A stream of the helper that was cut short.
 
+Over HTTPS the two ends are the two ends of the TLS stream:
+
+| The end | What the daemon sends |
+|---|---|
+| An ordinary end of the stream | The goodbye of TLS, `close_notify`, and then the end of the connection. |
+| A reset | The reset of the connection under TLS, and no goodbye. |
+
+So a TLS stream that ends with no `close_notify` in it did not end on its own.
+A client must read it as a reset.
+The Python SDK does this.
+The daemon gives the write of the `close_notify` 5 seconds, which is the bound in Go.
+A client that reads nothing for longer than that at the very end can thus miss it, and read a whole answer as a reset.
+
 Some answers have no length of their own, such as an answer of HTTP/1.0.
 A client of those reads to the end of the stream.
 Such a client must not read a part of an answer as the whole of it.

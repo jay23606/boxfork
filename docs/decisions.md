@@ -943,7 +943,11 @@ Decision 24 made a terminal session, which is the closest relative: one exec of 
   A reset means that the bridge did not end on its own.
   Five ends give it: a kill, a reset, the timeout of the sandbox, a daemon that stopped, and a cut stream.
   The daemon sets `SetLinger(0)` on the connection it hands over and closes it for those ends.
-  For a daemon that serves HTTPS it closes the connection under TLS, whose own close writes the goodbye of TLS first.
+- **Over HTTPS the goodbye of TLS is the mark of an ordinary end.**
+  An ordinary end sends it, with `tls.Conn.CloseWrite`.
+  A reset closes the connection under TLS and sends none: a close of the connection of TLS itself sends one first.
+  So a TLS stream that ends with no goodbye in it is the reset.
+  Both clients of Python read it as that.
 - **What the client sends after the program closed its side is read away.**
   The daemon reads it and drops it until the client closes its own side or 10 seconds pass, as a terminal session does (decision 24).
   A close while input is unread is a reset on the other side.
