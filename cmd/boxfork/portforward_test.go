@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -277,6 +278,61 @@ func TestPortForwardSaysWhenNothingListensOnThePort(t *testing.T) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	t.Fatalf("the command said nothing about a port with nothing on it: %q", r.errs.String())
+}
+
+// A bridge that the sandbox ended reaches the local client as a reset, and
+// not as the end of the stream that a program closing its side gives: a
+// local client that reads an answer to the end of a stream must not take a
+// part of it for the whole of it. The command says why on its error output.
+func TestPortForwardPassesOnABridgeThatTheSandboxEnded(t *testing.T) {
+	c := newCLI(t)
+	id := c.ok("create", "--timeout", "10m")
+	// A port that sends a part of an answer and then holds its connection
+	// open, so that the kill is the only end of the bridge.
+	const part = "part of an answer"
+	held := make(chan struct{})
+	t.Cleanup(func() { close(held) })
+	port := servePort(t, func(conn net.Conn) {
+		io.WriteString(conn, part)
+		<-held
+		conn.Close()
+	})
+
+	r := c.start("port-forward", id, strconv.Itoa(port))
+	addr := awaitAddress(t, r)
+	conn, err := net.DialTimeout("tcp", addr, commandWait)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetReadDeadline(time.Now().Add(commandWait))
+	if _, err := io.ReadFull(conn, make([]byte, len(part))); err != nil {
+		t.Fatalf("reading the part of the answer: %v", err)
+	}
+	c.ok("kill", id)
+
+	var rerr error
+	for rerr == nil {
+		_, rerr = conn.Read(make([]byte, 64))
+	}
+	if errors.Is(rerr, io.EOF) {
+		t.Fatal("the local connection ended with the end of its stream, which is what a program that closed its side gives")
+	}
+	if !errors.Is(rerr, syscall.ECONNRESET) {
+		t.Fatalf("the local connection ended with %v, want a reset", rerr)
+	}
+	for i := 0; i < 500; i++ {
+		r.mu.Lock()
+		errs := r.errs.String()
+		r.mu.Unlock()
+		if strings.Contains(errs, "not a whole answer") {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t.Fatalf("the command said nothing about the bridge that the sandbox ended: %q", r.errs.String())
 }
 
 // A local port that is taken is a failure of the command, with the reason.
