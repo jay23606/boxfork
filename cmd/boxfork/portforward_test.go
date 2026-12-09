@@ -280,6 +280,43 @@ func TestPortForwardSaysWhenNothingListensOnThePort(t *testing.T) {
 	t.Fatalf("the command said nothing about a port with nothing on it: %q", r.errs.String())
 }
 
+// A local client that ends its own input leaves the answer of the program
+// in the sandbox: the end of the input is carried to that program, and the
+// bridge is not closed with it.
+func TestPortForwardCarriesTheEndOfALocalClientsInput(t *testing.T) {
+	c := newCLI(t)
+	id := c.ok("create", "--timeout", "10m")
+	// A program that answers only once its input has ended, as a client of
+	// HTTP/1.0 without a length makes one do.
+	port := servePort(t, func(conn net.Conn) {
+		got, _ := io.ReadAll(conn)
+		fmt.Fprintf(conn, "read %d bytes", len(got))
+		conn.Close()
+	})
+
+	r := c.start("port-forward", id, strconv.Itoa(port))
+	addr := awaitAddress(t, r)
+	conn, err := net.DialTimeout("tcp", addr, commandWait)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := io.WriteString(conn, "0123456789"); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.(*net.TCPConn).CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	conn.SetReadDeadline(time.Now().Add(commandWait))
+	got, err := io.ReadAll(conn)
+	if err != nil {
+		t.Fatalf("reading the answer of the port: %v", err)
+	}
+	if string(got) != "read 10 bytes" {
+		t.Fatalf("the port answered %q, want \"read 10 bytes\"", got)
+	}
+}
+
 // A bridge that the sandbox ended reaches the local client as a reset, and
 // not as the end of the stream that a program closing its side gives: a
 // local client that reads an answer to the end of a stream must not take a

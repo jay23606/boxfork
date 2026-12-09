@@ -7,6 +7,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -243,15 +244,29 @@ func TestABridgeRefusesAPortThatIsNotAPort(t *testing.T) {
 // way to a port of this sandbox, and not a way into the networks that the
 // sandbox can reach.
 func TestABridgeReachesOnlyTheLoopbackOfTheSandbox(t *testing.T) {
+	// A listener that an address given to the bridge would reach, so that
+	// a bridge which took an address would get through to it.
+	var took atomic.Int64
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			took.Add(1)
+			c.Close()
+		}
+	}()
 	port := ln.Addr().(*net.TCPAddr).Port
 	for _, arg := range []string{
 		"1.2.3.4:" + strconv.Itoa(port),
 		"127.0.0.1:" + strconv.Itoa(port),
+		"localhost:" + strconv.Itoa(port),
 		"example.com:80",
 		"[::1]:" + strconv.Itoa(port),
 	} {
@@ -261,6 +276,58 @@ func TestABridgeReachesOnlyTheLoopbackOfTheSandbox(t *testing.T) {
 			t.Fatalf("the bridge took the address %q: code %d, answer %q", arg, code, out.String())
 		}
 	}
+	if n := took.Load(); n != 0 {
+		t.Fatalf("the bridge reached the address it was given %d times; it dials the loopback of the sandbox and nothing else", n)
+	}
+
+	// And the port alone is dialled on the loopback, not on every address
+	// of this machine: a program that listens on another address of it is
+	// not reached. A machine with no other address cannot show this.
+	other := otherAddress(t)
+	if other == "" {
+		return
+	}
+	elsewhere, err := net.Listen("tcp", net.JoinHostPort(other, "0"))
+	if err != nil {
+		t.Fatalf("listening on %s: %v", other, err)
+	}
+	defer elsewhere.Close()
+	go func() {
+		for {
+			c, err := elsewhere.Accept()
+			if err != nil {
+				return
+			}
+			took.Add(1)
+			c.Close()
+		}
+	}()
+	var out bytes.Buffer
+	code := Main([]string{"bridge", strconv.Itoa(elsewhere.Addr().(*net.TCPAddr).Port)},
+		strings.NewReader(""), &out, io.Discard)
+	if code == 0 || !strings.HasPrefix(out.String(), "ERR ") {
+		t.Fatalf("the bridge reached a port of %s: code %d, answer %q", other, code, out.String())
+	}
+	if n := took.Load(); n != 0 {
+		t.Fatalf("the bridge reached %s; it dials the loopback of the sandbox and nothing else", other)
+	}
+}
+
+// otherAddress is an address of this machine that is not its loopback, or
+// "" where it has none.
+func otherAddress(t *testing.T) string {
+	t.Helper()
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return ""
+	}
+	for _, a := range addrs {
+		ip, ok := a.(*net.IPNet)
+		if ok && ip.IP.To4() != nil && !ip.IP.IsLoopback() && !ip.IP.IsLinkLocalUnicast() {
+			return ip.IP.String()
+		}
+	}
+	return ""
 }
 
 // A program that listens only on the IPv6 loopback is reached as well: a

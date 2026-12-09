@@ -3,6 +3,7 @@ package sandbox
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strconv"
@@ -56,7 +57,8 @@ const (
 
 // bridgeOpen bounds the answer of the helper. The helper waits a maximum of
 // five seconds for the port, so this is longer: it is the bound for a
-// sandbox that does not answer at all.
+// sandbox that does not answer at all. Manager.bridgeWait holds it, so that
+// a test can shorten it.
 const bridgeOpen = 30 * time.Second
 
 // maxBridgeAnswer bounds the answer line of the helper. What sends it runs
@@ -115,7 +117,7 @@ func (m *Manager) Bridge(ctx context.Context, id string, port int) (*Bridge, err
 		return nil, err
 	}
 	b := &Bridge{sh: sh, port: port}
-	if err := b.opened(ctx); err != nil {
+	if err := b.opened(ctx, m.bridgeWait); err != nil {
 		// Nothing was handed over, so nothing will close this bridge: it is
 		// closed here, and what the helper left in the sandbox is ended.
 		b.Close()
@@ -134,8 +136,8 @@ func (m *Manager) Bridge(ctx context.Context, id string, port int) (*Bridge, err
 // opened reads the one line that the helper answers with and reports what
 // it says. The bytes that came after the line, which the port sent, are
 // kept for the first Read.
-func (b *Bridge) opened(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, bridgeOpen)
+func (b *Bridge) opened(ctx context.Context, wait time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	type answer struct {
 		line string
@@ -203,10 +205,16 @@ func (b *Bridge) says(line string, rerr error) error {
 			return &BridgeError{Code: CodeHelperTooOld, Message: fmt.Sprintf(
 				"the helper of this sandbox cannot reach a port of it: the sandbox was made by a daemon of an earlier build. Create the sandbox again, or make it again from a snapshot of it, and the daemon puts the helper of this build in it")}
 		}
+		detail := ""
 		if said != "" {
-			return fmt.Errorf("the sandbox did not say whether port %d is open; its helper wrote %q", b.port, said)
+			detail = fmt.Sprintf("; its helper wrote %q", said)
 		}
-		return fmt.Errorf("the sandbox did not say whether port %d is open: its helper answered nothing at all", b.port)
+		if rerr != nil && !errors.Is(rerr, io.EOF) {
+			// The read of the answer is what went wrong, and it says what:
+			// an answer longer than the bound of it, among others.
+			return fmt.Errorf("the sandbox did not say whether port %d is open: %w%s", b.port, rerr, detail)
+		}
+		return fmt.Errorf("the sandbox did not say whether port %d is open: its helper answered nothing%s", b.port, detail)
 	default:
 		return fmt.Errorf("the sandbox answered %q, which is neither %s nor %s", line, guest.BridgeOK, guest.BridgeErr)
 	}
