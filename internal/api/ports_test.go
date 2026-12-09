@@ -2,6 +2,8 @@ package api
 
 import (
 	"bufio"
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -208,6 +211,29 @@ func (b *bridge) rest(what string) string {
 	case <-time.After(frameWait):
 		b.t.Fatalf("the connection did not end in %v while waiting for %s", frameWait, what)
 		return ""
+	}
+}
+
+// ended reads what the port sent until the connection ends, with a
+// deadline, and gives that end: nil for an ordinary end of the stream and
+// the failure otherwise. A bridge carries raw bytes, so the kind of end is
+// all a client has to tell a whole answer from one that was cut short.
+func (b *bridge) ended(what string) error {
+	b.t.Helper()
+	ch := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(io.Discard, b.br)
+		ch <- err
+	}()
+	select {
+	case err := <-ch:
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		return err
+	case <-time.After(frameWait):
+		b.t.Fatalf("the connection did not end in %v while waiting for %s", frameWait, what)
+		return nil
 	}
 }
 
@@ -415,9 +441,83 @@ func TestKillingASandboxEndsItsPortBridge(t *testing.T) {
 	b.read(5, "the port to answer")
 
 	c.want(http.StatusNoContent, "DELETE", "/v1/sandboxes/"+sb.ID, nil)
-	b.rest("the end of the connection")
+	if err := b.ended("the end of the connection"); err == nil {
+		t.Fatal("the kill ended the bridge with an ordinary end of the stream, not with a reset")
+	}
 	if open := c.eng.BridgesOpen(); open != 0 {
 		t.Fatalf("%d bridges are open after the kill, want 0", open)
+	}
+}
+
+// A bridge that the sandbox ended is a reset of the client's connection,
+// and a bridge whose program closed its side is an ordinary end of the
+// stream. The two must not look the same: a client that reads a raw stream
+// to its end would otherwise read a part of an answer as the whole of it.
+func TestABridgeThatTheSandboxEndedIsAResetAndNotAnEndOfTheStream(t *testing.T) {
+	for _, tc := range []struct {
+		what string
+		// end ends the bridge in a way that is not the port's own end.
+		end func(c *client, sb sandbox.Sandbox)
+	}{
+		{"the sandbox is killed", func(c *client, sb sandbox.Sandbox) {
+			c.want(http.StatusNoContent, "DELETE", "/v1/sandboxes/"+sb.ID, nil)
+		}},
+		{"the sandbox is reset", func(c *client, sb sandbox.Sandbox) {
+			var made sandbox.Snapshot
+			if err := json.Unmarshal(c.want(http.StatusCreated, "POST", "/v1/sandboxes/"+sb.ID+"/snapshot", nil), &made); err != nil {
+				t.Fatal(err)
+			}
+			c.want(http.StatusOK, "POST", "/v1/sandboxes/"+sb.ID+"/reset", map[string]any{"snapshot": made.ID})
+		}},
+		{"the sandbox reaches its timeout", func(c *client, sb sandbox.Sandbox) {
+			c.want(http.StatusOK, "POST", "/v1/sandboxes/"+sb.ID+"/timeout", map[string]any{"timeout_seconds": 0.01})
+			time.Sleep(20 * time.Millisecond)
+			if gone := c.srv.Manager.Sweep(context.Background()); len(gone) != 1 {
+				t.Fatalf("the sweep removed %v, want the one sandbox past its timeout", gone)
+			}
+		}},
+		{"the daemon stops", func(c *client, _ sandbox.Sandbox) {
+			c.srv.Manager.EndSessions(context.Background())
+		}},
+	} {
+		t.Run(tc.what, func(t *testing.T) {
+			c := newServer(t, nil)
+			sb := c.create(nil)
+			// A port that holds its connection open and sends nothing, so
+			// that the way out of this test is the only end of the bridge.
+			held := make(chan struct{})
+			t.Cleanup(func() { close(held) })
+			port := servePort(t, func(conn net.Conn) {
+				io.WriteString(conn, "alive")
+				<-held
+				conn.Close()
+			})
+			b := c.openPort(sb.ID, port)
+			b.read(5, "the port to answer")
+
+			tc.end(c, sb)
+			err := b.ended("the end of the bridge")
+			if err == nil {
+				t.Fatalf("the client read an ordinary end of the stream, which is what the end of the program's own stream is")
+			}
+			if !errors.Is(err, syscall.ECONNRESET) {
+				t.Fatalf("the bridge ended with %v, want a reset of the connection", err)
+			}
+		})
+	}
+}
+
+// A port that closes its side is the one end that is not a reset: the
+// client reads every byte and then an ordinary end of the stream.
+func TestAPortThatClosesItsSideEndsTheBridgeWithoutAReset(t *testing.T) {
+	c := newServer(t, nil)
+	sb := c.create(nil)
+	port := servePort(t, func(conn net.Conn) { io.WriteString(conn, "hello"); conn.Close() })
+	b := c.openPort(sb.ID, port)
+
+	b.read(5, "what the port sent")
+	if err := b.ended("the end of the bridge"); err != nil {
+		t.Fatalf("the bridge of a port that closed its side ended with %v, want an ordinary end of the stream", err)
 	}
 }
 
@@ -507,7 +607,7 @@ func TestAPortBridgeLeavesNoGoroutineBehind(t *testing.T) {
 		}},
 		{"the sandbox is killed", true, func(c *client, sb sandbox.Sandbox, b *bridge) {
 			c.want(http.StatusNoContent, "DELETE", "/v1/sandboxes/"+sb.ID, nil)
-			b.rest("the end of the connection")
+			b.ended("the end of the connection")
 		}},
 	} {
 		t.Run(tc.what, func(t *testing.T) {

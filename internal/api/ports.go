@@ -2,9 +2,11 @@ package api
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strconv"
 	"sync/atomic"
@@ -30,7 +32,10 @@ import (
 //
 // Errors before the upgrade are the normal errors of the API. After the
 // upgrade there is no status line left to send, so a connection that ends
-// is all the client gets, and the daemon writes down why.
+// is all the client gets, and the daemon writes down why. The one thing it
+// can say in a stream of raw bytes is how the connection ends: a bridge
+// that the program in the sandbox ended is an ordinary end of the stream,
+// and a bridge that anything else ended is a reset. See resetStream.
 
 // PortUpgrade is what the connection of a port bridge becomes.
 const PortUpgrade = "boxfork-port"
@@ -135,18 +140,21 @@ func (s *Server) port(w http.ResponseWriter, r *http.Request) error {
 	case why != nil:
 		// The port is not what ended the bridge: the sandbox went with a
 		// kill, a reset or its timeout, or the daemon is stopping and ended
-		// the helper itself. The client learns from the end of the
-		// connection that the bridge did not end on its own.
+		// the helper itself. The client gets a reset, so that it does not
+		// read what it has as a whole answer.
 		s.Log.Info("a port bridge ended without the port", "id", id, "port", port, "reason", why)
+		s.resetStream(conn, id, port)
 	case errors.Is(rerr, io.EOF):
 		// The program in the sandbox closed its side, and the helper left
 		// with it. The client gets the end of the connection in an order
 		// that is not a reset, so the last bytes of the port reach it.
 		s.endStream(conn, b, reader)
 	default:
-		// The stream of the helper did not end: it stopped in the middle.
-		// The helper can still be in the sandbox.
+		// The stream of the helper did not end: it stopped in the middle,
+		// so what the client has is not a whole answer either. The helper
+		// can still be in the sandbox.
 		s.Log.Info("a port bridge ended with its stream cut short", "id", id, "port", port, "error", rerr)
+		s.resetStream(conn, id, port)
 		s.endBridge(ctx, id, port, b)
 	}
 	if msg := b.Stderr(); msg != "" {
@@ -216,6 +224,32 @@ func (s *Server) readPort(id string, port int, b *sandbox.Bridge, from io.Reader
 		s.Log.Info("the connection of a port bridge ended", "id", id, "port", port, "error", rerr)
 		return true
 	}
+}
+
+// resetStream ends the connection of a bridge with a reset.
+//
+// A bridge carries the bytes of the port and nothing of its own, so the end
+// of the connection is the whole of what the daemon can still say. An
+// ordinary close says what the end of the program's own stream says, and a
+// client that reads to the end of a stream would read a part of an answer
+// as the whole of it. A reset says the other thing: this bridge did not end
+// on its own. The cost is that bytes the client has not read yet go with
+// the reset, and those are the end of an answer that is cut short anyway.
+func (s *Server) resetStream(conn net.Conn, id string, port int) {
+	under := conn
+	if tc, ok := conn.(*tls.Conn); ok {
+		// The close of a connection of TLS writes the goodbye of TLS first,
+		// and a client reads that as an ordinary end of its stream. The
+		// connection under TLS is what closes here, so the reset is what
+		// arrives.
+		under = tc.NetConn()
+	}
+	if linger, ok := under.(interface{ SetLinger(int) error }); ok {
+		if err := linger.SetLinger(0); err != nil {
+			s.Log.Warn("a port bridge could not be ended with a reset", "id", id, "port", port, "error", err)
+		}
+	}
+	under.Close()
 }
 
 // endBridge ends what a bridge left running in the sandbox. It is for a
