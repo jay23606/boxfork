@@ -279,13 +279,14 @@ class PortForward(PortForwardFields):
         to_port.start()
         try:
             # What the port sent, to the local client.
-            cut = isinstance(_pour(bridge, local), ConnectionResetError)
+            ended = _pour(bridge, local)
+            cut = isinstance(ended, ConnectionResetError)
             if cut:
                 # The bridge did not end on its own, so what the local
                 # client has is not a whole answer: it gets a reset, which
                 # is the one thing this connection says that an end of the
                 # stream does not. Nothing is read away either.
-                self._last_error = _api.bridge_cut(ConnectionResetError())
+                self._last_error = _api.bridge_cut(ended)
                 _api.reset_on_close(local)
             else:
                 # The program in the sandbox closed its side, so this
