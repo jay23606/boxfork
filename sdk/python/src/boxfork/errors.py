@@ -53,12 +53,45 @@ class BridgeCut(BoxforkError):
 class CommandError(BoxforkError):
     """A command run with check=True ended with a non-zero exit code, a signal or a timeout."""
 
-    def __init__(self, result):
+    def __init__(self, result, what: str = "the command"):
         why = "timed out" if result.timed_out else (
             f"was ended by signal {result.signal}" if result.signal else f"exited with code {result.exit_code}")
         tail = (result.stderr or result.stdout).strip()[-500:]
-        super().__init__(f"the command {why}" + (f": {tail}" if tail else ""))
+        super().__init__(f"{what} {why}" + (f": {tail}" if tail else ""))
         self.result = result
+
+
+class StepFailed(CommandError):
+    """A step of :func:`boxfork.run_steps` failed for a reason of its own: an
+    exit code that is not 0, a signal, or its own timeout.
+
+    The sandbox still ran, so a new sandbox does not help and the helper does
+    not run the step again.
+    """
+
+    def __init__(self, step: int, command, result):
+        super().__init__(result, f"step {step} ({command!r})")
+        #: The number of the step, from 1.
+        self.step = step
+        #: The command of the step.
+        self.command = command
+
+
+class TooManyRestarts(BoxforkError):
+    """The sandbox of a :func:`boxfork.run_steps` task ended more times than
+    ``max_restarts`` permits."""
+
+    def __init__(self, step: int, command, restarts: int, reason: BoxforkError):
+        super().__init__(f"step {step} ({command!r}) did not finish: its sandbox ended again after {restarts} new "
+                         f"ones, which is the limit of max_restarts; of the last end the daemon said: {reason}")
+        #: The number of the step, from 1.
+        self.step = step
+        #: The command of the step.
+        self.command = command
+        #: How many new sandboxes the helper started.
+        self.restarts = restarts
+        #: The error of the last end, as far as the daemon gives it.
+        self.reason = reason
 
 
 def from_response(status: int, code: str, message: str) -> APIError:

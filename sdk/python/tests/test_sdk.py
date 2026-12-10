@@ -9,10 +9,12 @@ against the async client as the bridge in clients.py drives it.
 """
 
 import gc
+import http.server
 import inspect
 import json
 import logging
 import os
+import signal
 import socket
 import struct
 import subprocess
@@ -693,6 +695,330 @@ class TestReset(Base):
             self.assertIsInstance(got.get(name), boxfork.SandboxReset, name)
             self.assertEqual(got[name].code, "sandbox_reset")
             self.assertIn("reset", str(got[name]))
+
+
+#: A key that the stand-in daemons below do not check, but the SDK must send.
+SOME_KEY = "abx_some_key_0000000000000"
+
+
+def a_sandbox(sandbox_id, snapshot=""):
+    return {"id": sandbox_id, "image": "python:3.12", "state": "running", "isolation": "container",
+            "cpus": 1, "memory_mb": 512, "network": True, "snapshot": snapshot}
+
+
+def an_error(code, message):
+    return {"error": {"code": code, "message": message}}
+
+
+#: The answer of a command that ended well.
+NO_OUTPUT = {"stdout": "", "stderr": "", "exit_code": 0}
+
+
+class FakeDaemon:
+    """A stand-in daemon that answers as the test says, and records each request.
+
+    The test server cannot give two answers that a real daemon gives: the
+    answers of a sandbox whose container stopped on its own, and no answer at
+    all. Its engine is in memory, and no container of it stops on its own.
+
+    ``answer(method, path)`` gives ``(status, body)``, or ``None`` to close
+    the connection with no answer.
+    """
+
+    def __init__(self, test, answer):
+        #: ``(method, path, body)`` of each request, in the sequence of arrival.
+        self.heard = []
+        self._answer = answer
+        self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
+        self.url = "http://127.0.0.1:%d" % self._server.server_address[1]
+        threading.Thread(target=self._server.serve_forever, name="fake-daemon", daemon=True).start()
+        test.addCleanup(self.close)
+
+    def close(self):
+        self._server.shutdown()
+        self._server.server_close()
+
+    def asked(self, method, ending):
+        """The body of each request of that method whose path has that ending."""
+        return [body for was, path, body in self.heard if was == method and path.endswith(ending)]
+
+    def _handler(self):
+        daemon = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass  # the tests read self.heard, not the standard error
+
+            def answer(self):
+                raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                daemon.heard.append((self.command, self.path, json.loads(raw) if raw else None))
+                out = daemon._answer(self.command, self.path)
+                if out is None:
+                    self.close_connection = True
+                    self.connection.close()
+                    return
+                status, payload = out
+                body = json.dumps(payload).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            do_GET = do_POST = do_DELETE = answer
+
+        return Handler
+
+
+class RunStepsBase(Base):
+    """What the tests of `run_steps` share: steps that record that they ran,
+    and pipes for a handshake with a step. No test waits for a time."""
+
+    def setUp(self):
+        super().setUp()
+        self.run_steps = self.c.run_steps
+        self.ran = path(self._testMethodName + "-ran")
+
+    def fifo(self, name):
+        p = path("%s-%s" % (self._testMethodName, name))
+        os.mkfifo(p)
+        return p
+
+    def step(self, n, *then):
+        """Step ``n``: it records that it ran, says so on its output, and then
+        does what ``then`` gives."""
+        return "; ".join(["echo %d >> %s" % (n, self.ran), "echo step %d" % n] + list(then))
+
+    def steps_that_ran(self):
+        """The number of each run of a step, in the sequence of the runs. A
+        step that ran two times is there two times."""
+        with open(self.ran) as f:
+            return f.read().split()
+
+    def wait_for(self, fifo):
+        """Wait until a step opens that pipe, which says that it runs now."""
+        with open(fifo) as f:
+            return f.read()
+
+    def release(self, fifo):
+        """Let a step that waits on that pipe continue."""
+        with open(fifo, "w") as f:
+            f.write("go\n")
+
+    def watch(self, work):
+        """Run ``work`` in a thread beside the task, and keep its error."""
+        trouble = []
+
+        def watcher():
+            try:
+                work()
+            except BaseException as e:
+                trouble.append(e)  # the test raises it, so nothing is lost
+        thread = threading.Thread(target=watcher, name="watcher", daemon=True)
+        thread.start()
+
+        def done():
+            thread.join(60)
+            self.assertFalse(thread.is_alive(), "the watcher did not finish")
+            if trouble:
+                raise trouble[0]
+        self.addCleanup(done)
+        return thread
+
+    def live(self):
+        """The sandboxes of the host now, as ``(id, the snapshot it came from)``."""
+        return [(info.id, info.snapshot) for info in self.Sandbox.list()]
+
+    def snapshots(self):
+        return [snap.id for snap in self.Snapshot.list()]
+
+    def assert_nothing_is_left(self):
+        self.assertEqual((self.live(), self.snapshots()), ([], []))
+
+
+class TestRunSteps(RunStepsBase):
+    """`run_steps`: a long task in steps, with a snapshot after each step."""
+
+    def test_a_task_of_three_steps_completes(self):
+        out = self.run_steps([self.step(1), self.step(2), self.step(3)], timeout=600)
+        self.assertEqual([r.stdout for r in out.results], ["step 1\n", "step 2\n", "step 3\n"])
+        self.assertEqual(out.restarts, 0)
+        self.assertEqual(self.steps_that_ran(), ["1", "2", "3"])
+        self.assert_nothing_is_left()
+
+    def test_the_helper_keeps_one_snapshot_while_it_runs(self):
+        """A snapshot goes as soon as nothing needs it: while the last step
+        runs, only the snapshot of the step before it is on the host."""
+        started, block = self.fifo("started"), self.fifo("block")
+        seen = {}
+
+        def watcher():
+            self.wait_for(started)  # the fourth step runs now
+            seen["snapshots"], seen["live"] = self.snapshots(), self.live()
+            self.release(block)
+
+        self.watch(watcher)
+        out = self.run_steps([self.step(1), self.step(2), self.step(3),
+                              self.step(4, "echo go > " + started, "cat " + block + " > /dev/null")], timeout=600)
+        self.assertEqual(out.restarts, 0)
+        self.assertEqual(len(out.results), 4)
+        self.assertEqual(len(seen["snapshots"]), 1)
+        self.assertEqual([snap for _id, snap in seen["live"]], [""])  # it came from the image
+        self.assert_nothing_is_left()
+
+    def test_a_sandbox_killed_in_the_middle_of_a_step(self):
+        """The task completes in a new sandbox, which starts from the snapshot
+        of the step before. The killed step runs a second time."""
+        started, block = self.fifo("started"), self.fifo("block")
+        seen = {}
+
+        def watcher():
+            self.wait_for(started)  # step 2 runs in the first sandbox
+            seen["before"] = (self.snapshots(), self.live())
+            for info in self.Sandbox.list():
+                self.Sandbox.connect(info.id).kill()
+            self.wait_for(started)  # step 2 runs again, in a new sandbox
+            seen["after"] = (self.snapshots(), self.live())
+            self.release(block)
+
+        self.watch(watcher)
+        out = self.run_steps([self.step(1),
+                              self.step(2, "echo go > " + started, "cat " + block + " > /dev/null"),
+                              self.step(3)], timeout=600)
+        self.assertEqual(out.restarts, 1)
+        self.assertEqual([r.stdout for r in out.results], ["step 1\n", "step 2\n", "step 3\n"])
+        # Step 2 ran two times, one time in each sandbox. The file keeps both
+        # runs because the sandboxes of the test server share the files of
+        # this machine: a snapshot of this engine puts no file back. The proof
+        # on gVisor shows the file as the snapshot of step 1 had it.
+        self.assertEqual(self.steps_that_ran(), ["1", "2", "2", "3"])
+        snapshots_before, live_before = seen["before"]
+        snapshots_after, live_after = seen["after"]
+        self.assertEqual(len(snapshots_before), 1)  # the snapshot of step 1
+        self.assertEqual([snap for _id, snap in live_before], [""])  # from the image
+        # The new sandbox has the files of the step that completed.
+        self.assertEqual([snap for _id, snap in live_after], snapshots_before)
+        self.assertNotEqual(live_after[0][0], live_before[0][0])  # it is another sandbox
+        self.assertEqual(snapshots_after, snapshots_before)  # and no second snapshot yet
+        self.assert_nothing_is_left()
+
+    def test_a_step_that_fails_for_itself_does_not_run_again(self):
+        """A command that ends with an exit code that is not 0 raises, with
+        the step and its result. The steps after it do not run."""
+        with self.assertRaises(boxfork.StepFailed) as raised:
+            self.run_steps([self.step(1), self.step(2, "exit 3"), self.step(3)], timeout=600)
+        failed = raised.exception
+        self.assertEqual((failed.step, failed.result.exit_code), (2, 3))
+        self.assertIn("step 2", str(failed))
+        self.assertEqual(failed.command, self.step(2, "exit 3"))
+        self.assertIsInstance(failed, CommandError)
+        self.assertEqual(self.steps_that_ran(), ["1", "2"])
+        self.assert_nothing_is_left()
+
+    def test_it_stops_after_max_restarts(self):
+        """Each run of the step loses its sandbox. The error names the step and
+        the answer of the daemon for the last end."""
+        started = self.fifo("started")
+
+        def watcher():
+            for _ in range(3):  # the first sandbox and the two new ones
+                self.wait_for(started)
+                for info in self.Sandbox.list():
+                    self.Sandbox.connect(info.id).kill()
+
+        self.watch(watcher)
+        steps = [self.step(1), self.step(2, "echo go > " + started, "sleep 120"), self.step(3)]
+        with self.assertRaises(boxfork.TooManyRestarts) as raised:
+            self.run_steps(steps, max_restarts=2, timeout=600)
+        stopped = raised.exception
+        self.assertEqual((stopped.step, stopped.restarts), (2, 2))
+        self.assertEqual(stopped.command, steps[1])
+        self.assertIn("step 2", str(stopped))
+        self.assertIsInstance(stopped.reason, NotFound)
+        self.assertIn(stopped.reason.message, str(stopped))
+        self.assertEqual(self.steps_that_ran(), ["1", "2", "2", "2"])
+        self.assert_nothing_is_left()
+
+    def test_a_container_that_stopped_on_its_own_is_an_end(self):
+        """The answers of gVisor for a container that stopped on its own: 500
+        `internal` for the command that ran, and 500 `internal` for each later
+        call on that sandbox. The helper starts a new sandbox from the last
+        snapshot."""
+        made, stopped, execs = [], set(), []
+
+        def answer(method, path):
+            if (method, path) == ("POST", "/v1/sandboxes"):
+                made.append("sbx_%d" % (len(made) + 1))
+                return 201, a_sandbox(made[-1])
+            if method == "POST" and path.endswith("/exec"):
+                which = path.split("/")[3]
+                if which in stopped:
+                    return 500, an_error("internal", "container engine: container of %s is not running" % which)
+                execs.append(which)
+                if len(execs) == 2:  # the second step, in the first sandbox
+                    stopped.add(which)
+                    return 500, an_error("internal", "the command's connection to the sandbox was lost")
+                return 200, NO_OUTPUT
+            if method == "POST" and path.endswith("/snapshot"):
+                return 201, {"id": "snap_1", "sandbox_id": made[-1]}
+            if method == "DELETE":
+                return 200, {}
+            return 500, an_error("internal", "the test did not expect %s %s" % (method, path))
+
+        daemon = FakeDaemon(self, answer)
+        out = self.run_steps(["echo one", "echo two"], url=daemon.url, api_key=SOME_KEY)
+        self.assertEqual((out.restarts, len(out.results)), (1, 2))
+        self.assertEqual(made, ["sbx_1", "sbx_2"])
+        # The new sandbox starts from the snapshot of the step that completed.
+        self.assertEqual(daemon.asked("POST", "/v1/sandboxes"), [{}, {"snapshot": "snap_1"}])
+        # Nothing of the helper is left: the sandboxes and the snapshot go.
+        self.assertEqual(sorted(path for was, path, _b in daemon.heard if was == "DELETE"),
+                         ["/v1/sandboxes/sbx_1", "/v1/sandboxes/sbx_2", "/v1/snapshots/snap_1"])
+
+    def test_a_daemon_that_cannot_be_reached_is_not_an_end(self):
+        """No answer from the daemon says nothing about the sandbox. The helper
+        raises and starts no new sandbox."""
+        def answer(method, path):
+            if (method, path) == ("POST", "/v1/sandboxes"):
+                return 201, a_sandbox("sbx_1")
+            if path.endswith("/exec"):
+                return None  # no answer at all
+            return 200, {}
+
+        daemon = FakeDaemon(self, answer)
+        with self.assertRaises(DaemonUnreachable):
+            self.run_steps(["echo one", "echo two"], url=daemon.url, api_key=SOME_KEY)
+        self.assertEqual(len(daemon.asked("POST", "/exec")), 1)  # one step, and no second try
+        self.assertEqual(len(daemon.asked("POST", "/v1/sandboxes")), 1)
+
+    def test_the_steps_must_be_a_list_of_commands(self):
+        for steps, why in [("echo one", "one string"), ([], "no step")]:
+            with self.assertRaises(ValueError, msg=why):
+                self.run_steps(steps)
+        with self.assertRaises(ValueError):
+            self.run_steps(["echo one"], max_restarts=-1)
+        self.assert_nothing_is_left()
+
+
+class TestRunStepsInterrupted(RunStepsBase):
+    """An interrupt of the program that waits for a step. The async client has
+    the same test with a cancel, in test_async.py."""
+
+    def test_an_interrupt_leaves_no_sandbox_and_no_snapshot(self):
+        started = self.fifo("started")
+
+        def watcher():
+            self.wait_for(started)  # step 2 runs now
+            os.kill(os.getpid(), signal.SIGINT)  # what Ctrl-C does
+
+        self.watch(watcher)
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_steps([self.step(1), self.step(2, "echo go > " + started, "sleep 120"), self.step(3)],
+                           timeout=600)
+        self.assertEqual(self.steps_that_ran(), ["1", "2"])
+        self.assert_nothing_is_left()
 
 
 class TestToolkit(Base):
@@ -2304,8 +2630,8 @@ class TestTransport(Base):
 
 
 #: The classes that run against both clients.
-CONTRACT = [TestCommands, TestFiles, TestLifecycle, TestReset, TestTheKeyGoesNowhereElse, TestBytesAndModes,
-            TestPorts, TestTransport]
+CONTRACT = [TestCommands, TestFiles, TestLifecycle, TestReset, TestRunSteps, TestTheKeyGoesNowhereElse,
+            TestBytesAndModes, TestPorts, TestTransport]
 for _cls in CONTRACT:
     globals()[_cls.__name__ + "Async"] = type(_cls.__name__ + "Async", (_cls,), {"client": "async"})
 del _cls  # else the loader finds the last class a second time under this name

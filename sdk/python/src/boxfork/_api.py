@@ -26,7 +26,8 @@ import urllib.request
 from typing import (Any, BinaryIO, Callable, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Sequence,
                     Tuple, Union)
 
-from .errors import APIError, BoxforkError, BridgeCut, CommandError, from_response
+from .errors import (APIError, BoxforkError, BridgeCut, CommandError, DaemonUnreachable, NotFound, StepFailed,
+                     TooManyRestarts, from_response)
 
 _FRACTION = re.compile(r"\.(\d+)")
 
@@ -595,6 +596,108 @@ class ExecStream:
                 raise from_response(200, ev["code"], ev.get("message") or "the command failed")
             raise BoxforkError(ev.get("message") or "the command failed")
         return None
+
+
+# ---- a long task in steps ----
+
+#: The command that asks a sandbox whether it is still there.
+PROBE = "true"
+
+
+@dataclass(frozen=True)
+class StepsResult:
+    """What a :func:`boxfork.run_steps` task did."""
+    #: The result of each step, in the sequence of the steps. For a step that
+    #: ran two times it is the result of the run that completed.
+    results: Tuple[CommandResult, ...]
+    #: How many new sandboxes the helper started after an end of a sandbox.
+    restarts: int
+
+
+def sandbox_ended(e: BoxforkError) -> Optional[bool]:
+    """Whether an error of a step is the end of its sandbox: True it is,
+    False it is not, and None the sandbox itself must answer.
+
+    A 404 is the one answer that says the sandbox is gone. A daemon that
+    cannot be reached says nothing about the sandbox. Each other error can
+    come from the command or from an end of the sandbox, and only the sandbox
+    tells the two apart.
+    """
+    if isinstance(e, NotFound):
+        return True
+    if isinstance(e, DaemonUnreachable):
+        return False
+    return None
+
+
+def probe_ended(e: Optional[BoxforkError]) -> bool:
+    """Whether the answer to the probe says that the sandbox is gone. ``e`` is
+    the error of the probe, or None when the sandbox ran it."""
+    return e is not None and not isinstance(e, DaemonUnreachable)
+
+
+def restart_options(options: Mapping[str, Any], snapshot: Any) -> Dict[str, Any]:
+    """The options for the next sandbox of a task: the files of the snapshot,
+    or the image again while there is no snapshot. The daemon refuses an image
+    and a snapshot together."""
+    out = dict(options)
+    if snapshot is not None:
+        out.pop("image", None)
+        out["snapshot"] = snapshot
+    return out
+
+
+class StepPlan:
+    """Which step of a task is next, and what an error of a step means.
+
+    It holds the policy of :func:`boxfork.run_steps` and does no input or
+    output, so the sync client and the async client share it.
+    """
+
+    def __init__(self, steps: Any, max_restarts: int):
+        if isinstance(steps, str):
+            raise ValueError("steps is a list of commands, and not one string")
+        self.steps: List[Any] = list(steps)
+        if not self.steps:
+            raise ValueError("give at least one step")
+        if max_restarts < 0:
+            raise ValueError("max_restarts is 0 or more")
+        self.max_restarts = max_restarts
+        self.results: List[CommandResult] = []
+        #: How many new sandboxes the task started.
+        self.restarts = 0
+
+    @property
+    def done(self) -> bool:
+        return len(self.results) == len(self.steps)
+
+    @property
+    def command(self) -> Any:
+        """The command of the step that is next."""
+        return self.steps[len(self.results)]
+
+    def step_done(self, result: CommandResult) -> bool:
+        """Record a step that ran.
+
+        It raises :class:`StepFailed` when the step failed for a reason of its
+        own. It gives True when the files of the sandbox must be saved, which
+        is after each step but the last one: nothing needs the files after the
+        last step.
+        """
+        if not result.ok:
+            raise StepFailed(len(self.results) + 1, self.command, result)
+        self.results.append(result)
+        return not self.done
+
+    def restarting(self, error: BoxforkError) -> None:
+        """Count one new sandbox for the step that is next. It raises
+        :class:`TooManyRestarts` at the limit of ``max_restarts``."""
+        if self.restarts >= self.max_restarts:
+            raise TooManyRestarts(len(self.results) + 1, self.command, self.restarts, error)
+        self.restarts += 1
+
+    def result(self) -> StepsResult:
+        return StepsResult(results=tuple(self.results), restarts=self.restarts)
 
 
 # ---- files ----

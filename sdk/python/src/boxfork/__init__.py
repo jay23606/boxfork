@@ -11,18 +11,18 @@ The same calls for asyncio are in :mod:`boxfork.aio`: ``AsyncSandbox``,
 """
 
 from .errors import (BoxforkError, APIError, BridgeCut, CommandError, DaemonUnreachable, GPUUnavailable, NotFound,
-                     SandboxReset, Unauthorized)
+                     SandboxReset, StepFailed, TooManyRestarts, Unauthorized)
 from .sandbox import (GPU, CommandResult, Entry, Mount, Pool, PortForward, PortStream, Sandbox, SandboxInfo, Snapshot, Volume,
-                      gpus, host_info)
+                      gpus, host_info, run_steps, StepsResult)
 from .aio import AsyncPool, AsyncPortForward, AsyncPortStream, AsyncSandbox, AsyncSnapshot, AsyncVolume
 from .toolkit import Toolkit, ToolResult
 
 __all__ = [
     "Sandbox", "SandboxInfo", "Snapshot", "Volume", "Pool", "Mount", "CommandResult", "Entry", "GPU", "gpus", "host_info",
-    "PortForward", "PortStream",
+    "PortForward", "PortStream", "run_steps", "StepsResult",
     "AsyncSandbox", "AsyncSnapshot", "AsyncVolume", "AsyncPool", "AsyncPortForward", "AsyncPortStream",
     "Toolkit", "ToolResult",
     "BoxforkError", "APIError", "NotFound", "Unauthorized", "GPUUnavailable", "SandboxReset", "DaemonUnreachable",
-    "CommandError", "BridgeCut",
+    "CommandError", "BridgeCut", "StepFailed", "TooManyRestarts",
 ]
 __version__ = "0.3.0"

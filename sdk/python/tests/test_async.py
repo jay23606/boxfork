@@ -93,7 +93,7 @@ class TestParity(unittest.TestCase):
                     self.assertTrue(inspect.iscoroutinefunction(other), where)
             if hasattr(sync, "__enter__"):
                 self.assertTrue(hasattr(async_, "__aenter__") and hasattr(async_, "__aexit__"), sync.__name__)
-        for name in ("gpus", "host_info"):
+        for name in ("gpus", "host_info", "run_steps"):
             self.assertEqual(parameters(getattr(sandbox, name)), parameters(getattr(aio, name)), name)
             self.assertTrue(inspect.iscoroutinefunction(getattr(aio, name)), name)
         for name in ("AsyncSandbox", "AsyncPool", "AsyncSnapshot", "AsyncVolume"):
@@ -295,6 +295,35 @@ class TestCancel(Base):
         self.assertFalse(os.path.exists(never))
         # Once nothing is under way, no connection is left open.
         self.assertTrue(closed(relay))
+
+
+    def test_a_cancelled_task_of_steps_leaves_nothing(self):
+        """A cancel of `run_steps` while a step runs: the error reaches the
+        caller, and the sandbox and the snapshots of the helper go. The sync
+        client has the same test with an interrupt, in test_sdk.py."""
+        started = os.path.join(DIR, "steps-started")
+        os.mkfifo(started)
+        ran = os.path.join(DIR, "steps-ran")
+
+        def step(n, *then):
+            return "; ".join(["echo %d >> %s" % (n, ran)] + list(then))
+
+        def wait_until_it_runs():
+            with open(started) as f:
+                return f.read()
+
+        async def main():
+            task = asyncio.ensure_future(aio.run_steps(
+                [step(1), step(2, "echo go > " + started, "sleep 120"), step(3)], timeout=600))
+            await asyncio.to_thread(wait_until_it_runs)  # step 2 runs now
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            return await AsyncSandbox.list(), await aio.AsyncSnapshot.list()
+
+        self.assertEqual(run(main), ([], []))
+        with open(ran) as f:
+            self.assertEqual(f.read().split(), ["1", "2"])
 
 
 class TestAsyncOnly(Base):

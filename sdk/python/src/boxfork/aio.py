@@ -32,11 +32,11 @@ from typing import (Any, Awaitable, Callable, Dict, Generator, Iterable, List, M
 from . import _api
 from ._ahttp import AsyncConnection, Cut, callback
 from ._api import (GPU, CommandResult, Entry, Mount, PoolFields, PortForwardFields, SandboxInfo, SnapshotFields,
-                   VolumeFields)
+                   StepsResult, VolumeFields)
 from .errors import BoxforkError, NotFound
 
 __all__ = ["AsyncSandbox", "AsyncSnapshot", "AsyncVolume", "AsyncPool", "AsyncCommands", "AsyncFiles",
-           "AsyncPortForward", "AsyncPortStream", "gpus", "host_info"]
+           "AsyncPortForward", "AsyncPortStream", "gpus", "host_info", "run_steps"]
 
 
 class AsyncCommands:
@@ -728,3 +728,99 @@ async def gpus(*, url: Optional[str] = None, api_key: Optional[str] = None) -> L
 async def host_info(*, url: Optional[str] = None, api_key: Optional[str] = None) -> Dict[str, Any]:
     """What the daemon runs on. See :func:`boxfork.sandbox.host_info`."""
     return await AsyncConnection(url, api_key).send(_api.INFO)
+
+
+async def run_steps(steps: Sequence[Union[str, Sequence[str]]], *, max_restarts: int = 3,
+                    **options: Any) -> StepsResult:
+    """Run a long task in steps, and continue in a new sandbox when the
+    sandbox ended. As :func:`boxfork.run_steps`, for asyncio::
+
+        out = await run_steps(["python3 prepare.py", "python3 train.py"],
+                              image="python:3.12", timeout=3600)
+
+    A cancel of the call removes the sandbox and the snapshots of the task,
+    and then the `CancelledError` reaches the caller.
+    """
+    plan = _api.StepPlan(steps, max_restarts)
+    start = options.get("snapshot")  # of the caller: the helper does not delete it
+    sandbox = await AsyncSandbox.create(**options)
+    boxes, made = [sandbox], []  # what the helper must remove at the end
+    try:
+        while not plan.done:
+            try:
+                result = await sandbox.run(plan.command)
+            except BoxforkError as error:
+                ended = _api.sandbox_ended(error)
+                if ended is None:
+                    ended = _api.probe_ended(await _probe(sandbox))
+                if not ended:
+                    raise  # the sandbox answers, so the step itself failed
+                plan.restarting(error)
+                if await _gone(sandbox.kill) is None:
+                    boxes.remove(sandbox)
+                start = made[-1] if made else start
+                await _drop_spare(made, (start,))
+                sandbox = await AsyncSandbox.create(**_api.restart_options(options, start))
+                boxes.append(sandbox)
+                continue
+            if plan.step_done(result):
+                made.append(await sandbox.snapshot())
+                await _drop_spare(made, (start, made[-1]))
+    except BaseException:
+        await _remove_all(boxes, made)  # the error of the task is what the caller must see
+        raise
+    left = await _remove_all(boxes, made)
+    if left:
+        raise left[0]
+    return plan.result()
+
+
+async def _probe(sandbox: AsyncSandbox) -> Optional[BoxforkError]:
+    """Ask a sandbox to run a command, to see whether it is still there."""
+    try:
+        await sandbox.run(_api.PROBE)
+    except BoxforkError as e:
+        return e
+    return None
+
+
+async def _gone(remove: Callable[[], Awaitable[Any]]) -> Optional[BoxforkError]:
+    """Remove one thing and give the error that stopped it, or None when the
+    thing is gone. A thing that was gone already is gone."""
+    try:
+        await remove()
+    except NotFound:
+        return None
+    except BoxforkError as e:
+        return e
+    return None
+
+
+async def _drop_spare(made: List[AsyncSnapshot], keep: Sequence[Any]) -> None:
+    """Delete the snapshots of a task that nothing needs now. One that the
+    daemon refuses stays in the list, for the end of the task."""
+    for snap in list(made):
+        if snap not in keep and await _gone(snap.delete) is None:
+            made.remove(snap)
+
+
+async def _remove_all(boxes: List[AsyncSandbox], made: List[AsyncSnapshot]) -> List[BoxforkError]:
+    """Remove everything that a task made, and give what is left over.
+
+    The sandboxes go first: the daemon refuses to delete a snapshot while a
+    sandbox that was created from it exists.
+    """
+    left = []
+    for sandbox in list(boxes):
+        error = await _gone(sandbox.kill)
+        if error is None:
+            boxes.remove(sandbox)
+        else:
+            left.append(error)
+    for snap in list(made):
+        error = await _gone(snap.delete)
+        if error is None:
+            made.remove(snap)
+        else:
+            left.append(error)
+    return left

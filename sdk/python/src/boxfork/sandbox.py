@@ -15,7 +15,7 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Seque
 
 from . import _api
 from ._api import (GPU, CommandResult, Entry, Mount, PoolFields, PortForwardFields, SandboxInfo, SnapshotFields,
-                   VolumeFields)
+                   StepsResult, VolumeFields)
 from ._http import Connection, end_and_close, end_both, end_read, end_write, sandbox_path
 from .errors import BoxforkError, NotFound
 
@@ -779,3 +779,124 @@ def host_info(*, url: Optional[str] = None, api_key: Optional[str] = None) -> Di
     cloud's metadata service (``metadata_blocked``), and the name servers a new sandbox gets
     (``name_servers``, ``name_servers_from``)."""
     return Connection(url, api_key).send(_api.INFO)
+
+
+def run_steps(steps: Sequence[Union[str, Sequence[str]]], *, max_restarts: int = 3,
+              **options: Any) -> StepsResult:
+    """Run a long task in steps, and continue in a new sandbox when the
+    sandbox ended.
+
+    The steps run in order in one sandbox. After each step but the last one,
+    the helper saves the files of the sandbox as a snapshot. Nothing needs the
+    files after the last step. When a step loses its sandbox, the
+    helper starts a new sandbox from the last snapshot and runs that step
+    again. At the end it kills the sandbox and deletes its snapshots, also
+    when the task fails or the program is interrupted::
+
+        from boxfork import run_steps
+
+        out = run_steps(["python3 prepare.py", "python3 train.py"],
+                        image="python:3.12", timeout=3600, max_restarts=3)
+        print(out.results[-1].stdout, out.restarts)
+
+    ``steps`` is a list of commands, each one as :meth:`Sandbox.run` takes it.
+    ``max_restarts`` is how many new sandboxes the helper can start. The other
+    keyword arguments are those of :meth:`Sandbox.create`, such as ``image``,
+    ``snapshot``, ``timeout``, ``volumes``, ``env``, ``url`` and ``api_key``.
+    Each new sandbox gets the same options, with the last snapshot in place of
+    the image.
+
+    Two rules make a task safe. A step can run two times, because a new
+    sandbox has the files of the step before it. A snapshot holds files and
+    not processes, so a step must write to a file what the next step needs.
+    The helper deletes every snapshot it made, so the results of the task go
+    to a volume, or they come back in ``results``.
+
+    It raises :class:`StepFailed` when a step fails for a reason of its own,
+    and :class:`TooManyRestarts` after ``max_restarts`` new sandboxes. Each
+    other error of the daemon reaches the caller as it is, because only an end
+    of the sandbox starts a new one.
+    """
+    plan = _api.StepPlan(steps, max_restarts)
+    start = options.get("snapshot")  # of the caller: the helper does not delete it
+    sandbox = Sandbox.create(**options)
+    boxes, made = [sandbox], []  # what the helper must remove at the end
+    try:
+        while not plan.done:
+            try:
+                result = sandbox.run(plan.command)
+            except BoxforkError as error:
+                ended = _api.sandbox_ended(error)
+                if ended is None:
+                    ended = _api.probe_ended(_probe(sandbox))
+                if not ended:
+                    raise  # the sandbox answers, so the step itself failed
+                plan.restarting(error)
+                if _gone(sandbox.kill) is None:
+                    boxes.remove(sandbox)
+                start = made[-1] if made else start
+                _drop_spare(made, (start,))
+                sandbox = Sandbox.create(**_api.restart_options(options, start))
+                boxes.append(sandbox)
+                continue
+            if plan.step_done(result):
+                made.append(sandbox.snapshot())
+                _drop_spare(made, (start, made[-1]))
+    except BaseException:
+        _remove_all(boxes, made)  # the error of the task is what the caller must see
+        raise
+    left = _remove_all(boxes, made)
+    if left:
+        raise left[0]
+    return plan.result()
+
+
+def _probe(sandbox: Sandbox) -> Optional[BoxforkError]:
+    """Ask a sandbox to run a command, to see whether it is still there."""
+    try:
+        sandbox.run(_api.PROBE)
+    except BoxforkError as e:
+        return e
+    return None
+
+
+def _gone(remove: Callable[[], Any]) -> Optional[BoxforkError]:
+    """Remove one thing and give the error that stopped it, or None when the
+    thing is gone. A thing that was gone already is gone."""
+    try:
+        remove()
+    except NotFound:
+        return None
+    except BoxforkError as e:
+        return e
+    return None
+
+
+def _drop_spare(made: List[Snapshot], keep: Sequence[Any]) -> None:
+    """Delete the snapshots of a task that nothing needs now. One that the
+    daemon refuses stays in the list, for the end of the task."""
+    for snap in list(made):
+        if snap not in keep and _gone(snap.delete) is None:
+            made.remove(snap)
+
+
+def _remove_all(boxes: List[Sandbox], made: List[Snapshot]) -> List[BoxforkError]:
+    """Remove everything that a task made, and give what is left over.
+
+    The sandboxes go first: the daemon refuses to delete a snapshot while a
+    sandbox that was created from it exists.
+    """
+    left = []
+    for sandbox in list(boxes):
+        error = _gone(sandbox.kill)
+        if error is None:
+            boxes.remove(sandbox)
+        else:
+            left.append(error)
+    for snap in list(made):
+        error = _gone(snap.delete)
+        if error is None:
+            made.remove(snap)
+        else:
+            left.append(error)
+    return left
