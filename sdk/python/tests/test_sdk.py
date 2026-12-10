@@ -1091,6 +1091,9 @@ class TestRunSteps(RunStepsBase):
         self.assertIn("step 2", str(failed))
         self.assertEqual(failed.command, self.step(2, "exit 3"))
         self.assertIsInstance(failed, CommandError)
+        # The helper deletes its snapshots, so these results are what is left
+        # of the steps that completed.
+        self.assertEqual([r.stdout for r in failed.completed], ["step 1\n"])
         self.assertEqual(self.steps_that_ran(), ["1", "2"])
         self.assert_nothing_is_left()
 
@@ -1121,6 +1124,7 @@ class TestRunSteps(RunStepsBase):
         self.assertIn("step 2", str(stopped))
         self.assertIsInstance(stopped.reason, NotFound)
         self.assertIn(stopped.reason.message, str(stopped))
+        self.assertEqual([r.stdout for r in stopped.completed], ["step 1\n"])
         self.assertEqual(self.steps_that_ran(), ["1", "2", "2", "2"])
         self.assert_nothing_is_left()
 
@@ -1312,6 +1316,18 @@ class TestRunSteps(RunStepsBase):
         self.assertEqual(list(mark), ["boxfork.run_steps"])
         self.assertEqual(daemon.snaps[0]["metadata"], mark)  # the daemon kept it
         self.assertEqual(self.deleted(daemon), ["/v1/sandboxes/sbx_1", "/v1/snapshots/snap_1"])
+
+    def test_a_task_that_may_start_no_new_sandbox_says_so(self):
+        """With `max_restarts=0` the first end stops the task. The message
+        says that, and not that the sandbox 'ended again after 0 new ones'."""
+        daemon = self.scripted(lambda which, _n: (404, an_error("sandbox_not_found", "no sandbox " + which)))
+        with self.assertRaises(boxfork.TooManyRestarts) as raised:
+            self.run_steps(["echo one"], max_restarts=0, url=daemon.url, api_key=SOME_KEY)
+        stopped = raised.exception
+        self.assertEqual((stopped.step, stopped.restarts, stopped.completed), (1, 0, ()))
+        self.assertIn("max_restarts is 0", str(stopped))
+        self.assertNotIn("after 0 new ones", str(stopped))
+        self.assertEqual(daemon.made, ["sbx_1"])
 
     def test_an_option_that_can_be_read_one_time_reaches_each_sandbox(self):
         """`volumes` takes any iterable, and a generator can be read one time.

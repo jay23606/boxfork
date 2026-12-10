@@ -738,7 +738,7 @@ class StepPlan:
         last step.
         """
         if not result.ok:
-            raise StepFailed(len(self.results) + 1, self.command, result)
+            raise StepFailed(len(self.results) + 1, self.command, result, tuple(self.results))
         self.ran = result
         return len(self.results) + 1 < len(self.steps)
 
@@ -755,7 +755,8 @@ class StepPlan:
         the step that is next, and it runs again in the new sandbox.
         """
         if self.restarts >= self.max_restarts:
-            raise TooManyRestarts(len(self.results) + 1, self.command, self.restarts, error)
+            raise TooManyRestarts(len(self.results) + 1, self.command, self.restarts, error,
+                                  tuple(self.results))
         self.restarts += 1
         self.ran = None
 

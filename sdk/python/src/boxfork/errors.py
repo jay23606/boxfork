@@ -63,27 +63,33 @@ class CommandError(BoxforkError):
 
 class StepFailed(CommandError):
     """A step of :func:`boxfork.run_steps` failed for a reason of its own: an
-    exit code that is not 0, a signal, or its own timeout.
+    exit code that is not 0 or a signal.
 
     The sandbox still ran, so a new sandbox does not help and the helper does
     not run the step again.
     """
 
-    def __init__(self, step: int, command, result):
+    def __init__(self, step: int, command, result, completed=()):
         super().__init__(result, f"step {step} ({command!r})")
         #: The number of the step, from 1.
         self.step = step
         #: The command of the step.
         self.command = command
+        #: The result of each step that completed before this one, as
+        #: ``StepsResult.results`` holds them. The helper deletes its
+        #: snapshots, so these results are what is left of those steps.
+        self.completed = tuple(completed)
 
 
 class TooManyRestarts(BoxforkError):
     """The sandbox of a :func:`boxfork.run_steps` task ended more times than
     ``max_restarts`` permits."""
 
-    def __init__(self, step: int, command, restarts: int, reason: BoxforkError):
-        super().__init__(f"step {step} ({command!r}) did not finish: its sandbox ended again after {restarts} new "
-                         f"ones, which is the limit of max_restarts; of the last end the daemon said: {reason}")
+    def __init__(self, step: int, command, restarts: int, reason: BoxforkError, completed=()):
+        ended = (f"its sandbox ended again after {restarts} new ones, which is the limit of max_restarts;"
+                 " of the last end the daemon said" if restarts else
+                 "its sandbox ended, and max_restarts is 0; of that end the daemon said")
+        super().__init__(f"step {step} ({command!r}) did not finish: {ended}: {reason}")
         #: The number of the step, from 1.
         self.step = step
         #: The command of the step.
@@ -92,6 +98,9 @@ class TooManyRestarts(BoxforkError):
         self.restarts = restarts
         #: The error of the last end, as far as the daemon gives it.
         self.reason = reason
+        #: The result of each step that completed, as ``StepsResult.results``
+        #: holds them.
+        self.completed = tuple(completed)
 
 
 class LeftBehind(BoxforkError):
