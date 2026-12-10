@@ -83,7 +83,11 @@ func (d *Daemon) Advance(by time.Duration) { d.ahead.Add(int64(by)) }
 
 // New builds a daemon with that many pretend GPUs, keeping its state and
 // scratch files under dir.
-func New(dir string, gpus int) (*Daemon, error) {
+func New(dir string, gpus int) (*Daemon, error) { return NewLimited(dir, gpus, 0) }
+
+// NewLimited is New with a longest sandbox life, as --max-timeout gives a
+// daemon one. Zero means no limit.
+func NewLimited(dir string, gpus int, maxTimeout time.Duration) (*Daemon, error) {
 	var alloc *gpu.Allocator
 	driver := &Prober{}
 	if gpus > 0 {
@@ -101,12 +105,13 @@ func New(dir string, gpus int) (*Daemon, error) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	d := &Daemon{Engine: eng, GPUs: alloc, Driver: driver}
 	mgr, err := sandbox.New(context.Background(), sandbox.Config{
-		Engine:    eng,
-		GPUs:      alloc,
-		Helper:    func(string) ([]byte, error) { return []byte("helper"), nil },
-		StatePath: filepath.Join(dir, "state.json"),
-		Log:       log,
-		Now:       func() time.Time { return time.Now().Add(time.Duration(d.ahead.Load())) },
+		Engine:     eng,
+		GPUs:       alloc,
+		MaxTimeout: maxTimeout,
+		Helper:     func(string) ([]byte, error) { return []byte("helper"), nil },
+		StatePath:  filepath.Join(dir, "state.json"),
+		Log:        log,
+		Now:        func() time.Time { return time.Now().Add(time.Duration(d.ahead.Load())) },
 	})
 	if err != nil {
 		return nil, err
