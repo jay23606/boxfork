@@ -22,6 +22,7 @@ import (
 	"boxfork/internal/apikey"
 	"boxfork/internal/client"
 	"boxfork/internal/engine"
+	"boxfork/internal/engine/process"
 	"boxfork/internal/gpu"
 	"boxfork/internal/guestbin"
 	"boxfork/internal/hostfw"
@@ -118,7 +119,7 @@ func serve(args []string) error {
 	listen := fl.String("listen", "127.0.0.1:7070", "address to serve the API on")
 	dataDir := fl.String("data-dir", defaultDataDir(), "where the API key and sandbox state are kept")
 	dockerHost := fl.String("docker-host", "", "container engine address (default: $DOCKER_HOST, then "+engine.DefaultDockerHost+")")
-	isolation := fl.String("isolation", "auto", "auto (gVisor if installed), gvisor (required), or container (shared kernel, trusted code only)")
+	isolation := fl.String("isolation", "auto", "auto (gVisor if installed), gvisor (required), container (shared kernel, trusted code only), or process (no container at all: a sandbox is a folder and a Linux user of its own, for a machine where boxfork cannot make containers; your own code only)")
 	image := fl.String("default-image", "ubuntu:24.04", "image for sandboxes that do not name one")
 	timeout := fl.Duration("default-timeout", 5*time.Minute, "lifetime of sandboxes that do not set one")
 	maxTimeout := fl.Duration("max-timeout", 0, "longest lifetime a sandbox may ask for (0 = no limit)")
@@ -128,6 +129,7 @@ func serve(args []string) error {
 	gpuBusyMB := fl.Int("gpu-busy-mb", 512, "treat a free GPU as taken by another program at or above this much used memory, in MiB (0 = off)")
 	gpuIdle := fl.Duration("gpu-idle-suspend", 0, "suspend a GPU sandbox that has sat idle this long, such as 15m: its files are kept, its GPUs freed, and its next use brings it back; a sandbox can set its own time (0 = never)")
 	maxVolumes := fl.Int("max-volumes", 0, "most volumes at once (0 = no limit)")
+	pidsLimit := fl.Int64("pids-limit", 4096, "most processes one sandbox may have at once")
 	maxPooled := fl.Int("max-pooled", sandbox.DefaultMaxPooled, "most sandboxes kept ready in all pools together; they are not counted by --max-sandboxes (0 = keep none ready)")
 	connectionIdle := fl.Duration("connection-idle", sandbox.DefaultConnectionIdle, "how long a sandbox's connection for commands is kept after its last command, which is what makes the commands that follow fast (0 = every command gets a connection of its own)")
 	var defaultVolumes mountFlag
@@ -184,24 +186,73 @@ func serve(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	eng, err := engine.NewDocker(*dockerHost)
-	if err != nil {
-		return err
-	}
-	einfo, err := eng.Info(ctx)
-	if err != nil {
-		return fmt.Errorf("%w\nboxfork needs a running container engine such as Docker", err)
-	}
-	det, err := sandbox.Detect(ctx, eng, *isolation, *image, guestbin.For)
-	if err != nil {
-		return err
-	}
-	runtime, iso := det.Runtime, det.Isolation
-	if det.Note != "" {
-		log.Warn(det.Note)
-	}
-	if iso == sandbox.IsolationContainer {
-		log.Warn("gVisor is not in use: sandboxes share the host kernel. Run only code you trust, or install gVisor (runsc).")
+	var (
+		eng      engine.Engine
+		einfo    engine.Info
+		runtime  string
+		iso      = *isolation
+		remote   bool
+		facts    *process.Facts
+		imageRef = *image
+	)
+	if iso == sandbox.IsolationProcess {
+		// No container engine at all: the mode is for a machine where
+		// boxfork cannot make one.
+		set := map[string]bool{}
+		fl.Visit(func(f *flag.Flag) { set[f.Name] = true })
+		if err := processFlags(set, *blockMetadata, *gpuCheck, *pidsLimit); err != nil {
+			return err
+		}
+		if !set["default-image"] {
+			// A sandbox of this mode has no image: it runs the programs of
+			// this container. The name says so, and it is the only one a
+			// create request may give.
+			imageRef = sandbox.ProcessImage
+		}
+		if !set["gpu-check"] {
+			// Nothing can be checked: the GPUs of the machine are shared
+			// and a sandbox sees all of them whatever it was given.
+			*gpuCheck = sandbox.GPUCheckOff
+		}
+		root := filepath.Join(*dataDir, "process")
+		peng, err := process.New(process.Config{
+			Root: root, Image: imageRef, MaxProcs: int(*pidsLimit), MaxFiles: processMaxFiles, Log: log,
+		})
+		if err != nil {
+			return err
+		}
+		eng = peng
+		if einfo, err = eng.Info(ctx); err != nil {
+			return err
+		}
+		f := peng.(interface{ Facts() process.Facts }).Facts()
+		facts = &f
+		log.Warn("sandboxes are not containers in this mode: each one is a folder and a Linux user of its own, and its programs are processes of this container. The kernel of this machine is open to every sandbox, there is no limit on memory or CPU, and all sandboxes share one network. Run only code you trust. See docs/security.md.",
+			"landlock_abi", f.LandlockABI, "ports_enforced", f.Ports, "kernel", f.Kernel, "root", root)
+		if !f.Ports {
+			log.Warn("this kernel does not hold a sandbox to its own range of TCP ports, so a sandbox can listen on a port of another sandbox's range, and a sandbox with its network off cannot be made at all. The port bridge is still held to the range by the daemon. It needs Landlock ABI 4 and a kernel that enforces it.",
+				"landlock_abi", f.LandlockABI, "measured", f.PortsWhy)
+		}
+	} else {
+		dockerEng, err := engine.NewDocker(*dockerHost)
+		if err != nil {
+			return err
+		}
+		if einfo, err = dockerEng.Info(ctx); err != nil {
+			return fmt.Errorf("%w\nboxfork needs a running container engine such as Docker", err)
+		}
+		det, err := sandbox.Detect(ctx, dockerEng, *isolation, *image, guestbin.For)
+		if err != nil {
+			return err
+		}
+		runtime, iso, remote = det.Runtime, det.Isolation, dockerEng.Remote()
+		if det.Note != "" {
+			log.Warn(det.Note)
+		}
+		if iso == sandbox.IsolationContainer {
+			log.Warn("gVisor is not in use: sandboxes share the host kernel. Run only code you trust, or install gVisor (runsc).")
+		}
+		eng = dockerEng
 	}
 
 	// Which name servers sandboxes get, and where they come from. The
@@ -243,7 +294,7 @@ func serve(args []string) error {
 		mode:    *blockMetadata,
 		subnets: func(ctx context.Context) ([]string, error) { return eng.NetworkSubnets(ctx, sandbox.NetworkName) },
 		run:     hostfw.Exec,
-		remote:  eng.Remote(),
+		remote:  remote,
 		linux:   goruntime.GOOS == "linux",
 		log:     log,
 	}
@@ -264,10 +315,11 @@ func serve(args []string) error {
 		StatePath:      filepath.Join(*dataDir, "state.json"),
 		Runtime:        runtime,
 		Isolation:      iso,
+		PidsLimit:      *pidsLimit,
 		GPUDriver:      *gpuDriver,
 		GPUCheck:       *gpuCheck,
 		GPUIdleSuspend: *gpuIdle,
-		DefaultImage:   *image,
+		DefaultImage:   imageRef,
 		DefaultTimeout: *timeout,
 		MaxTimeout:     *maxTimeout,
 		MaxSandboxes:   *maxSandboxes,
@@ -311,7 +363,7 @@ func serve(args []string) error {
 	}
 	srv := &api.Server{
 		Manager: mgr, GPUs: alloc, Key: key, Log: log, MetadataBlocked: guard.Blocked,
-		Info: api.Info{Version: version, Isolation: iso, NetworkIsolated: netIsolated, Snapshots: noSnapshots == "", Engine: einfo.Product, EngineVersion: einfo.Version, GPUs: gpus, NameServers: servers, NameServersFrom: from},
+		Info: api.Info{Version: version, Isolation: iso, Kernel: landlockInfo(facts), NetworkIsolated: netIsolated, Snapshots: noSnapshots == "", Engine: einfo.Product, EngineVersion: einfo.Version, GPUs: gpus, NameServers: servers, NameServersFrom: from},
 	}
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {

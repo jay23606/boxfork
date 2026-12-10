@@ -1,0 +1,47 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+
+	"boxfork/internal/api"
+	"boxfork/internal/engine/process"
+	"boxfork/internal/sandbox"
+)
+
+// processMaxFiles is the most open files one process of a sandbox may
+// have. It is not a setting: it is high enough for the work a sandbox does
+// and low enough that one sandbox cannot take the machine's whole table.
+const processMaxFiles = 8192
+
+// processFlags refuses the settings that the process isolation mode cannot
+// meet. Each one is refused where the daemon starts, and not later where a
+// sandbox would quietly go without it.
+func processFlags(set map[string]bool, blockMetadata, gpuCheck string, pidsLimit int64) error {
+	if set["docker-host"] {
+		return fmt.Errorf("--docker-host cannot be used with --isolation %s: that mode makes no containers, so it talks to no container engine", sandbox.IsolationProcess)
+	}
+	if set["dns"] {
+		return fmt.Errorf("--dns cannot be used with --isolation %s: the sandboxes of that mode use the name servers of this container, which is one file for all of them and not a sandbox's to write. Set the name servers of the container itself", sandbox.IsolationProcess)
+	}
+	if blockMetadata == metaRequire {
+		return fmt.Errorf("--block-metadata require cannot be met with --isolation %s: the sandboxes of that mode are on this container's own network, so a rule that kept them from the cloud metadata service would keep this daemon from it as well. Keep the container itself away from that service, and start the daemon with --block-metadata off", sandbox.IsolationProcess)
+	}
+	if gpuCheck == sandbox.GPUCheckRequire {
+		return fmt.Errorf("--gpu-check require cannot be met with --isolation %s: the GPUs of the machine are shared by every sandbox and a sandbox sees all of them, so what a sandbox answers proves nothing. A variable tells a sandbox which GPUs to use and nothing holds it to them", sandbox.IsolationProcess)
+	}
+	if pidsLimit <= 0 {
+		return errors.New("--pids-limit must be more than zero: a sandbox with no processes could run nothing")
+	}
+	return nil
+}
+
+// landlockInfo is what the daemon reports about what this kernel enforces.
+// It is nothing at all in every mode but the process one, where a
+// container keeps a sandbox apart instead of the kernel's own Landlock.
+func landlockInfo(f *process.Facts) *api.KernelInfo {
+	if f == nil {
+		return nil
+	}
+	return &api.KernelInfo{Release: f.Kernel, LandlockABI: f.LandlockABI, Ports: f.Ports, PortsWhy: f.PortsWhy}
+}

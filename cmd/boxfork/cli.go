@@ -717,6 +717,10 @@ func init() {
 				fmt.Fprintf(w, "daemon\t%s (version %s)\n", c.URL, info.Version)
 				fmt.Fprintf(w, "engine\t%s %s\n", info.Engine, info.EngineVersion)
 				fmt.Fprintf(w, "isolation\t%s\n", info.Isolation)
+				if k := info.Kernel; k != nil {
+					fmt.Fprintf(w, "kernel\t%s (Landlock ABI %d)\n", k.Release, k.LandlockABI)
+					fmt.Fprintf(w, "sandboxes held to their own ports\t%s\n", yes[k.Ports])
+				}
 				fmt.Fprintf(w, "sandboxes kept apart on the network\t%s\n", yes[info.NetworkIsolated])
 				fmt.Fprintf(w, "sandboxes kept from the cloud metadata service\t%s\n", yes[info.MetadataBlocked])
 				fmt.Fprintf(w, "name servers for sandboxes\t%s\n", nameServerLine(info))

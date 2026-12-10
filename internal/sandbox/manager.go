@@ -63,7 +63,19 @@ const (
 const (
 	IsolationGVisor    = "gvisor"
 	IsolationContainer = "container" // shared kernel: trusted code only
+	// IsolationProcess is the mode for a machine where the daemon cannot
+	// make a container at all: a sandbox is a folder and a Linux user of
+	// its own, and its programs are processes of the container the daemon
+	// runs in. It is never chosen by "auto" and is for your own code; see
+	// internal/engine/process and docs/security.md.
+	IsolationProcess = "process"
 )
+
+// ProcessImage is the image a sandbox of the process isolation mode has: a
+// name that says there is none. A sandbox of that mode runs the programs
+// of the container the daemon runs in, so there is nothing to start from,
+// and a create request naming another image is refused.
+const ProcessImage = "process:local"
 
 // What a new sandbox with GPUs is asked, from inside, before it is handed
 // over. Whatever the mode, a sandbox that can look and sees other GPUs than
@@ -389,8 +401,12 @@ func Detect(ctx context.Context, eng engine.Engine, want, image string, helper f
 	case "", "auto", IsolationGVisor:
 	case IsolationContainer:
 		return plain, nil
+	case IsolationProcess:
+		// It makes no container at all, so there is no runtime to pick and
+		// nothing to try. The daemon sets that mode up before it gets here.
+		return Detection{}, fmt.Errorf("the %q isolation is not a container runtime; it is a mode of its own that the daemon sets up itself", IsolationProcess)
 	default:
-		return Detection{}, fmt.Errorf("unknown isolation %q: use auto, gvisor or container", want)
+		return Detection{}, fmt.Errorf("unknown isolation %q: use auto, gvisor, container or process", want)
 	}
 	required := want == IsolationGVisor
 	info, err := eng.Info(ctx)

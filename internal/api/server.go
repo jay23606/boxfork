@@ -46,11 +46,40 @@ type Info struct {
 	// container engine names none it can reach. It is empty where every
 	// sandbox keeps the ones the engine gave it.
 	NameServers []string `json:"name_servers,omitempty"`
+	// Kernel says what the kernel of this machine enforces for sandboxes.
+	// It is there only in the process isolation mode, where the kernel's
+	// own Landlock keeps each sandbox to its folder and to its ports; in
+	// every other mode a container keeps a sandbox apart and this is
+	// absent. A daemon of a build before this field leaves it out.
+	Kernel *KernelInfo `json:"kernel,omitempty"`
 	// NameServersFrom says where NameServers came from: the flag "--dns",
 	// the path of a resolver file of the machine, "the container engine"
 	// where a sandbox keeps what the engine gave it, or "none". A daemon of
 	// a build before this field leaves it out.
 	NameServersFrom string `json:"name_servers_from,omitempty"`
+}
+
+// KernelInfo is what the kernel of the machine enforces, as it answered
+// when the daemon started. It is reported as it is: what holds a sandbox
+// here is the kernel's answer and not what the daemon meant to apply.
+type KernelInfo struct {
+	// Release is the kernel's release.
+	Release string `json:"release"`
+	// LandlockABI is how much Landlock this kernel has: files from 1,
+	// moving a file between directories from 2, shortening a file from 3,
+	// TCP ports from 4, an ioctl on a device from 5.
+	LandlockABI int `json:"landlock_abi"`
+	// Ports is whether the kernel holds each sandbox to its own range of
+	// TCP ports, which needs Landlock ABI 4. Where it is false a sandbox
+	// can listen on a port of another sandbox's range, and only the port
+	// bridge is still held to the range, by the daemon. It is measured
+	// when the daemon starts, and not read off the ABI: a kernel can
+	// report the ABI, take the rules without a word and hold nothing to
+	// them.
+	Ports bool `json:"ports"`
+	// PortsWhy says what stood in the way of that measurement, where
+	// something did.
+	PortsWhy string `json:"ports_why,omitempty"`
 }
 
 // Server serves the API.
