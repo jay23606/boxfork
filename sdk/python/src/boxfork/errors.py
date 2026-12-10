@@ -94,6 +94,42 @@ class TooManyRestarts(BoxforkError):
         self.reason = reason
 
 
+class LeftBehind(BoxforkError):
+    """What a :func:`boxfork.run_steps` task could not remove.
+
+    After a task that completed, the caller gets this in place of the result,
+    and ``result`` holds what the task did. So the work of the task is not
+    lost with the leak.
+
+    After a task that failed, the error of the task reaches the caller and
+    this one is the context of that error. An interrupt and a cancel reach the
+    caller the same way.
+
+    A sandbox stays until its timeout, and a snapshot stays. Remove them with
+    ``Sandbox.connect(id).kill()`` and ``Snapshot.list()``, and delete each
+    snapshot whose ``metadata`` holds ``mark``.
+    """
+
+    def __init__(self, sandboxes, snapshots, reason: BoxforkError, mark, result=None):
+        stays = " and ".join(what for what in (
+            "the sandboxes " + ", ".join(sandboxes) if sandboxes else "",
+            "the snapshots " + ", ".join(snapshots) if snapshots else "") if what)
+        super().__init__("run_steps could not remove everything that it made: %s; the daemon said: %s. "
+                         "Each snapshot of the task has the metadata %s."
+                         % (stays or "it could not read what stays", reason, mark))
+        #: The ids of the sandboxes that the helper could not kill.
+        self.sandboxes = tuple(sandboxes)
+        #: The ids of the snapshots that the helper could not delete.
+        self.snapshots = tuple(snapshots)
+        #: The first error of the daemon that stopped the removal.
+        self.reason = reason
+        #: The metadata that each snapshot of the task carries. It finds a
+        #: snapshot whose id the helper never heard.
+        self.mark = dict(mark)
+        #: What the task did, for a task that completed; None for one that failed.
+        self.result = result
+
+
 def from_response(status: int, code: str, message: str) -> APIError:
     if status == 401:
         return Unauthorized(status, code, message)

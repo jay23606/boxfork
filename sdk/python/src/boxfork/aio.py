@@ -33,7 +33,7 @@ from . import _api
 from ._ahttp import AsyncConnection, Cut, callback
 from ._api import (GPU, CommandResult, Entry, Mount, PoolFields, PortForwardFields, SandboxInfo, SnapshotFields,
                    StepsResult, VolumeFields)
-from .errors import BoxforkError, NotFound, StepFailed
+from .errors import BoxforkError, LeftBehind, NotFound, StepFailed
 
 __all__ = ["AsyncSandbox", "AsyncSnapshot", "AsyncVolume", "AsyncPool", "AsyncCommands", "AsyncFiles",
            "AsyncPortForward", "AsyncPortStream", "gpus", "host_info", "run_steps"]
@@ -768,13 +768,20 @@ async def run_steps(steps: Sequence[Union[str, Sequence[str]]], *, max_restarts:
                 await _drop_spare(made, (start,))
                 sandbox = await AsyncSandbox.create(**_api.restart_options(options, start))
                 boxes.append(sandbox)
-    except BaseException:
-        await _remove_all(boxes, made, mark, options)  # the error of the task must reach the caller
+    except BaseException as first:
+        left = await _remove_all(boxes, made, mark, options)
+        if left is not None:
+            # The error of the task is the one the caller must see, and a
+            # cancel or an interrupt always wins. So what is left rides with
+            # it. The daemon raises DaemonUnreachable with its own context
+            # suppressed, and that must not hide this.
+            first.__context__, first.__suppress_context__ = left, False
         raise
-    left = await _remove_all(boxes, made, mark, options)
-    if left:
-        raise left[0]
-    return plan.result()
+    done = plan.result()
+    left = await _remove_all(boxes, made, mark, options, done)
+    if left is not None:
+        raise left
+    return done
 
 
 async def _probe(sandbox: AsyncSandbox) -> Optional[BoxforkError]:
@@ -807,35 +814,47 @@ async def _drop_spare(made: List[AsyncSnapshot], keep: Sequence[Any]) -> None:
 
 
 async def _remove_all(boxes: List[AsyncSandbox], made: List[AsyncSnapshot], mark: Mapping[str, str],
-                      options: Mapping[str, Any]) -> List[BoxforkError]:
-    """Remove everything that a task made, and give the errors that stopped it.
+                      options: Mapping[str, Any],
+                      result: Optional[StepsResult] = None) -> Optional[LeftBehind]:
+    """Remove everything that a task made.
+
+    It gives None when nothing is left, and a :class:`LeftBehind` with the ids
+    and the first error of the daemon when something is.
 
     The sandboxes go first: the daemon refuses to delete a snapshot while a
     sandbox that was created from it exists. Then the snapshots that the
     helper has, and then each other snapshot that carries the mark of the
     task: a save whose answer was lost leaves one of those.
     """
-    left = []
+    kept: List[str] = []
+    stays: List[str] = []
+    reasons: List[BoxforkError] = []
     known = {snap.id for snap in made}
     for sandbox in list(boxes):
         error = await _gone(sandbox.kill)
         if error is None:
             boxes.remove(sandbox)
         else:
-            left.append(error)
+            kept.append(sandbox.id)
+            reasons.append(error)
     for snap in list(made):
         error = await _gone(snap.delete)
         if error is None:
             made.remove(snap)
         else:
-            left.append(error)
+            stays.append(snap.id)
+            reasons.append(error)
     try:
-        rest = _api.of_this_task(await AsyncSnapshot.list(**_api.daemon_options(options)), mark)
+        rest = [snap for snap in _api.of_this_task(
+            await AsyncSnapshot.list(**_api.daemon_options(options)), mark) if snap.id not in known]
     except BoxforkError as error:
-        return left + [error]
+        reasons.append(error)
+        rest = []
     for snap in rest:
-        if snap.id not in known:
-            error = await _gone(snap.delete)
-            if error is not None:
-                left.append(error)
-    return left
+        error = await _gone(snap.delete)
+        if error is not None:
+            stays.append(snap.id)
+            reasons.append(error)
+    if not reasons:
+        return None
+    return LeftBehind(kept, stays, reasons[0], mark, result)

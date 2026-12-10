@@ -911,15 +911,16 @@ class RunStepsBase(Base):
         self.addCleanup(done)
         return thread
 
-    def scripted(self, step, snapshot=None, others=()):
+    def scripted(self, step, snapshot=None, others=(), delete=None):
         """A stand-in daemon for a task whose commands answer as ``step`` says.
 
         ``step(which, n)`` gets the id of the sandbox and the number of the
         command on this daemon, counted from 1, and gives what `FakeDaemon`
         takes: ``(status, body)``, or None for no answer. A probe is a command
         too, so it has a number of its own. ``snapshot(which, n)`` is the same
-        for the call that saves the files of a sandbox. Either can give
-        `AS_USUAL` for the answer of the daemon itself.
+        for the call that saves the files of a sandbox, and ``delete(where,
+        n)`` for a delete. Each one can give `AS_USUAL` for the answer of the
+        daemon itself.
 
         As the daemon does, it writes a snapshot down before it answers, and
         it keeps that snapshot for an answer that never arrives.
@@ -932,7 +933,7 @@ class RunStepsBase(Base):
         sandbox of each command in ``commands``, and the sandbox of each save
         in ``saves``.
         """
-        made, snaps, commands, saves, gone = [], [], [], [], set()
+        made, snaps, commands, saves, dels, gone = [], [], [], [], [], set()
 
         def answer(method, where, body):
             if (method, where) == ("POST", "/v1/sandboxes"):
@@ -952,6 +953,10 @@ class RunStepsBase(Base):
                                   "metadata": (body or {}).get("metadata") or {}})
                 return (201, snaps[-1]) if out is AS_USUAL else out
             if method == "DELETE":
+                dels.append(where)
+                out = delete(where, len(dels)) if delete else AS_USUAL
+                if out is not AS_USUAL:
+                    return out
                 if where.startswith("/v1/snapshots/"):
                     gone.add(where.rsplit("/", 1)[1])
                 return 200, {}
@@ -1249,6 +1254,43 @@ class TestRunSteps(RunStepsBase):
         self.assertEqual(daemon.commands, ["sbx_1", "sbx_1", "sbx_2", "sbx_2"])
         self.assertEqual(daemon.asked("POST", "/v1/sandboxes"),
                          [{"image": "python:3.12"}, {"snapshot": "snap_1"}])
+
+    def test_a_cleanup_that_fails_after_a_task_that_completed_keeps_the_results(self):
+        """Every step ran, and each delete of the cleanup fails. The caller
+        gets a LeftBehind that holds what the task did and the ids of what
+        stays, so neither the work of the task nor the leak is lost."""
+        daemon = self.scripted(lambda _w, _n: AS_USUAL,
+                               delete=lambda _where, _n: (500, an_error("internal", "the engine said no")))
+        with self.assertRaises(boxfork.LeftBehind) as raised:
+            self.run_steps(["echo one", "echo two"], image="python:3.12",
+                           url=daemon.url, api_key=SOME_KEY)
+        left = raised.exception
+        self.assertEqual((left.result.restarts, len(left.result.results)), (0, 2))
+        self.assertEqual((left.sandboxes, left.snapshots), (("sbx_1",), ("snap_1",)))
+        self.assertEqual(left.mark, daemon.asked("POST", "/snapshot")[0]["metadata"])
+        self.assertEqual(left.reason.code, "internal")
+        self.assertIn("sbx_1", str(left))
+        self.assertIn("snap_1", str(left))
+
+    def test_a_cleanup_that_fails_after_a_failure_says_what_stays(self):
+        """The daemon goes away in the middle of a step, and each delete of
+        the cleanup gets no answer either. The error of the task reaches the
+        caller, and a LeftBehind rides with it as its context and names what
+        stays. The guide says that a restart of the daemon does nothing to a
+        sandbox, so this is the case that will happen."""
+        daemon = self.scripted(lambda _w, n: AS_USUAL if n == 1 else None,
+                               delete=lambda _where, _n: None)
+        with self.assertRaises(DaemonUnreachable) as raised:
+            self.run_steps(["echo one", "echo two"], image="python:3.12",
+                           url=daemon.url, api_key=SOME_KEY)
+        left = raised.exception.__context__
+        self.assertIsInstance(left, boxfork.LeftBehind)
+        self.assertEqual((left.sandboxes, left.snapshots), (("sbx_1",), ("snap_1",)))
+        self.assertIsNone(left.result)  # the task did not complete
+        self.assertIn("snap_1", str(left))
+        # The daemon raises DaemonUnreachable with no context of its own, so
+        # the traceback must be told to show this one.
+        self.assertFalse(raised.exception.__suppress_context__)
 
     def test_a_snapshot_that_the_helper_never_heard_of_goes_with_its_mark(self):
         """The daemon writes a snapshot down before it saves the files, and it

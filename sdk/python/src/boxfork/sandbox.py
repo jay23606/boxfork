@@ -17,7 +17,7 @@ from . import _api
 from ._api import (GPU, CommandResult, Entry, Mount, PoolFields, PortForwardFields, SandboxInfo, SnapshotFields,
                    StepsResult, VolumeFields)
 from ._http import Connection, end_and_close, end_both, end_read, end_write, sandbox_path
-from .errors import BoxforkError, NotFound, StepFailed
+from .errors import BoxforkError, LeftBehind, NotFound, StepFailed
 
 
 class Commands:
@@ -844,13 +844,20 @@ def run_steps(steps: Sequence[Union[str, Sequence[str]]], *, max_restarts: int =
                 _drop_spare(made, (start,))
                 sandbox = Sandbox.create(**_api.restart_options(options, start))
                 boxes.append(sandbox)
-    except BaseException:
-        _remove_all(boxes, made, mark, options)  # the error of the task must reach the caller
+    except BaseException as first:
+        left = _remove_all(boxes, made, mark, options)
+        if left is not None:
+            # The error of the task is the one the caller must see, and an
+            # interrupt or a cancel always wins. So what is left rides with
+            # it. The daemon raises DaemonUnreachable with its own context
+            # suppressed, and that must not hide this.
+            first.__context__, first.__suppress_context__ = left, False
         raise
-    left = _remove_all(boxes, made, mark, options)
-    if left:
-        raise left[0]
-    return plan.result()
+    done = plan.result()
+    left = _remove_all(boxes, made, mark, options, done)
+    if left is not None:
+        raise left
+    return done
 
 
 def _probe(sandbox: Sandbox) -> Optional[BoxforkError]:
@@ -883,35 +890,46 @@ def _drop_spare(made: List[Snapshot], keep: Sequence[Any]) -> None:
 
 
 def _remove_all(boxes: List[Sandbox], made: List[Snapshot], mark: Mapping[str, str],
-                options: Mapping[str, Any]) -> List[BoxforkError]:
-    """Remove everything that a task made, and give the errors that stopped it.
+                options: Mapping[str, Any], result: Optional[StepsResult] = None) -> Optional[LeftBehind]:
+    """Remove everything that a task made.
+
+    It gives None when nothing is left, and a :class:`LeftBehind` with the ids
+    and the first error of the daemon when something is.
 
     The sandboxes go first: the daemon refuses to delete a snapshot while a
     sandbox that was created from it exists. Then the snapshots that the
     helper has, and then each other snapshot that carries the mark of the
     task: a save whose answer was lost leaves one of those.
     """
-    left = []
+    kept: List[str] = []
+    stays: List[str] = []
+    reasons: List[BoxforkError] = []
     known = {snap.id for snap in made}
     for sandbox in list(boxes):
         error = _gone(sandbox.kill)
         if error is None:
             boxes.remove(sandbox)
         else:
-            left.append(error)
+            kept.append(sandbox.id)
+            reasons.append(error)
     for snap in list(made):
         error = _gone(snap.delete)
         if error is None:
             made.remove(snap)
         else:
-            left.append(error)
+            stays.append(snap.id)
+            reasons.append(error)
     try:
-        rest = _api.of_this_task(Snapshot.list(**_api.daemon_options(options)), mark)
+        rest = [snap for snap in _api.of_this_task(Snapshot.list(**_api.daemon_options(options)), mark)
+                if snap.id not in known]
     except BoxforkError as error:
-        return left + [error]
+        reasons.append(error)
+        rest = []
     for snap in rest:
-        if snap.id not in known:
-            error = _gone(snap.delete)
-            if error is not None:
-                left.append(error)
-    return left
+        error = _gone(snap.delete)
+        if error is not None:
+            stays.append(snap.id)
+            reasons.append(error)
+    if not reasons:
+        return None
+    return LeftBehind(kept, stays, reasons[0], mark, result)
