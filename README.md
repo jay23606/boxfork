@@ -74,7 +74,7 @@ The name tells you what it does: a box, which is the sandbox, that you can fork.
 | Sandboxes | Speed and size |
 |---|---|
 | **Fork a sandbox that runs.** Prepare an environment one time, then copy it. An agent can try four solutions in parallel from the same state. | **A new sandbox in 1.5 ms.** A pool keeps sandboxes started. A command in a sandbox took 4 ms. |
-| **Strong isolation.** Each sandbox runs under [gVisor](https://gvisor.dev), which gives it a kernel of its own. | **A whole GPU for a sandbox.** `gpu=1` gives an NVIDIA GPU, with a check when the sandbox starts. |
+| **Strong isolation.** Each sandbox runs under [gVisor](https://gvisor.dev), which gives it a kernel of its own in user space. [Security model](#security-model) says what that protects. | **A whole GPU for a sandbox.** `gpu=1` gives an NVIDIA GPU, with a check when the sandbox starts. |
 | **One binary.** There is no Kubernetes, no database and no account. One command installs it. | **Kubernetes, when one machine is too small.** An operator moves sandboxes with their files when a node drains. |
 | **Reset for RL.** `sandbox.reset(snapshot)` puts the files back in 64 ms from a pool, with the same ID. | **Free and open.** The licence is Apache-2.0. There is no licence key and no telemetry. |
 
@@ -135,6 +135,21 @@ These are medians from our test machine, which is slow and nested.
 [docs/architecture.md](docs/architecture.md) gives the full design.
 [docs/decisions.md](docs/decisions.md) gives the reason for each important decision.
 [docs/security.md](docs/security.md) gives what boxfork protects and what it does not protect.
+
+## Security model
+
+A sandbox runs code that nobody trusts. This is what stands between that code and your machine, and what does not:
+
+- **gVisor is a kernel in user space, not a virtual machine.** Each sandbox has a kernel of its own that runs as a program. That kernel takes each system call of the sandbox, and no call goes directly to the kernel of your machine.
+- **A way out needs more than one defect.** Code that breaks the kernel of gVisor is in a process that gVisor limits to a small set of system calls. To get further, such code needs a second defect, in the kernel of your machine. [The security model of gVisor](https://gvisor.dev/docs/architecture_guide/security/) gives the design.
+- **boxfork adds limits of its own.** A sandbox gets no path of the host, no published port and no privileged mode. The daemon checks for each sandbox that the engine used gVisor. On Docker on Linux, a sandbox cannot reach a different sandbox.
+- **Without gVisor, a sandbox is a plain container.** This is the case on macOS, and on Linux when `runsc` is not installed. A defect in the kernel is then a way out. Start the daemon with `--isolation gvisor`, and it refuses to run without gVisor.
+- **Some things are not protected.** gVisor does not stop an attack through a side channel of the hardware. A sandbox with a GPU sends calls to the NVIDIA driver in the kernel of your machine. A sandbox with a network can reach the internet, and the API has one key for all clients.
+- **For code that nobody trusts on a machine with other tenants,** give each tenant a machine of its own. A microVM backend with a kernel for each sandbox on virtual hardware is planned and not built ([#37](https://github.com/mvplab-ai/boxfork/issues/37)).
+
+No sandbox is proven to have no defect, and nobody from outside the project examined boxfork yet.
+The page [docs/security.md](docs/security.md) gives each boundary, the full list of gaps and how to keep gVisor current.
+Issue [#124](https://github.com/mvplab-ai/boxfork/issues/124) is the plan to close the gaps and to prove the boundary by attack.
 
 ## Quick start
 
