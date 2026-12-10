@@ -905,7 +905,7 @@ Errors:
 |---|---|
 | `StepFailed` | A step failed for a reason of its own: an exit code that is not 0, or a signal. The sandbox still ran, so the helper does not run the step again. `completed` holds the result of each step before it. |
 | `TooManyRestarts` | The sandbox ended again after `max_restarts` new sandboxes. The error names the step and the last end. `completed` holds the result of each step that completed. |
-| `LeftBehind` | The task completed, and the helper could not remove everything that it made. `result` holds what the task did. |
+| `LeftBehind` | The task completed, and the cleanup could not remove everything that it made or could not read the list of the snapshots. `result` holds what the task did. `sandboxes` and `snapshots` are empty when the cleanup has no identifier for what stays, and then nothing can be left. |
 | `ValueError` | `steps` is one string, `steps` is empty, or `max_restarts` is less than 0. |
 | Each other error | It reaches the caller as it is. The helper does not start a new sandbox for it. |
 
@@ -942,7 +942,7 @@ else:
 
 `boxfork.aio.run_steps` is the same call for `asyncio`, with `await`.
 A cancel of the call removes the sandbox and the snapshots of the task, and then the `CancelledError` reaches the caller.
-A cancel during a save is the one case that can leave a snapshot. The section that follows says how to find it.
+A cancel during a save can leave a snapshot although the cleanup gives no error. The section that follows says how to find it.
 
 ### What a cleanup that fails gives
 
@@ -980,7 +980,10 @@ On 3.12 and on 3.15 a caller that awaits a task that it cancelled gets `Cancelle
 With `asyncio.wait_for` a `TimeoutError` comes before those two.
 On 3.9 each of those two chains has one `CancelledError` more.
 
-One snapshot can stay after a cleanup that gives no error.
+One snapshot can stay after a cleanup that gives no error, and that is the only case of its kind.
+A second Ctrl-C during the cleanup can leave something too, and so can a cluster that does not answer the list.
+In each of those the caller gets an error.
+
 The daemon writes a snapshot down before it asks the engine to save the files, and it gives the engine 15 minutes.
 It finishes the save also when its caller hung up.
 So an interrupt during a save can leave a snapshot that the daemon records after the cleanup read the list.
@@ -994,7 +997,11 @@ for snap in Snapshot.list():
         snap.delete()
 ```
 
-Run this only when no task of `run_steps` runs now. A task that runs holds snapshots with that key.
+This finds the snapshot of each task that used the helper, and not only of your own task.
+A task that runs holds a snapshot with that key. So do this only when you know that no task of the helper runs on the host.
+The value of the mark of your own task reaches you only with a `LeftBehind`.
+After a cleanup that gave no error you do not have it.
+So on a host that other people use, read `created_at` and `sandbox_id` of each snapshot before you delete it.
 
 ## Exceptions
 

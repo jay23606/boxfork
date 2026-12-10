@@ -1098,7 +1098,8 @@ The daemon keeps no record of an end and gives no reason for one ([#130](https:/
 
 **Cost.**
 
-- The loop is in each client, about 25 lines each. A change of the sequence must go in two files, and the tests of both clients find a drift.
-- One case can leave a snapshot: an interrupt during a save, when the daemon records the snapshot after the cleanup read the list. The mark finds it.
+- The loop is in each client: 42 lines that are not blank, and 71 more in the four helpers beside it. A change of the sequence must go in two files, and the tests of both clients find a drift.
+- One case can leave a snapshot with no error for the caller. That is an interrupt during a save, when the daemon records the snapshot after the cleanup read the list. The mark finds it.
+  A second interrupt during the cleanup, and a cluster that does not answer the list, can leave something too. Each of those gives the caller `LeftBehind`.
 - The helper reads the list of the snapshots one time for each task. On a host with many snapshots that answer is large.
 - A sandbox that runs and gives 500 `internal` two times in sequence costs one new sandbox. This is safe, because a step can run two times.

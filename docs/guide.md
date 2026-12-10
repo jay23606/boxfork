@@ -749,7 +749,7 @@ Put a result that must stay on a volume.
 
 Each snapshot of one task carries the metadata `boxfork.run_steps`.
 The cleanup deletes each snapshot with the mark of its own task, also one whose identifier it never read.
-One case can leave a snapshot all the same: Ctrl-C during a save.
+One case can leave a snapshot although the cleanup gives no error: Ctrl-C during a save.
 The daemon finishes a save also when its caller hung up.
 It can record that snapshot after the cleanup read the list.
 
