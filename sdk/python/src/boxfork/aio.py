@@ -742,6 +742,7 @@ async def run_steps(steps: Sequence[Union[str, Sequence[str]]], *, max_restarts:
     and then the `CancelledError` reaches the caller.
     """
     plan = _api.StepPlan(steps, max_restarts)
+    mark = _api.steps_mark()  # on each snapshot of this task, for the cleanup
     start = options.get("snapshot")  # of the caller: the helper does not delete it
     sandbox = await AsyncSandbox.create(**options)
     boxes, made = [sandbox], []  # what the helper must remove at the end
@@ -749,7 +750,7 @@ async def run_steps(steps: Sequence[Union[str, Sequence[str]]], *, max_restarts:
         while not plan.done:
             try:
                 if plan.step_done(await sandbox.run(plan.command)):
-                    made.append(await sandbox.snapshot())
+                    made.append(await sandbox.snapshot(metadata=mark))
                     await _drop_spare(made, (start, made[-1]))
                 plan.step_saved()
             except StepFailed:
@@ -768,9 +769,9 @@ async def run_steps(steps: Sequence[Union[str, Sequence[str]]], *, max_restarts:
                 sandbox = await AsyncSandbox.create(**_api.restart_options(options, start))
                 boxes.append(sandbox)
     except BaseException:
-        await _remove_all(boxes, made)  # the error of the task is what the caller must see
+        await _remove_all(boxes, made, mark, options)  # the error of the task must reach the caller
         raise
-    left = await _remove_all(boxes, made)
+    left = await _remove_all(boxes, made, mark, options)
     if left:
         raise left[0]
     return plan.result()
@@ -805,13 +806,17 @@ async def _drop_spare(made: List[AsyncSnapshot], keep: Sequence[Any]) -> None:
             made.remove(snap)
 
 
-async def _remove_all(boxes: List[AsyncSandbox], made: List[AsyncSnapshot]) -> List[BoxforkError]:
-    """Remove everything that a task made, and give what is left over.
+async def _remove_all(boxes: List[AsyncSandbox], made: List[AsyncSnapshot], mark: Mapping[str, str],
+                      options: Mapping[str, Any]) -> List[BoxforkError]:
+    """Remove everything that a task made, and give the errors that stopped it.
 
     The sandboxes go first: the daemon refuses to delete a snapshot while a
-    sandbox that was created from it exists.
+    sandbox that was created from it exists. Then the snapshots that the
+    helper has, and then each other snapshot that carries the mark of the
+    task: a save whose answer was lost leaves one of those.
     """
     left = []
+    known = {snap.id for snap in made}
     for sandbox in list(boxes):
         error = await _gone(sandbox.kill)
         if error is None:
@@ -824,4 +829,13 @@ async def _remove_all(boxes: List[AsyncSandbox], made: List[AsyncSnapshot]) -> L
             made.remove(snap)
         else:
             left.append(error)
+    try:
+        rest = _api.of_this_task(await AsyncSnapshot.list(**_api.daemon_options(options)), mark)
+    except BoxforkError as error:
+        return left + [error]
+    for snap in rest:
+        if snap.id not in known:
+            error = await _gone(snap.delete)
+            if error is not None:
+                left.append(error)
     return left

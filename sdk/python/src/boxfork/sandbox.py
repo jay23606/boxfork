@@ -818,6 +818,7 @@ def run_steps(steps: Sequence[Union[str, Sequence[str]]], *, max_restarts: int =
     of the sandbox starts a new one.
     """
     plan = _api.StepPlan(steps, max_restarts)
+    mark = _api.steps_mark()  # on each snapshot of this task, for the cleanup
     start = options.get("snapshot")  # of the caller: the helper does not delete it
     sandbox = Sandbox.create(**options)
     boxes, made = [sandbox], []  # what the helper must remove at the end
@@ -825,7 +826,7 @@ def run_steps(steps: Sequence[Union[str, Sequence[str]]], *, max_restarts: int =
         while not plan.done:
             try:
                 if plan.step_done(sandbox.run(plan.command)):
-                    made.append(sandbox.snapshot())
+                    made.append(sandbox.snapshot(metadata=mark))
                     _drop_spare(made, (start, made[-1]))
                 plan.step_saved()
             except StepFailed:
@@ -844,9 +845,9 @@ def run_steps(steps: Sequence[Union[str, Sequence[str]]], *, max_restarts: int =
                 sandbox = Sandbox.create(**_api.restart_options(options, start))
                 boxes.append(sandbox)
     except BaseException:
-        _remove_all(boxes, made)  # the error of the task is what the caller must see
+        _remove_all(boxes, made, mark, options)  # the error of the task must reach the caller
         raise
-    left = _remove_all(boxes, made)
+    left = _remove_all(boxes, made, mark, options)
     if left:
         raise left[0]
     return plan.result()
@@ -881,13 +882,17 @@ def _drop_spare(made: List[Snapshot], keep: Sequence[Any]) -> None:
             made.remove(snap)
 
 
-def _remove_all(boxes: List[Sandbox], made: List[Snapshot]) -> List[BoxforkError]:
-    """Remove everything that a task made, and give what is left over.
+def _remove_all(boxes: List[Sandbox], made: List[Snapshot], mark: Mapping[str, str],
+                options: Mapping[str, Any]) -> List[BoxforkError]:
+    """Remove everything that a task made, and give the errors that stopped it.
 
     The sandboxes go first: the daemon refuses to delete a snapshot while a
-    sandbox that was created from it exists.
+    sandbox that was created from it exists. Then the snapshots that the
+    helper has, and then each other snapshot that carries the mark of the
+    task: a save whose answer was lost leaves one of those.
     """
     left = []
+    known = {snap.id for snap in made}
     for sandbox in list(boxes):
         error = _gone(sandbox.kill)
         if error is None:
@@ -900,4 +905,13 @@ def _remove_all(boxes: List[Sandbox], made: List[Snapshot]) -> List[BoxforkError
             made.remove(snap)
         else:
             left.append(error)
+    try:
+        rest = _api.of_this_task(Snapshot.list(**_api.daemon_options(options)), mark)
+    except BoxforkError as error:
+        return left + [error]
+    for snap in rest:
+        if snap.id not in known:
+            error = _gone(snap.delete)
+            if error is not None:
+                left.append(error)
     return left

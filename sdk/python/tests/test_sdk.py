@@ -351,7 +351,10 @@ class TestLifecycle(Base):
         snap = sbx.snapshot(metadata={"why": "before the risky step"})
         self.assertTrue(snap.id.startswith("snap_"))
         self.assertEqual((snap.sandbox_id, snap.metadata), (sbx.id, {"why": "before the risky step"}))
-        self.assertEqual([s.id for s in self.Snapshot.list()], [snap.id])
+        # The list carries the metadata too, which is how `run_steps` finds a
+        # snapshot of its own task whose id it never heard.
+        self.assertEqual([(s.id, s.metadata) for s in self.Snapshot.list()],
+                         [(snap.id, {"why": "before the risky step"})])
 
         for start in (snap, snap.id):  # the object or its id
             child = self.Sandbox.create(snapshot=start)
@@ -726,8 +729,8 @@ class FakeDaemon:
     answers of a sandbox whose container stopped on its own, and no answer at
     all. Its engine is in memory, and no container of it stops on its own.
 
-    ``answer(method, path)`` gives ``(status, body)``, or ``None`` to close
-    the connection with no answer.
+    ``answer(method, path, body)`` gives ``(status, body)``, or ``None`` to
+    close the connection with no answer.
     """
 
     def __init__(self, test, answer):
@@ -758,8 +761,9 @@ class FakeDaemon:
 
             def answer(self):
                 raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
-                daemon.heard.append((self.command, self.path, json.loads(raw) if raw else None))
-                out = daemon._answer(self.command, self.path)
+                body = json.loads(raw) if raw else None
+                daemon.heard.append((self.command, self.path, body))
+                out = daemon._answer(self.command, self.path, body)
                 if out is None:
                     self.close_connection = True
                     self.connection.close()
@@ -907,7 +911,7 @@ class RunStepsBase(Base):
         self.addCleanup(done)
         return thread
 
-    def scripted(self, step, snapshot=None):
+    def scripted(self, step, snapshot=None, others=()):
         """A stand-in daemon for a task whose commands answer as ``step`` says.
 
         ``step(which, n)`` gets the id of the sandbox and the number of the
@@ -917,31 +921,39 @@ class RunStepsBase(Base):
         for the call that saves the files of a sandbox. Either can give
         `AS_USUAL` for the answer of the daemon itself.
 
-        The daemon answers the other calls itself. A create gives the next
-        sandbox, a snapshot the next snapshot, and a delete 200. It keeps the
-        ids it gave in ``made`` and ``snaps``, the sandbox of each command in
-        ``commands``, and the sandbox of each save in ``saves``.
-        """
-        made, snaps, commands, saves = [], [], [], []
+        As the daemon does, it writes a snapshot down before it answers, and
+        it keeps that snapshot for an answer that never arrives.
 
-        def answer(method, where):
+        ``others`` are snapshots of somebody else that the daemon has.
+
+        The daemon answers the other calls itself: a create gives the next
+        sandbox, a list gives the snapshots it has, and a delete 200. It keeps
+        the ids it gave in ``made``, each snapshot it has in ``snaps``, the
+        sandbox of each command in ``commands``, and the sandbox of each save
+        in ``saves``.
+        """
+        made, snaps, commands, saves, gone = [], [], [], [], set()
+
+        def answer(method, where, body):
             if (method, where) == ("POST", "/v1/sandboxes"):
                 made.append("sbx_%d" % (len(made) + 1))
                 return 201, a_sandbox(made[-1])
+            if (method, where) == ("GET", "/v1/snapshots"):
+                return 200, {"snapshots": [s for s in list(others) + snaps if s["id"] not in gone]}
             if method == "POST" and where.endswith("/exec"):
                 commands.append(where.split("/")[3])
                 out = step(commands[-1], len(commands))
-                if out is not AS_USUAL:
-                    return out
-                return 200, NO_OUTPUT
+                return (200, NO_OUTPUT) if out is AS_USUAL else out
             if method == "POST" and where.endswith("/snapshot"):
                 saves.append(where.split("/")[3])
                 out = snapshot(saves[-1], len(saves)) if snapshot else AS_USUAL
-                if out is not AS_USUAL:
-                    return out
-                snaps.append("snap_%d" % (len(snaps) + 1))
-                return 201, {"id": snaps[-1], "sandbox_id": saves[-1]}
+                if out is AS_USUAL or out is None:
+                    snaps.append({"id": "snap_%d" % (len(snaps) + 1), "sandbox_id": saves[-1],
+                                  "metadata": (body or {}).get("metadata") or {}})
+                return (201, snaps[-1]) if out is AS_USUAL else out
             if method == "DELETE":
+                if where.startswith("/v1/snapshots/"):
+                    gone.add(where.rsplit("/", 1)[1])
                 return 200, {}
             return 500, an_error("internal", "the test did not expect %s %s" % (method, where))
 
@@ -1114,10 +1126,12 @@ class TestRunSteps(RunStepsBase):
         snapshot."""
         made, stopped, execs = [], set(), []
 
-        def answer(method, where):
+        def answer(method, where, _body):
             if (method, where) == ("POST", "/v1/sandboxes"):
                 made.append("sbx_%d" % (len(made) + 1))
                 return 201, a_sandbox(made[-1])
+            if (method, where) == ("GET", "/v1/snapshots"):
+                return 200, {"snapshots": []}  # the helper deleted its own before it asks
             if method == "POST" and where.endswith("/exec"):
                 which = where.split("/")[3]
                 if which in stopped:
@@ -1150,9 +1164,11 @@ class TestRunSteps(RunStepsBase):
     def test_a_daemon_that_cannot_be_reached_is_not_an_end(self):
         """No answer from the daemon says nothing about the sandbox. The helper
         raises and starts no new sandbox."""
-        def answer(method, where):
+        def answer(method, where, _body):
             if (method, where) == ("POST", "/v1/sandboxes"):
                 return 201, a_sandbox("sbx_1")
+            if (method, where) == ("GET", "/v1/snapshots"):
+                return 200, {"snapshots": []}  # the task made none
             if where.endswith("/exec"):
                 return None  # no answer at all
             return 200, {}
@@ -1233,6 +1249,27 @@ class TestRunSteps(RunStepsBase):
         self.assertEqual(daemon.commands, ["sbx_1", "sbx_1", "sbx_2", "sbx_2"])
         self.assertEqual(daemon.asked("POST", "/v1/sandboxes"),
                          [{"image": "python:3.12"}, {"snapshot": "snap_1"}])
+
+    def test_a_snapshot_that_the_helper_never_heard_of_goes_with_its_mark(self):
+        """The daemon writes a snapshot down before it saves the files, and it
+        finishes the save although its caller hung up. So an answer that is
+        lost leaves a snapshot whose id the helper never learns.
+
+        Each snapshot of a task carries a mark with the id of that task. The
+        cleanup deletes each snapshot that carries the mark of this task, by
+        id or not, and it leaves the snapshot of another task.
+        """
+        other = {"id": "snap_of_another_task", "sandbox_id": "sbx_elsewhere",
+                 "metadata": {"boxfork.run_steps": "another task"}}
+        daemon = self.scripted(lambda _w, _n: AS_USUAL, others=[other],
+                               snapshot=lambda _which, n: None if n == 1 else AS_USUAL)
+        with self.assertRaises(DaemonUnreachable):
+            self.run_steps(["echo one", "echo two"], image="python:3.12",
+                           url=daemon.url, api_key=SOME_KEY)
+        mark = daemon.asked("POST", "/snapshot")[0]["metadata"]
+        self.assertEqual(list(mark), ["boxfork.run_steps"])
+        self.assertEqual(daemon.snaps[0]["metadata"], mark)  # the daemon kept it
+        self.assertEqual(self.deleted(daemon), ["/v1/sandboxes/sbx_1", "/v1/snapshots/snap_1"])
 
     def test_an_error_that_is_not_about_the_sandbox_reaches_the_caller(self):
         """The command of the step and the probe both get 401. That answer is
@@ -1323,6 +1360,7 @@ class TestRunSteps(RunStepsBase):
             ("POST", "/v1/sandboxes/sbx_2/exec"),      # step 2 again
             ("DELETE", "/v1/sandboxes/sbx_2"),
             ("DELETE", "/v1/snapshots/snap_1"),
+            ("GET", "/v1/snapshots"),                  # and a look for one whose answer was lost
         ])
 
     def test_the_steps_must_be_a_list_of_commands(self):

@@ -603,6 +603,33 @@ class ExecStream:
 #: The command that asks a sandbox whether it is still there.
 PROBE = "true"
 
+#: The metadata key that each snapshot of a :func:`boxfork.run_steps` task
+#: carries. Its value is the id of that one task.
+MARK = "boxfork.run_steps"
+
+
+def steps_mark() -> Dict[str, str]:
+    """The metadata for each snapshot of one task of steps.
+
+    The daemon writes a snapshot down with its metadata before it asks the
+    engine to save the files, and it finishes the save although its caller
+    hung up. So a snapshot of an answer that never arrives carries the mark
+    too, and the cleanup of the task finds it without its id.
+    """
+    return {MARK: secrets.token_hex(8)}
+
+
+def of_this_task(snapshots: Iterable[Any], mark: Mapping[str, str]) -> List[Any]:
+    """The snapshots that carry the mark of one task. Each other snapshot
+    belongs to somebody else, the caller's own included."""
+    return [snap for snap in snapshots if snap.metadata.get(MARK) == mark[MARK]]
+
+
+def daemon_options(options: Mapping[str, Any]) -> Dict[str, Any]:
+    """The options of a task that say which daemon to call, for a call that
+    is about no one sandbox, such as a list of the snapshots."""
+    return {"url": options.get("url"), "api_key": options.get("api_key")}
+
 
 @dataclass(frozen=True)
 class StepsResult:
