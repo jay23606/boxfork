@@ -40,13 +40,14 @@ Write a duration with a number and a unit, for example `30s`, `15m` or `2h`.
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--isolation <mode>` | `auto` | `auto`, `gvisor` or `container`. See [Isolation](#isolation). |
+| `--isolation <mode>` | `auto` | `auto`, `gvisor`, `container` or `process`. See [Isolation](#isolation). |
 | `--default-image <image>` | `ubuntu:24.04` | The image for a sandbox that names none. |
 | `--default-timeout <duration>` | `5m` | The life of a sandbox that sets none. The value must be more than zero. |
 | `--max-timeout <duration>` | `0` | The longest life that a sandbox can ask for. `0` means no limit. |
 | `--max-sandboxes <n>` | `0` | The maximum number of sandboxes at one time. `0` means no limit. |
 | `--max-snapshots <n>` | `0` | The maximum number of snapshots at one time. `0` means no limit. Temporary snapshots do not count. |
 | `--max-volumes <n>` | `0` | The maximum number of volumes at one time. `0` means no limit. |
+| `--pids-limit <n>` | `4096` | The maximum number of processes of one sandbox at one time. The value must be more than zero. With `--isolation process` it is the limit of the Linux user of the sandbox. |
 | `--max-pooled <n>` | `64` | The maximum number of waiting sandboxes in all pools together. `0` means that the daemon keeps none. Waiting sandboxes do not count for `--max-sandboxes`. |
 | `--connection-idle <duration>` | `1m` | The time that the daemon keeps the kept connection of a sandbox open after its last command. `0` gives each command its own connection. |
 | `--volume name:/path[:ro]` | none | A volume that the daemon mounts in each new sandbox. `:ro` mounts it read-only. The daemon creates the volume if it does not exist. You can give this flag more than one time. |
@@ -87,6 +88,8 @@ See [../internals/kubernetes.md](../internals/kubernetes.md#join-a-control-servi
 - A negative `--max-timeout` is an error.
 - A `--dns` address must not be a loopback address or an unspecified address such as `0.0.0.0`.
 - A value of `--max-pooled` or `--connection-idle` below zero has the same effect as `0`.
+- `--pids-limit` must be more than zero. A sandbox with no process runs nothing.
+- With `--isolation process` the daemon refuses `--docker-host`, `--dns`, `--block-metadata require` and `--gpu-check require`. See [The process mode](#the-process-mode).
 - A wrong flag or a wrong value stops the daemon before it starts a sandbox. The exit status is 1.
 
 ### Values without a flag
@@ -98,7 +101,7 @@ These values are in the code. No flag changes them.
 | Default CPU cores of a sandbox | 2 |
 | Default memory of a sandbox | 1024 MiB, or 8192 MiB for a sandbox with a GPU |
 | Shared memory (`/dev/shm`) of a sandbox | Half of its memory |
-| Maximum number of processes in a sandbox | 4096 |
+| Maximum number of open files of one process of a sandbox, with `--isolation process` | 8192 |
 | Output of a command without a stream | 4 MiB each for `stdout` and `stderr` |
 | File upload | 4 GiB |
 | JSON request body | 8 MiB |
@@ -141,6 +144,7 @@ The daemon puts the label `boxfork.managed=true` on each container and each volu
 | `auto` | Use gVisor if it works. If not, use plain containers and write a warning to the log. |
 | `gvisor` | Use gVisor. If gVisor does not work, the daemon does not start. |
 | `container` | Use plain containers. Sandboxes share the kernel of the host. Run only code that you trust. |
+| `process` | Make no container. A sandbox is a folder and a Linux user of its own. Run only your own code. See [The process mode](#the-process-mode). |
 
 For `auto` and `gvisor`, the daemon does a test at start:
 
@@ -151,6 +155,69 @@ For `auto` and `gvisor`, the daemon does a test at start:
 
 The test can pull the default image. `GET /v1/info` and each sandbox object report the result as `gvisor` or `container`.
 When the daemon uses gVisor, it also makes sure for each new sandbox that the engine used `runsc`.
+
+### The process mode
+
+`--isolation process` makes no container.
+Each sandbox is a folder and a Linux user of its own.
+Its programs are plain processes of the container that the daemon runs in.
+The mode is for a machine where boxfork cannot make a container.
+[../install.md](../install.md#in-a-container-that-you-rent) gives the steps for such a machine.
+
+**Caution:** The mode is for your own code.
+`--isolation auto` never selects it, and you select it only with `--isolation process`.
+[../security.md](../security.md#the-process-isolation-mode) gives what keeps two sandboxes apart and what the mode does not protect.
+
+At its start the daemon writes a warning about the mode, and it refuses the mode in each of these cases:
+
+- It is not the root user in its container.
+- The kernel has no Landlock, or it takes a Landlock ruleset and holds a process to none of it.
+- The kernel takes no seccomp filter.
+- `/proc` is not mounted.
+
+The message of a refusal names what is missing.
+`boxfork info` and `GET /v1/info` report the kernel, its Landlock ABI, and if the kernel holds each sandbox to its own range of TCP ports.
+
+These flags change their behavior in the mode:
+
+| Flag | In the process mode |
+|---|---|
+| `--default-image` | Without the flag, the default image is `process:local`. A sandbox has no image of its own: it runs the programs of the container that the daemon runs in. A create request with another image gets `unsupported`, and the message says why. |
+| `--pids-limit` | The limit of the Linux user of the sandbox, and not of a control group. |
+| `--gpu-check` | Without the flag, the value is `off`. Each sandbox sees each GPU of the machine, so the answer of a sandbox proves nothing. |
+| `--data-dir` | The directory `process` under it holds the folder, the record, the snapshots and the volumes of each sandbox. |
+
+These flags are refused in the mode, each with a message that says why:
+
+| Flag | Reason |
+|---|---|
+| `--docker-host` | The mode makes no containers, so it talks to no container engine. |
+| `--dns` | The sandboxes use the name servers of the container that the daemon runs in. That is one file for all of them. Set the name servers of the container itself. |
+| `--block-metadata require` | The sandboxes are on the network of that container, so a rule that keeps them from the metadata service keeps the daemon from it as well. Use `--block-metadata off`, and keep the container itself away from that service. |
+| `--gpu-check require` | A sandbox sees each GPU of the machine, so nothing can be checked. |
+
+A sandbox of the mode has these properties:
+
+- **Paths are real paths.** The home and the working directory of a sandbox are its folder, `<data-dir>/process/sandboxes/<id>`.
+- **A directory for temporary files.** Nothing writes to the `/tmp` of the machine. Each sandbox gets a directory of its own, and `TMPDIR` names it.
+- **A range of TCP ports.** Each sandbox gets a range of its own, and three variables give it: `BOXFORK_PORT` is the first port, and `BOXFORK_PORT_MIN` and `BOXFORK_PORT_MAX` are the two ends.
+  A port bridge reaches no port outside that range.
+- **A snapshot is a copy of the folder.** A fork and a reset copy it back. A reset gives the sandbox a new user, a new folder and a new range of ports.
+  A sandbox writes only in its folder, so the copy holds each change that it made. What a sandbox wrote in a volume is not in the copy.
+- **A volume is a folder of the machine.** A sandbox reaches it at the path of the mount, through a link.
+  Each sandbox that mounts the volume at that path writes to the same folder, and Landlock decides which of them writes there.
+  Each one writes there as its own user, and the folder has the mode 1777 with the sticky bit.
+  So one sandbox reads the files of another in a volume, and it does not write over them and does not delete them.
+  Two volumes cannot have the same path on the machine.
+- **The sandboxes outlive the daemon.** They are not children of it.
+
+At its start the daemon lets anyone walk through the directories above its own folder, so that a sandbox reaches its folder.
+A walk through a directory is not a read of it, and the files of the daemon in those directories stay unreadable.
+The daemon writes one line that names the directories that it changed.
+
+Run the daemon as the first process of its container, or under an init that collects orphaned processes.
+A program that a sandbox leaves running loses its parent.
+A process that waits to be collected counts against the limit of processes of its sandbox.
 
 ## Data directory
 
@@ -167,8 +234,9 @@ The daemon creates the directory with mode `0700` if it does not exist.
 | `api-key` | The API key, on one line. Mode `0600`. |
 | `state.json` | The state file: the records of the sandboxes, the snapshots and the pools. |
 | `.state-*` | A temporary file. The daemon writes the new state here and then renames it to `state.json`. |
+| `process/` | Only with `--isolation process`: the folder, the record, the snapshots and the volumes of each sandbox. See [The process mode](#the-process-mode). |
 
-The data directory has no other files. The engine keeps the containers, the images of the snapshots and the volumes.
+In each other mode the data directory has no further files, and the engine keeps the containers, the images of the snapshots and the volumes.
 
 ### API key
 
@@ -439,6 +507,12 @@ When the daemon gets the `SIGINT` signal or the `SIGTERM` signal, it stops the A
 It gives open requests a maximum of 5 seconds. It does not stop the sandboxes: their containers continue to run in the engine.
 
 At the next start, the daemon reads the state file and compares it with the engine.
+
+With `--isolation process` the sandboxes are also not children of the daemon, so a crash of the daemon leaves them running as well.
+The daemon reads the folder, the user and the first process of each sandbox from the directory `process` of the data directory.
+It keeps each sandbox whose first process still runs, with the same identifier, and it drops one whose processes are gone.
+It also deletes a folder that no record names, with a warning.
+Such a folder is the work of a daemon that was killed while it made a sandbox, and nothing of that sandbox ran.
 
 The daemon keeps these things:
 

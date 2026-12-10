@@ -17,6 +17,7 @@ To report a security problem, read [../SECURITY.md](../SECURITY.md). Do not open
 - The daemon does not trust the code that runs in a sandbox, and this includes the helper process there.
 - The project trusts the host, the engine, the daemon and each holder of the API key.
 - gVisor is the boundary between a sandbox and the host kernel. Without gVisor, a sandbox is a plain container.
+- `--isolation process` makes no container at all: a sandbox is a folder and a Linux user of its own. That mode is for your own code.
 - A sandbox gets no path of the host, no published port and no privileged mode.
 - The daemon makes sure that the engine did what it asked. It does not rely on the answer of the engine to the request.
 - With `boxfork run`, the key of the agent is inside the sandbox. The sandbox protects the machine from the agent, not the key.
@@ -54,10 +55,12 @@ The isolation keeps the code of an agent away from the host kernel.
 | `auto` (default) | The daemon uses gVisor if it works. If not, it uses plain containers and writes a warning. |
 | `gvisor` | The daemon starts only if gVisor works. |
 | `container` | The daemon uses plain containers. |
+| `process` | The daemon makes no container. A sandbox is a folder and a Linux user of its own. See [The process isolation mode](#the-process-isolation-mode). |
 
 With gVisor, the engine runs each sandbox with the runtime `runsc`.
 The system calls of the sandbox then go to the kernel of gVisor in user space, not directly to the host kernel.
 Without gVisor, they go to the host kernel. A defect in that kernel is then a way out of the sandbox (see [What is not protected](#what-is-not-protected)).
+The mode `process` is the exception in that table: it makes no container, so `Detect` refuses it and the daemon sets the mode up itself.
 
 ### How the daemon verifies the isolation
 
@@ -98,11 +101,122 @@ These limits apply with gVisor and without it.
 | Capabilities `NET_RAW`, `MKNOD` and `AUDIT_WRITE` dropped | No raw sockets, no device nodes, no audit records. |
 | CPU limit | The default is 2 CPUs. |
 | Memory limit, with no swap above it | The default is 1024 MiB, or 8192 MiB for a sandbox with a GPU. |
-| Process limit | 4096 processes. |
+| Process limit | The value of `--pids-limit`. The default is 4096 processes. |
 | Mounts of the type `volume` only | The daemon does not send a bind mount. A sandbox cannot get a path of the host. |
 
 The daemon does not ask for a privileged container and does not publish a port.
 It accepts an image reference only if the reference matches a fixed pattern and does not contain `..`.
+
+## The process isolation mode
+
+`--isolation process` makes no container at all.
+A sandbox is then a folder and a Linux user of its own.
+Its programs are plain processes of the container that the daemon runs in.
+
+The mode is for a machine where boxfork cannot make a container.
+Such a machine is a container that you rent from a cloud, an unprivileged pod of Kubernetes, or a runner of a build service.
+Docker and gVisor need new namespaces, and such a container cannot make them.
+[install.md](install.md#in-a-container-that-you-rent) tells you how to run the daemon there.
+
+**This mode is for your own code.** `--isolation auto` never selects it.
+The kernel of the machine is open to each sandbox, and nothing stands in front of that kernel.
+The daemon writes a warning at its start, and `boxfork info` reports the isolation `process`.
+
+The engine of the mode is [internal/engine/process](../internal/engine/process).
+The confinement of each process is in [internal/guest/confine_linux.go](../internal/guest/confine_linux.go).
+
+### What keeps two sandboxes apart
+
+The daemon starts each process of a sandbox through the launcher of the helper, `guest confine`.
+The launcher applies each layer below between the fork and the exec of the program.
+It execs nothing when one layer fails, so a program that the daemon cannot confine does not run.
+The engine starts a process in a sandbox in no other way.
+
+| Layer | What it does |
+|---|---|
+| A Linux user for each sandbox | The kernel refuses a read of the files, a signal and a read of the environment of another user. No two sandboxes have the same user, and a user goes to a later sandbox only after each process of the earlier one ended. |
+| Landlock | A sandbox writes only in its own folder and in the volumes that it mounts read-write. It reads the rest of the machine and runs the programs of the machine. |
+| A seccomp filter | The filter refuses the system calls that a sandbox does not need. These are some of them: `ptrace`, the calls that mount a filesystem, the calls that load a kernel module, the three calls of `io_uring`, the keys of the kernel, the clock and the log of the machine, and `open_by_handle_at`, which opens a file by its number. |
+| No new privileges | A program with the set-user-id bit gives no more rights. |
+| A limit of processes | `--pids-limit` is the number of processes that the user of one sandbox can have at one time. The default is 4096. |
+| A limit of open files | One process of a sandbox has a maximum of 8192 open files. |
+
+### A snapshot and a volume in this mode
+
+A snapshot of this mode is a copy of the folder of the sandbox.
+A sandbox writes only in that folder, so the copy holds each change that the sandbox made, and nothing else.
+With a container, a sandbox writes in each place of its filesystem that it owns.
+The snapshot of such a container must catch all of it.
+
+A writable volume is not in a snapshot.
+A volume is a folder of the machine that outlives the sandbox, and other sandboxes mount the same folder.
+So what a sandbox wrote in a volume is not in a copy of its own folder.
+
+Two sandboxes that mount one writable volume write there as their own users.
+The folder of the volume has the mode 1777 and the sticky bit.
+Each sandbox makes its own files there and reads the files of the other.
+Neither one writes over a file that the other made.
+The sticky bit keeps each one from a delete of the files of the other.
+These answers are measured.
+
+A sandbox that wants a file that the others can change makes that file writable itself.
+
+**Caution:** This is not the behavior of a volume with a container.
+There each sandbox runs as the user of its image, which is the root user in most images.
+Two such sandboxes write over the files of each other in a shared volume.
+
+### What the daemon needs for this mode
+
+The daemon refuses the mode at its start, and says what is missing, in each of these cases:
+
+- It is not the root user in its container. It gives each sandbox a Linux user of its own, and that needs root.
+- The kernel has no Landlock.
+- The kernel takes a Landlock ruleset and then holds a process to none of it. The daemon measures this and does not read it off the ABI.
+- The kernel takes no seccomp filter.
+- `/proc` is not mounted. The daemon finds the processes of a sandbox there.
+
+### What this mode does not protect
+
+Each item here is a gap of this mode. Read each one before you select the mode.
+
+- **The kernel of the machine.** Each sandbox calls that kernel directly. A defect in it is a way out of the sandbox, as it is with `--isolation container`.
+- **No limit on memory and no limit on CPU.** The control groups of a container that you rent are read-only, so the daemon sets no limit. One sandbox can take the memory of all the others.
+- **One network for all sandboxes.** The sandboxes are on the network of the container that the daemon runs in. A sandbox can reach a port of another sandbox.
+- **The metadata service of the cloud.** The daemon cannot keep the sandboxes from it, because a rule for their traffic is a rule for its own traffic.
+  Keep the container itself away from that service, and start the daemon with `--block-metadata off`.
+- **The GPUs.** Each sandbox sees each GPU of the machine. A variable tells a sandbox which GPUs to use, and nothing holds it to them.
+- **The list of processes.** A sandbox reads the processes of the other sandboxes in `/proc`, with their command lines.
+- **The list of users.** A sandbox reads the list of users of the machine, so it sees that the other sandboxes exist.
+- **Abstract Unix sockets.** The mode does not scope them, so such a socket is a channel from one sandbox to another.
+  Landlock ABI 6 can scope them. The daemon does not ask for that scope, because the daemon then cannot end what a terminal session left running.
+- **Shared memory of the machine.** `/dev/shm` is one directory for the whole machine, and no sandbox writes there.
+  A sandbox that shares memory between its own programs does it in its own folder.
+- **The `/tmp` of the machine.** Nothing writes there. Each sandbox gets a directory of its own for temporary files, and `TMPDIR` in the sandbox names it.
+- **A program of another instruction set.** The seccomp filter refuses each such program as a whole, so a 32-bit program does not run in a sandbox.
+- **A debugger.** The filter refuses `ptrace`, so a debugger does not run in a sandbox either.
+
+The gaps of [What is not protected](#what-is-not-protected) hold for this mode as well.
+
+### Whether the kernel holds a sandbox to its own ports
+
+Each sandbox gets a range of TCP ports of its own, and Landlock is what holds a sandbox to that range.
+A kernel can report a Landlock ABI, take the rules of a range without a word, and then hold nothing to them.
+So the daemon measures this at its start and reports the answer as it is: the fields `kernel.landlock_abi`, `kernel.ports` and `kernel.ports_why` of `boxfork info` and `GET /v1/info`.
+`Enforces` in [internal/guest/confine_linux.go](../internal/guest/confine_linux.go) does the measurement on a thread that it gives up again.
+
+On the machine of this build, kernel 7.1.8 with Landlock ABI 9, the kernel does not govern ports.
+A plain `bind` call on a socket of a restricted thread is refused there.
+A listener that the Go library makes on the same port is not refused.
+A program in a sandbox uses whichever of the two it likes, so the daemon reports that this kernel governs no port.
+
+Where the kernel does not govern ports, these three things hold:
+
+- A sandbox can listen on a port of the range of another sandbox.
+- The daemon refuses a sandbox with its network off, and says why.
+  What keeps the network from such a sandbox is Landlock, which refuses every TCP port but the sandbox's own.
+- The port bridge stays inside the range. The daemon itself refuses a bridge to a port outside it.
+
+A kernel that governs ports needs Landlock ABI 4 and real enforcement of it.
 
 ## Boundary 2: a client and the daemon
 
@@ -488,6 +602,9 @@ This list is as important as the lists above: each item is a gap that boxfork do
 
 - **One API key for all clients.** The key has no scopes, no users and no expiry. Each holder can read, change and kill each sandbox, snapshot, volume and pool.
   To change the key, stop the daemon, delete the file and start the daemon. [decisions.md](decisions.md) gives the reason for one key.
+- **The process isolation mode.** With `--isolation process` there is no container at all, and each sandbox calls the kernel of the machine directly.
+  [The process isolation mode](#the-process-isolation-mode) gives what keeps two sandboxes apart there, and the longer list of what that mode does not protect.
+  Run only your own code in it.
 - **The fallback to plain containers.** With `--isolation auto`, a host where gVisor does not work runs sandboxes on the host kernel.
   A defect in the kernel is then a way out of the sandbox, and the daemon only writes a warning and starts. Use `--isolation gvisor` to make the daemon refuse.
 - **The GPU driver.** A sandbox with a GPU sends calls to the NVIDIA driver in the host kernel.
@@ -573,6 +690,10 @@ This list is as important as the lists above: each item is a gap that boxfork do
 
 ## Not proven
 
+- The process isolation mode ran on one machine: a container with the default rights of Docker, on kernel 7.1.8 with Landlock ABI 9.
+  On that kernel, Landlock governs no TCP port; [Whether the kernel holds a sandbox to its own ports](#whether-the-kernel-holds-a-sandbox-to-its-own-ports) gives the measurement.
+  A container of a cloud, an unprivileged pod of Kubernetes and a runner of a build service are not proven.
+- Nobody attacked a sandbox of the process isolation mode from inside it.
 - Nobody did a security review from outside the project.
 - Nobody did the update of gVisor in [Keep gVisor current](#keep-gvisor-current) on a host with sandboxes that run. The steps come from how the installer and the engine work.
 - Nobody measured for this page what rights the processes of gVisor have on the host. Issue [#112](https://github.com/mvplab-ai/boxfork/issues/112) is the item for that measurement and for a second layer.

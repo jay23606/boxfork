@@ -28,6 +28,7 @@ For more detail on one part, go to the pages in [Where to go next](#where-to-go-
 
 boxfork runs sandboxes for AI agents on one Linux machine.
 A sandbox is an isolated Linux environment in which a client runs commands, and one sandbox is one container.
+With `--isolation process` a sandbox is no container; it is a folder and a Linux user of its own.
 A client can do these operations on a sandbox:
 
 - create it, from an image or from a snapshot
@@ -46,6 +47,8 @@ The design has these aims, and each one explains a part of the code that you wil
 - **Snapshot and fork of files only.** A snapshot is an image that the engine makes from the files of a container. It does not contain processes or memory.
 - **Any Linux machine with Docker.** The daemon speaks the Docker Engine API through a Unix socket or through TCP ([internal/engine/docker.go](../internal/engine/docker.go)). Thus an engine that serves the same API, such as Podman, also works.
 - **gVisor when it is installed.** At its start, the daemon makes sure that the `runsc` runtime works. If it does not, the sandboxes are plain containers and the daemon says so in each sandbox record.
+- **A machine where no container can be made.** With `--isolation process` the daemon makes no container and talks to no engine.
+  A sandbox is then a folder and a Linux user of its own ([internal/engine/process](../internal/engine/process)). That mode is for your own code.
 
 ## Map of the system
 
@@ -71,11 +74,17 @@ The daemon never opens a network connection to a sandbox.
 Instead, each exchange goes through `Engine.Exec`: the engine starts the helper in the container and connects its standard input and output to the daemon.
 The package comment in [internal/guest/proto.go](../internal/guest/proto.go) gives this rule.
 
+With `--isolation process` the table above has no engine and no container.
+The engine of that mode is a part of the daemon, and each process of a sandbox is a child of the daemon.
+`Engine.Exec` then starts the helper as the Linux user of the sandbox, through the launcher `guest confine`, and the rule above holds as it is.
+The mode has one more mode of the helper, `confine <spec> -- <command>`, which the daemon puts in front of each program of a sandbox.
+
 The helper is one program, `/.boxfork/guest`, and its first argument selects its mode ([internal/guest/main.go](../internal/guest/main.go)):
 
 | Mode | Caller in the daemon | Purpose |
 |---|---|---|
 | `init` | Entrypoint of each container | First process of the sandbox. |
+| `confine <spec> -- <command>` | The engine of `--isolation process`, in front of each program of a sandbox | The launcher: it applies the user, the limits, no new privileges, Landlock and the seccomp filter to its own thread, and then execs the command. A step that fails execs nothing. |
 | `run` | `Manager.Exec` | One command, with frames in the two directions. Used for a streamed command. |
 | `serve` | `openKept` | Many commands on the kept connection. |
 | `fs <spec>` | `Manager.fsOp`, `helperFS` | One file operation: `read`, `write`, `stat`, `list`, `mkdir`, `remove` or `rename`. |
@@ -192,10 +201,11 @@ The control service is a second module, `boxfork/control`, in [control/](../cont
 | [internal/apikey](../internal/apikey) | `Load` reads the API key from its file, or makes the key and the file. The daemon and the control service use it. | Standard library only |
 | [internal/apitest](../internal/apitest) | Builds a daemon on the test engine, with a clock that a test can move and GPUs that are not real. | `api`, `engine`, `enginetest`, `gpu`, `sandbox`, `tools` |
 | [internal/client](../internal/client) | The Go client of the HTTP API. The CLI and the MCP server use it. It finds the address and the API key. | `api`, `gpu`, `sandbox`, `tools` |
-| [internal/engine](../internal/engine) | `engine.go` has the `Engine` interface: all that the daemon needs from an engine. `docker.go` has `Docker`, which speaks the Docker Engine API. | Standard library only |
+| [internal/engine](../internal/engine) | `engine.go` has the `Engine` interface: all that the daemon needs from an engine. It also has the interfaces that one engine answers and another does not: `Killer`, `NoSessions` and `SnapshotCheck`. `docker.go` has `Docker`, which speaks the Docker Engine API. | Standard library only |
+| [internal/engine/process](../internal/engine/process) | The engine of `--isolation process`: it makes no container. A sandbox is a folder and a Linux user of its own, and its programs are processes of the container that the daemon runs in. `box.go` has the record on disk and `Facts`, what the kernel of the machine enforces. `alloc.go` has the users and the ports, `confine.go` what each process gets, and `engine_linux.go` the `Engine` interface. | `engine`, `guest` |
 | [internal/engine/enginetest](../internal/engine/enginetest) | The test engine `Fake`: an engine in memory. An exec runs the real helper code in the test process. | `engine`, `guest` |
 | [internal/gpu](../internal/gpu) | `NvidiaSMI` reads the GPUs. `Allocator` is the GPU allocator. | Standard library only |
-| [internal/guest](../internal/guest) | The helper: all its modes and the frame protocol. The daemon imports this package for the frame types. | Standard library only |
+| [internal/guest](../internal/guest) | The helper: all its modes and the frame protocol. The daemon imports this package for the frame types. `confine.go` and `confine_linux.go` are the launcher of the process isolation mode, and `Enforces` there measures what the Landlock of the kernel really holds a process to. | Standard library only |
 | [internal/guestbin](../internal/guestbin) | Embeds the two helper binaries in the daemon binary. `For` returns the binary for an architecture. | Standard library only |
 | [internal/join](../internal/join) | The connections between a daemon and a control service. `Serve` is the half of the daemon. `Hub` is the half of the control service. See [internals/control.md](internals/control.md). | `gpu` |
 | [internal/hostfw](../internal/hostfw) | `Block` writes the firewall rules that keep sandboxes away from the metadata service of a cloud. `Unblock` removes them. | Standard library only |
@@ -209,7 +219,7 @@ The control service is a second module, `boxfork/control`, in [control/](../cont
 | [sdk/typescript](../sdk/typescript) | The TypeScript SDK. It does not have the pool calls. | The HTTP API |
 | [scripts/install.sh](../scripts/install.sh) | The installer for a Linux machine. [scripts/install_test.sh](../scripts/install_test.sh) does tests on it with stand-ins. | A POSIX shell |
 | [scripts/cloud-startup.sh](../scripts/cloud-startup.sh) | Installs boxfork at the first start of a new cloud machine. | `install.sh` |
-| [scripts/proof](../scripts/proof) | The proof scripts `pool.sh` and `conn.sh`. They do checks and time measurements through the HTTP API on a real engine. `control-phase3.sh` does checks of the control service with two test servers. | `curl`, a daemon that runs; Python for `control-phase3.sh` |
+| [scripts/proof](../scripts/proof) | The proof scripts `pool.sh` and `conn.sh`. They do checks and time measurements through the HTTP API on a real engine. `control-phase3.sh` does checks of the control service with two test servers. `process.sh` does the checks of the process isolation mode, with the program `confined` for the answers of the kernel. | `curl`, a daemon that runs; Python for `control-phase3.sh`; Go for `confined` |
 | [scripts/ste_check.py](../scripts/ste_check.py) | The checker for the rules of [STYLE.md](STYLE.md). | Python |
 | [Makefile](../Makefile) | `make guest` builds the two helper binaries. `make build` builds the daemon. `make control` builds the control service. `make test` runs all tests. `make dist` makes a release. | Go 1.26 |
 | [Dockerfile](../Dockerfile) | Builds the daemon as a container image. | Go 1.26 |
@@ -926,6 +936,12 @@ The daemon does not trust the label filter of the engine, so `Docker.List` and `
 `New` removes only a container that carries the label and a name that starts with `boxfork-`.
 `engineVolume` accepts only a volume with the two labels and the correct name.
 
+With `--isolation process` there is no engine, so the engine of that mode holds the same things itself.
+The directory `process` of the data directory holds each of them.
+These are a record for each sandbox, the folder of each sandbox, the snapshots and the volumes.
+A snapshot there is a copy of a folder, and a volume is a folder of the machine.
+The daemon reads those records at its next start and keeps each sandbox whose first process still runs.
+
 ### What the daemon does at its start
 
 At its start, the daemon compares the state file with the engine. It keeps the records that agree with the engine and removes the leftover containers. Thus the sandboxes continue to run across a restart of the daemon.
@@ -1275,6 +1291,28 @@ Source: [internal/sandbox/snapshot.go](../internal/sandbox/snapshot.go), [intern
 
 Source: `Detect` and `tryRuntime` in [internal/sandbox/manager.go](../internal/sandbox/manager.go), [internal/guest/resolv.go](../internal/guest/resolv.go).
 
+### A third engine, for a machine where no container can be made
+
+- **Choice.** `--isolation process` selects a third engine, [internal/engine/process](../internal/engine/process).
+  It makes no container. A sandbox is a folder and a Linux user of its own.
+  Its programs are processes of the container that the daemon runs in.
+- **Reason.** On a machine that rents a container, boxfork cannot make new namespaces, so Docker and gVisor do not run there.
+  A user, a folder and a process need no namespace.
+- **The seam.** The mode is a second answer to the `Engine` interface of [internal/engine/engine.go](../internal/engine/engine.go), and nothing above that interface knows of it.
+  The `Manager`, the API, the clients and the helper protocol are the same code.
+  `serve` in [cmd/boxfork/main.go](../cmd/boxfork/main.go) builds that engine in place of `Docker`, and `Detect` refuses the mode.
+- **One new seam.** The engine answers the new interface `engine.SnapshotCheck`, which asks an engine if a snapshot holds the files that a sandbox wrote.
+  `Manager.checkSnapshots` asks an engine that answers it, and tries a pair of trial sandboxes for one that does not.
+  The snapshot of this engine is a copy that the engine makes itself, so it knows the answer.
+  The daemon saves two sandboxes at each start.
+- **Cost.** Each sandbox calls the kernel of the machine directly, so the mode is for your own code.
+  The page [security.md](security.md#the-process-isolation-mode) gives what keeps two sandboxes apart and what the mode does not protect.
+- **Cost.** The mode has no limit on memory and no limit on CPU, because the control groups of such a container are read-only.
+- **Cost.** A sandbox has no image. It runs the programs of the container that the daemon runs in, so an operator puts what a sandbox needs in that container.
+- **Cost.** The code of the engine is Linux and `amd64` or `arm64` only. A build for another system gets a stub that refuses the mode.
+
+Source: [internal/engine/process](../internal/engine/process), the launcher in [internal/guest/confine_linux.go](../internal/guest/confine_linux.go), `processFlags` in [cmd/boxfork/process.go](../cmd/boxfork/process.go).
+
 ### One API key
 
 - **Choice.** The daemon has one API key in the file `api-key`. `Server.auth` asks for it on each route but `GET /v1/health`.
@@ -1350,6 +1388,8 @@ These statements tell you what nobody ran, so you know which parts of this page 
 - **x86_64.** Nobody ran the daemon or the `amd64` helper on an x86_64 machine.
 - **Cloud accounts.** Nobody ran the installer, the first-start script or the metadata rules on a real AWS account or a real Google Cloud project.
 - **Real engines.** The runs on a real engine were on Docker with gVisor on arm64, in a nested virtual machine, and on Podman.
+- **The process isolation mode.** It ran in a container with the default rights of Docker, on one kernel.
+  [security.md](security.md#not-proven) gives what that run showed and what is open.
 - **Unit tests.** The unit tests use the test engine. The test engine does not isolate anything: a command runs as a process of the test.
 - **Measurements.** All times and sizes on this page are from one test machine. They are not a promise for a different machine.
 

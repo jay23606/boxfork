@@ -35,6 +35,7 @@ Do not delete an old record. If a decision changes, add a new record and set the
 | 24 | A terminal session is an exec of the engine on a terminal, over one upgraded connection with frames | Accepted on 7 December 2026. On a daemon only. |
 | 25 | One command puts an agent in a sandbox: a CLI feature, a snapshot as its cache, and the key only in the session | Accepted on 8 December 2026 |
 | 26 | A port bridge is an exec of the helper on one connection with raw bytes | Accepted on 8 December 2026. On a daemon only. |
+| 28 | A third isolation mode: a sandbox is a folder and a Linux user, with no container | Accepted on 10 December 2026. For your own code only. |
 
 ## 1. Sandboxes for agents first, open source, on your own machine
 
@@ -1105,3 +1106,65 @@ The daemon keeps no record of an end and gives no reason for one ([#130](https:/
 - The helper reads the list of the snapshots one time for each task. On a host with many snapshots that answer is large.
   Behind a control service that list can leave a cluster out, and then the cleanup reports `LeftBehind` in place of a complete removal.
 - A sandbox that runs and gives 500 `internal` two times in sequence costs one new sandbox. This is safe, because a step can run two times.
+
+## 28. A third isolation mode: a sandbox is a folder and a Linux user, with no container
+
+**Context.** Some services rent a container and not a machine.
+Such a machine is a container of a cloud, a pod of Kubernetes without privileges, or a runner of a build service.
+It cannot make new namespaces, so Docker and gVisor do not run in it, and boxfork had no mode for it.
+Issue [#79](https://github.com/mvplab-ai/boxfork/issues/79) asks for a mode for those machines.
+Issue [#78](https://github.com/mvplab-ai/boxfork/issues/78) asks for an engine that makes one container of the cloud for each sandbox, which is a different item.
+
+**Decision.**
+
+- `--isolation process` selects a third engine, [internal/engine/process](../internal/engine/process). `--isolation auto` never selects it.
+- A sandbox is a folder and a Linux user of its own.
+  Its programs are plain processes of the container that the daemon runs in.
+- What keeps two sandboxes apart is the Linux user, Landlock, a seccomp filter, no new privileges, and the limits of processes and of open files.
+  The launcher `guest confine` applies each one between the fork and the exec, and it execs nothing when one step fails.
+- The engine answers the `Engine` interface of [internal/engine](../internal/engine).
+  So the `Manager`, the API, the CLI, the SDKs and the protocol of the helper do not change.
+  It also answers the new interface `engine.SnapshotCheck`: an engine that makes the copy itself says if a snapshot holds the files of a sandbox.
+- A sandbox has no image. The only image is `process:local`, or the `--default-image` value, and the daemon refuses another one with `unsupported`.
+- Paths are real paths. The home and the working directory of a sandbox are its folder, under the data directory.
+  A snapshot is a copy of that folder, and a fork and a reset copy it back.
+  A volume is a folder of the machine, which a sandbox reaches at the path of the mount through a link.
+- Each sandbox gets a range of TCP ports of its own, and `BOXFORK_PORT`, `BOXFORK_PORT_MIN` and `BOXFORK_PORT_MAX` give it.
+- The daemon needs root in its container, Landlock that the kernel enforces, a seccomp filter and `/proc`.
+  Without one of them it refuses the mode and says what is missing.
+- The daemon refuses `--docker-host`, `--dns`, `--block-metadata require` and `--gpu-check require` with the mode.
+- The sandboxes are not children of the daemon. The daemon writes the folder, the user and the first process of each sandbox to disk.
+  At its next start it finds each sandbox again, and it drops one whose processes are gone.
+- The daemon measures what the Landlock of the kernel really enforces, and reports it in `boxfork info` and `GET /v1/info`.
+
+**Reason.**
+
+- boxfork then runs where it ran on no machine before, and the mode has no code for one cloud.
+- A Linux user is a boundary that such a container keeps. The kernel refuses a read of the files, a signal and a read of the environment of another user.
+- Landlock and a seccomp filter need no privilege and no new namespace, so they work in a container with the default rights of Docker.
+- The `Engine` interface is the smallest seam for a mode of this size. Nothing above it knows that a sandbox is not a container.
+- A snapshot of this engine is a copy that the daemon makes, so the daemon knows the answer about snapshots.
+  It needs no trial sandboxes at its start.
+- A kernel can report a Landlock ABI, take the rules without a word, and hold nothing to them.
+  So the answer in `boxfork info` is a measurement, and not a number that was read off the ABI.
+
+**Other choices.**
+
+- One container of the cloud for each sandbox. Not selected here: that needs the API of one cloud, and this mode needs none. It stays as issue [#78](https://github.com/mvplab-ai/boxfork/issues/78).
+- The name `trusted`. Not selected: issue [#16](https://github.com/mvplab-ai/boxfork/issues/16) uses that word for a plain container on a host that permits it.
+- A user namespace for each sandbox. Not selected: such a container cannot make one, which is the reason for the mode.
+- Landlock ABI 6, which scopes abstract Unix sockets. Not selected: with that scope the daemon cannot end what a terminal session left running.
+- Limits on memory and on CPU through control groups. Not selected: the control groups of such a container are read-only.
+- A mode that `auto` selects where gVisor and a container fail. Not selected: a weaker boundary must be a choice of the operator.
+
+**Cost.**
+
+- The mode is for your own code. Each sandbox calls the kernel of the machine directly.
+  A defect in that kernel is a way out of the sandbox.
+  The page [security.md](security.md#the-process-isolation-mode) gives the full list of what the mode does not protect.
+- One sandbox can take the memory and the CPU of all the others, because there is no limit on either.
+- All sandboxes share one network, the GPUs of the machine and the list of processes, so one sandbox sees that the others exist.
+- An operator puts what a sandbox needs in the container that the daemon runs in, because a sandbox has no image of its own.
+- The engine is Linux and `amd64` or `arm64` only. A build for another system gets a stub that refuses the mode.
+- On the kernel of this build, Landlock governs no TCP port, so two sandboxes are not held to their own ranges.
+  [security.md](security.md#whether-the-kernel-holds-a-sandbox-to-its-own-ports) gives that measurement.

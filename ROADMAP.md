@@ -117,6 +117,7 @@ The kit gives boxfork as a provider of [OpenEnv](https://github.com/huggingface/
 | HTTPS with a certificate that the daemon gets by itself ([#63](https://github.com/mvplab-ai/boxfork/issues/63)) | Open. Needs a decision about a first dependency. |
 | Decide what the TypeScript SDK does under Bun when a proxy is set ([#64](https://github.com/mvplab-ai/boxfork/issues/64)) | Open. Needs a decision. |
 | Examples: a short agent loop for each kind of model API ([#65](https://github.com/mvplab-ai/boxfork/issues/65)) | Open. Needs API keys for the models. |
+| A mode for a machine that rents a container: sandboxes as plain processes with a Linux user, Landlock and seccomp ([#79](https://github.com/mvplab-ai/boxfork/issues/79)) | Built: `--isolation process` makes no container, and a sandbox is a folder and a Linux user of its own ([decision 28](docs/decisions.md#28-a-third-isolation-mode-a-sandbox-is-a-folder-and-a-linux-user-with-no-container), [docs/security.md](docs/security.md#the-process-isolation-mode)). It is for your own code, and `auto` never selects it. The daemon refuses the mode without root, Landlock that the kernel enforces, seccomp or `/proc`. The proof script [process.sh](scripts/proof/process.sh) runs in a container with the default rights of Docker, and a job of CI runs it there. Not proven: a container of a real cloud, an unprivileged pod of Kubernetes, a runner of a build service. On the kernel of this build Landlock governs no TCP port, so sandboxes are not held to their own ranges of ports. |
 
 ## Health of the project
 
@@ -237,8 +238,7 @@ None of these has a date. Some are a stage of their own. Each of the others wait
 | A command that creates the machine in the user's own cloud account ([#70](https://github.com/mvplab-ai/boxfork/issues/70)) | The guides and Terraform templates come first. |
 | A gate on what leaves a persistent desktop ([#72](https://github.com/mvplab-ai/boxfork/issues/72)) | It comes with the persistent desktop ([#23](https://github.com/mvplab-ai/boxfork/issues/23)) and the microVM backend. |
 | Adapters for agent frameworks ([#73](https://github.com/mvplab-ai/boxfork/issues/73)) | The tool kit already works with any framework through plain tool definitions. |
-| An engine for clouds that rent only containers, such as Runpod Pods: one sandbox is one container of the cloud ([#78](https://github.com/mvplab-ai/boxfork/issues/78)) | On such clouds boxfork cannot make namespaces, so gVisor cannot start ([test in #1](https://github.com/mvplab-ai/boxfork/issues/1#issuecomment-7452394546)). The design stays: a VM or bare metal with gVisor. |
-| A trusted mode: sandboxes as plain processes with Landlock and seccomp ([#79](https://github.com/mvplab-ai/boxfork/issues/79)) | Only for code that you trust. It is never the default. |
+| An engine for clouds that rent only containers, such as Runpod Pods: one sandbox is one container of the cloud ([#78](https://github.com/mvplab-ai/boxfork/issues/78)) | On such clouds boxfork cannot make namespaces, so gVisor cannot start ([test in #1](https://github.com/mvplab-ai/boxfork/issues/1#issuecomment-7452394546)). The design stays: a VM or bare metal with gVisor. Such a cloud now runs the daemon with `--isolation process`, which makes no container for a sandbox ([#79](https://github.com/mvplab-ai/boxfork/issues/79)). |
 
 ## Limits of the current build
 

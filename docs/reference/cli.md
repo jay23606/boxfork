@@ -144,6 +144,9 @@ This command creates a sandbox and prints its identifier. It accepts no argument
 | `--volume name:/path[:ro]` | none | A volume to mount. `:ro` mounts it read-only. `:rw` is the default. You can give this flag more than one time. |
 | `--placement key=value` | none | For a control service: a label that the cluster of the sandbox must have, for example `region=eu-west-1`. A daemon ignores it. You can give this flag more than one time. See [../clusters.md](../clusters.md). |
 
+On a daemon with `--isolation process`, leave `--image` out or give the default image of that daemon, `process:local`.
+A sandbox of that mode runs the programs of the container that the daemon runs in, so another image gets the code `unsupported`.
+
 The program sends `--timeout` and `--suspend-after` only if you give them.
 The program examines `--env` and `--volume` before it calls the daemon. A wrong value gives status 2.
 A message about `--env` names the flag by its position and prints no part of the argument.
@@ -579,6 +582,8 @@ Rules:
 - The command is a program with its arguments. No shell reads it.
 - `--tty` and `--no-tty` are two answers to one question. Give one of them, or neither.
 - `--cols` and `--rows` are the size of a terminal. A session without a terminal refuses them.
+- On a daemon with `--isolation process`, `--cwd` names the folder of the sandbox or nothing.
+  The daemon refuses another directory with the code `unsupported`. See [http-api.md](http-api.md#the-process-isolation-mode).
 
 #### The two kinds of session
 
@@ -770,6 +775,10 @@ The command gives status 1 and starts nothing when:
 
 A sandbox that a daemon of an earlier build created has a helper without the bridge.
 Each connection then prints the code `helper_too_old`: create the sandbox again, or make it again from a snapshot of it.
+
+On a daemon with `--isolation process`, each sandbox has a range of TCP ports of its own.
+The daemon refuses a port outside that range, and the message names the range.
+A program in the sandbox reads the range from the variables `BOXFORK_PORT_MIN` and `BOXFORK_PORT_MAX`, or it takes the one port that `BOXFORK_PORT` names.
 
 A control service, and a cluster on Kubernetes, refuse the bridge.
 Each connection then prints the reason.
@@ -1122,8 +1131,10 @@ This command shows the properties of the daemon. With `--json`, it prints the ob
 | Line | Meaning |
 |---|---|
 | `daemon` | The address and the version of the daemon. |
-| `engine` | The type and the version of the engine. |
-| `isolation` | `gvisor` or `container`. |
+| `engine` | The type and the version of the engine. With the isolation `process` it is `process` and the release of the kernel. |
+| `isolation` | `gvisor`, `container` or `process`. |
+| `kernel` | The release of the kernel and its Landlock ABI. The line is there only with the isolation `process`. |
+| `sandboxes held to their own ports` | `yes` if the kernel holds each sandbox to its own range of TCP ports. The line is there only with the isolation `process`. |
 | `sandboxes kept apart on the network` | `yes` if the engine blocks traffic between sandboxes. |
 | `sandboxes kept from the cloud metadata service` | `yes` if the firewall rule is in position. |
 | `name servers for sandboxes` | The name servers that a new sandbox gets, and where they come from. |
@@ -1143,6 +1154,28 @@ snapshot and fork                               yes
 GPUs                                            0
 sandboxes                                       2
 ```
+
+On a daemon with `--isolation process`, the output has two more lines:
+
+```sh
+$ boxfork info
+
+daemon                                          http://127.0.0.1:7070 (version 0.3.1)
+engine                                          process 7.1.8
+isolation                                       process
+kernel                                          7.1.8 (Landlock ABI 9)
+sandboxes held to their own ports               no
+sandboxes kept apart on the network             no
+sandboxes kept from the cloud metadata service  no
+name servers for sandboxes                      the container engine
+snapshot and fork                               yes
+GPUs                                            0
+sandboxes                                       2
+```
+
+A `no` on the line about the ports is a limit of the kernel, and not a setting.
+The pages [configuration.md](configuration.md#the-process-mode) and [../security.md](../security.md#whether-the-kernel-holds-a-sandbox-to-its-own-ports) give what it means.
+In this mode each sandbox reads the resolver file of the container that the daemon runs in, which is the line about the name servers.
 
 ## `boxfork mcp`
 
@@ -1178,6 +1211,10 @@ boxfork serve [flags]
 
 This command starts the daemon. It accepts flags only.
 [configuration.md](configuration.md) gives each flag, the data directory and the service files.
+
+`--isolation process` makes no container: each sandbox is a folder and a Linux user of its own.
+With that mode the daemon refuses `--docker-host`, `--dns`, `--block-metadata require` and `--gpu-check require`, each with a message that says why.
+The mode is for your own code; [configuration.md](configuration.md#the-process-mode) gives it in full.
 
 ## Limits
 
