@@ -702,6 +702,16 @@ The other time the container of that sandbox was stopped with `docker kill`.
 Both times the helper started a new sandbox from the snapshot of step 1, and did step 2 again and then step 3.
 It printed `one`, `two`, `three` and `new starts: 1`, and it left no sandbox, no container and no snapshot.
 
+A task whose step 2 writes 400 MB ran three more times on gVisor.
+The daemon needs about 3 seconds to save the files of that step, which makes that window easy to reach.
+A kill through the API in that window gave `one`, `two`, `three` and `new starts: 1`, and it left nothing.
+Ctrl-C in that window gave a `KeyboardInterrupt` with a `LeftBehind` that named the sandbox that stayed.
+The daemon removed that sandbox in the 25 seconds after the task.
+
+The third of those runs stopped the program with `SIGKILL` in that window, so no cleanup ran.
+The daemon finished the save and wrote the snapshot down 25 seconds later, after the program was gone.
+Both snapshots of that task carried the mark of the task, so a look for that mark found them.
+
 `max_restarts` is the number of new sandboxes that the helper can start.
 After that number it raises `TooManyRestarts`, which names the step and what the daemon said of the last end.
 A step that fails for a reason of its own raises `StepFailed`, and the helper does not run that step again.
