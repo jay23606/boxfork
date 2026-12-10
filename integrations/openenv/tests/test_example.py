@@ -146,8 +146,10 @@ class TestWhatTheExampleAsksFor(bound.TestCase):
         The example prints a line for each step, which belongs to a user who
         runs it and not to the report of a test run.
         """
+        self.said = io.StringIO()
         with contextlib.redirect_stdout(io.StringIO()):
-            return self.example.rollouts()
+            with contextlib.redirect_stderr(self.said):
+                return self.example.rollouts()
 
     def test_the_pool_and_the_providers_ask_for_one_kind_of_sandbox(self):
         self.assertEqual(self.rollouts(), 0)
@@ -204,6 +206,36 @@ class TestWhatTheExampleAsksFor(bound.TestCase):
         self.assertEqual(FakeClient.closed, 2,
                          "every environment is closed, and the first error raised after")
         self.assertTrue(FakePool.made[0].deleted)
+
+    def test_the_failure_of_the_run_reaches_the_caller_over_a_failed_close(self):
+        """A training error is what the user must see.
+
+        `Environments.__exit__` raised the first close error, which
+        replaced the error of the body: a run that broke in training
+        reported a daemon that was restarting instead, and the training
+        error survived only as `__context__`.
+        """
+        def breaks(self_of_env, **kwargs):
+            raise ZeroDivisionError("the policy broke")
+
+        self.example.SandboxedEnv.reset = breaks
+        FakeClient.closes_that_fail = 1
+        with self.assertRaises(ZeroDivisionError):
+            self.rollouts()
+        self.assertEqual(FakeClient.closed, 2, "every environment is still closed")
+        self.assertTrue(FakePool.made[0].deleted)
+
+    def test_a_close_that_failed_under_a_failing_run_is_still_reported(self):
+        """It must not be lost, only moved out of the way."""
+        def breaks(self_of_env, **kwargs):
+            raise ZeroDivisionError("the policy broke")
+
+        self.example.SandboxedEnv.reset = breaks
+        FakeClient.closes_that_fail = 1
+        with self.assertRaises(ZeroDivisionError):
+            self.rollouts()
+        self.assertIn("the daemon is restarting", self.said.getvalue(),
+                      "the failure of the close is on standard error")
 
     def test_a_failure_in_the_middle_still_closes_and_deletes(self):
         def breaks(self_of_env, **kwargs):

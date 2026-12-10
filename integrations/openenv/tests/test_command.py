@@ -181,6 +181,55 @@ class TestTheCommandOfTheServer(bound.TestCase):
         self.assertIn("uvicorn 'a b:app' ", got)
 
 
+class TestWhereTheFilesOfTheServerAre(bound.TestCase):
+    """The log file and the pid file of a server hold the id of its sandbox.
+
+    One name for every sandbox is what made two runs of the suite read each
+    other's output: a sandbox of the test server is a process of the host,
+    so its `/tmp` is the host's. Review 2 then found that setting the names
+    back to one shared name failed no test at all, so the regression would
+    have come back in silence. These hold it.
+    """
+
+    def named(self, sandbox_id):
+        """A stand-in sandbox with an id of its own."""
+        sandbox = FakeSandbox(answers={"kill -0": Result(stdout="RUNS\n"),
+                                       "tail -n": Result(stdout="a line\n")})
+        sandbox.id = sandbox_id
+        return sandbox
+
+    def test_the_name_of_each_file_holds_the_id_of_the_sandbox(self):
+        for path in (bo.log_path("sbx_one"), bo.pid_path("sbx_one")):
+            with self.subTest(path=path):
+                self.assertIn("sbx_one", path)
+
+    def test_two_sandboxes_have_two_log_files_and_two_pid_files(self):
+        self.assertNotEqual(bo.log_path("sbx_one"), bo.log_path("sbx_two"))
+        self.assertNotEqual(bo.pid_path("sbx_one"), bo.pid_path("sbx_two"))
+        self.assertNotEqual(bo.log_path("sbx_one"), bo.pid_path("sbx_one"))
+
+    def test_a_start_writes_to_the_files_of_its_own_sandbox(self):
+        one, two = self.named("sbx_one"), self.named("sbx_two")
+        bo.start_server(one, "exec one")
+        bo.start_server(two, "exec two")
+        said = one.commands[0][0]
+        self.assertIn("sbx_one", said, "the start names the sandbox it is for")
+        self.assertIn(bo.log_path("sbx_one"), said)
+        self.assertIn(bo.pid_path("sbx_one"), said)
+        self.assertNotIn("sbx_two", said, "a start names no other sandbox")
+        self.assertIn("sbx_two", two.commands[0][0])
+        self.assertNotIn("sbx_one", two.commands[0][0])
+
+    def test_the_check_and_the_output_read_the_files_of_their_own_sandbox(self):
+        one = self.named("sbx_one")
+        bo.server_runs(one)
+        bo.server_output(one)
+        asked = " ".join(cmd for cmd, _ in one.commands)
+        self.assertIn(bo.pid_path("sbx_one"), asked)
+        self.assertIn(bo.log_path("sbx_one"), asked)
+        self.assertNotIn("sbx_two", asked)
+
+
 class TestTheServerKeepsRunning(bound.TestCase):
     """start_server uses the form that the documentation of the SDK gives for
     a job that keeps running after the command returns."""

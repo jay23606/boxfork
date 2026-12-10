@@ -308,6 +308,47 @@ class TestTheWaitForTheEnvironment(Base):
         self.assertIn("***", said)
 
 
+class TestTwoEnvironmentsAtTheSameTime(Base):
+    """Each provider reads the output of its own server.
+
+    A sandbox of the test server is a process of the host, so the files of
+    its server are the host's. With one name for every sandbox, two
+    environments wrote one log, and two runs of this suite read each
+    other's output. That is what review 1's single unexplained failure
+    was.
+    """
+
+    def marked(self, mark):
+        """A provider whose server writes a line of its own first."""
+        port = free_port()
+        provider = bo.BoxforkProvider(
+            image="python:3.12", port=port,
+            cmd="echo %s; %s" % (mark, self.command(port)))
+        self.addCleanup(provider.stop_container)
+        base_url = provider.start_container()
+        provider.wait_for_ready(base_url, timeout_s=60)
+        return provider
+
+    def test_each_of_two_providers_reads_the_output_of_its_own_server(self):
+        marks = ("mark-of-the-first", "mark-of-the-second")
+        running = [(mark, self.marked(mark)) for mark in marks]
+        for mark, provider in running:
+            said = provider.server_output()
+            with self.subTest(mark=mark):
+                self.assertIn(mark, said, "a provider reads its own server")
+                for other in marks:
+                    if other != mark:
+                        self.assertNotIn(other, said,
+                                         "and no other server's output")
+
+    def test_two_providers_at_once_have_two_pid_files(self):
+        first, second = self.marked("mark-a"), self.marked("mark-b")
+        self.assertNotEqual(bo.pid_path(first.sandbox_id),
+                            bo.pid_path(second.sandbox_id))
+        self.assertNotEqual(bo.log_path(first.sandbox_id),
+                            bo.log_path(second.sandbox_id))
+
+
 class TestWhenTheLogOfTheServerCannotBeWritten(Base):
     """The reason reaches the caller, and not a message about memory."""
 
