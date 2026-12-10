@@ -15,11 +15,9 @@ machine. These tests therefore give the command of the server as `cmd`.
 import concurrent.futures
 import json
 import os
-import signal
 import socket
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import unittest
@@ -33,6 +31,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "sd
 
 import boxfork
 import bound
+import servers
+from ports import free_port
 import boxfork_openenv as bo
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -54,13 +54,6 @@ def tearDownModule():
     SERVER.stdin.close()
     SERVER.wait(timeout=10)
     SERVER.stdout.close()
-
-
-def free_port():
-    """A port of this machine that nothing listens on."""
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
 
 
 def get_json(url, timeout=30):
@@ -87,15 +80,13 @@ def address_of(base_url):
     return parts.hostname, parts.port
 
 
-def fake_env_cmd(port, mode="ready", pid_path=None):
+def fake_env_cmd(port, mode="ready"):
     """The command that starts the fake environment on a port.
 
-    `exec` makes the server the process of the command, so `$$` of the
-    shell is the process id of the server. The command writes it where the
-    caller asks, and :meth:`Base.end_the_server` reads it back.
+    `exec` makes the server the process of the command, so the pid that the
+    provider records with `echo $! > …` is the server's own.
     """
-    said_pid = "" if pid_path is None else "echo $$ > %s; " % pid_path
-    return "%sexec %s -I %s %d %s" % (said_pid, sys.executable, FAKE_ENV, port, mode)
+    return "exec %s -I %s %d %s" % (sys.executable, FAKE_ENV, port, mode)
 
 
 class Base(bound.TestCase):
@@ -112,9 +103,29 @@ class Base(bound.TestCase):
         super().setUp()
         self.before = sandbox_ids()
         self.addCleanup(self.nothing_is_left)
-        workspace = tempfile.TemporaryDirectory(prefix="boxfork-openenv-")
-        self.addCleanup(workspace.cleanup)
-        self.workspace = workspace.name
+        # Every server that this test starts, by the sandbox it runs in.
+        # `start_server` is where the provider records the pid, and it
+        # returns only after that record is written, so this covers a start
+        # that fails afterwards as well as one that works.
+        self.servers = []
+        real = bo.provider.start_server
+
+        def record(sandbox, cmd, env_vars=None):
+            self.servers.append(sandbox.id)
+            return real(sandbox, cmd, env_vars)
+
+        bo.provider.start_server = record
+        self.addCleanup(setattr, bo.provider, "start_server", real)
+        self.addCleanup(self.end_the_servers)
+
+    def end_the_servers(self):
+        """End every server that this test started, and take its files."""
+        stayed = [servers.end_the_server_of(bo.pid_path(one)) for one in self.servers]
+        for one in self.servers:
+            servers.forget(one)
+        said = [one for one in stayed if one]
+        if said:
+            self.fail("; ".join(said))
 
     def nothing_is_left(self):
         left = sandbox_ids() - self.before
@@ -123,32 +134,9 @@ class Base(bound.TestCase):
         self.assertEqual(left, set(), "the test left a sandbox")
 
     def command(self, port, mode="ready"):
-        """The command of a fake environment that this test then ends."""
-        pid_path = os.path.join(self.workspace, "server-%d.pid" % port)
-        self.addCleanup(self.end_the_server, pid_path)
-        return fake_env_cmd(port, mode, pid_path)
+        """The command of a fake environment, for a test that ends it."""
+        return fake_env_cmd(port, mode)
 
-    def end_the_server(self, pid_path):
-        """End the process of a fake environment that this test started."""
-        if not os.path.exists(pid_path):
-            return                      # the start never reached the server
-        with open(pid_path) as said:
-            text = said.read().strip()
-        if not text:
-            return
-        pid = int(text)
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            return
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                return
-            time.sleep(0.05)
-        self.fail("the fake environment, process %d, stayed after a SIGKILL" % pid)
 
     def started(self, **options):
         """A provider with a fake environment of its own, started and ready."""
@@ -162,8 +150,9 @@ class Base(bound.TestCase):
         provider = bo.BoxforkProvider(image="python:3.12", cmd=self.command(port, mode),
                                       port=port, **options)
         self.addCleanup(provider.stop_container)
+        base_url = provider.start_container()
         self.env_port = port
-        return provider, provider.start_container()
+        return provider, base_url
 
 
 class TestTheForward(Base):

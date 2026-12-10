@@ -43,6 +43,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "..", "..", "sdk", "python", "src"))
 sys.path.insert(0, HERE)
 
 import bound
+import servers
 import boxfork
 import boxfork_openenv as bo
 from openenv.core.generic_client import GenericEnvClient
@@ -92,18 +93,16 @@ def address_of(base_url):
     return parts.hostname, parts.port
 
 
-def real_env_cmd(port, mode="ready", pid_path=None):
+def real_env_cmd(port, mode="ready"):
     """The command that starts the real server of the environment on a port.
 
-    `exec` makes the server the process of the command, so `$$` of the shell
-    is the process id of the server. The command writes it where the caller
-    asks, and :meth:`Base.end_the_server` reads it back. A sandbox of the
-    test server is not a container: the kill of the sandbox does not reach
-    the process, and a real server of OpenEnv holds some 200 MB, so each
-    test ends the server that it started.
+    `exec` makes the server the process of the command, so the pid that the
+    provider records with `echo $! > …` is the server's own. A sandbox of
+    the test server is not a container: the kill of the sandbox does not
+    reach that process, and a real server of OpenEnv holds some 190 MB, so
+    each test ends the server that it started. See `servers.py`.
     """
-    said_pid = "" if pid_path is None else "echo $$ > %s; " % pid_path
-    return "%sexec %s -I %s %d %s" % (said_pid, sys.executable, REAL_ENV, port, mode)
+    return "exec %s -I %s %d %s" % (sys.executable, REAL_ENV, port, mode)
 
 
 class Base(bound.TestCase):
@@ -115,9 +114,28 @@ class Base(bound.TestCase):
         self.before = sandbox_ids()
         self.before_pools = pool_ids()
         self.addCleanup(self.nothing_is_left)
-        workspace = tempfile.TemporaryDirectory(prefix="boxfork-openenv-")
-        self.addCleanup(workspace.cleanup)
-        self.workspace = workspace.name
+        # Every server that this test starts, by the sandbox it runs in.
+        # `start_server` of the provider records the pid in the foreground
+        # of its start script, so the file is there once it has returned.
+        self.servers = []
+        real = bo.provider.start_server
+
+        def record(sandbox, cmd, env_vars=None):
+            self.servers.append(sandbox.id)
+            return real(sandbox, cmd, env_vars)
+
+        bo.provider.start_server = record
+        self.addCleanup(setattr, bo.provider, "start_server", real)
+        self.addCleanup(self.end_the_servers)
+
+    def end_the_servers(self):
+        """End every server that this test started, and take its files."""
+        stayed = [servers.end_the_server_of(bo.pid_path(one)) for one in self.servers]
+        for one in self.servers:
+            servers.forget(one)
+        said = [one for one in stayed if one]
+        if said:
+            self.fail("; ".join(said))
 
     def nothing_is_left(self):
         left = self.left()
@@ -136,33 +154,7 @@ class Base(bound.TestCase):
 
     def command(self, port, mode="ready"):
         """The command of a server of this test, which the test then ends."""
-        pid_path = os.path.join(self.workspace, "server-%d.pid" % port)
-        self.addCleanup(self.end_the_server, pid_path)
-        return real_env_cmd(port, mode, pid_path)
-
-    def end_the_server(self, pid_path):
-        """End the process of a server that this test started.
-
-        The process of a server outlives the sandbox on the engine of the
-        test server, and on a container engine it does not, so this is a
-        cleanup of the test and never a thing that a test proves.
-        """
-        if not os.path.exists(pid_path):
-            return                      # the start never reached the server
-        with open(pid_path) as said:
-            pid = int(said.read())
-        try:
-            os.kill(pid, signal.SIGKILL)
-        except ProcessLookupError:
-            return
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
-                return
-            time.sleep(0.05)
-        self.fail(f"the server of the environment, process {pid}, stayed after a SIGKILL")
+        return real_env_cmd(port, mode)
 
     def sync_env(self, provider, port, **kwargs):
         """A connected synchronous client of OpenEnv, started by OpenEnv."""

@@ -24,6 +24,7 @@ that it brings: FastAPI, uvicorn and FastMCP. Nothing else.
 """
 
 import os
+import socket
 import sys
 from typing import Any, Optional
 
@@ -133,6 +134,16 @@ def main(argv: Any) -> None:
     if mode not in ("ready", "unready"):
         raise SystemExit(f"real_env.py: {mode!r} is not a mode; give ready or unready")
     served = NeverReady(app) if mode == "unready" else app
+    # A port that is taken must read as what it is, and not as a server that
+    # never answered, so the check comes first. The port comes from
+    # `ports.py`, below the range that the kernel hands out, so nothing
+    # takes it between this check and the listener of uvicorn.
+    try:
+        with socket.socket() as one:
+            one.bind(("127.0.0.1", port))
+    except OSError as e:
+        print("real_env: cannot listen on 127.0.0.1:%d: %s" % (port, e), flush=True)
+        raise SystemExit(3)
     # The provider reads the output of the server when it reports a failure,
     # so the line goes out before the server serves.
     print(HELLO, flush=True)

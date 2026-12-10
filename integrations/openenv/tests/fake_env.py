@@ -95,8 +95,14 @@ def main(argv):
         mute(port)
         return
     Handler.healthy = (mode == "ready")
+    # The listener comes before the hello line, so that a port which is
+    # taken reads as what it is and not as a server that never answered.
+    try:
+        server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    except OSError as e:
+        print("fake_env: cannot listen on 127.0.0.1:%d: %s" % (port, e), flush=True)
+        raise SystemExit(3)
     print(HELLO, flush=True)
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     try:
         server.serve_forever()
     finally:

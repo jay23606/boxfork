@@ -20,6 +20,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "sdk", "python", "src"))
 
 import bound
+from ports import free_port
 import boxfork_openenv as bo
 from boxfork_openenv import provider as p
 
@@ -714,9 +715,9 @@ class TestWhatThePollOfHealthReadsAsNotReady(bound.TestCase):
         self.assertFalse(bo.answers_200(self.serving(lambda taken: None), timeout=5))
 
     def test_a_port_that_nothing_listens_on_is_not_ready(self):
-        with socket.socket() as free:
-            free.bind(("127.0.0.1", 0))
-            port = free.getsockname()[1]
+        """`ports.free_port` gives a port below the range the kernel hands
+        out, so nothing takes it between this line and the poll."""
+        port = free_port()
         self.assertFalse(bo.answers_200("http://127.0.0.1:%d/health" % port, timeout=5))
 
 
