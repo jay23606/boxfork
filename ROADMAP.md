@@ -149,7 +149,7 @@ These items make the project easy to contribute to and safe to publish.
 | A failed GPU check answers 500 internal ([#46](https://github.com/mvplab-ai/boxfork/issues/46)) | Open |
 | A fork of a GPU sandbox asks only for the GPU count, not the model or the memory ([#47](https://github.com/mvplab-ai/boxfork/issues/47)) | Open |
 | The MCP session cannot make its own sandbox on a host with `--max-timeout` under 30 minutes ([#48](https://github.com/mvplab-ai/boxfork/issues/48)) | Open |
-| CLI: add a command to change the timeout of a sandbox ([#50](https://github.com/mvplab-ai/boxfork/issues/50)) | Open. Good first issue. |
+| CLI: add a command to change the timeout of a sandbox ([#50](https://github.com/mvplab-ai/boxfork/issues/50)) | Built. `boxfork timeout <sandbox> <duration>`. |
 | At a restart, a sandbox whose GPU another sandbox has in the state is removed with its files ([#51](https://github.com/mvplab-ai/boxfork/issues/51)) | Open. Needs a decision. |
 | The trial container for gVisor does not hide the GPUs ([#52](https://github.com/mvplab-ai/boxfork/issues/52)) | Open. The last check needs a GPU machine. |
 | Tool output: the count of the text left out is in bytes, but the text says characters ([#53](https://github.com/mvplab-ai/boxfork/issues/53)) | Open. Good first issue. |

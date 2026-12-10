@@ -31,6 +31,7 @@ Source:
 | `boxfork kill <sandbox>...` | Kill sandboxes. |
 | `boxfork pause <sandbox>` | Pause a sandbox. |
 | `boxfork resume <sandbox>` | Resume a paused sandbox. |
+| `boxfork timeout <sandbox> <duration>` | Change how long a sandbox lives from now. |
 | `boxfork snapshot <sandbox>` | Create a snapshot and print its identifier. |
 | `boxfork snapshots` | List the snapshots. |
 | `boxfork rmsnapshot <snapshot>...` | Delete snapshots. |
@@ -219,6 +220,22 @@ sbx_k3v7q2mzj5xw4n6a paused
 
 $ boxfork resume sbx_k3v7q2mzj5xw4n6a
 sbx_k3v7q2mzj5xw4n6a running
+```
+
+### `boxfork timeout`
+
+```
+boxfork timeout <sandbox> <duration>
+```
+
+`timeout` makes the sandbox expire the duration from now, such as `2h` or `30m`. `0` means the sandbox never expires, where the host allows it. A negative duration is refused.
+When the host refuses a duration, for example one that is longer than its `--max-timeout`, the command prints the error of the host.
+
+The command prints the identifier and the new expiry, which is `never` for `0`. With `--json`, it prints the sandbox object.
+
+```sh
+$ boxfork timeout sbx_k3v7q2mzj5xw4n6a 2h
+sbx_k3v7q2mzj5xw4n6a in 2h0m0s
 ```
 
 ## Commands and files
