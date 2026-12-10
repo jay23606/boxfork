@@ -918,7 +918,7 @@ How the helper tells an end of the sandbox from an error of the command:
 | Each other error | The helper asks the sandbox to run `true`. A 404, or a status of 500 and above, for that command says that the sandbox is gone. |
 
 The last row covers a sandbox whose container stopped on its own.
-The command that ran gets 500 `internal`, and so does each later call on that sandbox.
+The command that ran gets 500 `internal`, and so does each later command on that sandbox.
 [What your program sees](../guide.md#what-your-program-sees) in the guide gives these answers.
 
 Each other answer to `true` is about something else: the key, a sandbox that somebody paused, or the request.
@@ -926,6 +926,23 @@ The helper then raises the error of the step. It does not kill the sandbox and i
 The daemon keeps no record of an end ([#130](https://github.com/mvplab-ai/boxfork/issues/130)), so two answers of 500 `internal` in sequence are an end for the helper.
 A sandbox that still runs and gives 500 `internal` two times thus costs one new sandbox.
 This is safe, because a step can run two times.
+
+```python
+from boxfork import StepFailed, TooManyRestarts, run_steps
+
+try:
+    out = run_steps(["python3 prepare.py", "python3 train.py"], image="python:3.12", timeout=3600)
+except StepFailed as e:
+    print("step", e.step, "failed with", e.result.exit_code, e.result.stderr)
+except TooManyRestarts as e:
+    print("step", e.step, "lost", e.restarts + 1, "sandboxes; the last end:", e.reason)
+else:
+    print(out.results[-1].stdout, "new starts:", out.restarts)
+```
+
+`boxfork.aio.run_steps` is the same call for `asyncio`, with `await`.
+A cancel of the call removes the sandbox and the snapshots of the task, and then the `CancelledError` reaches the caller.
+A cancel during a save is the one case that can leave a snapshot. The section that follows says how to find it.
 
 ### What a cleanup that fails gives
 
@@ -955,23 +972,6 @@ for snap in Snapshot.list():
 ```
 
 Run this only when no task of `run_steps` runs now. A task that runs holds snapshots with that key.
-
-```python
-from boxfork import StepFailed, TooManyRestarts, run_steps
-
-try:
-    out = run_steps(["python3 prepare.py", "python3 train.py"], image="python:3.12", timeout=3600)
-except StepFailed as e:
-    print("step", e.step, "failed with", e.result.exit_code, e.result.stderr)
-except TooManyRestarts as e:
-    print("step", e.step, "lost", e.restarts + 1, "sandboxes; the last end:", e.reason)
-else:
-    print(out.results[-1].stdout, "new starts:", out.restarts)
-```
-
-`boxfork.aio.run_steps` is the same call for `asyncio`, with `await`.
-A cancel of the call removes the sandbox and the snapshots of the task, and then the `CancelledError` reaches the caller.
-A cancel during a save is the one case that can leave a snapshot. The section above says how to find it.
 
 ## Exceptions
 
