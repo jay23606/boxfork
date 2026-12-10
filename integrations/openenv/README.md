@@ -204,21 +204,24 @@ BoxforkProvider(cmd="cd /app && exec python -m uvicorn app:app --host 127.0.0.1 
 - **`port` means the port inside the sandbox.** For the provider for Docker of OpenEnv it means the port of the host that 8000 is mapped to. Here the local port is a different number, which `base_url` gives, and `local_port` asks for one.
 - **One worker of uvicorn.** An environment of OpenEnv keeps the state of its episode in the process of its server. A second worker is thus a second episode, and a step of one session reaches the wrong one. `from_env(repo, provider=BoxforkProvider(), workers=2)` is refused with that reason. The provider for Docker of OpenEnv takes the number and ignores it.
 - **A bridge does not go through an HTTP proxy.** A proxy that your machine names for the address of the daemon makes the forward fail. The poll of `/health` asks no proxy.
-- **Each environment uses about 114 processes of the machine at its peak, measured.** One environment and its client took the machine from 424 processes to 538, which is 114 for the one. Eight from a pool took it from 432 to 1348, which is 114 for each. The sandbox with gVisor uses about 30 of them. The server of the environment, the shim of the engine and the forward use the rest. A machine with a limit of processes holds that many environments and no more.
+- **Each environment uses about 115 processes of the machine at its peak, measured.** One environment and its client took the machine from 424 processes to 538, and from 408 to 525 in a second run: 114 and 117 for the one. Eight from a pool took it from 432 to 1348, 114 for each. The sandbox with gVisor uses about 30, and the server, the shim of the engine and the forward use the rest. A machine with a limit of processes holds that many environments and no more.
 - **A pool makes the create instant, and that concentrates the peak.** Without a pool the time of each create spreads the start of the servers out. With a pool every server starts at the same moment. Give the sandbox `memory_mb`, or start fewer environments at the same time, when a server stops with no output.
 
 ## The numbers of one machine
 
-One run of [openenv.sh](../../scripts/proof/openenv.sh), with 8 environments and 3 episodes each:
+Two runs of [openenv.sh](../../scripts/proof/openenv.sh), with 8 environments and 3 episodes each, on the same machine at different times:
 
 | What | Without a pool | With a pool |
 |---|---|---|
-| The create of one sandbox, 8 at the same time | 0.27 s | 0.01 s |
-| The start of one environment, 8 at the same time | 15.35 s | 16.32 s |
-| Steps each second, 8 environments, in the episodes | 39.3 | 52.7 |
+| The create of one sandbox, 8 at the same time | 0.26 to 0.27 s | 0.01 s |
+| The start of one environment, 8 at the same time | 15.4 to 24.5 s | 16.3 to 25.7 s |
+| Steps each second, 8 environments, in the episodes | 30 to 39 | 32 to 53 |
 
-One environment on its own started in 7.4 s, and one episode of three steps took 0.16 s.
-At its peak it took the machine from 424 processes to 538.
+One environment on its own started in 7.4 s and in 11.9 s, and one episode of three steps took 0.16 s.
+At its peak it took the machine from 424 to 538 processes, and from 408 to 525.
+
+Read these as runs of one machine and not as a law.
+Only the create is steady; the rest moves with whatever else the machine does, and the two runs above differ by half.
 
 The machine: arm64, 9 cores, 11.9 GB of memory, gVisor (`runsc release-20261130.0`), docker 29.10.1.
 It is itself a container with `pids.max = 2048`, which is what holds the run to about 14 environments.
@@ -229,8 +232,7 @@ It does not make the server of the environment start quicker, and that server is
 The server imports FastAPI, Gradio and OpenEnv before it answers.
 So a pool helps a short episode much more than it helps a cold start of a trainer.
 
-Read the steps each second as one run and not as a law.
-Three runs of the same check gave 41.0, 45.8 and 39.3 without a pool, and 34.2, 33.4 and 52.7 with one.
+Four runs of the steps each second gave 41.0, 45.8, 39.3 and 30.2 without a pool, and 34.2, 33.4, 52.7 and 32.2 with one.
 
 ## Not proven
 

@@ -428,7 +428,7 @@ What to expect:
 - A control service and a cluster on Kubernetes refuse a forward. Point the provider at the daemon of one machine.
 - The package needs boxfork 0.3 or a later version, the SDK and the daemon both. The port bridge arrived in 0.3.
 - The local port asks for no key. Every process of the machine that runs the trainer reaches the environment while the forward is open.
-- Each environment uses about 114 processes and threads of the machine at its peak, measured on an arm64 machine with gVisor. The sandbox with gVisor uses about 30 of them, and the server of the environment and the forward use the rest.
+- Each environment uses about 115 processes and threads of the machine at its peak, measured twice on an arm64 machine with gVisor: 114 and 117. The sandbox with gVisor uses about 30 of them, and the server of the environment and the forward use the rest.
 - A pool removes the start of the container, and not the start of the server of the environment. That server imports its packages, and it is most of the time of a start.
 
 [integrations/openenv/README.md](../integrations/openenv/README.md) gives the options and the limits.
