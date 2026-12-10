@@ -26,7 +26,8 @@ import urllib.request
 from typing import (Any, BinaryIO, Callable, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Sequence,
                     Tuple, Union)
 
-from .errors import APIError, BoxforkError, BridgeCut, CommandError, from_response
+from .errors import (APIError, BoxforkError, BridgeCut, CommandError, DaemonUnreachable, NotFound, StepFailed,
+                     TooManyRestarts, from_response)
 
 _FRACTION = re.compile(r"\.(\d+)")
 
@@ -595,6 +596,189 @@ class ExecStream:
                 raise from_response(200, ev["code"], ev.get("message") or "the command failed")
             raise BoxforkError(ev.get("message") or "the command failed")
         return None
+
+
+# ---- a long task in steps ----
+
+#: The command that asks a sandbox whether it is still there.
+PROBE = "true"
+
+#: The metadata key that each snapshot of a :func:`boxfork.run_steps` task
+#: carries. Its value is the id of that one task.
+MARK = "boxfork.run_steps"
+
+
+def steps_mark() -> Dict[str, str]:
+    """The metadata for each snapshot of one task of steps.
+
+    The daemon writes a snapshot down with its metadata before it asks the
+    engine to save the files, and it finishes the save although its caller
+    hung up. So a snapshot of an answer that never arrives carries the mark
+    too, and the cleanup of the task finds it without its id.
+    """
+    return {MARK: secrets.token_hex(8)}
+
+
+def of_this_task(snapshots: Iterable[Any], mark: Mapping[str, str]) -> List[Any]:
+    """The snapshots that carry the mark of one task. Each other snapshot
+    belongs to somebody else, the caller's own included."""
+    return [snap for snap in snapshots if snap.metadata.get(MARK) == mark[MARK]]
+
+
+def unreachable(answer: Mapping[str, Any]) -> Tuple[str, ...]:
+    """The clusters that did not answer a list, which a control service in
+    front of several clusters names in that answer. A single daemon names
+    none. A list that names one of them is not a complete list."""
+    return tuple(answer.get("unreachable") or ())
+
+
+def list_not_complete(clusters: Sequence[str]) -> BoxforkError:
+    """Why a cleanup cannot say that nothing of its task is left.
+
+    A snapshot of the task can be on a cluster that did not answer the list,
+    and the cleanup has no id for it. The mark is how a caller finds it when
+    the cluster is back.
+    """
+    return BoxforkError("the list of the snapshots left out the cluster %s, which did not answer; "
+                        "a snapshot of this task can still be there" % ", ".join(clusters))
+
+
+@dataclass(frozen=True)
+class StepsResult:
+    """What a :func:`boxfork.run_steps` task did."""
+    #: The result of each step, in the sequence of the steps. For a step that
+    #: ran two times it is the result of the run that completed.
+    results: Tuple[CommandResult, ...]
+    #: How many new sandboxes the helper started after an end of a sandbox.
+    restarts: int
+
+
+def sandbox_ended(e: BoxforkError) -> Optional[bool]:
+    """Whether an error of a step is the end of its sandbox: True it is,
+    False it is not, and None the sandbox itself must answer.
+
+    A 404 is the one answer that says the sandbox is gone. A daemon that
+    cannot be reached says nothing about the sandbox. Each other error can
+    come from the command or from an end of the sandbox, and only the sandbox
+    tells the two apart.
+    """
+    if isinstance(e, NotFound):
+        return True
+    if isinstance(e, DaemonUnreachable):
+        return False
+    return None
+
+
+def probe_ended(e: Optional[BoxforkError]) -> bool:
+    """Whether the answer to the probe says that the sandbox is gone. ``e`` is
+    the error of the probe, or None when the sandbox ran it.
+
+    A sandbox that is gone gives one of two answers: a 404, or 500 `internal`
+    while the daemon still has a record of a container that stopped. Each
+    other answer is about something else, such as the key, a sandbox that
+    somebody paused, or the request. A new sandbox does not help with those,
+    so the error of the step goes to the caller.
+
+    A control service in front of several clusters answers 502 or 503
+    `cluster_unavailable` when it cannot reach the cluster of the sandbox.
+    That says as little about the sandbox as no answer at all, so the code and
+    not the status tells the two apart.
+    """
+    if e is None or isinstance(e, DaemonUnreachable):
+        return False
+    return isinstance(e, NotFound) or (isinstance(e, APIError) and e.code == "internal")
+
+
+def task_options(options: Mapping[str, Any]) -> Dict[str, Any]:
+    """The options of a task, with each one read one time.
+
+    ``volumes`` takes any iterable, and a generator can be read one time. Each
+    sandbox of a task gets these options, so a sandbox after the first one
+    would get no volume.
+    """
+    out = dict(options)
+    if out.get("volumes") is not None:
+        out["volumes"] = list(out["volumes"])
+    return out
+
+
+def restart_options(options: Mapping[str, Any], snapshot: Any) -> Dict[str, Any]:
+    """The options for the next sandbox of a task: the files of the snapshot,
+    or the image again while there is no snapshot. The daemon refuses an image
+    and a snapshot together."""
+    out = dict(options)
+    if snapshot is not None:
+        out.pop("image", None)
+        out["snapshot"] = snapshot
+    return out
+
+
+class StepPlan:
+    """Which step of a task is next, and what an error of a step means.
+
+    It holds the policy of :func:`boxfork.run_steps` and does no input or
+    output, so the sync client and the async client share it.
+    """
+
+    def __init__(self, steps: Any, max_restarts: int):
+        if isinstance(steps, str):
+            raise ValueError("steps is a list of commands, and not one string")
+        self.steps: List[Any] = list(steps)
+        if not self.steps:
+            raise ValueError("give at least one step")
+        if max_restarts < 0:
+            raise ValueError("max_restarts is 0 or more")
+        self.max_restarts = max_restarts
+        self.results: List[CommandResult] = []
+        #: The result of the step that ran, until the files of that step are
+        #: saved. The step is not done while this holds it: the sandbox can
+        #: end during the save, and the files of the step go with it.
+        self.ran: Optional[CommandResult] = None
+        #: How many new sandboxes the task started.
+        self.restarts = 0
+
+    @property
+    def done(self) -> bool:
+        return len(self.results) == len(self.steps)
+
+    @property
+    def command(self) -> Any:
+        """The command of the step that is next."""
+        return self.steps[len(self.results)]
+
+    def step_done(self, result: CommandResult) -> bool:
+        """Record a step that ran, which :meth:`step_saved` makes final.
+
+        It raises :class:`StepFailed` when the step failed for a reason of its
+        own. It gives True when the files of the sandbox must be saved, which
+        is after each step but the last one: nothing needs the files after the
+        last step.
+        """
+        if not result.ok:
+            raise StepFailed(len(self.results) + 1, self.command, result, tuple(self.results))
+        self.ran = result
+        return len(self.results) + 1 < len(self.steps)
+
+    def step_saved(self) -> None:
+        """The files of the step that ran are safe, so the step is done."""
+        self.results.append(self.ran)
+        self.ran = None
+
+    def restarting(self, error: BoxforkError) -> None:
+        """Count one new sandbox for the step that is next. It raises
+        :class:`TooManyRestarts` at the limit of ``max_restarts``.
+
+        A step that ran but whose files are not saved is not done. So it is
+        the step that is next, and it runs again in the new sandbox.
+        """
+        if self.restarts >= self.max_restarts:
+            raise TooManyRestarts(len(self.results) + 1, self.command, self.restarts, error,
+                                  tuple(self.results))
+        self.restarts += 1
+        self.ran = None
+
+    def result(self) -> StepsResult:
+        return StepsResult(results=tuple(self.results), restarts=self.restarts)
 
 
 # ---- files ----

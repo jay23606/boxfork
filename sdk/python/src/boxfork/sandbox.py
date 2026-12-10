@@ -15,9 +15,9 @@ from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Seque
 
 from . import _api
 from ._api import (GPU, CommandResult, Entry, Mount, PoolFields, PortForwardFields, SandboxInfo, SnapshotFields,
-                   VolumeFields)
+                   StepsResult, VolumeFields)
 from ._http import Connection, end_and_close, end_both, end_read, end_write, sandbox_path
-from .errors import BoxforkError, NotFound
+from .errors import BoxforkError, LeftBehind, NotFound, StepFailed
 
 
 class Commands:
@@ -779,3 +779,174 @@ def host_info(*, url: Optional[str] = None, api_key: Optional[str] = None) -> Di
     cloud's metadata service (``metadata_blocked``), and the name servers a new sandbox gets
     (``name_servers``, ``name_servers_from``)."""
     return Connection(url, api_key).send(_api.INFO)
+
+
+def run_steps(steps: Sequence[Union[str, Sequence[str]]], *, max_restarts: int = 3,
+              **options: Any) -> StepsResult:
+    """Run a long task in steps, and continue in a new sandbox when the
+    sandbox ended.
+
+    The steps run in order in one sandbox. After each step but the last one,
+    the helper saves the files of the sandbox as a snapshot. Nothing needs the
+    files after the last step. A step is done when its files are saved. When a
+    step loses its sandbox, before or during that save, the helper starts a
+    new sandbox from the last snapshot and runs that step again. At the end it
+    kills the sandbox and deletes its snapshots, also when the task fails or
+    the program is interrupted::
+
+        from boxfork import run_steps
+
+        out = run_steps(["python3 prepare.py", "python3 train.py"],
+                        image="python:3.12", timeout=3600, max_restarts=3)
+        print(out.results[-1].stdout, out.restarts)
+
+    ``steps`` is a list of commands, each one as :meth:`Sandbox.run` takes it.
+    ``max_restarts`` is how many new sandboxes the helper can start. The other
+    keyword arguments are those of :meth:`Sandbox.create`, such as ``image``,
+    ``snapshot``, ``timeout``, ``volumes``, ``env``, ``url`` and ``api_key``.
+    Each new sandbox gets the same options, with the last snapshot in place of
+    the image. ``timeout`` is the lifetime of each sandbox of the task, and
+    not a limit for the task or for one step. A step is a command only: it
+    takes no option of :meth:`Sandbox.run`.
+
+    Three rules make a task safe. A step can run two times, because a new
+    sandbox has the files of the step before it. A snapshot holds files and
+    not processes, so a step must write to a file what the next step needs. A
+    snapshot holds no volume and none of ``Snapshot.excluded_paths``, so a new
+    sandbox sees those directories as the sandbox that ended left them. The
+    helper deletes every snapshot it made, so the results of the task go to a
+    volume, or they come back in ``results``.
+
+    It raises :class:`StepFailed` when a step fails for a reason of its own,
+    and :class:`TooManyRestarts` after ``max_restarts`` new sandboxes. Each
+    other error of the daemon reaches the caller as it is, because only an end
+    of the sandbox starts a new one.
+
+    Each snapshot of the task carries the metadata ``boxfork.run_steps`` with
+    the id of the task, and the cleanup deletes each snapshot of that mark.
+    :class:`LeftBehind` says what a cleanup that fails gives the caller, and
+    which case can leave a snapshot although the cleanup gives no error.
+    """
+    plan = _api.StepPlan(steps, max_restarts)
+    options = _api.task_options(options)  # an option that can be read one time, read now
+    mark = _api.steps_mark()  # on each snapshot of this task, for the cleanup
+    start = options.get("snapshot")  # of the caller: the helper does not delete it
+    sandbox = Sandbox.create(**options)
+    boxes, made = [sandbox], []  # what the helper must remove at the end
+    try:
+        while not plan.done:
+            try:
+                if plan.step_done(sandbox.run(plan.command)):
+                    made.append(sandbox.snapshot(metadata=mark))
+                    _drop_spare(made, (start, made[-1]))
+                plan.step_saved()
+            except StepFailed:
+                raise  # the sandbox ran the step, so a new sandbox does not help
+            except BoxforkError as error:
+                ended = _api.sandbox_ended(error)
+                if ended is None:
+                    ended = _api.probe_ended(_probe(sandbox))
+                if not ended:
+                    raise  # the sandbox answers, so the step itself failed
+                plan.restarting(error)
+                if _gone(sandbox.kill) is None:
+                    boxes.remove(sandbox)
+                start = made[-1] if made else start
+                _drop_spare(made, (start,))
+                sandbox = Sandbox.create(**_api.restart_options(options, start))
+                boxes.append(sandbox)
+    except BaseException as first:
+        left = _remove_all(boxes, made, mark, options)
+        if left is not None:
+            # The error of the task is the one the caller must see, and an
+            # interrupt or a cancel always wins. So what is left rides with
+            # it. The daemon raises DaemonUnreachable with its own context
+            # suppressed, and that must not hide this.
+            first.__context__, first.__suppress_context__ = left, False
+        raise
+    done = plan.result()
+    left = _remove_all(boxes, made, mark, options, done)
+    if left is not None:
+        raise left
+    return done
+
+
+def _probe(sandbox: Sandbox) -> Optional[BoxforkError]:
+    """Ask a sandbox to run a command, to see whether it is still there."""
+    try:
+        sandbox.run(_api.PROBE)
+    except BoxforkError as e:
+        return e
+    return None
+
+
+def _gone(remove: Callable[[], Any]) -> Optional[BoxforkError]:
+    """Remove one thing and give the error that stopped it, or None when the
+    thing is gone. A thing that was gone already is gone."""
+    try:
+        remove()
+    except NotFound:
+        return None
+    except BoxforkError as e:
+        return e
+    return None
+
+
+def _drop_spare(made: List[Snapshot], keep: Sequence[Any]) -> None:
+    """Delete the snapshots of a task that nothing needs now. One that the
+    daemon refuses stays in the list, for the end of the task."""
+    for snap in list(made):
+        if snap not in keep and _gone(snap.delete) is None:
+            made.remove(snap)
+
+
+def _remove_all(boxes: List[Sandbox], made: List[Snapshot], mark: Mapping[str, str],
+                options: Mapping[str, Any], result: Optional[StepsResult] = None) -> Optional[LeftBehind]:
+    """Remove everything that a task made.
+
+    It gives None when nothing is left, and a :class:`LeftBehind` with the ids
+    and the first error of the daemon when something is.
+
+    The sandboxes go first: the daemon refuses to delete a snapshot while a
+    sandbox that was created from it exists. Then the snapshots that the
+    helper has, and then each other snapshot that carries the mark of the
+    task: a save whose answer was lost leaves one of those.
+    """
+    kept: List[str] = []
+    stays: List[str] = []
+    reasons: List[BoxforkError] = []
+    known = {snap.id for snap in made}
+    for sandbox in list(boxes):
+        error = _gone(sandbox.kill)
+        if error is None:
+            boxes.remove(sandbox)
+        else:
+            kept.append(sandbox.id)
+            reasons.append(error)
+    for snap in list(made):
+        error = _gone(snap.delete)
+        if error is None:
+            made.remove(snap)
+        else:
+            stays.append(snap.id)
+            reasons.append(error)
+    silent: Tuple[str, ...] = ()
+    try:
+        conn = Connection(options.get("url"), options.get("api_key"))
+        answer = conn.send(_api.LIST_SNAPSHOTS)
+        silent = _api.unreachable(answer)
+        listed = [Snapshot._from(s, conn) for s in _api.snapshot_list(answer)]
+        rest = [snap for snap in _api.of_this_task(listed, mark) if snap.id not in known]
+    except BoxforkError as error:
+        reasons.append(error)
+        rest = []
+    for snap in rest:
+        error = _gone(snap.delete)
+        if error is not None:
+            stays.append(snap.id)
+            reasons.append(error)
+    if silent:
+        reasons.append(_api.list_not_complete(silent))
+    if not reasons:
+        return None
+    return LeftBehind(kept, stays, reasons[0], mark, result)

@@ -8,10 +8,10 @@ It also tells you how the site boxfork.dev is deployed.
 ## In short
 
 - A tag `vMAJOR.MINOR.PATCH` on `main` makes a release. Push the tag, and [.github/workflows/release.yml](../.github/workflows/release.yml) does all the work.
-- The workflow tests first. Then it pushes four images to GHCR and the Python SDK to PyPI.
+- The workflow tests first. Then it pushes four images to GHCR, and two Python packages to PyPI: the SDK `boxfork`, and the provider of OpenEnv `boxfork-openenv`.
   It attests the files and the images with Sigstore, and makes the GitHub Release.
   Then it installs the release as a user does, and it verifies an archive and an image.
-- The jobs that publish need the GitHub environments of [Set up the repository](#set-up-the-repository), and the project on PyPI of [Set up PyPI](#set-up-pypi).
+- The jobs that publish need the GitHub environments of [Set up the repository](#set-up-the-repository), and the two projects on PyPI of [Set up PyPI](#set-up-pypi).
 - A dry run builds and tests the same files and images, and publishes nothing.
 - Do not move or delete a tag that made a release. To correct a release, make a new patch release.
 
@@ -22,7 +22,7 @@ If a workflow uses an environment that does not exist, GitHub makes the environm
 
 | Environment | Deployment branches and tags | Secrets | Jobs that use it |
 |---|---|---|---|
-| `release` | Selected branches and tags: the tag rule `v*` only | None. The jobs use the token of the run. | `publish <image>`, `publish to PyPI` and `publish the release` of `release.yml` |
+| `release` | Selected branches and tags: the tag rule `v*` only | None. The jobs use the token of the run. | `publish <image>`, `publish to PyPI`, `publish boxfork-openenv to PyPI` and `publish the release` of `release.yml` |
 | `site` | Selected branches and tags: the branch `main` only | `CLOUDFLARE_API_TOKEN` | `deploy to boxfork.dev` of `deploy-site.yml` |
 
 - Put `CLOUDFLARE_API_TOKEN` in the environment `site` only. Delete the repository secret of the same name, if it exists. Then only the deploy job can read the token.
@@ -44,25 +44,31 @@ It also stops if the commit of the tag is not on `main`.
 
 ## Set up PyPI
 
-Do these steps one time, with the PyPI account that owns the project `boxfork`.
+A release publishes two packages, so PyPI needs a pending publisher for each one.
+Do these steps one time for each project, with the PyPI account that owns it.
 The workflow has no token for PyPI. PyPI trusts the workflow itself, which PyPI names a trusted publisher.
 
 1. Sign in at [pypi.org](https://pypi.org). Turn on two-factor authentication, which PyPI requires.
 2. Open **Your account**, then **Publishing**.
 3. Under **Add a new pending publisher**, select **GitHub**, and give these values:
 
-   | Field | Value |
-   |---|---|
-   | PyPI project name | `boxfork` |
-   | Owner | `mvplab-ai` |
-   | Repository name | `boxfork` |
-   | Workflow name | `release.yml` |
-   | Environment name | `release` |
+   | Field | Value for the SDK | Value for the provider of OpenEnv |
+   |---|---|---|
+   | PyPI project name | `boxfork` | `boxfork-openenv` |
+   | Owner | `mvplab-ai` | `mvplab-ai` |
+   | Repository name | `boxfork` | `boxfork` |
+   | Workflow name | `release.yml` | `release.yml` |
+   | Environment name | `release` | `release` |
 
 4. Select **Add**.
 
-The first release with this setup makes the project `boxfork` on PyPI.
+The first release with this setup makes the projects `boxfork` and `boxfork-openenv` on PyPI.
 Only a run of `release.yml` in the environment `release` can publish, and only a tag `v*` can use that environment.
+
+**Before the first release that publishes `boxfork-openenv`, add the pending publisher of that project.**
+A publisher for `boxfork` does not cover it: PyPI binds a trusted publisher to one project.
+Without it, the job `publish boxfork-openenv to PyPI` fails with `invalid-publisher`, and the workflow makes no GitHub Release: the release job waits for that job.
+The name of the project on PyPI is `boxfork-openenv`, and the module that a user imports is `boxfork_openenv`.
 
 ## Make a release
 
@@ -81,8 +87,8 @@ Only a run of `release.yml` in the environment `release` can publish, and only a
    sh scripts/set_version.sh 0.1.1
    ```
 
-   The script writes the version to the Helm chart, the Python SDK, the TypeScript SDK and `docs/install.md`.
-   The chart uses the version as the tag of its default images, and PyPI gets the Python SDK with this version.
+   The script writes the version to the Helm chart, the Python SDK, the TypeScript SDK, the provider of OpenEnv and `docs/install.md`.
+   The chart uses the version as the tag of its default images. PyPI gets the two Python packages with this version.
    The workflow stops for a tag with a different version.
 5. Make the tag on the last commit of `main`, and push it:
 
@@ -111,6 +117,7 @@ The jobs before the publication run for each tag and for each dry run:
 | `install on amd64`, `install on arm64` | On a runner of that chip type: it checks the checksums, and it runs `install.sh` from standard input, as `curl ... \| sudo sh` does, with `--isolation gvisor`. Then it runs one sandbox with the CLI and makes sure that the sandbox runs under gVisor. |
 | `image boxfork`, `image boxfork-operator`, `image boxfork-helper`, `image boxfork-control` | It builds the image for amd64 and arm64 into a file, with the time of the commit on the files in the image. It records the digest of the image in the file. It pushes the file to a registry on the runner with the same digest, makes sure that the image has the two chip types, and runs the amd64 image. |
 | `Python package` | [scripts/python_package.sh](../scripts/python_package.sh) builds the wheel and the source archive of the Python SDK. It installs the wheel alone in a new environment, with no other package, and checks the version, the license and the files. |
+| `OpenEnv package` | [scripts/openenv_package.sh](../scripts/openenv_package.sh) builds the wheel and the source archive of `boxfork-openenv`. It checks the version, the license, the links of the README that PyPI shows, and that the wheel holds the package and nothing else. Then it installs the wheel in a new environment, with `boxfork` from the wheel of the job `Python package` and the other dependencies from PyPI, and it imports `BoxforkProvider`. The wheel of this commit is thus the SDK that the check runs against, and the check does not wait for that version to reach PyPI. |
 | `image <image> on arm64` | On an arm64 runner: it pushes the same file to a registry on the runner with the same digest, and runs the arm64 image. |
 
 The jobs of the publication run only for a tag, and only when all jobs above passed:
@@ -119,13 +126,18 @@ The jobs of the publication run only for a tag, and only when all jobs above pas
 |---|---|
 | `publish <image>` | In the environment `release`. It pushes the image file that the job `image <image>` wrote to `ghcr.io/mvplab-ai/<image>:<version>`. It does not build again. The push keeps the digest, and the job stops if GHCR has a different digest from the digest that the job `image <image>` recorded. Then it attests the image and pushes the attestation to GHCR. |
 | `publish to PyPI` | In the environment `release`. It uploads the two files of the job `Python package` to PyPI, with an attestation. It has no token: PyPI trusts this workflow. A second run for the same version leaves the files that PyPI has. |
+| `publish boxfork-openenv to PyPI` | In the environment `release`, after `publish to PyPI`. It uploads the two files of the job `OpenEnv package` to PyPI, the same way and with an attestation. The order is the order of the dependency: the package asks for `boxfork`, so the SDK reaches PyPI first. |
 | `publish the release` | In the environment `release`. It attests each file. Then it makes the GitHub Release of the tag with the files, the attestation bundle `boxfork-<version>.sigstore.json` and the release notes. The release becomes the latest release only if its version is the highest version of all tags. |
 
 After the publication, one more job runs:
 
 | Job | What it does |
 |---|---|
-| `install and verify the release as a user does` | On a new runner, it runs `curl -fsSL https://github.com/mvplab-ai/boxfork/releases/download/<tag>/install.sh \| sudo sh`, and runs one sandbox under gVisor. It installs the Python SDK with `pip install boxfork==<version>` from PyPI, and runs one sandbox with it. Then it runs `gh attestation verify` with `--repo`, `--signer-workflow` and `--source-ref` on the archive for amd64 and on the image `boxfork`. It also makes sure that the archive does not verify with `--source-ref refs/heads/main`. |
+| `install and verify the release as a user does` | On a new runner, it runs `curl -fsSL https://github.com/mvplab-ai/boxfork/releases/download/<tag>/install.sh \| sudo sh`, and runs one sandbox under gVisor. It installs the Python SDK with `pip install boxfork==<version>` from PyPI, and runs one sandbox with it. In an environment of its own, it installs `pip install boxfork-openenv==<version>` from PyPI and imports `BoxforkProvider`. Then it runs `gh attestation verify` with `--repo`, `--signer-workflow` and `--source-ref` on the archive for amd64 and on the image `boxfork`. It also makes sure that the archive does not verify with `--source-ref refs/heads/main`. |
+
+Each `pip install` of that job waits for the index: PyPI can need some seconds to list a new version.
+The check of `boxfork-openenv` imports the package and starts no environment.
+An environment needs an image of OpenEnv, which the job `a provider of OpenEnv` of `e2e.yml` drives before the release.
 
 Only the jobs of the publication have the permissions to write: `contents: write` for the release, `packages: write` for GHCR, and `id-token: write` and `attestations: write` for Sigstore and PyPI.
 All other jobs can only read the repository.
@@ -158,8 +170,12 @@ A run by hand with `dry_run` off on a branch stops at once. Only a tag makes a r
 
 - If a job of the publication fails, run the failed jobs again: `gh run rerun <run id> --failed`.
   A second push of the same image file gives the same digest. A second attestation of the same file is permitted.
-- If `publish to PyPI` fails with `invalid-publisher`, the project on PyPI does not trust the workflow. Do the steps of [Set up PyPI](#set-up-pypi), and run the job again.
-  No GitHub Release exists at this time, because `publish the release` runs after this job.
+- If `publish to PyPI` or `publish boxfork-openenv to PyPI` fails with `invalid-publisher`, that project on PyPI does not trust the workflow. Do the steps of [Set up PyPI](#set-up-pypi) for the project, and run the job again.
+  No GitHub Release exists at this time, because `publish the release` runs after both jobs.
+- A second run of either PyPI job, for a version that PyPI holds already, uploads nothing and passes.
+  Both jobs run with `skip-existing`, and PyPI never lets a different file take the place of a version it holds.
+  Thus a rerun after a failure of one of the two jobs is safe: it publishes only what is missing.
+  A version that reached PyPI with a bad file needs a new patch release, and a yank of the bad version.
 - If `publish the release` fails after it made the release, delete the release with `gh release delete v0.1.0`, and run the job again.
 - If `install and verify the release as a user does` fails, the release is public already. Read the log of the job. If a user cannot install the release or verify its files, take the release back as [Take a release back](#take-a-release-back) tells.
   For the first release, the job can fail because the packages on GHCR are private. Make the packages public, and run the job again.
@@ -181,7 +197,7 @@ To take a bad release back:
 3. Fix the cause on `main`, and make a new patch release, for example `v0.1.2`.
 
 If the bad release is dangerous, also delete its files with `gh release delete v0.1.1`, and delete its images in the package settings of GHCR.
-On PyPI, yank the version in the settings of the project. `pip` then does not select the version, and PyPI never lets a different file take its place.
+On PyPI, yank the version in the settings of each project that holds it, `boxfork` and `boxfork-openenv`. `pip` then does not select the version, and PyPI never lets a different file take its place.
 
 Keep the tag. The attestations stay in the transparency log. An attestation tells where a file came from. It does not tell that the file is good.
 
@@ -229,6 +245,9 @@ To take a deploy of the site back, revert the commit on `main`. The workflow the
 - No release is published yet. The jobs of the publication and the job `install and verify the release as a user does` did not run.
   A dry run cannot run them: they need a tag, and the jobs of the publication need the environment `release`.
   The jobs before the publication passed in a dry run on 6 December 2026 ([testing.md](testing.md#the-jobs-of-release)).
+- No upload to PyPI ran, for either package. The job `OpenEnv package` builds and checks the files of `boxfork-openenv`, and a dry run proves that much.
+  The upload itself, the trusted publisher of `boxfork-openenv`, and the install of that package from PyPI all need a tag.
+  Nobody ran `scripts/openenv_package.sh` on a GitHub runner yet: it ran on a Mac on Python 3.12, and in a `python:3.12-slim` container on Linux.
 - Nobody ran the commands of [Verify a release](install.md#verify-a-release) on a release of boxfork.
 - The deploy of the site from the workflow did not run yet, because it runs only on `main` in the environment `site`.
   A local test ran the step that compares the commit with `main`, on seven states of `main`.

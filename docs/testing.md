@@ -152,6 +152,38 @@ The two Python clients have one set of tests:
 
 The TypeScript SDK tests use the same test server.
 
+### The provider of OpenEnv
+
+[integrations/openenv](../integrations/openenv) is a package of its own, `boxfork-openenv`.
+Its tests are not a part of `make test`. They need the `openenv` package from PyPI, and Python 3.10.
+The required jobs of `fast` have neither.
+`make test-openenv` runs them, and the job `a provider of OpenEnv` of `e2e` runs that target.
+
+The tests are in six modules. Each one needs a different thing of the engine. [bound.py](../integrations/openenv/tests/bound.py) and [real_env.py](../integrations/openenv/tests/real_env.py) are what they use, and not tests:
+
+- [integrations/openenv/tests/test_command.py](../integrations/openenv/tests/test_command.py) needs no daemon. It gives the functions of the module a stand-in for a sandbox, and a stand-in for `boxfork.Sandbox` and `boxfork.Pool`. The stand-in records the request that creates the sandbox, which is how `TestWhatTheCreateOfTheSandboxCarries` proves that the request carries no environment variable of the caller.
+- [integrations/openenv/tests/test_provider.py](../integrations/openenv/tests/test_provider.py) uses the test server. Its engine runs the real helper for a port bridge. Thus a forward reaches a port of the computer that runs the tests. [integrations/openenv/tests/fake_env.py](../integrations/openenv/tests/fake_env.py) is a stand-in for the server of an environment. It answers `/health`, `/reset`, `/step` and `/state`, and its `mute` mode answers nothing at all.
+- [integrations/openenv/tests/test_real_env.py](../integrations/openenv/tests/test_real_env.py) drives the real client of OpenEnv, synchronous and asynchronous, over a real server of an environment that [integrations/openenv/tests/real_env.py](../integrations/openenv/tests/real_env.py) builds with `create_app` of OpenEnv. The client speaks a WebSocket, which `fake_env.py` does not.
+- [integrations/openenv/tests/test_example.py](../integrations/openenv/tests/test_example.py) runs the `rollouts` way of [examples/trl_grpo.py](../integrations/openenv/examples/trl_grpo.py) with a stand-in for the client and for the pool. It reads what the example asks each of them for, and which methods it gives TRL as tools.
+- [integrations/openenv/tests/test_packaging.py](../integrations/openenv/tests/test_packaging.py) reads the floor that `pyproject.toml` names for `boxfork`, the names that `provider.py` imports, and the SDK of each release tag of this repository. A floor that names a release without those names is a package that does not import.
+- [integrations/openenv/tests/test_bound.py](../integrations/openenv/tests/test_bound.py) proves the bound of `bound.py`, which every test class takes. It rings after five minutes, and `unittest` records the ring as an error of the test that was running. A regression that hangs thus fails by name, instead of holding the whole run.
+
+A sandbox of the test server is a process of the host, so its files are files of the host.
+The log file and the pid file of a server hold the id of the sandbox for that reason.
+Two runs of the suite thus do not read each other's output.
+
+The ports are each run's own as well.
+`free_port` of [ports.py](../integrations/openenv/tests/ports.py) takes them from 20000 to 32767.
+That is below the range the kernel hands out, and the search starts where the id of the process puts it.
+So the kernel gives no such port to another program, and a second run walks other ports.
+
+A program that asks for one of those ports by number can hold it still.
+The server of the environment then says `cannot listen`, and names the port.
+
+A sandbox of the test server is not a container, and its engine gives an exec no environment of a create.
+Thus a test there cannot show where the variables of the caller go.
+`openenv.sh` 3 reads the environment of the server and of the sandbox on a real engine under gVisor.
+
 ### The installer
 
 [scripts/install_test.sh](../scripts/install_test.sh) runs [scripts/install.sh](../scripts/install.sh) and [scripts/cloud-startup.sh](../scripts/cloud-startup.sh).
@@ -525,6 +557,13 @@ Each recipe installs a real program from a real package registry, and a registry
 The job also does not run for a release, because [release.yml](../.github/workflows/release.yml) calls this workflow and waits for each job in it.
 The job `one daemon, end to end` proves the command itself with a stand-in for an agent.
 
+The job `a provider of OpenEnv` installs the package `integrations/openenv`, runs `make test-openenv`, builds and checks the package with [scripts/openenv_package.sh](../scripts/openenv_package.sh), installs a release and runs [scripts/proof/openenv.sh](../scripts/proof/openenv.sh).
+The package check is here because a release publishes `boxfork-openenv` to PyPI, and nothing takes the place of a version that PyPI holds.
+It is not one of the required checks, for the reason that the recipes job gives.
+It pulls the image of an environment and the `openenv` package from the internet.
+The job also does not run for a release.
+It runs eight environments at the same time, and not the 64 of the issue for large numbers, because a runner has two cores.
+
 The job `control service with two daemons` runs [scripts/proof/control-phase3.sh](../scripts/proof/control-phase3.sh). It needs no engine.
 
 gVisor works on the GitHub-hosted runner, and the e2e workflow runs all sandboxes under gVisor.
@@ -570,6 +609,8 @@ Before it publishes, it proves these items:
 - Two runs of `make dist` give the same files.
 - Each of the four images has amd64 and arm64. A push to a registry on the runner with `skopeo` keeps the digest that the build recorded.
   The amd64 image runs on an x86_64 runner, and the arm64 image runs on an arm64 runner.
+- The two Python packages build, and each wheel installs in a new environment.
+  The wheel of `boxfork` needs no other package. The wheel of `boxfork-openenv` takes `boxfork` from the wheel of this commit, and `openenv` and PyYAML from PyPI.
 
 A dry run proves the same items and publishes nothing.
 The jobs that push to GHCR, attest and make the release run only for a tag, in the environment `release`. A dry run cannot prove them.
@@ -613,6 +654,12 @@ It also makes sure that five pages of the site answer with 200.
 | A client that reads slowly | `shell.sh` 12: a reader that reads nothing for 40 seconds gets all the output and the exit status, and the connection of a session has TCP keep-alive. |
 | A port bridge | `ports.sh` 1 and 2: an HTTP server in a sandbox answers through `boxfork port-forward`, through `Sandbox.forward` and through `AsyncSandbox.forward`. The local address is one line of the output, and the end of a forward closes the local port. |
 | A WebSocket through the bridge | `ports.sh` 3: a handshake and a text frame that comes back, against a server of the standard library in the sandbox. OpenEnv uses WebSockets. |
+| A provider of OpenEnv | `openenv.sh` 1 to 4: the client of OpenEnv starts a real environment with `BoxforkProvider`, `reset` and the steps of two episodes give the right answers, the tools of the environment answer, the kernel in the sandbox is the kernel of gVisor, and the client leaves no sandbox. |
+| Where the variables of a trainer go | `openenv.sh` 3: the server of the environment has the variable of the caller, and the sandbox itself does not. The unit test `TestWhatTheCreateOfTheSandboxCarries` reads the request that creates the sandbox. |
+| Many environments of OpenEnv | `openenv.sh` 5, 6 and 7: environments at the same time, with a pool of the image and without one, each running its episodes. The script gives the time to start one and the steps each second. |
+| Where the server of an environment listens | `openenv.sh` 2b reads `/proc/net/tcp` of the sandbox: the server listens on `127.0.0.1` and on no other address. |
+| A pool that serves the providers | `openenv.sh` 4d: a create of the kind that the example asks for takes a sandbox from a pool of that kind, and a create of another kind does not. `test_provider.TestThePool` proves the same against the test server. |
+| The example of TRL | `openenv.sh` 4e runs its `rollouts` way on the engine. `test_example.py` runs it with stand-ins, and the `train` way was run by hand on a CPU for one step. |
 | The bytes of a port | `ports.sh` 4: one mebibyte each way, with a checksum of each direction. |
 | Many bridges at once | `ports.sh` 5: 32 connections to one sandbox, each one answering, and no helper of a bridge left after them. |
 | A port with nothing on it | `ports.sh` 6: the code `port_closed`, before the upgrade, with a message that names the port and says what to do. |

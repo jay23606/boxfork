@@ -73,6 +73,20 @@ The API of Podman does this. Thus the daemon checks the runtime that each contai
 Each path that starts a container uses `boot`: a create, a fork, the start of a waiting sandbox and a wake.
 `boxfork info` and the HTTP route `/v1/info` report the isolation that is in use.
 
+### Keep gVisor current
+
+A defect in gVisor is a defect in the boundary, so the version of `runsc` on the host matters.
+
+- The installer installs the newest release of gVisor on the day of the installation. It does not update gVisor later, and it does nothing if `runsc` is already there.
+- `runsc --version` on the host shows the version. The releases of gVisor have their date as their name.
+- On a system with `apt`, the installer adds the package repository of gVisor. Update the package with `apt-get update` and `apt-get install --only-upgrade runsc`.
+- On a system without `apt`, the installer takes the archive of the newest release. To update, install the new release as [the documentation of gVisor](https://gvisor.dev/docs/user_guide/install/) says.
+- A sandbox that runs keeps the gVisor that started it. To move it to the new version, kill it and create it again.
+- A sandbox that waits in a pool is also started. Delete the pool with `boxfork rmpool` and make it again.
+
+When gVisor publishes a fix for a way out of a sandbox, do this update on each host, and then replace the sandboxes that run.
+The daemon does not check the version of `runsc` and does not warn about an old one. Issue [#113](https://github.com/mvplab-ai/boxfork/issues/113) is the item for a tested version, a check at the start and a tested update.
+
 ### Limits on each container
 
 These limits apply with gVisor and without it.
@@ -560,6 +574,8 @@ This list is as important as the lists above: each item is a gap that boxfork do
 ## Not proven
 
 - Nobody did a security review from outside the project.
+- Nobody did the update of gVisor in [Keep gVisor current](#keep-gvisor-current) on a host with sandboxes that run. The steps come from how the installer and the engine work.
+- Nobody measured for this page what rights the processes of gVisor have on the host. Issue [#112](https://github.com/mvplab-ai/boxfork/issues/112) is the item for that measurement and for a second layer.
 - Nobody ran a real coding agent with a real key in a sandbox.
   The two recipes of `boxfork run` ran on a real engine under gVisor: the setup line installed the program, and the program gave its version.
 - On 6 December 2026 the daemon ran on one Google Cloud VM with an NVIDIA L4.
