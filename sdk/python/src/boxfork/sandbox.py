@@ -788,10 +788,11 @@ def run_steps(steps: Sequence[Union[str, Sequence[str]]], *, max_restarts: int =
 
     The steps run in order in one sandbox. After each step but the last one,
     the helper saves the files of the sandbox as a snapshot. Nothing needs the
-    files after the last step. When a step loses its sandbox, the
-    helper starts a new sandbox from the last snapshot and runs that step
-    again. At the end it kills the sandbox and deletes its snapshots, also
-    when the task fails or the program is interrupted::
+    files after the last step. A step is done when its files are saved. When a
+    step loses its sandbox, before or during that save, the helper starts a
+    new sandbox from the last snapshot and runs that step again. At the end it
+    kills the sandbox and deletes its snapshots, also when the task fails or
+    the program is interrupted::
 
         from boxfork import run_steps
 
@@ -804,18 +805,27 @@ def run_steps(steps: Sequence[Union[str, Sequence[str]]], *, max_restarts: int =
     keyword arguments are those of :meth:`Sandbox.create`, such as ``image``,
     ``snapshot``, ``timeout``, ``volumes``, ``env``, ``url`` and ``api_key``.
     Each new sandbox gets the same options, with the last snapshot in place of
-    the image.
+    the image. ``timeout`` is the lifetime of each sandbox of the task, and
+    not a limit for the task or for one step. A step is a command only: it
+    takes no option of :meth:`Sandbox.run`.
 
-    Two rules make a task safe. A step can run two times, because a new
+    Three rules make a task safe. A step can run two times, because a new
     sandbox has the files of the step before it. A snapshot holds files and
-    not processes, so a step must write to a file what the next step needs.
-    The helper deletes every snapshot it made, so the results of the task go
-    to a volume, or they come back in ``results``.
+    not processes, so a step must write to a file what the next step needs. A
+    snapshot holds no volume and none of ``Snapshot.excluded_paths``, so a new
+    sandbox sees those directories as the sandbox that ended left them. The
+    helper deletes every snapshot it made, so the results of the task go to a
+    volume, or they come back in ``results``.
 
     It raises :class:`StepFailed` when a step fails for a reason of its own,
     and :class:`TooManyRestarts` after ``max_restarts`` new sandboxes. Each
     other error of the daemon reaches the caller as it is, because only an end
     of the sandbox starts a new one.
+
+    Each snapshot of the task carries the metadata ``boxfork.run_steps`` with
+    the id of the task, and the cleanup deletes each snapshot of that mark.
+    :class:`LeftBehind` says what a cleanup that fails gives the caller, and
+    which one case can leave a snapshot all the same.
     """
     plan = _api.StepPlan(steps, max_restarts)
     options = _api.task_options(options)  # an option that can be read one time, read now

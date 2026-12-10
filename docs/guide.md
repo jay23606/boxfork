@@ -705,25 +705,44 @@ It printed `one`, `two`, `three` and `new starts: 1`, and it left no sandbox, no
 `max_restarts` is the number of new sandboxes that the helper can start.
 After that number it raises `TooManyRestarts`, which names the step and what the daemon said of the last end.
 A step that fails for a reason of its own raises `StepFailed`, and the helper does not run that step again.
+Both errors give the result of each step that completed, in `completed`.
+An error that is about the key, the request, or a sandbox that somebody paused reaches the caller as it is.
+
 The other keyword arguments are the arguments of `Sandbox.create`: an image or a snapshot, a timeout, volumes, `env` and the rest.
 `boxfork.aio.run_steps` is the same call for `asyncio`.
-[reference/python-sdk.md](reference/python-sdk.md#the-helper-for-a-long-task) gives each argument, each error and each rule.
+See [reference/python-sdk.md](reference/python-sdk.md#the-helper-for-a-long-task) for each argument, each error and each rule.
 
-Four rules make the pattern safe.
-The helper applies the last two.
-The first two are for the person who writes the steps:
+Six rules make the pattern safe.
+The helper applies the last three.
+The first three are for the person who writes the steps:
 
 - **A step can run two times.** The snapshot is from the end of the step before. Write a step so that a second run from that state gives the same result.
 - **A snapshot has files, not processes.** A program that keeps its state only in memory loses it. Write the state to a file before the step ends.
+- **A snapshot does not hold a volume.** A new sandbox mounts the volume as the sandbox that ended left it.
+  A snapshot also does not hold what the image keeps in a volume of its own. `Snapshot.excluded_paths` gives those directories.
+  A step that writes there loses those files in a new sandbox, and the daemon gives no error for that.
 - **Tell an end of the sandbox from an error of the command.** The helper asks the sandbox to run `true`. If that works, the error is about the command, and a new sandbox does not help.
+- **A step is done when its files are saved.** The sandbox can end while the helper saves them. The helper then runs that step again in the new sandbox.
 - **Delete the snapshots at the end.** The daemon refuses to delete a snapshot while a sandbox that started from it runs, so the helper deletes them after the kill.
 
 The helper also deletes a snapshot as soon as nothing needs it.
-Thus a task of many steps keeps a maximum of two snapshots at one time.
+A task holds the last snapshot, and after a new start also the snapshot that its sandbox came from.
+It makes the next snapshot before it deletes the spare one, so for that moment the host has one snapshot more.
+
 It kills the sandbox and deletes the snapshots also when a step fails, and also after Ctrl-C.
 So the files of the last sandbox go with it.
 Put a result that must stay on a volume.
 `results` also gives the result of each step.
+
+Each snapshot of one task carries the metadata `boxfork.run_steps`.
+The cleanup deletes each snapshot with the mark of its own task, also one whose identifier it never read.
+One case can leave a snapshot all the same: Ctrl-C during a save.
+The daemon finishes a save also when its caller hung up.
+It can record that snapshot after the cleanup read the list.
+
+Then the mark is how you find it.
+Look in `Snapshot.list()` for the key `boxfork.run_steps`, at a time when no task runs.
+See [reference/python-sdk.md](reference/python-sdk.md#what-a-cleanup-that-fails-gives) for the code, and for what a cleanup that fails gives the caller.
 
 The helper does the work of this program, which uses the SDK directly:
 

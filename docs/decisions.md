@@ -508,7 +508,7 @@ The SDK uses only the standard library of Python. It has no dependencies.
 
 **Decision.**
 
-- `boxfork.aio` has `AsyncSandbox`, `AsyncSnapshot`, `AsyncVolume`, `AsyncPool`, `gpus` and `host_info`. Each has the calls of its sync twin, with the same names and the same arguments.
+- `boxfork.aio` has `AsyncSandbox`, `AsyncSnapshot`, `AsyncVolume`, `AsyncPool`, `gpus`, `host_info` and `run_steps`. Each has the calls of its sync twin, with the same names and the same arguments.
 - The async client has its own HTTP/1.1 client on asyncio streams, in [sdk/python/src/boxfork/_ahttp.py](../sdk/python/src/boxfork/_ahttp.py). It uses only the standard library: `asyncio`, `ssl`, `http.client` for the headers, and `urllib.request` for the proxy settings.
 - It does only what the API of the daemon needs:
   - a request with a JSON body or a file body
@@ -1048,3 +1048,57 @@ Decision 24 made a terminal session, which is the closest relative: one exec of 
 - `guest dial` with a half-close added. Not selected: the protocol of the helper must stay compatible.
 - A route for each byte, such as a request that sends and reads. Not selected: a port is a stream, and a request for each piece gives no order and no end of input.
 - A listener in the daemon, as `docker run -p` makes one. Not selected: see the reason above.
+
+## 27. A long task in steps is one call of the Python SDK, with the policy in one module
+
+**Context.** A sandbox is made for short work. A task of hours loses its sandbox at a timeout, at a kill, or when its container stops.
+Issue [#135](https://github.com/mvplab-ai/boxfork/issues/135) asks for a helper that does such a task in steps.
+The helper saves the files after each step, and continues in a new sandbox after an end.
+The pattern is in [the guide](guide.md#long-tasks-and-a-sandbox-that-ends-in-the-middle-of-one), and each user of it writes the same code.
+
+The daemon keeps no record of an end and gives no reason for one ([#130](https://github.com/mvplab-ai/boxfork/issues/130)).
+
+**Decision.**
+
+- `boxfork.run_steps(steps, *, max_restarts=3, **options)` runs the steps in one sandbox and gives a `StepsResult`.
+  `boxfork.aio.run_steps` is the same call for `asyncio`.
+- `**options` goes to `Sandbox.create`, and the helper does not copy its parameters or its checks.
+  The helper reads the options one time, because `volumes` takes an iterable that can give its items one time.
+- The policy is in [sdk/python/src/boxfork/_api.py](../sdk/python/src/boxfork/_api.py): `StepPlan`, `sandbox_ended`, `probe_ended`, `restart_options`, `task_options` and `steps_mark`.
+  It does no input or output, as decision 22 asks, so the two clients cannot drift apart. Each client keeps its own loop.
+- A step is done when its files are saved. `StepPlan.step_done` holds the result and `StepPlan.step_saved` makes it final.
+- A 404 is an end. No answer is not an end. For each other error the helper asks the sandbox to run `true`.
+  A 404, or a status of 500 and above, for that command is an end. Each other answer is the error of the step for the caller.
+- The helper kills the sandbox that ended before it starts the next one, so the daemon frees its hold on the snapshot at once.
+- There is no snapshot after the last step. A snapshot goes as soon as nothing needs it.
+- Each snapshot of one task carries the metadata `boxfork.run_steps` with the identifier of that task.
+  The cleanup deletes each snapshot with that mark, and not only the ones whose identifier it read.
+- `StepFailed` is a `CommandError`. `TooManyRestarts` and `LeftBehind` are `BoxforkError`.
+  After a task that completed, `LeftBehind` is what a cleanup error gives the caller, and it holds the result.
+  After a task that failed, the error of the task wins and `LeftBehind` is its context.
+- The cleanup runs under `except BaseException`, and not in a `finally`, so `KeyboardInterrupt` and `CancelledError` clean up and then reach the caller.
+
+**Reason.**
+
+- One call takes the work of about 40 lines from each user, and the policy is difficult to get correct one time, not six.
+- The daemon says little about an end, so the helper must ask the sandbox. Only the sandbox tells a dead sandbox from a command that failed.
+- A step that is counted as done before its files are saved is not safe. The work of the whole task goes when the sandbox ends during the save.
+  The daemon gives the engine 15 minutes for a save, so that window is not small.
+- The helper learns the identifier of a snapshot from the answer of the save. The daemon finishes a save also when its caller hung up.
+  So a mark is the only way for the helper to find a snapshot of an answer that it never read.
+- A caller that gets a bare `APIError` in place of its results loses the work of a task of hours. A caller that gets no word of a leak pays for a sandbox and a snapshot that nobody looks for.
+- `**options` keeps one set of checks for a sandbox. The daemon reports a mistake such as an image and a snapshot together.
+
+**Other choices.**
+
+- One loop that the two clients share, with a callback for each call. Not selected: the sync and the async call are not the same shape, and a shared loop in `_api.py` then does input and output.
+- A record of the end in the daemon, which the helper reads. Not selected for this change: that is #130, and the helper must work with the daemon of today.
+- A `temporary` snapshot that the daemon deletes on its own. Not selected: a fork uses that flag, and a snapshot of a long task must stay until the step after it completes.
+- A step that takes the arguments of `commands.run`, such as `cwd` and `timeout`. Not selected now: `**options` belongs to `Sandbox.create`, so a step needs an argument of its own. Nothing asked for it.
+
+**Cost.**
+
+- The loop is in each client, about 25 lines each. A change of the sequence must go in two files, and the tests of both clients find a drift.
+- One case can leave a snapshot: an interrupt during a save, when the daemon records the snapshot after the cleanup read the list. The mark finds it.
+- The helper reads the list of the snapshots one time for each task. On a host with many snapshots that answer is large.
+- A sandbox that runs and gives 500 `internal` two times in sequence costs one new sandbox. This is safe, because a step can run two times.
