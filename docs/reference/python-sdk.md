@@ -922,8 +922,10 @@ The command that ran gets 500 `internal`, and so does each later command on that
 [What your program sees](../guide.md#what-your-program-sees) in the guide gives these answers.
 
 Each other answer to `true` is about something else: the key, a sandbox that somebody paused, or the request.
-A control service answers 502 or 503 `cluster_unavailable` when it cannot reach the cluster of the sandbox, which says as little as no answer at all.
+A control service answers 502 or 503 `cluster_unavailable` for a cluster that it cannot reach.
+That says as little about the sandbox as no answer at all.
 The helper then raises the error of the step. It does not kill the sandbox and it starts no new one.
+
 The daemon keeps no record of an end ([#130](https://github.com/mvplab-ai/boxfork/issues/130)), so two answers of 500 `internal` in sequence are an end for the helper.
 A sandbox that still runs and gives 500 `internal` two times thus costs one new sandbox.
 This is safe, because a step can run two times.
