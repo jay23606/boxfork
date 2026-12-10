@@ -24,12 +24,9 @@ experimental and warns that its API can change.
 
 What each way needs:
 
-    rollouts    the package boxfork-openenv
-    train       boxfork-openenv, and: pip install "trl>=0.29"
-                    "transformers>=5.2" torch datasets jmespath
-
-boxfork-openenv is not on PyPI yet. The README of the package gives the
-command that installs it from the repository.
+    rollouts    pip install boxfork-openenv
+    train       pip install boxfork-openenv "trl>=0.29" "transformers>=5.2"
+                    torch datasets jmespath
 
 Set BOXFORK_URL and BOXFORK_API_KEY for a daemon on another machine. A
 daemon on this machine needs neither.

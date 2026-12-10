@@ -389,10 +389,10 @@ OpenEnv starts the image through a provider, and it has one for Docker, for Moda
 
 `boxfork-openenv` is the provider for boxfork.
 Each environment of a training run is then a sandbox on your own machines, under the isolation of the daemon.
-The package is not on PyPI yet, so this command installs it from the repository:
+The package is on PyPI:
 
 ```sh
-pip install "boxfork-openenv @ git+https://github.com/mvplab-ai/boxfork#subdirectory=integrations/openenv"
+pip install boxfork-openenv
 ```
 
 ```python
