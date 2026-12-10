@@ -14,6 +14,7 @@ import inspect
 import json
 import logging
 import os
+import select
 import signal
 import socket
 import struct
@@ -772,19 +773,97 @@ class FakeDaemon:
         return Handler
 
 
+class FromStep:
+    """A pipe that a step announces itself on.
+
+    The test holds a read end and a write end of it open for the whole test.
+    So a step never waits for a reader, however many times the step runs, and
+    a test that waits for the next run does not read the end of the pipe.
+    """
+
+    def __init__(self, path):
+        #: The path to give to a step.
+        self.path = path
+        self._read = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        self._write = os.open(path, os.O_WRONLY)  # so a read waits for the next step
+        os.set_blocking(self._read, True)
+
+    def next(self, limit=30):
+        """Wait until a step announces itself on the pipe.
+
+        It raises after ``limit`` seconds without one, so a test cannot wait
+        for ever for a step that does not run.
+        """
+        if not select.select([self._read], [], [], limit)[0]:
+            raise AssertionError("no step announced itself on %s within %d s" % (self.path, limit))
+        return os.read(self._read, 4096).decode()
+
+    def close(self):
+        os.close(self._read)
+        os.close(self._write)
+
+
+class ToStep:
+    """A pipe that a step waits on, until the test releases it.
+
+    ``release`` waits until a step has the pipe open, and that is the second
+    half of the handshake: the test holds no end of this pipe open, so a step
+    that has not reached its wait cannot miss the release.
+    """
+
+    def __init__(self, path):
+        #: The path to give to a step.
+        self.path = path
+
+    def release(self):
+        """Let the step that waits on the pipe continue. It waits until a step
+        is there to take it."""
+        with open(self.path, "w") as f:
+            f.write("go\n")
+
+    def release_a_waiting_step(self):
+        """Release a step that waits on the pipe now, and do nothing when none
+        waits. `watch` calls it at its end, so one run of a step that the test
+        did not plan for does not wait for ever."""
+        try:
+            fd = os.open(self.path, os.O_WRONLY | os.O_NONBLOCK)
+        except OSError:
+            return  # no step has the pipe open
+        try:
+            os.write(fd, b"go\n")
+        finally:
+            os.close(fd)
+
+
 class RunStepsBase(Base):
     """What the tests of `run_steps` share: steps that record that they ran,
-    and pipes for a handshake with a step. No test waits for a time."""
+    and pipes for a handshake with a step. No test waits for a time.
+
+    No step and no test can wait for ever: `FromStep` and `ToStep` say why.
+    """
 
     def setUp(self):
         super().setUp()
         self.run_steps = self.c.run_steps
         self.ran = path(self._testMethodName + "-ran")
+        self._gates = []
 
     def fifo(self, name):
         p = path("%s-%s" % (self._testMethodName, name))
         os.mkfifo(p)
         return p
+
+    def from_a_step(self, name):
+        """A pipe that a step announces itself on."""
+        pipe = FromStep(self.fifo(name))
+        self.addCleanup(pipe.close)
+        return pipe
+
+    def to_a_step(self, name):
+        """A pipe that a step waits on, until the test releases it."""
+        pipe = ToStep(self.fifo(name))
+        self._gates.append(pipe)
+        return pipe
 
     def step(self, n, *then):
         """Step ``n``: it records that it ran, says so on its output, and then
@@ -797,18 +876,13 @@ class RunStepsBase(Base):
         with open(self.ran) as f:
             return f.read().split()
 
-    def wait_for(self, fifo):
-        """Wait until a step opens that pipe, which says that it runs now."""
-        with open(fifo) as f:
-            return f.read()
-
-    def release(self, fifo):
-        """Let a step that waits on that pipe continue."""
-        with open(fifo, "w") as f:
-            f.write("go\n")
-
     def watch(self, work):
-        """Run ``work`` in a thread beside the task, and keep its error."""
+        """Run ``work`` in a thread beside the task, and keep its error.
+
+        At the end it releases each step that waits on a pipe, also when
+        ``work`` raised. So a task whose watcher stopped goes on to its end,
+        and the test fails with the error of ``work``.
+        """
         trouble = []
 
         def watcher():
@@ -816,6 +890,8 @@ class RunStepsBase(Base):
                 work()
             except BaseException as e:
                 trouble.append(e)  # the test raises it, so nothing is lost
+            for gate in self._gates:
+                gate.release_a_waiting_step()
         thread = threading.Thread(target=watcher, name="watcher", daemon=True)
         thread.start()
 
@@ -851,17 +927,18 @@ class TestRunSteps(RunStepsBase):
     def test_the_helper_keeps_one_snapshot_while_it_runs(self):
         """A snapshot goes as soon as nothing needs it: while the last step
         runs, only the snapshot of the step before it is on the host."""
-        started, block = self.fifo("started"), self.fifo("block")
+        started, block = self.from_a_step("started"), self.to_a_step("block")
         seen = {}
 
         def watcher():
-            self.wait_for(started)  # the fourth step runs now
+            started.next()  # the fourth step runs now
             seen["snapshots"], seen["live"] = self.snapshots(), self.live()
-            self.release(block)
+            block.release()
 
         self.watch(watcher)
         out = self.run_steps([self.step(1), self.step(2), self.step(3),
-                              self.step(4, "echo go > " + started, "cat " + block + " > /dev/null")], timeout=600)
+                              self.step(4, "echo go > " + started.path,
+                                        "cat " + block.path + " > /dev/null")], timeout=600)
         self.assertEqual(out.restarts, 0)
         self.assertEqual(len(out.results), 4)
         self.assertEqual(len(seen["snapshots"]), 1)
@@ -871,21 +948,22 @@ class TestRunSteps(RunStepsBase):
     def test_a_sandbox_killed_in_the_middle_of_a_step(self):
         """The task completes in a new sandbox, which starts from the snapshot
         of the step before. The killed step runs a second time."""
-        started, block = self.fifo("started"), self.fifo("block")
+        started, block = self.from_a_step("started"), self.to_a_step("block")
         seen = {}
 
         def watcher():
-            self.wait_for(started)  # step 2 runs in the first sandbox
+            started.next()  # step 2 runs in the first sandbox
             seen["before"] = (self.snapshots(), self.live())
             for info in self.Sandbox.list():
                 self.Sandbox.connect(info.id).kill()
-            self.wait_for(started)  # step 2 runs again, in a new sandbox
+            started.next()  # step 2 runs again, in a new sandbox
             seen["after"] = (self.snapshots(), self.live())
-            self.release(block)
+            block.release()
 
         self.watch(watcher)
         out = self.run_steps([self.step(1),
-                              self.step(2, "echo go > " + started, "cat " + block + " > /dev/null"),
+                              self.step(2, "echo go > " + started.path,
+                                        "cat " + block.path + " > /dev/null"),
                               self.step(3)], timeout=600)
         self.assertEqual(out.restarts, 1)
         self.assertEqual([r.stdout for r in out.results], ["step 1\n", "step 2\n", "step 3\n"])
@@ -907,20 +985,21 @@ class TestRunSteps(RunStepsBase):
     def test_a_sandbox_killed_in_the_first_step_starts_from_the_image(self):
         """Before the first snapshot there is nothing to continue from. So the
         new sandbox starts from the image, and step 1 runs again."""
-        started, block = self.fifo("started"), self.fifo("block")
+        started, block = self.from_a_step("started"), self.to_a_step("block")
         seen = {}
 
         def watcher():
-            self.wait_for(started)  # step 1 runs in the first sandbox
+            started.next()  # step 1 runs in the first sandbox
             seen["before"] = (self.snapshots(), self.live())
             for info in self.Sandbox.list():
                 self.Sandbox.connect(info.id).kill()
-            self.wait_for(started)  # step 1 runs again, in a new sandbox
+            started.next()  # step 1 runs again, in a new sandbox
             seen["after"] = (self.snapshots(), self.live())
-            self.release(block)
+            block.release()
 
         self.watch(watcher)
-        out = self.run_steps([self.step(1, "echo go > " + started, "cat " + block + " > /dev/null"),
+        out = self.run_steps([self.step(1, "echo go > " + started.path,
+                                        "cat " + block.path + " > /dev/null"),
                               self.step(2)], timeout=600)
         self.assertEqual(out.restarts, 1)
         self.assertEqual([r.stdout for r in out.results], ["step 1\n", "step 2\n"])
@@ -946,17 +1025,23 @@ class TestRunSteps(RunStepsBase):
 
     def test_it_stops_after_max_restarts(self):
         """Each run of the step loses its sandbox. The error names the step and
-        the answer of the daemon for the last end."""
-        started = self.fifo("started")
+        the answer of the daemon for the last end.
+
+        The step runs one time in the first sandbox and one time in each new
+        one, and no more. A helper that starts one sandbox too many announces
+        a fourth run, which nothing kills, so the task completes and this test
+        fails because `TooManyRestarts` does not come.
+        """
+        started = self.from_a_step("started")
 
         def watcher():
             for _ in range(3):  # the first sandbox and the two new ones
-                self.wait_for(started)
+                started.next()
                 for info in self.Sandbox.list():
                     self.Sandbox.connect(info.id).kill()
 
         self.watch(watcher)
-        steps = [self.step(1), self.step(2, "echo go > " + started, "sleep 30"), self.step(3)]
+        steps = [self.step(1), self.step(2, "echo go > " + started.path, "sleep 30"), self.step(3)]
         with self.assertRaises(boxfork.TooManyRestarts) as raised:
             self.run_steps(steps, max_restarts=2, timeout=600)
         stopped = raised.exception
@@ -1037,16 +1122,24 @@ class TestRunStepsInterrupted(RunStepsBase):
     """An interrupt of the program that waits for a step. The async client has
     the same test with a cancel, in test_async.py."""
 
+    def setUp(self):
+        super().setUp()
+        # The test sends a real SIGINT, so it needs the handler of Python,
+        # which raises KeyboardInterrupt. `unittest -c` puts a handler of its
+        # own there, and that one only asks the run to stop after the test.
+        old = signal.signal(signal.SIGINT, signal.default_int_handler)
+        self.addCleanup(signal.signal, signal.SIGINT, old)
+
     def test_an_interrupt_leaves_no_sandbox_and_no_snapshot(self):
-        started = self.fifo("started")
+        started = self.from_a_step("started")
 
         def watcher():
-            self.wait_for(started)  # step 2 runs now
+            started.next()  # step 2 runs now
             os.kill(os.getpid(), signal.SIGINT)  # what Ctrl-C does
 
         self.watch(watcher)
         with self.assertRaises(KeyboardInterrupt):
-            self.run_steps([self.step(1), self.step(2, "echo go > " + started, "sleep 30"), self.step(3)],
+            self.run_steps([self.step(1), self.step(2, "echo go > " + started.path, "sleep 30"), self.step(3)],
                            timeout=600)
         self.assertEqual(self.steps_that_ran(), ["1", "2"])
         self.assert_nothing_is_left()
