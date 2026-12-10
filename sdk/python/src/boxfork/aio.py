@@ -742,6 +742,7 @@ async def run_steps(steps: Sequence[Union[str, Sequence[str]]], *, max_restarts:
     and then the `CancelledError` reaches the caller.
     """
     plan = _api.StepPlan(steps, max_restarts)
+    options = _api.task_options(options)  # an option that can be read one time, read now
     mark = _api.steps_mark()  # on each snapshot of this task, for the cleanup
     start = options.get("snapshot")  # of the caller: the helper does not delete it
     sandbox = await AsyncSandbox.create(**options)

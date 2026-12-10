@@ -1313,6 +1313,25 @@ class TestRunSteps(RunStepsBase):
         self.assertEqual(daemon.snaps[0]["metadata"], mark)  # the daemon kept it
         self.assertEqual(self.deleted(daemon), ["/v1/sandboxes/sbx_1", "/v1/snapshots/snap_1"])
 
+    def test_an_option_that_can_be_read_one_time_reaches_each_sandbox(self):
+        """`volumes` takes any iterable, and a generator can be read one time.
+        So the helper reads the options one time at the start, and each new
+        sandbox gets the volumes of the caller too."""
+        def step(which, n):
+            if n == 1:  # the first step loses its sandbox
+                return 404, an_error("sandbox_not_found", "no sandbox " + which)
+            return AS_USUAL
+
+        daemon = self.scripted(step)
+        out = self.run_steps(["echo one"], image="python:3.12",
+                             volumes=(Mount(name="data", path="/data") for _ in range(1)),
+                             url=daemon.url, api_key=SOME_KEY)
+        self.assertEqual(out.restarts, 1)
+        mounted = [{"name": "data", "path": "/data", "read_only": False}]
+        self.assertEqual(daemon.asked("POST", "/v1/sandboxes"),
+                         [{"image": "python:3.12", "volumes": mounted},
+                          {"image": "python:3.12", "volumes": mounted}])
+
     def test_an_error_that_is_not_about_the_sandbox_reaches_the_caller(self):
         """The command of the step and the probe both get 401. That answer is
         about the key and not about the sandbox, so the helper raises it and

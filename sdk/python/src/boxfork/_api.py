@@ -672,6 +672,19 @@ def probe_ended(e: Optional[BoxforkError]) -> bool:
     return isinstance(e, NotFound) or (isinstance(e, APIError) and e.status >= 500)
 
 
+def task_options(options: Mapping[str, Any]) -> Dict[str, Any]:
+    """The options of a task, with each one read one time.
+
+    ``volumes`` takes any iterable, and a generator can be read one time. Each
+    sandbox of a task gets these options, so a sandbox after the first one
+    would get no volume.
+    """
+    out = dict(options)
+    if out.get("volumes") is not None:
+        out["volumes"] = list(out["volumes"])
+    return out
+
+
 def restart_options(options: Mapping[str, Any], snapshot: Any) -> Dict[str, Any]:
     """The options for the next sandbox of a task: the files of the snapshot,
     or the image again while there is no snapshot. The daemon refuses an image
