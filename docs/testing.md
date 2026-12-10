@@ -557,7 +557,8 @@ Each recipe installs a real program from a real package registry, and a registry
 The job also does not run for a release, because [release.yml](../.github/workflows/release.yml) calls this workflow and waits for each job in it.
 The job `one daemon, end to end` proves the command itself with a stand-in for an agent.
 
-The job `a provider of OpenEnv` installs the package `integrations/openenv`, runs `make test-openenv`, installs a release and runs [scripts/proof/openenv.sh](../scripts/proof/openenv.sh).
+The job `a provider of OpenEnv` installs the package `integrations/openenv`, runs `make test-openenv`, builds and checks the package with [scripts/openenv_package.sh](../scripts/openenv_package.sh), installs a release and runs [scripts/proof/openenv.sh](../scripts/proof/openenv.sh).
+The package check is here because a release publishes `boxfork-openenv` to PyPI, and nothing takes the place of a version that PyPI holds.
 It is not one of the required checks, for the reason that the recipes job gives.
 It pulls the image of an environment and the `openenv` package from the internet.
 The job also does not run for a release.
@@ -608,6 +609,8 @@ Before it publishes, it proves these items:
 - Two runs of `make dist` give the same files.
 - Each of the four images has amd64 and arm64. A push to a registry on the runner with `skopeo` keeps the digest that the build recorded.
   The amd64 image runs on an x86_64 runner, and the arm64 image runs on an arm64 runner.
+- The two Python packages build, and each wheel installs in a new environment.
+  The wheel of `boxfork` needs no other package. The wheel of `boxfork-openenv` takes `boxfork` from the wheel of this commit, and `openenv` and PyYAML from PyPI.
 
 A dry run proves the same items and publishes nothing.
 The jobs that push to GHCR, attest and make the release run only for a tag, in the environment `release`. A dry run cannot prove them.
