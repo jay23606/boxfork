@@ -82,6 +82,45 @@ class FakeSandbox:
         return Result()
 
 
+class TestThePortOfTheSandbox(bound.TestCase):
+    """sandbox_port asks the sandbox which port is its own.
+
+    A sandbox of the process isolation of the daemon shares one loopback
+    with every other sandbox and has a range of TCP ports of its own, which
+    it reads from BOXFORK_PORT. A sandbox that is a container has a loopback
+    of its own and keeps 8000.
+    """
+
+    def test_a_sandbox_that_names_its_own_port(self):
+        sb = FakeSandbox(answers={"BOXFORK_PORT": Result(stdout="20000")})
+        self.assertEqual(bo.sandbox_port(sb), 20000)
+
+    def test_a_sandbox_that_names_none_keeps_the_usual_port(self):
+        sb = FakeSandbox()
+        self.assertEqual(bo.sandbox_port(sb), bo.DEFAULT_PORT)
+
+    def test_a_port_with_spaces_around_it(self):
+        sb = FakeSandbox(answers={"BOXFORK_PORT": Result(stdout=" 20032\n")})
+        self.assertEqual(bo.sandbox_port(sb), 20032)
+
+    def test_an_answer_that_is_not_a_port_keeps_the_usual_port(self):
+        for said in ["", "none", "0x50", "-1"]:
+            with self.subTest(said=said):
+                sb = FakeSandbox(answers={"BOXFORK_PORT": Result(stdout=said)})
+                self.assertEqual(bo.sandbox_port(sb), bo.DEFAULT_PORT)
+
+    def test_a_number_that_is_no_port_is_refused(self):
+        sb = FakeSandbox(answers={"BOXFORK_PORT": Result(stdout="70000")})
+        with self.assertRaises(ValueError):
+            bo.sandbox_port(sb)
+
+    def test_it_asks_the_sandbox_once(self):
+        sb = FakeSandbox(answers={"BOXFORK_PORT": Result(stdout="20000")})
+        bo.sandbox_port(sb)
+        self.assertEqual(len(sb.commands), 1, sb.commands)
+        self.assertIn("BOXFORK_PORT", sb.commands[0][0])
+
+
 class TestTheAppField(bound.TestCase):
     """openenv_app reads the app field of an openenv.yaml."""
 

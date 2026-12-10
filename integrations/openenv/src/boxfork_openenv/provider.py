@@ -159,6 +159,26 @@ def env_yaml_path(sandbox: Any) -> Optional[str]:
     return path if path.startswith("/") else None
 
 
+def sandbox_port(sandbox: Any) -> int:
+    """The port of the sandbox that the server of the environment listens on.
+
+    A sandbox of the `process` isolation of the daemon is not a container: it
+    is a folder and a Linux user of its own, every sandbox shares one
+    loopback, and the daemon gives each one a range of TCP ports of its own.
+    The sandbox reads the first of them from `BOXFORK_PORT`. The server takes
+    that port, because a port outside the range is refused: by the kernel
+    where it governs ports, and by the daemon for the port bridge.
+
+    A sandbox that is a container has a loopback of its own and no such
+    range. It gets `DEFAULT_PORT`, 8000, as it always did.
+    """
+    found = sandbox.run('printf %s "${BOXFORK_PORT:-}"')
+    text = (found.stdout or "").strip()
+    if not text.isdigit():
+        return DEFAULT_PORT
+    return check_port(int(text))
+
+
 def server_command(sandbox: Any, port: int = DEFAULT_PORT) -> str:
     """The command that starts the server of the environment in the sandbox.
 
@@ -421,7 +441,7 @@ class BoxforkProvider(ContainerProvider):
         image: Optional[str] = None,
         cmd: Optional[str] = None,
         env_vars: Optional[Mapping[str, str]] = None,
-        port: int = DEFAULT_PORT,
+        port: Optional[int] = None,
         local_port: int = 0,
         timeout: Optional[float] = DEFAULT_TIMEOUT,
         cpus: Optional[float] = None,
@@ -444,7 +464,10 @@ class BoxforkProvider(ContainerProvider):
                 gives none to :meth:`start_container`.
             port: The port that the server listens on inside the sandbox. The
                 forward reaches that port. The local port is a different one,
-                and `base_url` gives it.
+                and `base_url` gives it. None asks the sandbox: one of the
+                `process` isolation names the first port of its own range in
+                `BOXFORK_PORT`, and a sandbox that is a container gives 8000.
+                See :func:`sandbox_port`.
             local_port: The port of this machine that the forward listens on.
                 0 asks for a free one.
             timeout: The life of the sandbox in seconds. 0 is a sandbox that
@@ -475,7 +498,7 @@ class BoxforkProvider(ContainerProvider):
         self._image = image
         self._cmd = cmd
         self._env_vars = dict(env_vars) if env_vars else None
-        self._port = check_port(port)
+        self._port = None if port is None else check_port(port)
         self._local_port = local_port
         self._timeout = timeout
         self._cpus = cpus
@@ -528,7 +551,8 @@ class BoxforkProvider(ContainerProvider):
             image: The image of the environment. None uses the image of the
                 constructor.
             port: The port of the server inside the sandbox. None uses the
-                port of the constructor, 8000.
+                port of the constructor, and then the sandbox's own; see
+                :func:`sandbox_port`.
             env_vars: Environment variables for the server. None uses those
                 of the constructor.
             **kwargs: `cmd`, `local_port`, `pool`, `timeout`, `cpus`,
@@ -611,6 +635,10 @@ class BoxforkProvider(ContainerProvider):
             raise
 
         try:
+            if port is None:
+                # Only the sandbox knows: the daemon tells it which ports are
+                # its own, and the answer is 8000 where it has no range.
+                port = sandbox_port(self._sandbox)
             if cmd is None:
                 cmd = server_command(self._sandbox, port)
             start_server(self._sandbox, cmd, env_vars)
