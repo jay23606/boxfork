@@ -27,6 +27,7 @@ This page tells you how the features work together and what to expect from them.
 - [Open a terminal in a sandbox](#open-a-terminal-in-a-sandbox)
 - [Reach a port in a sandbox](#reach-a-port-in-a-sandbox)
 - [Many sandboxes from one program](#many-sandboxes-from-one-program)
+- [Train with OpenEnv](#train-with-openenv)
 - [Volumes](#volumes)
 - [GPUs](#gpus)
 - [Give it to an agent](#give-it-to-an-agent)
@@ -378,6 +379,62 @@ What to expect:
 - A sandbox with gVisor uses about 30 processes and threads of the host. If the daemon runs in a container, the limit of processes of that container applies to all sandboxes.
 
 `sbx.reset(snapshot)` starts the next episode in the same sandbox. The [Python SDK reference](reference/python-sdk.md#the-async-client) gives the differences of the async client.
+
+## Train with OpenEnv
+
+[OpenEnv](https://github.com/huggingface/OpenEnv) is a shared contract for the environments of reinforcement learning.
+An environment is a container image, and its server answers `reset`, `step` and `state` on port 8000.
+TRL, SkyRL and other trainers talk to that server through a client of OpenEnv.
+OpenEnv starts the image through a provider, and it has one for Docker, for Modal and for Daytona.
+
+`boxfork-openenv` is the provider for boxfork.
+Each environment of a training run is then a sandbox on your own machines, under the isolation of the daemon.
+The package is not on PyPI yet, so this command installs it from the repository:
+
+```sh
+pip install "boxfork-openenv @ git+https://github.com/mvplab-ai/boxfork#subdirectory=integrations/openenv"
+```
+
+```python
+from boxfork_openenv import BoxforkProvider
+from openenv.core.mcp_client import MCPToolClient
+
+IMAGE = "registry.hf.space/openenv-echo-env:latest"
+
+with MCPToolClient.from_docker_image(IMAGE, provider=BoxforkProvider()).sync() as env:
+    env.reset()
+    print(env.call_tool("echo_message", message="hello"))
+```
+
+The provider creates a sandbox from the image, starts the server of the environment in it, and gives OpenEnv a local address.
+That address is a forward to port 8000 of the sandbox, so the trainer needs no open port of the host.
+`close()` of the client, and the end of a `with` block, kill the sandbox.
+
+A trainer that runs many environments at the same time makes one provider for each of them.
+A pool makes each create fast:
+
+```python
+from boxfork_openenv import BoxforkProvider, pooled_sandboxes
+
+pool = pooled_sandboxes(IMAGE, 64).wait()
+envs = [MCPToolClient.from_docker_image(IMAGE, provider=BoxforkProvider()).sync()
+        for _ in range(64)]
+```
+
+What to expect:
+
+- Give the pool the same `cpus`, `memory_mb` and `network` that the providers ask for. The daemon hands out a waiting sandbox only for a request of that kind.
+- The variables in `env_vars` go to the command that starts the server. The create of the sandbox carries none of them, which is also why a pool can serve it. They reach the server and every process the server starts, as a container gives them.
+- A client of OpenEnv keeps one WebSocket open, so the steps of one episode share one bridge.
+- A control service and a cluster on Kubernetes refuse a forward. Point the provider at the daemon of one machine.
+- The package needs boxfork 0.3 or a later version, the SDK and the daemon both. The port bridge arrived in 0.3.
+- The local port asks for no key. Every process of the machine that runs the trainer reaches the environment while the forward is open.
+- Each environment uses about 115 processes and threads of the machine at its peak, measured twice on an arm64 machine with gVisor: 114 and 117. The sandbox with gVisor uses about 30 of them, and the server of the environment and the forward use the rest.
+- A pool removes the start of the container, and not the start of the server of the environment. That server imports its packages, and it is most of the time of a start.
+
+[integrations/openenv/README.md](../integrations/openenv/README.md) gives the options and the limits.
+[examples/trl_grpo.py](../integrations/openenv/examples/trl_grpo.py) trains with GRPO of TRL on these environments.
+It needs `trl` 0.29 or later, which is the first version with `environment_factory`, and `transformers` 5.2 or later.
 
 ## Volumes
 
