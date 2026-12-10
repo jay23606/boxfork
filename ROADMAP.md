@@ -131,7 +131,7 @@ These items make the project easy to contribute to and safe to publish.
 | Keep the lists of break-it checks in the repository ([#30](https://github.com/mvplab-ai/boxfork/issues/30)) | Open |
 | Decide the future of the TypeScript SDK ([#31](https://github.com/mvplab-ai/boxfork/issues/31)) | Decided on 5 December 2026: it stays, and [#55](https://github.com/mvplab-ai/boxfork/issues/55) brings it level with the Python SDK. |
 | Turn on private vulnerability reporting before the repository is public ([#54](https://github.com/mvplab-ai/boxfork/issues/54)) | Done on 5 December 2026. |
-| The README says what isolates a sandbox and what an escape can reach ([#105](https://github.com/mvplab-ai/boxfork/issues/105)) | Open. The question that users asked most after the launch. |
+| The README says what isolates a sandbox and what an escape can reach ([#105](https://github.com/mvplab-ai/boxfork/issues/105)) | Done. The README has the section "Security model", and [docs/security.md](docs/security.md#keep-gvisor-current) says how to keep gVisor current. |
 
 ## Known limits that have an item
 
