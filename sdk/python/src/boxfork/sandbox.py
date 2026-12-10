@@ -825,7 +825,7 @@ def run_steps(steps: Sequence[Union[str, Sequence[str]]], *, max_restarts: int =
     Each snapshot of the task carries the metadata ``boxfork.run_steps`` with
     the id of the task, and the cleanup deletes each snapshot of that mark.
     :class:`LeftBehind` says what a cleanup that fails gives the caller, and
-    which one case can leave a snapshot all the same.
+    which case can leave a snapshot although the cleanup gives no error.
     """
     plan = _api.StepPlan(steps, max_restarts)
     options = _api.task_options(options)  # an option that can be read one time, read now

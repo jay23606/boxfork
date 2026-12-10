@@ -740,8 +740,9 @@ async def run_steps(steps: Sequence[Union[str, Sequence[str]]], *, max_restarts:
 
     A cancel of the call removes the sandbox and the snapshots of the task,
     and then the `CancelledError` reaches the caller. A cancel during a save
-    is the one case that can leave a snapshot; :class:`LeftBehind` says how
-    to find it.
+    can leave a snapshot although the cleanup gives no error.
+    :class:`LeftBehind` says how to find it, and where it sits in the chain
+    of the context that the caller gets.
     """
     plan = _api.StepPlan(steps, max_restarts)
     options = _api.task_options(options)  # an option that can be read one time, read now
