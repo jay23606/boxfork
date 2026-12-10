@@ -712,7 +712,7 @@ Ctrl-C in that window gave a `KeyboardInterrupt` with a `LeftBehind` that named 
 The daemon removed that sandbox in the 25 seconds after the task.
 
 The third of those runs stopped the program with `SIGKILL` in that window, so no cleanup ran.
-The daemon finished the save and wrote the snapshot down 25 seconds later, after the program was gone.
+The daemon finished the save after the program was gone, and the snapshot was there at the look 25 seconds later.
 Both snapshots of that task carried the mark of the task, so a look for that mark found them.
 
 `max_restarts` is the number of new sandboxes that the helper can start.
