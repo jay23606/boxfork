@@ -9,10 +9,13 @@ against the async client as the bridge in clients.py drives it.
 """
 
 import gc
+import http.server
 import inspect
 import json
 import logging
 import os
+import select
+import signal
 import socket
 import struct
 import subprocess
@@ -348,7 +351,10 @@ class TestLifecycle(Base):
         snap = sbx.snapshot(metadata={"why": "before the risky step"})
         self.assertTrue(snap.id.startswith("snap_"))
         self.assertEqual((snap.sandbox_id, snap.metadata), (sbx.id, {"why": "before the risky step"}))
-        self.assertEqual([s.id for s in self.Snapshot.list()], [snap.id])
+        # The list carries the metadata too, which is how `run_steps` finds a
+        # snapshot of its own task whose id it never heard.
+        self.assertEqual([(s.id, s.metadata) for s in self.Snapshot.list()],
+                         [(snap.id, {"why": "before the risky step"})])
 
         for start in (snap, snap.id):  # the object or its id
             child = self.Sandbox.create(snapshot=start)
@@ -693,6 +699,855 @@ class TestReset(Base):
             self.assertIsInstance(got.get(name), boxfork.SandboxReset, name)
             self.assertEqual(got[name].code, "sandbox_reset")
             self.assertIn("reset", str(got[name]))
+
+
+#: A key that the stand-in daemons below do not check, but the SDK must send.
+SOME_KEY = "abx_some_key_0000000000000"
+
+
+def a_sandbox(sandbox_id, snapshot=""):
+    return {"id": sandbox_id, "image": "python:3.12", "state": "running", "isolation": "container",
+            "cpus": 1, "memory_mb": 512, "network": True, "snapshot": snapshot}
+
+
+def an_error(code, message):
+    return {"error": {"code": code, "message": message}}
+
+
+#: The answer of a command that ended well.
+NO_OUTPUT = {"stdout": "", "stderr": "", "exit_code": 0}
+
+#: What a script of `RunStepsBase.scripted` gives for a call that the daemon
+#: is to answer itself.
+AS_USUAL = object()
+
+
+class FakeDaemon:
+    """A stand-in daemon that answers as the test says, and records each request.
+
+    The test server cannot give two answers that a real daemon gives: the
+    answers of a sandbox whose container stopped on its own, and no answer at
+    all. Its engine is in memory, and no container of it stops on its own.
+
+    ``answer(method, path, body)`` gives ``(status, body)``, or ``None`` to
+    close the connection with no answer.
+    """
+
+    def __init__(self, test, answer):
+        #: ``(method, path, body)`` of each request, in the sequence of arrival.
+        self.heard = []
+        self._answer = answer
+        self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
+        self.url = "http://127.0.0.1:%d" % self._server.server_address[1]
+        threading.Thread(target=self._server.serve_forever, name="fake-daemon", daemon=True).start()
+        test.addCleanup(self.close)
+
+    def close(self):
+        self._server.shutdown()
+        self._server.server_close()
+
+    def asked(self, method, ending):
+        """The body of each request of that method whose path has that ending."""
+        return [body for was, where, body in self.heard if was == method and where.endswith(ending)]
+
+    def _handler(self):
+        daemon = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass  # the tests read self.heard, not the standard error
+
+            def answer(self):
+                raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                body = json.loads(raw) if raw else None
+                daemon.heard.append((self.command, self.path, body))
+                out = daemon._answer(self.command, self.path, body)
+                if out is None:
+                    self.close_connection = True
+                    self.connection.close()
+                    return
+                status, payload = out
+                body = json.dumps(payload).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            do_GET = do_POST = do_DELETE = answer
+
+        return Handler
+
+
+class FromStep:
+    """A pipe that a step announces itself on.
+
+    The test holds a read end and a write end of it open for the whole test.
+    So a step never waits for a reader, however many times the step runs, and
+    a test that waits for the next run does not read the end of the pipe.
+    """
+
+    def __init__(self, path):
+        #: The path to give to a step.
+        self.path = path
+        self._read = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        self._write = os.open(path, os.O_WRONLY)  # so a read waits for the next step
+        os.set_blocking(self._read, True)
+
+    def next(self, limit=30):
+        """Wait until a step announces itself on the pipe.
+
+        It raises after ``limit`` seconds without one, so a test cannot wait
+        for ever for a step that does not run.
+        """
+        if not select.select([self._read], [], [], limit)[0]:
+            raise AssertionError("no step announced itself on %s within %d s" % (self.path, limit))
+        return os.read(self._read, 4096).decode()
+
+    def close(self):
+        os.close(self._read)
+        os.close(self._write)
+
+
+class ToStep:
+    """A pipe that a step waits on, until the test releases it.
+
+    ``release`` waits until a step has the pipe open, and that is the second
+    half of the handshake: the test holds no end of this pipe open, so a step
+    that has not reached its wait cannot miss the release.
+    """
+
+    def __init__(self, path):
+        #: The path to give to a step.
+        self.path = path
+
+    def release(self):
+        """Let the step that waits on the pipe continue. It waits until a step
+        is there to take it."""
+        with open(self.path, "w") as f:
+            f.write("go\n")
+
+    def release_a_waiting_step(self):
+        """Release a step that waits on the pipe now, and do nothing when none
+        waits. `watch` calls it at its end, so one run of a step that the test
+        did not plan for does not wait for ever."""
+        try:
+            fd = os.open(self.path, os.O_WRONLY | os.O_NONBLOCK)
+        except OSError:
+            return  # no step has the pipe open
+        try:
+            os.write(fd, b"go\n")
+        finally:
+            os.close(fd)
+
+
+class RunStepsBase(Base):
+    """What the tests of `run_steps` share: steps that record that they ran,
+    and pipes for a handshake with a step. No test waits for a time.
+
+    No step and no test can wait for ever: `FromStep` and `ToStep` say why.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.run_steps = self.c.run_steps
+        self.ran = path(self._testMethodName + "-ran")
+        self._gates = []
+
+    def fifo(self, name):
+        p = path("%s-%s" % (self._testMethodName, name))
+        os.mkfifo(p)
+        return p
+
+    def from_a_step(self, name):
+        """A pipe that a step announces itself on."""
+        pipe = FromStep(self.fifo(name))
+        self.addCleanup(pipe.close)
+        return pipe
+
+    def to_a_step(self, name):
+        """A pipe that a step waits on, until the test releases it."""
+        pipe = ToStep(self.fifo(name))
+        self._gates.append(pipe)
+        return pipe
+
+    def step(self, n, *then):
+        """Step ``n``: it records that it ran, says so on its output, and then
+        does what ``then`` gives."""
+        return "; ".join(["echo %d >> %s" % (n, self.ran), "echo step %d" % n] + list(then))
+
+    def steps_that_ran(self):
+        """The number of each run of a step, in the sequence of the runs. A
+        step that ran two times is there two times."""
+        with open(self.ran) as f:
+            return f.read().split()
+
+    def watch(self, work):
+        """Run ``work`` in a thread beside the task, and keep its error.
+
+        At the end it releases each step that waits on a pipe, also when
+        ``work`` raised. So a task whose watcher stopped goes on to its end,
+        and the test fails with the error of ``work``.
+        """
+        trouble = []
+
+        def watcher():
+            try:
+                work()
+            except BaseException as e:
+                trouble.append(e)  # the test raises it, so nothing is lost
+            for gate in self._gates:
+                gate.release_a_waiting_step()
+        thread = threading.Thread(target=watcher, name="watcher", daemon=True)
+        thread.start()
+
+        def done():
+            thread.join(60)
+            self.assertFalse(thread.is_alive(), "the watcher did not finish")
+            if trouble:
+                raise trouble[0]
+        self.addCleanup(done)
+        return thread
+
+    def scripted(self, step, snapshot=None, others=(), delete=None, unreachable=()):
+        """A stand-in daemon for a task whose commands answer as ``step`` says.
+
+        ``step(which, n)`` gets the id of the sandbox and the number of the
+        command on this daemon, counted from 1, and gives what `FakeDaemon`
+        takes: ``(status, body)``, or None for no answer. A probe is a command
+        too, so it has a number of its own. ``snapshot(which, n)`` is the same
+        for the call that saves the files of a sandbox, and ``delete(where,
+        n)`` for a delete. Each one can give `AS_USUAL` for the answer of the
+        daemon itself.
+
+        As the daemon does, it writes a snapshot down before it answers, and
+        it keeps that snapshot for an answer that never arrives.
+
+        ``others`` are snapshots of somebody else that the daemon has.
+        ``unreachable`` are clusters that did not answer a list, which a
+        control service in front of several clusters names in that answer.
+
+        The daemon answers the other calls itself: a create gives the next
+        sandbox, a list gives the snapshots it has, and a delete 200. It keeps
+        the ids it gave in ``made``, each snapshot it has in ``snaps``, the
+        sandbox of each command in ``commands``, and the sandbox of each save
+        in ``saves``.
+        """
+        made, snaps, commands, saves, dels, gone = [], [], [], [], [], set()
+
+        def answer(method, where, body):
+            if (method, where) == ("POST", "/v1/sandboxes"):
+                made.append("sbx_%d" % (len(made) + 1))
+                return 201, a_sandbox(made[-1])
+            if (method, where) == ("GET", "/v1/snapshots"):
+                body = {"snapshots": [s for s in list(others) + snaps if s["id"] not in gone]}
+                if unreachable:
+                    body["unreachable"] = list(unreachable)
+                return 200, body
+            if method == "POST" and where.endswith("/exec"):
+                commands.append(where.split("/")[3])
+                out = step(commands[-1], len(commands))
+                return (200, NO_OUTPUT) if out is AS_USUAL else out
+            if method == "POST" and where.endswith("/snapshot"):
+                saves.append(where.split("/")[3])
+                out = snapshot(saves[-1], len(saves)) if snapshot else AS_USUAL
+                if out is AS_USUAL or out is None:
+                    snaps.append({"id": "snap_%d" % (len(snaps) + 1), "sandbox_id": saves[-1],
+                                  "metadata": (body or {}).get("metadata") or {}})
+                return (201, snaps[-1]) if out is AS_USUAL else out
+            if method == "DELETE":
+                dels.append(where)
+                out = delete(where, len(dels)) if delete else AS_USUAL
+                if out is not AS_USUAL:
+                    return out
+                if where.startswith("/v1/snapshots/"):
+                    gone.add(where.rsplit("/", 1)[1])
+                return 200, {}
+            return 500, an_error("internal", "the test did not expect %s %s" % (method, where))
+
+        daemon = FakeDaemon(self, answer)
+        daemon.made, daemon.snaps, daemon.commands, daemon.saves = made, snaps, commands, saves
+        return daemon
+
+    def calls(self, daemon):
+        """The method and the path of each call to that daemon, in sequence."""
+        return [(was, where) for was, where, _body in daemon.heard]
+
+    def deleted(self, daemon):
+        """The paths that a task asked that daemon to delete, in order."""
+        return sorted(where for was, where, _body in daemon.heard if was == "DELETE")
+
+    def live(self):
+        """The sandboxes of the host now, as ``(id, the snapshot it came from)``."""
+        return [(info.id, info.snapshot) for info in self.Sandbox.list()]
+
+    def snapshots(self):
+        return [snap.id for snap in self.Snapshot.list()]
+
+    def assert_nothing_is_left(self):
+        self.assertEqual((self.live(), self.snapshots()), ([], []))
+
+
+class TestRunSteps(RunStepsBase):
+    """`run_steps`: a long task in steps, with a snapshot after each step."""
+
+    def test_a_task_of_three_steps_completes(self):
+        out = self.run_steps([self.step(1), self.step(2), self.step(3)], timeout=600)
+        self.assertEqual([r.stdout for r in out.results], ["step 1\n", "step 2\n", "step 3\n"])
+        self.assertEqual(out.restarts, 0)
+        self.assertEqual(self.steps_that_ran(), ["1", "2", "3"])
+        self.assert_nothing_is_left()
+
+    def test_the_helper_keeps_one_snapshot_while_it_runs(self):
+        """A snapshot goes as soon as nothing needs it: while the last step
+        runs, only the snapshot of the step before it is on the host."""
+        started, block = self.from_a_step("started"), self.to_a_step("block")
+        seen = {}
+
+        def watcher():
+            started.next()  # the fourth step runs now
+            seen["snapshots"], seen["live"] = self.snapshots(), self.live()
+            block.release()
+
+        self.watch(watcher)
+        out = self.run_steps([self.step(1), self.step(2), self.step(3),
+                              self.step(4, "echo go > " + started.path,
+                                        "cat " + block.path + " > /dev/null")], timeout=600)
+        self.assertEqual(out.restarts, 0)
+        self.assertEqual(len(out.results), 4)
+        self.assertEqual(len(seen["snapshots"]), 1)
+        self.assertEqual([snap for _id, snap in seen["live"]], [""])  # it came from the image
+        self.assert_nothing_is_left()
+
+    def test_a_sandbox_killed_in_the_middle_of_a_step(self):
+        """The task completes in a new sandbox, which starts from the snapshot
+        of the step before. The killed step runs a second time."""
+        started, block = self.from_a_step("started"), self.to_a_step("block")
+        seen = {}
+
+        def watcher():
+            started.next()  # step 2 runs in the first sandbox
+            seen["before"] = (self.snapshots(), self.live())
+            for info in self.Sandbox.list():
+                self.Sandbox.connect(info.id).kill()
+            started.next()  # step 2 runs again, in a new sandbox
+            seen["after"] = (self.snapshots(), self.live())
+            block.release()
+
+        self.watch(watcher)
+        out = self.run_steps([self.step(1),
+                              self.step(2, "echo go > " + started.path,
+                                        "cat " + block.path + " > /dev/null"),
+                              self.step(3)], timeout=600)
+        self.assertEqual(out.restarts, 1)
+        self.assertEqual([r.stdout for r in out.results], ["step 1\n", "step 2\n", "step 3\n"])
+        # Step 2 ran two times, one time in each sandbox. The file keeps both
+        # runs because the sandboxes of the test server share the files of
+        # this machine: a snapshot of this engine puts no file back. The proof
+        # on gVisor shows the file as the snapshot of step 1 had it.
+        self.assertEqual(self.steps_that_ran(), ["1", "2", "2", "3"])
+        snapshots_before, live_before = seen["before"]
+        snapshots_after, live_after = seen["after"]
+        self.assertEqual(len(snapshots_before), 1)  # the snapshot of step 1
+        self.assertEqual([snap for _id, snap in live_before], [""])  # from the image
+        # The new sandbox has the files of the step that completed.
+        self.assertEqual([snap for _id, snap in live_after], snapshots_before)
+        self.assertNotEqual(live_after[0][0], live_before[0][0])  # it is another sandbox
+        self.assertEqual(snapshots_after, snapshots_before)  # and no second snapshot yet
+        self.assert_nothing_is_left()
+
+    def test_a_sandbox_killed_in_the_first_step_starts_from_the_image(self):
+        """Before the first snapshot there is nothing to continue from. So the
+        new sandbox starts from the image, and step 1 runs again."""
+        started, block = self.from_a_step("started"), self.to_a_step("block")
+        seen = {}
+
+        def watcher():
+            started.next()  # step 1 runs in the first sandbox
+            seen["before"] = (self.snapshots(), self.live())
+            for info in self.Sandbox.list():
+                self.Sandbox.connect(info.id).kill()
+            started.next()  # step 1 runs again, in a new sandbox
+            seen["after"] = (self.snapshots(), self.live())
+            block.release()
+
+        self.watch(watcher)
+        out = self.run_steps([self.step(1, "echo go > " + started.path,
+                                        "cat " + block.path + " > /dev/null"),
+                              self.step(2)], timeout=600)
+        self.assertEqual(out.restarts, 1)
+        self.assertEqual([r.stdout for r in out.results], ["step 1\n", "step 2\n"])
+        self.assertEqual(self.steps_that_ran(), ["1", "1", "2"])
+        self.assertEqual(seen["before"][0], [])  # no snapshot of step 1 yet
+        self.assertEqual(seen["after"][0], [])
+        self.assertEqual([snap for _id, snap in seen["after"][1]], [""])  # from the image
+        self.assertNotEqual(seen["after"][1][0][0], seen["before"][1][0][0])  # another sandbox
+        self.assert_nothing_is_left()
+
+    def test_a_step_that_fails_for_itself_does_not_run_again(self):
+        """A command that ends with an exit code that is not 0 raises, with
+        the step and its result. The steps after it do not run."""
+        with self.assertRaises(boxfork.StepFailed) as raised:
+            self.run_steps([self.step(1), self.step(2, "exit 3"), self.step(3)], timeout=600)
+        failed = raised.exception
+        self.assertEqual((failed.step, failed.result.exit_code), (2, 3))
+        self.assertIn("step 2", str(failed))
+        self.assertEqual(failed.command, self.step(2, "exit 3"))
+        self.assertIsInstance(failed, CommandError)
+        # The helper deletes its snapshots, so these results are what is left
+        # of the steps that completed.
+        self.assertEqual([r.stdout for r in failed.completed], ["step 1\n"])
+        self.assertEqual(self.steps_that_ran(), ["1", "2"])
+        self.assert_nothing_is_left()
+
+    def test_it_stops_after_max_restarts(self):
+        """Each run of the step loses its sandbox. The error names the step and
+        the answer of the daemon for the last end.
+
+        The step runs one time in the first sandbox and one time in each new
+        one, and no more. A helper that starts one sandbox too many announces
+        a fourth run, which nothing kills, so the task completes and this test
+        fails because `TooManyRestarts` does not come.
+        """
+        started = self.from_a_step("started")
+
+        def watcher():
+            for _ in range(3):  # the first sandbox and the two new ones
+                started.next()
+                for info in self.Sandbox.list():
+                    self.Sandbox.connect(info.id).kill()
+
+        self.watch(watcher)
+        steps = [self.step(1), self.step(2, "echo go > " + started.path, "sleep 30"), self.step(3)]
+        with self.assertRaises(boxfork.TooManyRestarts) as raised:
+            self.run_steps(steps, max_restarts=2, timeout=600)
+        stopped = raised.exception
+        self.assertEqual((stopped.step, stopped.restarts), (2, 2))
+        self.assertEqual(stopped.command, steps[1])
+        self.assertIn("step 2", str(stopped))
+        self.assertIsInstance(stopped.reason, NotFound)
+        self.assertIn(stopped.reason.message, str(stopped))
+        self.assertEqual([r.stdout for r in stopped.completed], ["step 1\n"])
+        self.assertEqual(self.steps_that_ran(), ["1", "2", "2", "2"])
+        self.assert_nothing_is_left()
+
+    def test_a_container_that_stopped_on_its_own_is_an_end(self):
+        """The answers of gVisor for a container that stopped on its own: 500
+        `internal` for the command that ran, and 500 `internal` for each later
+        call on that sandbox. The helper starts a new sandbox from the last
+        snapshot."""
+        made, stopped, execs = [], set(), []
+
+        def answer(method, where, _body):
+            if (method, where) == ("POST", "/v1/sandboxes"):
+                made.append("sbx_%d" % (len(made) + 1))
+                return 201, a_sandbox(made[-1])
+            if (method, where) == ("GET", "/v1/snapshots"):
+                return 200, {"snapshots": []}  # the helper deleted its own before it asks
+            if method == "POST" and where.endswith("/exec"):
+                which = where.split("/")[3]
+                if which in stopped:
+                    return 500, an_error("internal", "container engine: container of %s is not running" % which)
+                execs.append(which)
+                if len(execs) == 2:  # the second step, in the first sandbox
+                    stopped.add(which)
+                    return 500, an_error("internal", "the command's connection to the sandbox was lost")
+                return 200, NO_OUTPUT
+            if method == "POST" and where.endswith("/snapshot"):
+                return 201, {"id": "snap_1", "sandbox_id": made[-1]}
+            if method == "DELETE":
+                return 200, {}
+            return 500, an_error("internal", "the test did not expect %s %s" % (method, where))
+
+        daemon = FakeDaemon(self, answer)
+        out = self.run_steps(["echo one", "echo two"], image="python:3.12", timeout=1234,
+                             metadata={"task": "t"}, url=daemon.url, api_key=SOME_KEY)
+        self.assertEqual((out.restarts, len(out.results)), (1, 2))
+        self.assertEqual(made, ["sbx_1", "sbx_2"])
+        # Each sandbox gets the options of the caller. The new one starts from
+        # the snapshot of the step that completed, in place of the image.
+        self.assertEqual(daemon.asked("POST", "/v1/sandboxes"),
+                         [{"image": "python:3.12", "timeout_seconds": 1234, "metadata": {"task": "t"}},
+                          {"snapshot": "snap_1", "timeout_seconds": 1234, "metadata": {"task": "t"}}])
+        # Nothing of the helper is left: the sandboxes and the snapshot go.
+        self.assertEqual(sorted(where for was, where, _b in daemon.heard if was == "DELETE"),
+                         ["/v1/sandboxes/sbx_1", "/v1/sandboxes/sbx_2", "/v1/snapshots/snap_1"])
+
+    def test_a_daemon_that_cannot_be_reached_is_not_an_end(self):
+        """No answer from the daemon says nothing about the sandbox. The helper
+        raises and starts no new sandbox."""
+        def answer(method, where, _body):
+            if (method, where) == ("POST", "/v1/sandboxes"):
+                return 201, a_sandbox("sbx_1")
+            if (method, where) == ("GET", "/v1/snapshots"):
+                return 200, {"snapshots": []}  # the task made none
+            if where.endswith("/exec"):
+                return None  # no answer at all
+            return 200, {}
+
+        daemon = FakeDaemon(self, answer)
+        with self.assertRaises(DaemonUnreachable):
+            self.run_steps(["echo one", "echo two"], url=daemon.url, api_key=SOME_KEY)
+        self.assertEqual(len(daemon.asked("POST", "/exec")), 1)  # one step, and no second try
+        self.assertEqual(len(daemon.asked("POST", "/v1/sandboxes")), 1)
+
+    def test_a_step_that_errors_while_its_sandbox_runs_is_not_run_again(self):
+        """The command of the step gets an error that could be an end, and the
+        sandbox answers the probe. So the error is about the command: it
+        reaches the caller, and the helper starts no new sandbox."""
+        def step(_which, n):
+            if n == 1:  # the command of step 1
+                return 500, an_error("internal", "the command could not start")
+            return 200, NO_OUTPUT  # the probe: the sandbox is there
+
+        daemon = self.scripted(step)
+        with self.assertRaises(APIError) as raised:
+            self.run_steps(["echo one", "echo two"], url=daemon.url, api_key=SOME_KEY)
+        self.assertEqual(raised.exception.code, "internal")
+        self.assertEqual(daemon.commands, ["sbx_1", "sbx_1"])  # the step and the probe
+        self.assertEqual(daemon.made, ["sbx_1"])  # and no new sandbox
+        self.assertEqual(self.deleted(daemon), ["/v1/sandboxes/sbx_1"])
+
+    def test_a_daemon_that_cannot_be_reached_in_the_probe_is_not_an_end(self):
+        """The probe gets no answer. No answer says nothing about the sandbox,
+        so the error of the step reaches the caller as it is."""
+        def step(_which, n):
+            if n == 1:
+                return 500, an_error("internal", "the command's connection to the sandbox was lost")
+            return None  # the probe gets no answer at all
+
+        daemon = self.scripted(step)
+        with self.assertRaises(APIError) as raised:
+            self.run_steps(["echo one"], url=daemon.url, api_key=SOME_KEY)
+        self.assertEqual(raised.exception.code, "internal")  # and not DaemonUnreachable
+        self.assertEqual(daemon.made, ["sbx_1"])
+
+    def test_an_end_while_the_files_of_the_first_step_are_saved(self):
+        """The sandbox ends while the helper saves the files of a step. Those
+        files are gone, so the step is not done. The helper starts a new
+        sandbox and runs that step again, and the new start counts.
+
+        Before the first snapshot there is nothing to continue from, so the
+        new sandbox starts from the image again.
+        """
+        def snapshot(which, n):
+            if n == 1:
+                return 404, an_error("sandbox_not_found", "no sandbox " + which)
+            return AS_USUAL
+
+        daemon = self.scripted(lambda _w, _n: AS_USUAL, snapshot=snapshot)
+        out = self.run_steps(["echo one", "echo two"], image="python:3.12",
+                             url=daemon.url, api_key=SOME_KEY)
+        self.assertEqual((out.restarts, len(out.results)), (1, 2))
+        self.assertEqual(daemon.commands, ["sbx_1", "sbx_2", "sbx_2"])  # step 1 two times
+        self.assertEqual(daemon.asked("POST", "/v1/sandboxes"),
+                         [{"image": "python:3.12"}, {"image": "python:3.12"}])
+        self.assertEqual(self.deleted(daemon),
+                         ["/v1/sandboxes/sbx_1", "/v1/sandboxes/sbx_2", "/v1/snapshots/snap_1"])
+
+    def test_an_end_while_the_files_of_a_later_step_are_saved(self):
+        """Step 2 ran and its files were not saved. The new sandbox comes from
+        the snapshot of step 1, which is the last one that the daemon has, and
+        step 2 runs again."""
+        def snapshot(which, n):
+            if n == 2:  # the files of step 2
+                return 404, an_error("sandbox_not_found", "no sandbox " + which)
+            return AS_USUAL
+
+        daemon = self.scripted(lambda _w, _n: AS_USUAL, snapshot=snapshot)
+        out = self.run_steps(["echo one", "echo two", "echo three"], image="python:3.12",
+                             url=daemon.url, api_key=SOME_KEY)
+        self.assertEqual((out.restarts, len(out.results)), (1, 3))
+        self.assertEqual(daemon.commands, ["sbx_1", "sbx_1", "sbx_2", "sbx_2"])
+        self.assertEqual(daemon.asked("POST", "/v1/sandboxes"),
+                         [{"image": "python:3.12"}, {"snapshot": "snap_1"}])
+
+    def test_a_cleanup_that_fails_after_a_task_that_completed_keeps_the_results(self):
+        """Every step ran, and each delete of the cleanup fails. The caller
+        gets a LeftBehind that holds what the task did and the ids of what
+        stays, so neither the work of the task nor the leak is lost."""
+        daemon = self.scripted(lambda _w, _n: AS_USUAL,
+                               delete=lambda _where, _n: (500, an_error("internal", "the engine said no")))
+        with self.assertRaises(boxfork.LeftBehind) as raised:
+            self.run_steps(["echo one", "echo two"], image="python:3.12",
+                           url=daemon.url, api_key=SOME_KEY)
+        left = raised.exception
+        self.assertEqual((left.result.restarts, len(left.result.results)), (0, 2))
+        self.assertEqual((left.sandboxes, left.snapshots), (("sbx_1",), ("snap_1",)))
+        self.assertEqual(left.mark, daemon.asked("POST", "/snapshot")[0]["metadata"])
+        self.assertEqual(left.reason.code, "internal")
+        self.assertIn("sbx_1", str(left))
+        self.assertIn("snap_1", str(left))
+
+    def test_a_cleanup_that_cannot_read_the_snapshots_says_so(self):
+        """The cleanup removes what it has, and then it cannot read the list of
+        the snapshots. A snapshot of a save whose answer was lost can stay, and
+        the helper cannot name it. So the error is not silent: the caller gets
+        a LeftBehind with the mark that finds such a snapshot."""
+        def answer(method, where, _body):
+            if (method, where) == ("POST", "/v1/sandboxes"):
+                return 201, a_sandbox("sbx_1")
+            if (method, where) == ("GET", "/v1/snapshots"):
+                return 503, an_error("unavailable", "the host is not available")
+            if where.endswith("/snapshot"):
+                return 201, {"id": "snap_1", "sandbox_id": "sbx_1"}
+            if where.endswith("/exec"):
+                return 200, NO_OUTPUT
+            return 200, {}
+
+        daemon = FakeDaemon(self, answer)
+        with self.assertRaises(boxfork.LeftBehind) as raised:
+            self.run_steps(["echo one", "echo two"], url=daemon.url, api_key=SOME_KEY)
+        left = raised.exception
+        self.assertEqual((left.sandboxes, left.snapshots), ((), ()))  # both went
+        self.assertEqual(left.reason.status, 503)
+        self.assertEqual(list(left.mark), ["boxfork.run_steps"])
+        self.assertEqual(len(left.result.results), 2)
+        self.assertIn("cannot say what stays", str(left))
+
+    def test_two_tasks_do_not_share_a_mark(self):
+        """Each task has a mark of its own, so the cleanup of one task deletes
+        no snapshot of another. With one mark for every task, the cleanup of a
+        task that ends deletes the newest snapshot of a task that still runs,
+        and that task cannot continue after its next end."""
+        daemon = self.scripted(lambda _w, _n: AS_USUAL)
+        for _ in range(2):
+            self.run_steps(["echo one", "echo two"], image="python:3.12",
+                           url=daemon.url, api_key=SOME_KEY)
+        marks = [body["metadata"]["boxfork.run_steps"] for body in daemon.asked("POST", "/snapshot")]
+        self.assertEqual(len(marks), 2)  # one save in each task
+        self.assertNotEqual(marks[0], marks[1])
+
+    def test_a_list_that_left_a_cluster_out_is_not_a_complete_list(self):
+        """A control service asks each cluster for its snapshots and names in
+        `unreachable` each cluster that did not answer. A snapshot of the task
+        can be on such a cluster, so the cleanup must not read that list as a
+        complete one. The caller gets a LeftBehind with the mark, which is how
+        it finds that snapshot when the cluster is back."""
+        daemon = self.scripted(lambda _w, _n: AS_USUAL, unreachable=["eu-west-1"])
+        with self.assertRaises(boxfork.LeftBehind) as raised:
+            self.run_steps(["echo one", "echo two"], image="python:3.12",
+                           url=daemon.url, api_key=SOME_KEY)
+        left = raised.exception
+        # It removed everything that it could see, and the task completed.
+        self.assertEqual((left.sandboxes, left.snapshots), ((), ()))
+        self.assertEqual(self.deleted(daemon), ["/v1/sandboxes/sbx_1", "/v1/snapshots/snap_1"])
+        self.assertEqual(len(left.result.results), 2)
+        self.assertEqual(list(left.mark), ["boxfork.run_steps"])
+        self.assertIn("eu-west-1", str(left))
+
+    def test_a_cleanup_that_fails_after_a_failure_says_what_stays(self):
+        """The daemon goes away in the middle of a step, and each delete of
+        the cleanup gets no answer either. The error of the task reaches the
+        caller, and a LeftBehind rides with it as its context and names what
+        stays. The guide says that a restart of the daemon does nothing to a
+        sandbox, so this is the case that will happen."""
+        daemon = self.scripted(lambda _w, n: AS_USUAL if n == 1 else None,
+                               delete=lambda _where, _n: None)
+        with self.assertRaises(DaemonUnreachable) as raised:
+            self.run_steps(["echo one", "echo two"], image="python:3.12",
+                           url=daemon.url, api_key=SOME_KEY)
+        left = raised.exception.__context__
+        self.assertIsInstance(left, boxfork.LeftBehind)
+        self.assertEqual((left.sandboxes, left.snapshots), (("sbx_1",), ("snap_1",)))
+        self.assertIsNone(left.result)  # the task did not complete
+        self.assertIn("snap_1", str(left))
+        # The daemon raises DaemonUnreachable with no context of its own, so
+        # the traceback must be told to show this one.
+        self.assertFalse(raised.exception.__suppress_context__)
+
+    def test_a_snapshot_that_the_helper_never_heard_of_goes_with_its_mark(self):
+        """The daemon writes a snapshot down before it saves the files, and it
+        finishes the save although its caller hung up. So an answer that is
+        lost leaves a snapshot whose id the helper never learns.
+
+        Each snapshot of a task carries a mark with the id of that task. The
+        cleanup deletes each snapshot that carries the mark of this task, by
+        id or not, and it leaves the snapshot of another task.
+        """
+        other = {"id": "snap_of_another_task", "sandbox_id": "sbx_elsewhere",
+                 "metadata": {"boxfork.run_steps": "another task"}}
+        daemon = self.scripted(lambda _w, _n: AS_USUAL, others=[other],
+                               snapshot=lambda _which, n: None if n == 1 else AS_USUAL)
+        with self.assertRaises(DaemonUnreachable):
+            self.run_steps(["echo one", "echo two"], image="python:3.12",
+                           url=daemon.url, api_key=SOME_KEY)
+        mark = daemon.asked("POST", "/snapshot")[0]["metadata"]
+        self.assertEqual(list(mark), ["boxfork.run_steps"])
+        self.assertEqual(daemon.snaps[0]["metadata"], mark)  # the daemon kept it
+        self.assertEqual(self.deleted(daemon), ["/v1/sandboxes/sbx_1", "/v1/snapshots/snap_1"])
+
+    def test_a_task_that_may_start_no_new_sandbox_says_so(self):
+        """With `max_restarts=0` the first end stops the task. The message
+        says that, and not that the sandbox 'ended again after 0 new ones'."""
+        daemon = self.scripted(lambda which, _n: (404, an_error("sandbox_not_found", "no sandbox " + which)))
+        with self.assertRaises(boxfork.TooManyRestarts) as raised:
+            self.run_steps(["echo one"], max_restarts=0, url=daemon.url, api_key=SOME_KEY)
+        stopped = raised.exception
+        self.assertEqual((stopped.step, stopped.restarts, stopped.completed), (1, 0, ()))
+        self.assertIn("max_restarts is 0", str(stopped))
+        self.assertNotIn("after 0 new ones", str(stopped))
+        self.assertEqual(daemon.made, ["sbx_1"])
+
+    def test_an_option_that_can_be_read_one_time_reaches_each_sandbox(self):
+        """`volumes` takes any iterable, and a generator can be read one time.
+        So the helper reads the options one time at the start, and each new
+        sandbox gets the volumes of the caller too."""
+        def step(which, n):
+            if n == 1:  # the first step loses its sandbox
+                return 404, an_error("sandbox_not_found", "no sandbox " + which)
+            return AS_USUAL
+
+        daemon = self.scripted(step)
+        out = self.run_steps(["echo one"], image="python:3.12",
+                             volumes=(Mount(name="data", path="/data") for _ in range(1)),
+                             url=daemon.url, api_key=SOME_KEY)
+        self.assertEqual(out.restarts, 1)
+        mounted = [{"name": "data", "path": "/data", "read_only": False}]
+        self.assertEqual(daemon.asked("POST", "/v1/sandboxes"),
+                         [{"image": "python:3.12", "volumes": mounted},
+                          {"image": "python:3.12", "volumes": mounted}])
+
+    def test_an_error_that_is_not_about_the_sandbox_reaches_the_caller(self):
+        """The command of the step and the probe both get an answer that is
+        about something else than this sandbox. The helper raises it and
+        starts no new sandbox: a new one would get the same answer.
+
+        401 is about the key. A control service answers 502 or 503
+        `cluster_unavailable` when it cannot reach the cluster of the sandbox,
+        and asks for the call again when the cluster is back. That says as
+        little about the sandbox as no answer at all.
+        """
+        for status, code, kind in ((401, "unauthorized", Unauthorized),
+                                   (503, "cluster_unavailable", APIError),
+                                   (502, "cluster_unavailable", APIError)):
+            with self.subTest(status=status, code=code):
+                def step(_which, n, status=status, code=code):
+                    if n == 1:
+                        return AS_USUAL
+                    return status, an_error(code, "the answer of this test")
+
+                daemon = self.scripted(step)
+                with self.assertRaises(kind) as raised:
+                    self.run_steps(["echo one", "echo two"], url=daemon.url, api_key=SOME_KEY)
+                self.assertEqual((raised.exception.status, raised.exception.code), (status, code))
+                self.assertEqual(daemon.made, ["sbx_1"])
+                self.assertEqual(self.deleted(daemon),
+                                 ["/v1/sandboxes/sbx_1", "/v1/snapshots/snap_1"])
+
+    def test_a_sandbox_that_somebody_paused_is_not_an_end(self):
+        """A paused sandbox answers 409 `sandbox_paused` for the command of the
+        step and for the probe. The sandbox is there and it holds the files of
+        the task, so that answer is not an end. The helper starts no new
+        sandbox and the error reaches the caller."""
+        def step(_which, n):
+            if n == 1:
+                return 200, NO_OUTPUT
+            return 409, an_error("sandbox_paused", "the sandbox is paused; resume it first")
+
+        daemon = self.scripted(step)
+        with self.assertRaises(APIError) as raised:
+            self.run_steps(["echo one", "echo two"], url=daemon.url, api_key=SOME_KEY)
+        self.assertEqual(raised.exception.code, "sandbox_paused")
+        self.assertEqual(daemon.made, ["sbx_1"])
+
+    def test_the_snapshot_of_the_caller_is_not_deleted(self):
+        """A task that starts from a snapshot of the caller continues from it
+        while it has no snapshot of its own, and never deletes it."""
+        def step(which, n):
+            if n == 1:  # the first step loses its sandbox
+                return 404, an_error("sandbox_not_found", "no sandbox " + which)
+            return 200, NO_OUTPUT
+
+        daemon = self.scripted(step)
+        out = self.run_steps(["echo one", "echo two"], snapshot="snap_caller",
+                             url=daemon.url, api_key=SOME_KEY)
+        self.assertEqual(out.restarts, 1)
+        self.assertEqual(daemon.asked("POST", "/v1/sandboxes"),
+                         [{"snapshot": "snap_caller"}, {"snapshot": "snap_caller"}])
+        self.assertEqual(self.deleted(daemon),
+                         ["/v1/sandboxes/sbx_1", "/v1/sandboxes/sbx_2", "/v1/snapshots/snap_1"])
+
+    def test_a_second_end_starts_from_the_newest_snapshot(self):
+        """Two ends, with a step that completed between them. The second new
+        sandbox comes from the snapshot of that step."""
+        def step(which, n):
+            if n in (2, 4):  # step 2 in the first sandbox, step 3 in the second
+                return 404, an_error("sandbox_not_found", "no sandbox " + which)
+            return 200, NO_OUTPUT
+
+        daemon = self.scripted(step)
+        out = self.run_steps(["echo one", "echo two", "echo three"], image="python:3.12",
+                             url=daemon.url, api_key=SOME_KEY)
+        self.assertEqual((out.restarts, len(out.results)), (2, 3))
+        self.assertEqual(daemon.asked("POST", "/v1/sandboxes"),
+                         [{"image": "python:3.12"}, {"snapshot": "snap_1"}, {"snapshot": "snap_2"}])
+        self.assertEqual(self.deleted(daemon),
+                         ["/v1/sandboxes/sbx_1", "/v1/sandboxes/sbx_2", "/v1/sandboxes/sbx_3",
+                          "/v1/snapshots/snap_1", "/v1/snapshots/snap_2"])
+
+    def test_the_sandbox_that_ended_goes_before_the_next_one_starts(self):
+        """The daemon refuses to delete a snapshot while a sandbox that came
+        from it exists. So the helper kills the sandbox that ended first, and
+        the new sandbox starts after that."""
+        def step(which, n):
+            if n == 2:  # step 2 loses its sandbox
+                return 404, an_error("sandbox_not_found", "no sandbox " + which)
+            return 200, NO_OUTPUT
+
+        daemon = self.scripted(step)
+        out = self.run_steps(["echo one", "echo two"], image="python:3.12",
+                             url=daemon.url, api_key=SOME_KEY)
+        self.assertEqual(out.restarts, 1)
+        self.assertEqual(self.calls(daemon), [
+            ("POST", "/v1/sandboxes"),
+            ("POST", "/v1/sandboxes/sbx_1/exec"),      # step 1
+            ("POST", "/v1/sandboxes/sbx_1/snapshot"),
+            ("POST", "/v1/sandboxes/sbx_1/exec"),      # step 2, and the sandbox is gone
+            ("DELETE", "/v1/sandboxes/sbx_1"),         # the sandbox that ended goes first
+            ("POST", "/v1/sandboxes"),                 # and then the new one starts
+            ("POST", "/v1/sandboxes/sbx_2/exec"),      # step 2 again
+            ("DELETE", "/v1/sandboxes/sbx_2"),
+            ("DELETE", "/v1/snapshots/snap_1"),
+            ("GET", "/v1/snapshots"),                  # and a look for one whose answer was lost
+        ])
+
+    def test_the_steps_must_be_a_list_of_commands(self):
+        for steps, why in [("echo one", "one string"), ([], "no step")]:
+            with self.assertRaises(ValueError, msg=why):
+                self.run_steps(steps)
+        with self.assertRaises(ValueError):
+            self.run_steps(["echo one"], max_restarts=-1)
+        self.assert_nothing_is_left()
+
+
+class TestRunStepsInterrupted(RunStepsBase):
+    """An interrupt of the program that waits for a step. The async client has
+    the same test with a cancel, in test_async.py."""
+
+    def setUp(self):
+        super().setUp()
+        # The test sends a real SIGINT, so it needs the handler of Python,
+        # which raises KeyboardInterrupt. `unittest -c` puts a handler of its
+        # own there, and that one only asks the run to stop after the test.
+        old = signal.signal(signal.SIGINT, signal.default_int_handler)
+        self.addCleanup(signal.signal, signal.SIGINT, old)
+
+    def test_an_interrupt_leaves_no_sandbox_and_no_snapshot(self):
+        started = self.from_a_step("started")
+
+        def watcher():
+            started.next()  # step 2 runs now
+            os.kill(os.getpid(), signal.SIGINT)  # what Ctrl-C does
+
+        self.watch(watcher)
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_steps([self.step(1), self.step(2, "echo go > " + started.path, "sleep 30"), self.step(3)],
+                           timeout=600)
+        self.assertEqual(self.steps_that_ran(), ["1", "2"])
+        self.assert_nothing_is_left()
 
 
 class TestToolkit(Base):
@@ -2304,8 +3159,8 @@ class TestTransport(Base):
 
 
 #: The classes that run against both clients.
-CONTRACT = [TestCommands, TestFiles, TestLifecycle, TestReset, TestTheKeyGoesNowhereElse, TestBytesAndModes,
-            TestPorts, TestTransport]
+CONTRACT = [TestCommands, TestFiles, TestLifecycle, TestReset, TestRunSteps, TestTheKeyGoesNowhereElse,
+            TestBytesAndModes, TestPorts, TestTransport]
 for _cls in CONTRACT:
     globals()[_cls.__name__ + "Async"] = type(_cls.__name__ + "Async", (_cls,), {"client": "async"})
 del _cls  # else the loader finds the last class a second time under this name
