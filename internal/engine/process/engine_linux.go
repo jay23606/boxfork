@@ -117,6 +117,9 @@ func New(cfg Config) (engine.Engine, error) {
 		// that is gone: that is where the user and the folder go.
 		cfg.Log.Info("a sandbox of an earlier daemon is no longer running", "sandbox", b.Name, "user", b.UID)
 	}
+	if err := e.sweep(); err != nil {
+		return nil, err
+	}
 	if err := becomeSubreaper(); err != nil {
 		// Without it the processes a sandbox leaves running are given to
 		// the first process of the container, which may not collect them,
@@ -132,6 +135,51 @@ func New(cfg Config) (engine.Engine, error) {
 
 // Facts says what the kernel of this machine enforces.
 func (e *Engine) Facts() Facts { return e.facts }
+
+// sweep deletes the folders under the engine's own that no record names.
+// One is left behind by a daemon that was killed while it was making a
+// sandbox: the folder and the user are made before the record is written,
+// so a daemon that never wrote it has nobody to delete them. Nothing of
+// the sandbox ran, because its first process is started after the record
+// is written.
+//
+// It runs at the start of the daemon, where no sandbox of this daemon
+// exists yet, so a folder the records do not name is nobody's.
+func (e *Engine) sweep() error {
+	entries, err := os.ReadDir(filepath.Join(string(e.root), fsDir))
+	if err != nil {
+		return err
+	}
+	known := make(map[string]bool, len(e.boxes))
+	for id := range e.boxes {
+		known[id] = true
+	}
+	for _, entry := range entries {
+		if known[entry.Name()] {
+			continue
+		}
+		dir := e.root.fsPath(entry.Name())
+		uid := -1
+		if st, err := os.Stat(dir); err == nil {
+			if sys, ok := st.Sys().(*syscall.Stat_t); ok {
+				uid = int(sys.Uid)
+			}
+		}
+		e.cfg.Log.Warn("deleting the folder of a sandbox that was never recorded; a daemon was killed while it was being made", "folder", dir, "user", uid)
+		if uid > 0 {
+			if err := killUser(uid, 30*time.Second, tick); err != nil {
+				return fmt.Errorf("ending the processes left over from a sandbox that was never recorded: %w", err)
+			}
+			if err := delUser(userName(uid)); err != nil {
+				e.cfg.Log.Warn("could not take back the user of a sandbox that was never recorded", "user", uid, "error", err)
+			}
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			return fmt.Errorf("deleting the folder of a sandbox that was never recorded: %w", err)
+		}
+	}
+	return nil
+}
 
 // Close ends the engine's own work. The sandboxes keep running.
 func (e *Engine) Close() error {
