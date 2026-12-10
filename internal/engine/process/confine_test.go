@@ -1,0 +1,185 @@
+package process
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"boxfork/internal/engine"
+	"boxfork/internal/guest"
+)
+
+func box() *Box {
+	return &Box{
+		ID: "abc", Name: "boxfork-sbx_1", Dir: "/var/lib/boxfork/process/sandboxes/abc",
+		UID: 500001, GID: 500001, User: "boxfork500001",
+		PortLo: 20032, PortHi: 20063, Network: true,
+	}
+}
+
+func envOf(t *testing.T, env []string, name string) string {
+	t.Helper()
+	for _, e := range env {
+		if k, v, _ := strings.Cut(e, "="); k == name {
+			return v
+		}
+	}
+	t.Fatalf("the sandbox was given no %s; it has %v", name, env)
+	return ""
+}
+
+func TestBaseEnvTellsTheSandboxItsPorts(t *testing.T) {
+	env := box().baseEnv()
+	if got := envOf(t, env, EnvPort); got != "20032" {
+		t.Fatalf("%s is %q, want the first port of the range", EnvPort, got)
+	}
+	if got := envOf(t, env, EnvPortMin); got != "20032" {
+		t.Fatalf("%s is %q", EnvPortMin, got)
+	}
+	if got := envOf(t, env, EnvPortMax); got != "20063" {
+		t.Fatalf("%s is %q", EnvPortMax, got)
+	}
+}
+
+func TestBaseEnvPutsTheSandboxInItsFolder(t *testing.T) {
+	b := box()
+	env := b.baseEnv()
+	if got := envOf(t, env, "HOME"); got != b.Dir {
+		t.Fatalf("HOME is %q, want the sandbox's folder %q", got, b.Dir)
+	}
+	// Nothing may write to the machine's /tmp, which every sandbox would
+	// share, so the sandbox is pointed at one of its own.
+	if got := envOf(t, env, "TMPDIR"); got != b.Dir+"/.tmp" {
+		t.Fatalf("TMPDIR is %q, want a folder inside the sandbox's own", got)
+	}
+}
+
+func TestBaseEnvKeepsTheSandboxFromMovingItself(t *testing.T) {
+	b := box()
+	b.Env = map[string]string{"HOME": "/root", "TMPDIR": "/tmp", EnvPort: "443", "LANG": "C"}
+	env := b.baseEnv()
+	if got := envOf(t, env, "HOME"); got != b.Dir {
+		t.Fatalf("a create request moved HOME to %q", got)
+	}
+	if got := envOf(t, env, "TMPDIR"); got != b.tmpDir() {
+		t.Fatalf("a create request moved TMPDIR to %q", got)
+	}
+	if got := envOf(t, env, EnvPort); got != "20032" {
+		t.Fatalf("a create request said the sandbox's port is %q", got)
+	}
+	// What it may set, it sets.
+	if got := envOf(t, env, "LANG"); got != "C" {
+		t.Fatalf("LANG is %q, want what the create request asked for", got)
+	}
+}
+
+func TestConfineWritesOnlyItsOwnFolderAndItsWritableVolumes(t *testing.T) {
+	b := box()
+	b.Mounts = []engine.Mount{{Volume: "models", Path: "/models", ReadOnly: true}, {Volume: "work", Path: "/work"}}
+	spec := b.confine(nil, false)
+	want := []string{b.Dir, "/work"}
+	if !slices.Equal(spec.Write, want) {
+		t.Fatalf("the sandbox may write %v, want %v", spec.Write, want)
+	}
+	// Read-only everywhere else, so that a write outside is refused.
+	if !slices.Equal(spec.Read, []string{"/"}) {
+		t.Fatalf("the sandbox may read %v, want the whole machine", spec.Read)
+	}
+	if slices.Contains(spec.Write, "/models") {
+		t.Fatal("a read-only volume is among the paths the sandbox may write")
+	}
+	if slices.Contains(spec.Devices, "/dev/shm") {
+		t.Fatal("/dev/shm is writable, which is one directory for every sandbox")
+	}
+}
+
+func TestConfineHoldsASandboxToItsOwnPorts(t *testing.T) {
+	b := box()
+	spec := b.confine(nil, false)
+	if !slices.Equal(spec.Bind, []guest.PortRange{{Lo: 20032, Hi: 20063}}) {
+		t.Fatalf("the sandbox may listen on %v, want its own range", spec.Bind)
+	}
+	// With a network it reaches what this container reaches, so the ports
+	// it connects to are not held to a range.
+	if !spec.AnyPort || len(spec.Connect) != 0 {
+		t.Fatalf("a sandbox with a network is held to ports %v (any: %v)", spec.Connect, spec.AnyPort)
+	}
+}
+
+func TestConfineWithoutANetworkKeepsOnlyItsOwnLoopback(t *testing.T) {
+	b := box()
+	b.Network = false
+	spec := b.confine(nil, false)
+	if spec.AnyPort {
+		t.Fatal("a sandbox with no network may connect to every port")
+	}
+	if !slices.Equal(spec.Connect, []guest.PortRange{{Lo: 20032, Hi: 20063}}) {
+		t.Fatalf("a sandbox with no network may connect to %v, want its own range", spec.Connect)
+	}
+}
+
+func TestConfineBridgeReachesOnlyTheSandboxsOwnPorts(t *testing.T) {
+	b := box()
+	spec := b.confineBridge(nil)
+	if len(spec.Bind) != 0 {
+		t.Fatalf("a port bridge may listen on %v; it listens on nothing", spec.Bind)
+	}
+	if spec.AnyPort {
+		t.Fatal("a port bridge may connect to every port, so it would reach another sandbox")
+	}
+	if !slices.Equal(spec.Connect, []guest.PortRange{{Lo: 20032, Hi: 20063}}) {
+		t.Fatalf("a port bridge may connect to %v, want the sandbox's own range", spec.Connect)
+	}
+}
+
+func TestConfineOnlyTheFirstProcessCollectsOrphans(t *testing.T) {
+	b := box()
+	if !b.confine(nil, true).Subreaper {
+		t.Fatal("the sandbox's first process does not collect its orphaned processes")
+	}
+	if b.confine(nil, false).Subreaper {
+		t.Fatal("a later process of the sandbox collects orphaned processes")
+	}
+}
+
+func TestCheckBridgeRefusesAPortOfAnotherSandbox(t *testing.T) {
+	b := box()
+	for _, port := range []int{1, 80, 20031, 20064, 65535} {
+		err := b.checkBridge(port)
+		if err == nil {
+			t.Fatalf("a bridge to port %d, which is not the sandbox's, was allowed", port)
+		}
+		if !strings.Contains(err.Error(), EnvPortMin) {
+			t.Fatalf("the refusal does not say how a sandbox learns its ports: %v", err)
+		}
+	}
+	for _, port := range []int{20032, 20050, 20063} {
+		if err := b.checkBridge(port); err != nil {
+			t.Fatalf("a bridge to the sandbox's own port %d was refused: %v", port, err)
+		}
+	}
+}
+
+func TestBridgePortReadsTheHelpersCommandLine(t *testing.T) {
+	if port, ok := bridgePort([]string{guest.Path, "bridge", "20040"}); !ok || port != 20040 {
+		t.Fatalf("the bridge's port came out as %d, %v", port, ok)
+	}
+	for _, argv := range [][]string{
+		{guest.Path, "run"},
+		{guest.Path, "bridge"},
+		{guest.Path, "bridge", "no"},
+		{"/bin/sh", "bridge", "80"},
+	} {
+		if _, ok := bridgePort(argv); ok {
+			t.Fatalf("%v was read as a port bridge", argv)
+		}
+	}
+}
+
+func TestMergeEnvLetsOneCommandReplaceAnEntry(t *testing.T) {
+	got := mergeEnv([]string{"A=1", "B=2"}, []string{"B=3", "C=4"})
+	want := []string{"A=1", "B=3", "C=4"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("the environment is %v, want %v", got, want)
+	}
+}

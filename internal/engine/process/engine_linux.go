@@ -1,0 +1,721 @@
+//go:build linux && (amd64 || arm64)
+
+package process
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"boxfork/internal/engine"
+	"boxfork/internal/guest"
+)
+
+// Config is how an Engine is set up.
+type Config struct {
+	// Root is the engine's own folder: the sandboxes' folders, their
+	// records, the snapshots and the volumes. It must outlive the daemon,
+	// because it is where a restarted daemon finds its sandboxes again.
+	Root string
+	// Image is the one image a sandbox may name. A sandbox of this engine
+	// uses the programs of the container the daemon runs in, so there is no
+	// image to start from and no other to accept.
+	Image string
+	// MaxProcs is the most processes one sandbox's user may have at once,
+	// and MaxFiles the most open files one of its processes may have.
+	MaxProcs int
+	MaxFiles int
+	Log      *slog.Logger
+	// Now is the clock; tests replace it.
+	Now func() time.Time
+}
+
+// Engine runs sandboxes as plain processes of this container. It
+// implements engine.Engine.
+type Engine struct {
+	cfg   Config
+	root  root
+	facts Facts
+
+	mu sync.Mutex
+	// boxes is every sandbox this engine has, by its identifier. The
+	// records on disk are what a later daemon reads; this is the same thing
+	// while the daemon runs.
+	boxes map[string]*Box
+	// uidLo and uidHi are the users this machine lets the engine give out.
+	uidLo, uidHi int
+	// own are the processes this engine started, so that the ones it did
+	// not start are told from them when the strays are collected.
+	own map[int]bool
+
+	// stopReaper ends the collecting of stray processes.
+	stopReaper func()
+}
+
+var _ engine.Engine = (*Engine)(nil)
+var _ engine.Killer = (*Engine)(nil)
+
+// New makes the engine and finds the sandboxes of an earlier daemon again.
+// It refuses, and says what is missing, where this machine cannot keep
+// sandboxes apart this way.
+func New(cfg Config) (engine.Engine, error) {
+	if cfg.Root == "" {
+		return nil, errors.New("the process isolation mode needs a folder of its own")
+	}
+	if cfg.Log == nil {
+		cfg.Log = slog.New(slog.DiscardHandler)
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	facts, err := check()
+	if err != nil {
+		return nil, err
+	}
+	m, err := uidMap()
+	if err != nil {
+		return nil, err
+	}
+	lo, hi, err := uidWindow(m)
+	if err != nil {
+		return nil, err
+	}
+	e := &Engine{cfg: cfg, root: root(cfg.Root), facts: facts, boxes: map[string]*Box{}, uidLo: lo, uidHi: hi, own: map[int]bool{}}
+	if err := e.root.dirs(); err != nil {
+		return nil, fmt.Errorf("making the folder of the process isolation mode: %w", err)
+	}
+	opened, err := e.root.openWay()
+	if err != nil {
+		return nil, err
+	}
+	if len(opened) > 0 {
+		cfg.Log.Info("these directories now let anyone walk through them, which a sandbox needs to reach its own folder; what is in them is still root's alone", "directories", strings.Join(opened, " "))
+	}
+	saved, err := e.root.load()
+	if err != nil {
+		return nil, err
+	}
+	for _, b := range saved {
+		e.boxes[b.ID] = b
+		if b.alive() {
+			cfg.Log.Info("found a sandbox of an earlier daemon still running", "sandbox", b.Name, "user", b.UID, "pid", b.PID)
+			continue
+		}
+		// Its first process is gone. The record is kept until the daemon
+		// asks for the sandbox to be removed, as it does for a container
+		// that is gone: that is where the user and the folder go.
+		cfg.Log.Info("a sandbox of an earlier daemon is no longer running", "sandbox", b.Name, "user", b.UID)
+	}
+	if err := becomeSubreaper(); err != nil {
+		// Without it the processes a sandbox leaves running are given to
+		// the first process of the container, which may not collect them,
+		// and each one then counts against its sandbox's limit of
+		// processes for as long as the container lives.
+		cfg.Log.Warn("this kernel will not give this daemon the processes of a sandbox that lose their parent, so they are collected by the first process of this container; run the daemon as that process, or under one that collects them", "error", err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	e.stopReaper = stop
+	go e.reap(ctx)
+	return e, nil
+}
+
+// Facts says what the kernel of this machine enforces.
+func (e *Engine) Facts() Facts { return e.facts }
+
+// Close ends the engine's own work. The sandboxes keep running.
+func (e *Engine) Close() error {
+	if e.stopReaper != nil {
+		e.stopReaper()
+	}
+	return nil
+}
+
+// reapEvery is how often the strays are collected.
+const reapEvery = 2 * time.Second
+
+// reap collects the processes of sandboxes that lost their parent and were
+// given to this daemon, which happens where the daemon is the first
+// process of its container. Without it such a process would wait to be
+// collected for as long as the daemon runs, and count against the
+// sandbox's limit of processes.
+func (e *Engine) reap(ctx context.Context) {
+	t := time.NewTicker(reapEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			reapStrays(func(pid int) bool {
+				e.mu.Lock()
+				defer e.mu.Unlock()
+				return e.own[pid]
+			})
+		}
+	}
+}
+
+func (e *Engine) Info(context.Context) (engine.Info, error) {
+	name, err := os.Hostname()
+	if err != nil {
+		name = "unknown"
+	}
+	return engine.Info{
+		Product: Product, Name: name, Version: e.facts.Kernel,
+		Arch: machineArch(), OS: "linux",
+		Runtimes: []string{Runtime}, DefaultRuntime: Runtime,
+	}, nil
+}
+
+// CheckSnapshots says why a snapshot would not hold what a sandbox wrote.
+// It never does: a snapshot of this engine is a copy of the sandbox's
+// folder, which the daemon makes itself. So the daemon does not have to
+// try it with a pair of trial sandboxes at every start.
+func (e *Engine) CheckSnapshots() string { return "" }
+
+// EnsureImage answers for the one image a sandbox may name, and for the
+// snapshots this engine has taken. It never fetches anything: a sandbox
+// uses the programs of the container the daemon runs in.
+func (e *Engine) EnsureImage(ctx context.Context, ref string) (engine.Image, error) {
+	return e.LocalImage(ctx, ref)
+}
+
+func (e *Engine) LocalImage(_ context.Context, ref string) (engine.Image, error) {
+	img := engine.Image{ID: "process:" + ref, Arch: machineArch(), OS: "linux"}
+	if ref == e.cfg.Image {
+		return img, nil
+	}
+	if st, err := os.Stat(e.root.imagePath(ref)); err == nil && st.IsDir() {
+		return img, nil
+	}
+	// Not ErrNotFound: an image this mode does not have is not an image
+	// that could be fetched, and the caller is told why rather than being
+	// sent to look for it.
+	return engine.Image{}, fmt.Errorf("%w: a sandbox of the process isolation mode has no image of its own. It runs the programs of the container the daemon runs in, so the only image it takes is %q, and %q cannot be given to it. Put what a sandbox needs in the container the daemon runs in", engine.ErrUnsupported, e.cfg.Image, ref)
+}
+
+// EnsureNetwork reports that this engine keeps no sandbox from another on
+// the network. There is one network for all of them: the container's own.
+func (e *Engine) EnsureNetwork(context.Context, string) (bool, error) { return false, nil }
+
+// NetworkSubnets names no address range. The sandboxes are on the
+// container's own network, whose range is not this daemon's to speak for.
+func (e *Engine) NetworkSubnets(context.Context, string) ([]string, error) { return nil, nil }
+
+func (e *Engine) Create(_ context.Context, spec engine.CreateSpec) (string, error) {
+	if _, err := e.LocalImage(context.Background(), spec.Image); err != nil {
+		return "", err
+	}
+	if spec.Network == "none" && !e.facts.Ports {
+		// A sandbox of this mode has the container's own network. What
+		// keeps the network from it is Landlock, which refuses the TCP
+		// ports it was not given; a kernel that does not hold a process to
+		// its ports cannot do it at all, and a sandbox must not be handed
+		// over with a network it asked not to have.
+		return "", fmt.Errorf("%w: a sandbox with its network off cannot be made on this kernel. In the process isolation mode a sandbox is on this container's own network, and what keeps it off the network is Landlock refusing every TCP port but the sandbox's own; this kernel takes those rules and holds nothing to them (Landlock ABI %d). Create the sandbox with its network on, or run the daemon on a kernel whose Landlock governs ports", engine.ErrUnsupported, e.facts.LandlockABI)
+	}
+	e.mu.Lock()
+	for _, b := range e.boxes {
+		if b.Name == spec.Name {
+			return "", fmt.Errorf("a sandbox named %q is already here", spec.Name)
+		}
+	}
+	boxes := e.list()
+	uid, err := nextUID(e.uidLo, e.uidHi, boxes, userBusy)
+	if err != nil {
+		e.mu.Unlock()
+		return "", err
+	}
+	lo, hi, err := nextPorts(boxes)
+	if err != nil {
+		e.mu.Unlock()
+		return "", err
+	}
+	b := &Box{
+		ID: newID(), Name: spec.Name, Image: spec.Image, Labels: spec.Labels,
+		UID: uid, GID: uid, User: userName(uid), PortLo: lo, PortHi: hi,
+		Network: spec.Network != "none", Env: spec.Env, Mounts: spec.Mounts,
+		MaxProcs: e.cfg.MaxProcs, MaxFiles: e.cfg.MaxFiles,
+	}
+	if spec.PidsLimit > 0 {
+		b.MaxProcs = int(spec.PidsLimit)
+	}
+	if spec.GPU != nil {
+		b.GPUs = spec.GPU.DeviceIDs
+	}
+	b.Dir = e.root.fsPath(b.ID)
+	// Put in the list before anything is made, so that no other create
+	// takes the same user or the same ports.
+	e.boxes[b.ID] = b
+	e.mu.Unlock()
+
+	if err := e.make(b); err != nil {
+		e.mu.Lock()
+		delete(e.boxes, b.ID)
+		e.mu.Unlock()
+		e.unmake(b)
+		return "", err
+	}
+	if err := e.root.save(b); err != nil {
+		e.mu.Lock()
+		delete(e.boxes, b.ID)
+		e.mu.Unlock()
+		e.unmake(b)
+		return "", fmt.Errorf("recording the sandbox: %w", err)
+	}
+	return b.ID, nil
+}
+
+// userName is what a sandbox's user is called in the machine's own lists.
+func userName(uid int) string { return fmt.Sprintf("boxfork%d", uid) }
+
+// make gives a box its user, its folder and its volumes.
+func (e *Engine) make(b *Box) error {
+	if err := addUser(b.User, b.UID, b.GID, b.Dir); err != nil {
+		// A container whose lists cannot be written still runs sandboxes:
+		// the kernel takes a number, not a name. Only a program that asks
+		// the machine who it is goes without an answer.
+		e.cfg.Log.Warn("a sandbox's user is not in this container's list of users, so a program that asks who it is gets no answer", "sandbox", b.Name, "error", err)
+	}
+	// Nobody but the sandbox may enter its folder, and nothing of the
+	// machine's may be written through it.
+	if err := os.MkdirAll(b.Dir, 0o700); err != nil {
+		return fmt.Errorf("making the sandbox's folder: %w", err)
+	}
+	if b.Image != e.cfg.Image {
+		// Made from a snapshot: the snapshot is a copy of a folder, and
+		// this is the copy back.
+		if err := copyTree(e.root.imagePath(b.Image), b.Dir, b.UID, b.GID); err != nil {
+			return fmt.Errorf("copying the saved files into the sandbox's folder: %w", err)
+		}
+	}
+	// Nothing may write to the machine's /tmp, which every sandbox would
+	// share, so each sandbox is given one of its own and told about it.
+	if err := os.MkdirAll(b.tmpDir(), 0o700); err != nil {
+		return fmt.Errorf("making the sandbox's folder for temporary files: %w", err)
+	}
+	if err := chownTree(b.Dir, b.UID, b.GID); err != nil {
+		return fmt.Errorf("giving the sandbox its folder: %w", err)
+	}
+	if err := os.Chmod(b.Dir, 0o700); err != nil {
+		return err
+	}
+	for _, m := range b.Mounts {
+		if err := e.mount(m); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// unmake takes back what make gave, for a box that is not to be used. It
+// reports nothing: it is the second half of a failure that is already
+// being reported.
+func (e *Engine) unmake(b *Box) {
+	if err := killUser(b.UID, 10*time.Second, tick); err != nil {
+		e.cfg.Log.Error("could not end the processes of a sandbox that was not made", "sandbox", b.Name, "error", err)
+		return
+	}
+	if err := os.RemoveAll(b.Dir); err != nil {
+		e.cfg.Log.Error("could not delete the folder of a sandbox that was not made", "sandbox", b.Name, "error", err)
+	}
+	if err := delUser(b.User); err != nil {
+		e.cfg.Log.Warn("could not take back the user of a sandbox that was not made", "sandbox", b.Name, "error", err)
+	}
+	e.root.forget(b.ID)
+}
+
+func tick() <-chan time.Time { return time.After(20 * time.Millisecond) }
+
+// mount makes a volume reachable at the path a sandbox asked for. There is
+// one filesystem and no way to mount anything in it, so the path is a link
+// to the volume's folder, and every sandbox that mounts that volume at
+// that path reaches the same folder. Landlock decides which of them may
+// write there, not the folder's own permissions.
+func (e *Engine) mount(m engine.Mount) error {
+	vol := e.root.volumePath(m.Volume)
+	if st, err := os.Stat(vol); err != nil || !st.IsDir() {
+		return fmt.Errorf("mounting %s: volume %q does not exist", m.Path, m.Volume)
+	}
+	// Open permissions, and a sticky bit so that one sandbox cannot delete
+	// what another wrote: which sandbox may write at all is Landlock's
+	// answer, and a read-only mount is refused by it.
+	if err := os.Chmod(vol, 0o1777); err != nil {
+		return err
+	}
+	switch dest, err := os.Readlink(m.Path); {
+	case err == nil && dest == vol:
+		return nil
+	case err == nil:
+		return fmt.Errorf("%w: %s already leads to %s on this machine, so volume %q cannot be mounted there. In the process isolation mode a volume is a folder of the machine, and two volumes cannot share a path", engine.ErrUnsupported, m.Path, dest, m.Volume)
+	}
+	if _, err := os.Lstat(m.Path); err == nil {
+		return fmt.Errorf("%w: %s is already there on this machine, so volume %q cannot be mounted over it. In the process isolation mode the sandboxes and the daemon have one filesystem, and a volume is a folder in it", engine.ErrUnsupported, m.Path, m.Volume)
+	}
+	if _, err := os.Stat(path.Dir(m.Path)); err != nil {
+		return fmt.Errorf("%w: %s cannot be mounted at %s, because %s is not a directory of this machine. In the process isolation mode a volume's path is a real path of the container the daemon runs in", engine.ErrUnsupported, m.Volume, m.Path, path.Dir(m.Path))
+	}
+	if err := os.Symlink(vol, m.Path); err != nil {
+		return fmt.Errorf("mounting volume %q at %s: %w", m.Volume, m.Path, err)
+	}
+	return nil
+}
+
+// unmount takes away the links that mount made, where no other sandbox has
+// the volume at that path.
+func (e *Engine) unmount(b *Box) {
+	for _, m := range b.Mounts {
+		e.mu.Lock()
+		shared := false
+		for _, other := range e.boxes {
+			if other.ID == b.ID {
+				continue
+			}
+			for _, om := range other.Mounts {
+				if om.Path == m.Path && om.Volume == m.Volume {
+					shared = true
+				}
+			}
+		}
+		e.mu.Unlock()
+		if shared {
+			continue
+		}
+		if dest, err := os.Readlink(m.Path); err == nil && dest == e.root.volumePath(m.Volume) {
+			os.Remove(m.Path)
+		}
+	}
+}
+
+// CopyIn puts the sandbox helper on the machine. It is the only file this
+// engine takes: a sandbox's own files go in through the helper, and the
+// helper itself is the one program the daemon puts there.
+//
+// There is one copy of it for the whole machine, at the path the daemon
+// knows it by, and it belongs to root: no sandbox can write to it, so no
+// sandbox can change what confines the next one. It is written to a new
+// file and moved into place, so the copy that a sandbox is running at the
+// time is left alone.
+func (e *Engine) CopyIn(_ context.Context, id string, files []engine.File) error {
+	if _, err := e.box(id); err != nil {
+		return err
+	}
+	dir := path.Dir(guest.Path)
+	for _, f := range files {
+		if f.Path != guest.Path {
+			return fmt.Errorf("%w: the process isolation mode takes only the sandbox helper at %s, and not %s. A sandbox's own files are written through the helper", engine.ErrUnsupported, guest.Path, f.Path)
+		}
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+		if old, err := os.ReadFile(f.Path); err == nil && bytes.Equal(old, f.Data) {
+			continue
+		}
+		tmp := filepath.Join(dir, "guest.new")
+		if err := os.WriteFile(tmp, f.Data, os.FileMode(f.Mode)); err != nil {
+			return fmt.Errorf("writing the sandbox helper: %w", err)
+		}
+		if err := os.Chmod(tmp, os.FileMode(f.Mode)); err != nil {
+			return err
+		}
+		if err := os.Rename(tmp, f.Path); err != nil {
+			os.Remove(tmp)
+			return fmt.Errorf("putting the sandbox helper in place: %w", err)
+		}
+	}
+	return nil
+}
+
+// Start starts the sandbox's first process: the helper's init, confined as
+// everything of the sandbox is. It is in a session of its own and has no
+// tie to the life of the daemon, so a daemon that is killed leaves the
+// sandbox running and finds it again at its next start.
+func (e *Engine) Start(_ context.Context, id string) error {
+	b, err := e.box(id)
+	if err != nil {
+		return err
+	}
+	if b.alive() {
+		return nil
+	}
+	p, err := e.startInit(b)
+	if err != nil {
+		return err
+	}
+	e.mu.Lock()
+	b.PID, b.Started, b.Paused, b.ExitCode = p.pid, p.started, false, 0
+	e.mu.Unlock()
+	return e.root.save(b)
+}
+
+func (e *Engine) Remove(_ context.Context, id string) error {
+	b, err := e.box(id)
+	if errors.Is(err, engine.ErrNotFound) {
+		// Removing what is not there is done, as it is for a container.
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	// Every process of the user first, and only then the folder: a process
+	// that ran on would write into the folder of a later sandbox.
+	if err := killUser(b.UID, 30*time.Second, tick); err != nil {
+		return fmt.Errorf("removing sandbox %s: %w", b.Name, err)
+	}
+	e.unmount(b)
+	if err := os.RemoveAll(b.Dir); err != nil {
+		return fmt.Errorf("deleting the folder of sandbox %s: %w", b.Name, err)
+	}
+	if err := delUser(b.User); err != nil {
+		e.cfg.Log.Warn("could not take back a sandbox's user", "sandbox", b.Name, "error", err)
+	}
+	// Last: while the record is there, the user and the ports are not given
+	// to another sandbox.
+	if err := e.root.forget(b.ID); err != nil {
+		return fmt.Errorf("forgetting sandbox %s: %w", b.Name, err)
+	}
+	e.mu.Lock()
+	delete(e.boxes, b.ID)
+	e.mu.Unlock()
+	return nil
+}
+
+// Kill ends every process of a sandbox and leaves the sandbox where it is,
+// which is what a reset needs: no process of the sandbox as it was may run
+// on into the sandbox as it becomes.
+func (e *Engine) Kill(_ context.Context, id string) error {
+	b, err := e.box(id)
+	if err != nil {
+		return err
+	}
+	if err := killUser(b.UID, 30*time.Second, tick); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	b.PID, b.Started, b.Paused = 0, 0, false
+	e.mu.Unlock()
+	return e.root.save(b)
+}
+
+func (e *Engine) Pause(_ context.Context, id string) error   { return e.setPaused(id, true) }
+func (e *Engine) Unpause(_ context.Context, id string) error { return e.setPaused(id, false) }
+
+func (e *Engine) setPaused(id string, pause bool) error {
+	b, err := e.box(id)
+	if err != nil {
+		return err
+	}
+	if !b.alive() {
+		return fmt.Errorf("sandbox %s is not running", b.Name)
+	}
+	sig := syscall.SIGCONT
+	if pause {
+		sig = syscall.SIGSTOP
+	}
+	if _, err := signalUser(b.UID, sig); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	b.Paused = pause
+	e.mu.Unlock()
+	return e.root.save(b)
+}
+
+func (e *Engine) Inspect(_ context.Context, id string) (engine.Container, error) {
+	b, err := e.box(id)
+	if err != nil {
+		return engine.Container{}, err
+	}
+	return b.container(b.alive()), nil
+}
+
+func (e *Engine) List(_ context.Context, label string) ([]engine.Container, error) {
+	key, val, _ := strings.Cut(label, "=")
+	e.mu.Lock()
+	boxes := e.list()
+	e.mu.Unlock()
+	var out []engine.Container
+	for _, b := range boxes {
+		if b.Labels[key] != val {
+			continue
+		}
+		out = append(out, b.container(b.alive()))
+	}
+	return out, nil
+}
+
+// list is every box, by identifier. The caller holds e.mu.
+func (e *Engine) list() []*Box {
+	out := make([]*Box, 0, len(e.boxes))
+	for _, b := range e.boxes {
+		out = append(out, b)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// box finds a sandbox by its identifier or by its name, as a container
+// engine does.
+func (e *Engine) box(id string) (*Box, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if b, ok := e.boxes[id]; ok {
+		return b, nil
+	}
+	for _, b := range e.list() {
+		if id != "" && b.Name == id {
+			return b, nil
+		}
+	}
+	return nil, fmt.Errorf("no such sandbox %s: %w", id, engine.ErrNotFound)
+}
+
+// Commit saves a sandbox's folder as a snapshot: a copy of it, which a
+// later sandbox is made from. The sandbox's processes are stopped while
+// the copy is read, so the copy holds one moment of its work and not two
+// halves of two.
+func (e *Engine) Commit(_ context.Context, id, ref string) error {
+	b, err := e.box(id)
+	if err != nil {
+		return err
+	}
+	dest := e.root.imagePath(ref)
+	if err := os.RemoveAll(dest); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dest, 0o700); err != nil {
+		return err
+	}
+	frozen := false
+	if b.alive() && !b.Paused {
+		if _, err := signalUser(b.UID, syscall.SIGSTOP); err != nil {
+			return fmt.Errorf("holding sandbox %s still to save its files: %w", b.Name, err)
+		}
+		frozen = true
+	}
+	err = copyTree(b.Dir, dest, 0, 0)
+	if frozen {
+		// Whatever came of the copy, the sandbox carries on.
+		if _, cerr := signalUser(b.UID, syscall.SIGCONT); cerr != nil {
+			e.cfg.Log.Error("could not let a sandbox carry on after its files were saved", "sandbox", b.Name, "error", cerr)
+		}
+	}
+	if err != nil {
+		os.RemoveAll(dest)
+		return fmt.Errorf("saving the files of sandbox %s: %w", b.Name, err)
+	}
+	return nil
+}
+
+// RemoveImage deletes a snapshot's files. The one image a sandbox may name
+// is the container the daemon runs in and is not this engine's to delete.
+func (e *Engine) RemoveImage(_ context.Context, ref string) error {
+	if ref == e.cfg.Image {
+		return fmt.Errorf("%w: %q is the container the daemon runs in, which the process isolation mode does not delete", engine.ErrUnsupported, ref)
+	}
+	if err := os.RemoveAll(e.root.imagePath(ref)); err != nil {
+		return fmt.Errorf("deleting the saved files %s: %w", ref, err)
+	}
+	return nil
+}
+
+// volumeMeta is what is kept beside a volume's folder.
+type volumeMeta struct {
+	Name      string            `json:"name"`
+	Labels    map[string]string `json:"labels,omitempty"`
+	CreatedAt time.Time         `json:"created_at"`
+}
+
+func (e *Engine) metaPath(name string) string { return e.root.volumePath(name) + ".json" }
+
+func (e *Engine) CreateVolume(_ context.Context, name string, labels map[string]string) (engine.Volume, error) {
+	if strings.ContainsAny(name, "/\\") || name == "" || name == "." || name == ".." {
+		return engine.Volume{}, fmt.Errorf("%q is not a name a volume can have", name)
+	}
+	if _, err := os.Stat(e.metaPath(name)); err == nil {
+		return engine.Volume{}, engine.ErrExists
+	}
+	meta := volumeMeta{Name: name, Labels: labels, CreatedAt: e.cfg.Now().UTC()}
+	if err := os.MkdirAll(e.root.volumePath(name), 0o1777); err != nil {
+		return engine.Volume{}, err
+	}
+	data, err := json.Marshal(meta)
+	if err != nil {
+		return engine.Volume{}, err
+	}
+	if err := os.WriteFile(e.metaPath(name), data, 0o600); err != nil {
+		return engine.Volume{}, err
+	}
+	return engine.Volume{Name: name, Labels: labels, CreatedAt: meta.CreatedAt}, nil
+}
+
+func (e *Engine) Volume(_ context.Context, name string) (engine.Volume, error) {
+	data, err := os.ReadFile(e.metaPath(name))
+	if os.IsNotExist(err) {
+		return engine.Volume{}, engine.ErrNotFound
+	}
+	if err != nil {
+		return engine.Volume{}, err
+	}
+	var meta volumeMeta
+	if err := json.Unmarshal(data, &meta); err != nil {
+		return engine.Volume{}, err
+	}
+	return engine.Volume{Name: meta.Name, Labels: meta.Labels, CreatedAt: meta.CreatedAt}, nil
+}
+
+func (e *Engine) Volumes(ctx context.Context, label string) ([]engine.Volume, error) {
+	entries, err := os.ReadDir(filepath.Join(string(e.root), volsDir))
+	if err != nil {
+		return nil, err
+	}
+	key, val, _ := strings.Cut(label, "=")
+	var out []engine.Volume
+	for _, entry := range entries {
+		name, ok := strings.CutSuffix(entry.Name(), ".json")
+		if !ok {
+			continue
+		}
+		v, err := e.Volume(ctx, name)
+		if err != nil {
+			continue
+		}
+		if v.Labels[key] != val {
+			continue
+		}
+		out = append(out, v)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+func (e *Engine) RemoveVolume(ctx context.Context, name string) error {
+	if _, err := e.Volume(ctx, name); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	for _, b := range e.boxes {
+		for _, m := range b.Mounts {
+			if m.Volume == name {
+				e.mu.Unlock()
+				return fmt.Errorf("%w: sandbox %s has it mounted", engine.ErrInUse, b.Name)
+			}
+		}
+	}
+	e.mu.Unlock()
+	if err := os.RemoveAll(e.root.volumePath(name)); err != nil {
+		return err
+	}
+	return os.Remove(e.metaPath(name))
+}

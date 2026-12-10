@@ -1,0 +1,259 @@
+// Package process is a container engine whose sandboxes are not containers.
+//
+// A sandbox of this engine is a folder and a Linux user of its own, and its
+// programs are plain processes of the container the daemon runs in. It is
+// for a machine where the daemon cannot make namespaces: a container rented
+// from a cloud, an unprivileged pod, a runner of a build service. Docker
+// and gVisor need namespaces, so boxfork cannot make a container there; it
+// can still make a user, a folder and a process.
+//
+// What keeps two sandboxes apart is a Linux user for each, Landlock, a
+// seccomp filter, no new privileges, and limits. Every one of those is
+// applied by the launcher of the sandbox helper (guest confine), which this
+// engine starts in place of the program that was asked for. The engine
+// starts no process in a sandbox any other way, so nothing of a sandbox
+// runs unconfined.
+//
+// It is not a wall against code that attacks the kernel: the kernel of the
+// machine is open to each sandbox. See docs/security.md.
+package process
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"boxfork/internal/engine"
+)
+
+// Box is one sandbox of this engine, as it is kept on disk. It is what the
+// daemon needs to find the sandbox again after a restart: the folder, the
+// user, and the first process.
+type Box struct {
+	ID     string            `json:"id"`
+	Name   string            `json:"name"`
+	Image  string            `json:"image"`
+	Labels map[string]string `json:"labels,omitempty"`
+	// Dir is the sandbox's folder: the working directory and the home of
+	// everything that runs in it.
+	Dir string `json:"dir"`
+	// UID and GID are the sandbox's own user and group. No two sandboxes
+	// share them, and neither is given to a later sandbox while a process
+	// of this one may still run.
+	UID int `json:"uid"`
+	GID int `json:"gid"`
+	// User is the name the user carries in the machine's own list of users.
+	User string `json:"user"`
+	// PortLo and PortHi are the range of TCP ports this sandbox may listen
+	// on, both ends included. The sandbox is told them in its environment,
+	// and a port bridge reaches no port outside them.
+	PortLo int `json:"port_lo"`
+	PortHi int `json:"port_hi"`
+	// Network is whether the sandbox may reach anything but its own ports.
+	Network bool              `json:"network"`
+	Env     map[string]string `json:"env,omitempty"`
+	Mounts  []engine.Mount    `json:"mounts,omitempty"`
+	// MaxProcs is the most processes the sandbox's user may have at once,
+	// and MaxFiles the most open files one of its processes may have.
+	MaxProcs int `json:"max_procs,omitempty"`
+	MaxFiles int `json:"max_files,omitempty"`
+	// GPUs are the GPUs the sandbox was told to use. Nothing holds it to
+	// them: the GPUs of the machine are shared.
+	GPUs []string `json:"gpus,omitempty"`
+	// PID is the sandbox's first process and Started the moment the kernel
+	// says it started, counted in the kernel's own ticks. The two together
+	// name that one process: after a restart of the daemon a number on its
+	// own could be a process another program started meanwhile.
+	PID     int    `json:"pid,omitempty"`
+	Started uint64 `json:"started,omitempty"`
+	// Paused is whether the sandbox's processes were stopped.
+	Paused bool `json:"paused,omitempty"`
+	// ExitCode is what the first process ended with, once it has.
+	ExitCode int `json:"exit_code,omitempty"`
+}
+
+// container is the box as the rest of the daemon sees it.
+func (b *Box) container(running bool) engine.Container {
+	return engine.Container{
+		ID: b.ID, Name: b.Name, Labels: b.Labels,
+		Running: running, Paused: running && b.Paused,
+		ExitCode: b.ExitCode, Runtime: Runtime,
+	}
+}
+
+// Runtime is what this engine reports as the runtime of its sandboxes. It
+// is not an OCI runtime: there is no container to run.
+const Runtime = "process"
+
+// Product is what this engine calls itself in the daemon's own reports.
+const Product = "process"
+
+// newID returns an identifier for a box. It is the engine's own name for
+// the sandbox and holds nothing a caller chose.
+func newID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		panic("process: no randomness: " + err.Error())
+	}
+	return hex.EncodeToString(b[:])
+}
+
+// The layout of the engine's own folder. Everything it keeps is under one
+// root, so a machine it is switched off on has one directory to delete.
+const (
+	boxesDir  = "boxes"
+	fsDir     = "sandboxes"
+	imagesDir = "images"
+	volsDir   = "volumes"
+)
+
+// root is the engine's folder and the paths under it.
+type root string
+
+func (r root) boxPath(id string) string { return filepath.Join(string(r), boxesDir, id+".json") }
+func (r root) fsPath(id string) string  { return filepath.Join(string(r), fsDir, id) }
+func (r root) imagePath(ref string) string {
+	return filepath.Join(string(r), imagesDir, safeName(ref))
+}
+func (r root) volumePath(name string) string { return filepath.Join(string(r), volsDir, name) }
+
+// safeName turns an image reference into one path element. A reference
+// holds a colon and may hold a slash, and neither belongs in a file name.
+func safeName(ref string) string {
+	var b strings.Builder
+	for _, c := range ref {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9', c == '.', c == '-', c == '_':
+			b.WriteRune(c)
+		default:
+			fmt.Fprintf(&b, "_%02x", c)
+		}
+	}
+	return b.String()
+}
+
+// dirModes is how open each of the engine's own directories is.
+//
+// A sandbox must be able to walk to its own folder, so the directories
+// above it let anyone through them (0711: a known name can be walked
+// through, and nothing can be listed or written). The directories a
+// sandbox has no business in are root's alone (0700): the records hold
+// what each sandbox was given, the environment of its creator among it,
+// and a snapshot holds the files of the sandbox it was taken from.
+var dirModes = map[string]os.FileMode{
+	boxesDir:  0o700,
+	imagesDir: 0o700,
+	fsDir:     0o711,
+	volsDir:   0o711,
+}
+
+// dirs makes the engine's own directories and opens the way to them.
+func (r root) dirs() error {
+	if err := os.MkdirAll(string(r), 0o711); err != nil {
+		return err
+	}
+	if err := os.Chmod(string(r), 0o711); err != nil {
+		return err
+	}
+	for d, mode := range dirModes {
+		p := filepath.Join(string(r), d)
+		if err := os.MkdirAll(p, mode); err != nil {
+			return err
+		}
+		if err := os.Chmod(p, mode); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// openWay lets anyone walk through the directories above the engine's own,
+// so that a sandbox can reach its folder. Walking through a directory is
+// not reading it: what is in these directories stays root's, and the
+// daemon's own files in them stay unreadable. It reports the directories
+// it changed, for the daemon to say so.
+func (r root) openWay() ([]string, error) {
+	var changed []string
+	dir := string(r)
+	for {
+		dir = filepath.Dir(dir)
+		if dir == "/" || dir == "." {
+			return changed, nil
+		}
+		st, err := os.Stat(dir)
+		if err != nil {
+			return changed, fmt.Errorf("looking at %s, which a sandbox must be able to walk through: %w", dir, err)
+		}
+		if st.Mode().Perm()&0o011 == 0o011 {
+			continue
+		}
+		if err := os.Chmod(dir, st.Mode().Perm()|0o011); err != nil {
+			return changed, fmt.Errorf("letting a sandbox walk through %s to its own folder: %w", dir, err)
+		}
+		changed = append(changed, dir)
+	}
+}
+
+// save writes a box's record where a later daemon will find it. It is
+// written to a new file and moved into place, so a daemon that is killed
+// in the middle of it leaves either the record it had or the new one.
+func (r root) save(b *Box) error {
+	data, err := json.Marshal(b)
+	if err != nil {
+		return err
+	}
+	path := r.boxPath(b.ID)
+	tmp := path + ".new"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// load reads every box's record, oldest identifier first. A file that
+// cannot be read is reported: a record that is there and unreadable must
+// not be taken for a sandbox that was never made, because its user may
+// still have processes running.
+func (r root) load() ([]*Box, error) {
+	entries, err := os.ReadDir(filepath.Join(string(r), boxesDir))
+	if err != nil {
+		return nil, err
+	}
+	var out []*Box
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(string(r), boxesDir, name))
+		if err != nil {
+			return nil, fmt.Errorf("reading the record of sandbox %s: %w", strings.TrimSuffix(name, ".json"), err)
+		}
+		var b Box
+		if err := json.Unmarshal(data, &b); err != nil {
+			return nil, fmt.Errorf("reading the record of sandbox %s: %w", strings.TrimSuffix(name, ".json"), err)
+		}
+		if b.ID == "" {
+			return nil, fmt.Errorf("the record in %s names no sandbox", name)
+		}
+		out = append(out, &b)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+// forget deletes a box's record. A record that is not there is not an
+// error: the removal of a sandbox is asked for again when it did not
+// finish.
+func (r root) forget(id string) error {
+	err := os.Remove(r.boxPath(id))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	return err
+}

@@ -1,0 +1,185 @@
+package process
+
+import (
+	"fmt"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+
+	"boxfork/internal/guest"
+)
+
+// The environment entries a sandbox of this engine is given beside the ones
+// its creator asked for. A sandbox has a range of ports of its own and is
+// told it: nothing else on the machine would tell it, and a server it runs
+// on a port outside the range is refused by the kernel.
+const (
+	// EnvPort is the first port of the sandbox's range: the one a single
+	// server in it can take without asking anything.
+	EnvPort = "BOXFORK_PORT"
+	// EnvPortMin and EnvPortMax are the whole range, both ends included.
+	EnvPortMin = "BOXFORK_PORT_MIN"
+	EnvPortMax = "BOXFORK_PORT_MAX"
+)
+
+// defaultPath is what a sandbox gets when nothing named a search path. The
+// programs are the machine's own, so it is the machine's usual list.
+const defaultPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+// readPaths is what every sandbox may read and run: the whole machine. The
+// programs of a sandbox are the programs of the container the daemon runs
+// in, so there is nothing to copy and nothing to mount. Not one path of it
+// may be written, except what writePaths names.
+var readPaths = []string{"/"}
+
+// devicePaths are the files a sandbox may read, write and send an ioctl to
+// without being able to make or delete anything there: the device files
+// every program expects, and the kernel's own files under /proc, which a
+// program writes to say something about itself. Each of them is already
+// kept to the sandbox's own processes by the user it runs as.
+//
+// /dev/shm is not among them. It is one directory for the whole machine,
+// so a sandbox that could write there would have a way to pass anything to
+// the next sandbox. A sandbox that shares memory between its own programs
+// does it in its own folder.
+var devicePaths = []string{
+	"/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom",
+	"/dev/tty", "/dev/ptmx", "/dev/pts", "/dev/console",
+	"/proc",
+}
+
+// baseEnv is the environment of everything that runs in a sandbox, before
+// what a single command adds. It is the whole environment: the launcher
+// passes on nothing of the daemon's own.
+func (b *Box) baseEnv() []string {
+	env := map[string]string{
+		"HOME":     b.Dir,
+		"PWD":      b.Dir,
+		"TMPDIR":   b.tmpDir(),
+		"USER":     b.User,
+		"LOGNAME":  b.User,
+		"PATH":     defaultPath,
+		"SHELL":    "/bin/sh",
+		"HOSTNAME": b.Name,
+	}
+	// Its creator's own entries, which may replace any of the above except
+	// the ones below them: those say where the sandbox is and which ports
+	// are its own, and a sandbox does not get to say otherwise.
+	for k, v := range b.Env {
+		env[k] = v
+	}
+	env[EnvPort] = strconv.Itoa(b.PortLo)
+	env[EnvPortMin] = strconv.Itoa(b.PortLo)
+	env[EnvPortMax] = strconv.Itoa(b.PortHi)
+	env["HOME"] = b.Dir
+	env["TMPDIR"] = b.tmpDir()
+	out := make([]string, 0, len(env))
+	for k, v := range env {
+		out = append(out, k+"="+v)
+	}
+	// One order, so that two sandboxes made from the same request get the
+	// same environment and a test can read it.
+	sort.Strings(out)
+	return out
+}
+
+// tmpDir is the sandbox's own place for temporary files. Nothing may write
+// to the machine's /tmp, which every sandbox would share, so each sandbox
+// is pointed at a directory of its own inside its folder.
+func (b *Box) tmpDir() string { return filepath.Join(b.Dir, ".tmp") }
+
+// writePaths are the paths a sandbox may write under: its own folder and
+// the volumes it has that are not read-only. A read-only volume needs
+// nothing here: nothing outside these paths can be written at all.
+func (b *Box) writePaths() []string {
+	out := []string{b.Dir}
+	for _, m := range b.Mounts {
+		if !m.ReadOnly {
+			out = append(out, m.Path)
+		}
+	}
+	return out
+}
+
+// confine is the confinement of everything that runs in this sandbox. env
+// is what one command adds to the sandbox's own environment.
+func (b *Box) confine(env []string, first bool) guest.ConfineSpec {
+	spec := guest.ConfineSpec{
+		UID: b.UID, GID: b.GID, Dir: b.Dir,
+		Read: readPaths, Write: b.writePaths(), Devices: devicePaths,
+		// Its own ports and no others: a server of this sandbox cannot take
+		// a port of the next one, and the port a bridge reaches is this
+		// sandbox's own.
+		Bind:      []guest.PortRange{{Lo: b.PortLo, Hi: b.PortHi}},
+		MaxProcs:  b.MaxProcs,
+		MaxFiles:  b.MaxFiles,
+		Subreaper: first,
+		Env:       mergeEnv(b.baseEnv(), env),
+	}
+	if b.Network {
+		// A sandbox with a network reaches what the container reaches, so
+		// the ports it may connect to are not held to a range. That a
+		// sandbox can reach a port of another sandbox is what one network
+		// for all of them means; see docs/security.md.
+		spec.AnyPort = true
+	} else {
+		// Without a network it connects to its own ports and no others, so
+		// its own programs still reach each other over the loopback.
+		spec.Connect = []guest.PortRange{{Lo: b.PortLo, Hi: b.PortHi}}
+	}
+	return spec
+}
+
+// confineBridge is the confinement of a port bridge of this sandbox. The
+// bridge is the daemon's own door into the sandbox, so it may connect to
+// the sandbox's own ports and to nothing else, and it listens on none: a
+// client of the API must not reach past the sandbox it asked for.
+func (b *Box) confineBridge(env []string) guest.ConfineSpec {
+	spec := b.confine(env, false)
+	spec.Bind, spec.Connect, spec.AnyPort = nil, []guest.PortRange{{Lo: b.PortLo, Hi: b.PortHi}}, false
+	return spec
+}
+
+// mergeEnv puts what one command adds on top of the sandbox's own
+// environment. A later entry for the same name wins, as it does for a
+// process that is given two.
+func mergeEnv(base, extra []string) []string {
+	if len(extra) == 0 {
+		return base
+	}
+	out := make([]string, 0, len(base)+len(extra))
+	named := func(e string) string { k, _, _ := strings.Cut(e, "="); return k }
+	add := make(map[string]bool, len(extra))
+	for _, e := range extra {
+		add[named(e)] = true
+	}
+	for _, e := range base {
+		if !add[named(e)] {
+			out = append(out, e)
+		}
+	}
+	return append(out, extra...)
+}
+
+// bridgePort reads the port a bridge was asked for out of the helper's
+// command line, and reports whether this is a bridge at all.
+func bridgePort(argv []string) (int, bool) {
+	if len(argv) != 3 || argv[0] != guest.Path || argv[1] != "bridge" {
+		return 0, false
+	}
+	port, err := strconv.Atoi(argv[2])
+	if err != nil {
+		return 0, false
+	}
+	return port, true
+}
+
+// checkBridge refuses a bridge to a port that is not this sandbox's own.
+// The kernel refuses it as well, where it governs ports; this says why.
+func (b *Box) checkBridge(port int) error {
+	if port < b.PortLo || port > b.PortHi {
+		return fmt.Errorf("port %d is not this sandbox's: in the process isolation mode every sandbox has a range of ports of its own, and this one has %d to %d. A server in the sandbox reads the range from %s and %s, or takes the one port %s names", port, b.PortLo, b.PortHi, EnvPortMin, EnvPortMax, EnvPort)
+	}
+	return nil
+}

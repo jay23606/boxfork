@@ -249,6 +249,17 @@ type NoSessions interface {
 	NoSessions() string
 }
 
+// SnapshotCheck is an engine that can say for itself whether a snapshot of
+// a sandbox holds what the sandbox wrote. An engine whose snapshot is a
+// copy it makes itself knows; one that hands the work to another program
+// does not, and the daemon then tries it with a pair of trial sandboxes
+// (Manager.CheckSnapshots).
+type SnapshotCheck interface {
+	// CheckSnapshots says why a snapshot would not hold a sandbox's files,
+	// in words for the client, or nothing at all when it would.
+	CheckSnapshots() string
+}
+
 // Killer is an engine that can stop every process of a container at once and
 // leave the container where it is. A reset uses it when the engine does not
 // remove the container that the sandbox had: no process of that container
