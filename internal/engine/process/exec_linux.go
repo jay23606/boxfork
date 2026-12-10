@@ -31,14 +31,20 @@ import (
 // the strays are (reapStrays): one that is waits where it was started, and
 // collecting it here would take its exit status away from that caller.
 //
-// It belongs to the process and not to an engine, because the kernel gives
-// the processes to the process. Two engines in one program would otherwise
+// It belongs to the program and not to an engine, because the kernel gives
+// the processes to the program. Two engines in one program would otherwise
 // collect each other's children.
 var started = &pids{live: map[int]bool{}}
 
 type pids struct {
 	mu   sync.Mutex
 	live map[int]bool
+	// starting is held while a process is started and put in the list, and
+	// for the whole of a pass of the collector. A process that had started
+	// and was not yet in the list would be a stray to the collector, and a
+	// process that dies in that moment is exactly what a reset makes: it
+	// ends the sandbox's processes while new ones are being started.
+	starting sync.Mutex
 }
 
 func (p *pids) add(pid int) {
@@ -124,40 +130,31 @@ func (e *Engine) spawn(b *Box, argv []string, spec guest.ConfineSpec, stdin io.R
 	} else {
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
 	}
-	if err := cmd.Start(); err != nil {
+	// The start and the entry in the list of this program's own processes
+	// are one step. Between them the process would be a stray to the
+	// collector, which would wait for it and take its exit status from the
+	// wait below; see started.
+	started.starting.Lock()
+	err := cmd.Start()
+	if err == nil {
+		started.add(cmd.Process.Pid)
+	}
+	started.starting.Unlock()
+	if err != nil {
 		return nil, fmt.Errorf("starting a process of sandbox %s: %w", b.Name, err)
 	}
 	r := &run{e: e, cmd: cmd, done: make(chan struct{})}
-	started.add(cmd.Process.Pid)
+	pid := cmd.Process.Pid
 	go func() {
 		err := cmd.Wait()
+		code, err := exitStatus(cmd.ProcessState, err, argv[0])
 		r.mu.Lock()
-		r.code, r.err = cmd.ProcessState.ExitCode(), nil
-		if r.code < 0 {
-			// It was ended by a signal, which is not an exit status. The
-			// shell's own way of saying it is 128 and the signal.
-			r.code = 128
-			if ws, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
-				r.code = 128 + int(ws.Signal())
-			}
-		}
-		var exitErr *exec.ExitError
-		if err != nil && !asExit(err, &exitErr) {
-			r.err = err
-		}
+		r.code, r.err = code, err
 		r.mu.Unlock()
-		started.drop(cmd.Process.Pid)
+		started.drop(pid)
 		close(r.done)
 	}()
 	return r, nil
-}
-
-func asExit(err error, target **exec.ExitError) bool {
-	e, ok := err.(*exec.ExitError)
-	if ok {
-		*target = e
-	}
-	return ok
 }
 
 // startInit starts a sandbox's first process: the helper's init, which
