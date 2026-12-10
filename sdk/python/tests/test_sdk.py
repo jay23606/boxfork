@@ -1276,6 +1276,32 @@ class TestRunSteps(RunStepsBase):
         self.assertIn("sbx_1", str(left))
         self.assertIn("snap_1", str(left))
 
+    def test_a_cleanup_that_cannot_read_the_snapshots_says_so(self):
+        """The cleanup removes what it has, and then it cannot read the list of
+        the snapshots. A snapshot of a save whose answer was lost can stay, and
+        the helper cannot name it. So the error is not silent: the caller gets
+        a LeftBehind with the mark that finds such a snapshot."""
+        def answer(method, where, _body):
+            if (method, where) == ("POST", "/v1/sandboxes"):
+                return 201, a_sandbox("sbx_1")
+            if (method, where) == ("GET", "/v1/snapshots"):
+                return 503, an_error("unavailable", "the host is not available")
+            if where.endswith("/snapshot"):
+                return 201, {"id": "snap_1", "sandbox_id": "sbx_1"}
+            if where.endswith("/exec"):
+                return 200, NO_OUTPUT
+            return 200, {}
+
+        daemon = FakeDaemon(self, answer)
+        with self.assertRaises(boxfork.LeftBehind) as raised:
+            self.run_steps(["echo one", "echo two"], url=daemon.url, api_key=SOME_KEY)
+        left = raised.exception
+        self.assertEqual((left.sandboxes, left.snapshots), ((), ()))  # both went
+        self.assertEqual(left.reason.status, 503)
+        self.assertEqual(list(left.mark), ["boxfork.run_steps"])
+        self.assertEqual(len(left.result.results), 2)
+        self.assertIn("could not read what stays", str(left))
+
     def test_a_cleanup_that_fails_after_a_failure_says_what_stays(self):
         """The daemon goes away in the middle of a step, and each delete of
         the cleanup gets no answer either. The error of the task reaches the
