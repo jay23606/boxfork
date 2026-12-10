@@ -714,6 +714,10 @@ def an_error(code, message):
 #: The answer of a command that ended well.
 NO_OUTPUT = {"stdout": "", "stderr": "", "exit_code": 0}
 
+#: What a script of `RunStepsBase.scripted` gives for a call that the daemon
+#: is to answer itself.
+AS_USUAL = object()
+
 
 class FakeDaemon:
     """A stand-in daemon that answers as the test says, and records each request.
@@ -903,20 +907,22 @@ class RunStepsBase(Base):
         self.addCleanup(done)
         return thread
 
-    def scripted(self, step):
+    def scripted(self, step, snapshot=None):
         """A stand-in daemon for a task whose commands answer as ``step`` says.
 
         ``step(which, n)`` gets the id of the sandbox and the number of the
         command on this daemon, counted from 1, and gives what `FakeDaemon`
         takes: ``(status, body)``, or None for no answer. A probe is a command
-        too, so it has a number of its own.
+        too, so it has a number of its own. ``snapshot(which, n)`` is the same
+        for the call that saves the files of a sandbox. Either can give
+        `AS_USUAL` for the answer of the daemon itself.
 
         The daemon answers the other calls itself. A create gives the next
         sandbox, a snapshot the next snapshot, and a delete 200. It keeps the
-        ids it gave in ``made`` and ``snaps``, and the sandbox of each command
-        in ``commands``.
+        ids it gave in ``made`` and ``snaps``, the sandbox of each command in
+        ``commands``, and the sandbox of each save in ``saves``.
         """
-        made, snaps, commands = [], [], []
+        made, snaps, commands, saves = [], [], [], []
 
         def answer(method, where):
             if (method, where) == ("POST", "/v1/sandboxes"):
@@ -924,16 +930,23 @@ class RunStepsBase(Base):
                 return 201, a_sandbox(made[-1])
             if method == "POST" and where.endswith("/exec"):
                 commands.append(where.split("/")[3])
-                return step(commands[-1], len(commands))
+                out = step(commands[-1], len(commands))
+                if out is not AS_USUAL:
+                    return out
+                return 200, NO_OUTPUT
             if method == "POST" and where.endswith("/snapshot"):
+                saves.append(where.split("/")[3])
+                out = snapshot(saves[-1], len(saves)) if snapshot else AS_USUAL
+                if out is not AS_USUAL:
+                    return out
                 snaps.append("snap_%d" % (len(snaps) + 1))
-                return 201, {"id": snaps[-1], "sandbox_id": made[-1]}
+                return 201, {"id": snaps[-1], "sandbox_id": saves[-1]}
             if method == "DELETE":
                 return 200, {}
             return 500, an_error("internal", "the test did not expect %s %s" % (method, where))
 
         daemon = FakeDaemon(self, answer)
-        daemon.made, daemon.snaps, daemon.commands = made, snaps, commands
+        daemon.made, daemon.snaps, daemon.commands, daemon.saves = made, snaps, commands, saves
         return daemon
 
     def calls(self, daemon):
@@ -1180,6 +1193,46 @@ class TestRunSteps(RunStepsBase):
             self.run_steps(["echo one"], url=daemon.url, api_key=SOME_KEY)
         self.assertEqual(raised.exception.code, "internal")  # and not DaemonUnreachable
         self.assertEqual(daemon.made, ["sbx_1"])
+
+    def test_an_end_while_the_files_of_the_first_step_are_saved(self):
+        """The sandbox ends while the helper saves the files of a step. Those
+        files are gone, so the step is not done. The helper starts a new
+        sandbox and runs that step again, and the new start counts.
+
+        Before the first snapshot there is nothing to continue from, so the
+        new sandbox starts from the image again.
+        """
+        def snapshot(which, n):
+            if n == 1:
+                return 404, an_error("sandbox_not_found", "no sandbox " + which)
+            return AS_USUAL
+
+        daemon = self.scripted(lambda _w, _n: AS_USUAL, snapshot=snapshot)
+        out = self.run_steps(["echo one", "echo two"], image="python:3.12",
+                             url=daemon.url, api_key=SOME_KEY)
+        self.assertEqual((out.restarts, len(out.results)), (1, 2))
+        self.assertEqual(daemon.commands, ["sbx_1", "sbx_2", "sbx_2"])  # step 1 two times
+        self.assertEqual(daemon.asked("POST", "/v1/sandboxes"),
+                         [{"image": "python:3.12"}, {"image": "python:3.12"}])
+        self.assertEqual(self.deleted(daemon),
+                         ["/v1/sandboxes/sbx_1", "/v1/sandboxes/sbx_2", "/v1/snapshots/snap_1"])
+
+    def test_an_end_while_the_files_of_a_later_step_are_saved(self):
+        """Step 2 ran and its files were not saved. The new sandbox comes from
+        the snapshot of step 1, which is the last one that the daemon has, and
+        step 2 runs again."""
+        def snapshot(which, n):
+            if n == 2:  # the files of step 2
+                return 404, an_error("sandbox_not_found", "no sandbox " + which)
+            return AS_USUAL
+
+        daemon = self.scripted(lambda _w, _n: AS_USUAL, snapshot=snapshot)
+        out = self.run_steps(["echo one", "echo two", "echo three"], image="python:3.12",
+                             url=daemon.url, api_key=SOME_KEY)
+        self.assertEqual((out.restarts, len(out.results)), (1, 3))
+        self.assertEqual(daemon.commands, ["sbx_1", "sbx_1", "sbx_2", "sbx_2"])
+        self.assertEqual(daemon.asked("POST", "/v1/sandboxes"),
+                         [{"image": "python:3.12"}, {"snapshot": "snap_1"}])
 
     def test_an_error_that_is_not_about_the_sandbox_reaches_the_caller(self):
         """The command of the step and the probe both get 401. That answer is

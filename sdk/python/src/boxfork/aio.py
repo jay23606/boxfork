@@ -33,7 +33,7 @@ from . import _api
 from ._ahttp import AsyncConnection, Cut, callback
 from ._api import (GPU, CommandResult, Entry, Mount, PoolFields, PortForwardFields, SandboxInfo, SnapshotFields,
                    StepsResult, VolumeFields)
-from .errors import BoxforkError, NotFound
+from .errors import BoxforkError, NotFound, StepFailed
 
 __all__ = ["AsyncSandbox", "AsyncSnapshot", "AsyncVolume", "AsyncPool", "AsyncCommands", "AsyncFiles",
            "AsyncPortForward", "AsyncPortStream", "gpus", "host_info", "run_steps"]
@@ -748,7 +748,12 @@ async def run_steps(steps: Sequence[Union[str, Sequence[str]]], *, max_restarts:
     try:
         while not plan.done:
             try:
-                result = await sandbox.run(plan.command)
+                if plan.step_done(await sandbox.run(plan.command)):
+                    made.append(await sandbox.snapshot())
+                    await _drop_spare(made, (start, made[-1]))
+                plan.step_saved()
+            except StepFailed:
+                raise  # the sandbox ran the step, so a new sandbox does not help
             except BoxforkError as error:
                 ended = _api.sandbox_ended(error)
                 if ended is None:
@@ -762,10 +767,6 @@ async def run_steps(steps: Sequence[Union[str, Sequence[str]]], *, max_restarts:
                 await _drop_spare(made, (start,))
                 sandbox = await AsyncSandbox.create(**_api.restart_options(options, start))
                 boxes.append(sandbox)
-                continue
-            if plan.step_done(result):
-                made.append(await sandbox.snapshot())
-                await _drop_spare(made, (start, made[-1]))
     except BaseException:
         await _remove_all(boxes, made)  # the error of the task is what the caller must see
         raise

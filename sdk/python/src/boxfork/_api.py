@@ -673,6 +673,10 @@ class StepPlan:
             raise ValueError("max_restarts is 0 or more")
         self.max_restarts = max_restarts
         self.results: List[CommandResult] = []
+        #: The result of the step that ran, until the files of that step are
+        #: saved. The step is not done while this holds it: the sandbox can
+        #: end during the save, and the files of the step go with it.
+        self.ran: Optional[CommandResult] = None
         #: How many new sandboxes the task started.
         self.restarts = 0
 
@@ -686,7 +690,7 @@ class StepPlan:
         return self.steps[len(self.results)]
 
     def step_done(self, result: CommandResult) -> bool:
-        """Record a step that ran.
+        """Record a step that ran, which :meth:`step_saved` makes final.
 
         It raises :class:`StepFailed` when the step failed for a reason of its
         own. It gives True when the files of the sandbox must be saved, which
@@ -695,15 +699,25 @@ class StepPlan:
         """
         if not result.ok:
             raise StepFailed(len(self.results) + 1, self.command, result)
-        self.results.append(result)
-        return not self.done
+        self.ran = result
+        return len(self.results) + 1 < len(self.steps)
+
+    def step_saved(self) -> None:
+        """The files of the step that ran are safe, so the step is done."""
+        self.results.append(self.ran)
+        self.ran = None
 
     def restarting(self, error: BoxforkError) -> None:
         """Count one new sandbox for the step that is next. It raises
-        :class:`TooManyRestarts` at the limit of ``max_restarts``."""
+        :class:`TooManyRestarts` at the limit of ``max_restarts``.
+
+        A step that ran but whose files are not saved is not done. So it is
+        the step that is next, and it runs again in the new sandbox.
+        """
         if self.restarts >= self.max_restarts:
             raise TooManyRestarts(len(self.results) + 1, self.command, self.restarts, error)
         self.restarts += 1
+        self.ran = None
 
     def result(self) -> StepsResult:
         return StepsResult(results=tuple(self.results), restarts=self.restarts)

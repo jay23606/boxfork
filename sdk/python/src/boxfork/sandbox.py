@@ -17,7 +17,7 @@ from . import _api
 from ._api import (GPU, CommandResult, Entry, Mount, PoolFields, PortForwardFields, SandboxInfo, SnapshotFields,
                    StepsResult, VolumeFields)
 from ._http import Connection, end_and_close, end_both, end_read, end_write, sandbox_path
-from .errors import BoxforkError, NotFound
+from .errors import BoxforkError, NotFound, StepFailed
 
 
 class Commands:
@@ -824,7 +824,12 @@ def run_steps(steps: Sequence[Union[str, Sequence[str]]], *, max_restarts: int =
     try:
         while not plan.done:
             try:
-                result = sandbox.run(plan.command)
+                if plan.step_done(sandbox.run(plan.command)):
+                    made.append(sandbox.snapshot())
+                    _drop_spare(made, (start, made[-1]))
+                plan.step_saved()
+            except StepFailed:
+                raise  # the sandbox ran the step, so a new sandbox does not help
             except BoxforkError as error:
                 ended = _api.sandbox_ended(error)
                 if ended is None:
@@ -838,10 +843,6 @@ def run_steps(steps: Sequence[Union[str, Sequence[str]]], *, max_restarts: int =
                 _drop_spare(made, (start,))
                 sandbox = Sandbox.create(**_api.restart_options(options, start))
                 boxes.append(sandbox)
-                continue
-            if plan.step_done(result):
-                made.append(sandbox.snapshot())
-                _drop_spare(made, (start, made[-1]))
     except BaseException:
         _remove_all(boxes, made)  # the error of the task is what the caller must see
         raise
