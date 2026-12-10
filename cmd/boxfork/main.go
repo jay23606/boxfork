@@ -260,6 +260,11 @@ func serve(args []string) error {
 	// needs a restart of the daemon, which also replaces the sandboxes that
 	// wait in pools, because they hold the servers of before.
 	servers, from := nameServers(dns, iso == sandbox.IsolationGVisor, hostResolv, stubResolv)
+	if facts != nil {
+		// No engine named them: a sandbox of this mode is a process of this
+		// container and reads this container's own resolver file.
+		servers, from = nil, fromContainer
+	}
 	// Only what the machine named is a fallback. What --dns named is given
 	// to every sandbox, through Config.DNS.
 	var hostDNS []string
@@ -271,6 +276,8 @@ func serve(args []string) error {
 		log.Info("sandboxes get the name servers of --dns", "name_servers", strings.Join(servers, " "))
 	case fromEngine:
 		log.Info("sandboxes keep the name servers the container engine gives them")
+	case fromContainer:
+		log.Info("sandboxes read the name servers of the container the daemon runs in, which is one file for all of them")
 	case fromNone:
 		log.Warn("names will not resolve in sandboxes unless the container engine names a name server a sandbox can reach: the resolver files of this machine name none. Start the daemon with --dns <address> for each name server sandboxes should use.")
 	default:

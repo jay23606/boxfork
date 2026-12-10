@@ -26,6 +26,39 @@ import (
 // without the user, the limits, no new privileges, Landlock and the
 // seccomp filter that the launcher applies.
 
+// started are the processes this daemon started itself, whichever engine
+// started them. Only a process that is not one of these is collected when
+// the strays are (reapStrays): one that is waits where it was started, and
+// collecting it here would take its exit status away from that caller.
+//
+// It belongs to the process and not to an engine, because the kernel gives
+// the processes to the process. Two engines in one program would otherwise
+// collect each other's children.
+var started = &pids{live: map[int]bool{}}
+
+type pids struct {
+	mu   sync.Mutex
+	live map[int]bool
+}
+
+func (p *pids) add(pid int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.live[pid] = true
+}
+
+func (p *pids) drop(pid int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.live, pid)
+}
+
+func (p *pids) has(pid int) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.live[pid]
+}
+
 // run is one process of a sandbox that this daemon started.
 type run struct {
 	e    *Engine
@@ -95,9 +128,7 @@ func (e *Engine) spawn(b *Box, argv []string, spec guest.ConfineSpec, stdin io.R
 		return nil, fmt.Errorf("starting a process of sandbox %s: %w", b.Name, err)
 	}
 	r := &run{e: e, cmd: cmd, done: make(chan struct{})}
-	e.mu.Lock()
-	e.own[cmd.Process.Pid] = true
-	e.mu.Unlock()
+	started.add(cmd.Process.Pid)
 	go func() {
 		err := cmd.Wait()
 		r.mu.Lock()
@@ -115,9 +146,7 @@ func (e *Engine) spawn(b *Box, argv []string, spec guest.ConfineSpec, stdin io.R
 			r.err = err
 		}
 		r.mu.Unlock()
-		e.mu.Lock()
-		delete(e.own, cmd.Process.Pid)
-		e.mu.Unlock()
+		started.drop(cmd.Process.Pid)
 		close(r.done)
 	}()
 	return r, nil

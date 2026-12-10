@@ -55,10 +55,6 @@ type Engine struct {
 	boxes map[string]*Box
 	// uidLo and uidHi are the users this machine lets the engine give out.
 	uidLo, uidHi int
-	// own are the processes this engine started, so that the ones it did
-	// not start are told from them when the strays are collected.
-	own map[int]bool
-
 	// stopReaper ends the collecting of stray processes.
 	stopReaper func()
 }
@@ -91,7 +87,7 @@ func New(cfg Config) (Mode, error) {
 	if err != nil {
 		return nil, err
 	}
-	e := &Engine{cfg: cfg, root: root(cfg.Root), facts: facts, boxes: map[string]*Box{}, uidLo: lo, uidHi: hi, own: map[int]bool{}}
+	e := &Engine{cfg: cfg, root: root(cfg.Root), facts: facts, boxes: map[string]*Box{}, uidLo: lo, uidHi: hi}
 	if err := e.root.dirs(); err != nil {
 		return nil, fmt.Errorf("making the folder of the process isolation mode: %w", err)
 	}
@@ -205,11 +201,7 @@ func (e *Engine) reap(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			reapStrays(func(pid int) bool {
-				e.mu.Lock()
-				defer e.mu.Unlock()
-				return e.own[pid]
-			})
+			reapStrays(started.has)
 		}
 	}
 }

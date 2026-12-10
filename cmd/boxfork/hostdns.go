@@ -24,7 +24,11 @@ const (
 const (
 	fromFlag   = "--dns"
 	fromEngine = "the container engine"
-	fromNone   = "none"
+	// fromContainer is the process isolation mode: a sandbox reads the
+	// resolver file of the container the daemon runs in, which is the same
+	// file the daemon reads, and no engine gave it to the sandbox.
+	fromContainer = "the container the daemon runs in"
+	fromNone      = "none"
 )
 
 // nameServerLine is what boxfork info shows for the name servers a sandbox

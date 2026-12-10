@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"boxfork/internal/engine"
 	"boxfork/internal/guest"
 )
 
@@ -179,7 +180,7 @@ func bridgePort(argv []string) (int, bool) {
 // The kernel refuses it as well, where it governs ports; this says why.
 func (b *Box) checkBridge(port int) error {
 	if port < b.PortLo || port > b.PortHi {
-		return fmt.Errorf("port %d is not this sandbox's: in the process isolation mode every sandbox has a range of ports of its own, and this one has %d to %d. A server in the sandbox reads the range from %s and %s, or takes the one port %s names", port, b.PortLo, b.PortHi, EnvPortMin, EnvPortMax, EnvPort)
+		return fmt.Errorf("%w: port %d is not this sandbox's: in the process isolation mode every sandbox has a range of ports of its own, and this one has %d to %d. A server in the sandbox reads the range from %s and %s, or takes the one port %s names", engine.ErrInvalid, port, b.PortLo, b.PortHi, EnvPortMin, EnvPortMax, EnvPort)
 	}
 	return nil
 }

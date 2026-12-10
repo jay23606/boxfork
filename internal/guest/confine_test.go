@@ -1,12 +1,18 @@
 package guest
 
 import (
-	"os"
+	"embed"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
 )
+
+// The two lists are held against each other by name, and a test binary is
+// run where its sources are not, so they are built into it.
+//
+//go:embed confine_linux_amd64.go confine_linux_arm64.go
+var callFiles embed.FS
 
 func aSpec() ConfineSpec {
 	return ConfineSpec{
@@ -144,7 +150,7 @@ var (
 // the names it says the other instruction set does not have.
 func readRefused(t *testing.T, file string) (names, only []string) {
 	t.Helper()
-	data, err := os.ReadFile(file)
+	data, err := callFiles.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -282,6 +282,12 @@ var ErrInUse = errors.New("in use")
 // the daemon sends it the hangup.
 var ErrSessionStarted = errors.New("the session's process started in the sandbox")
 
+// ErrInvalid reports a request the caller got wrong, which the engine can
+// say before it touches the sandbox: a port that is not the sandbox's, for
+// one. An error that wraps it says what is wrong, and the API answers it as
+// the caller's mistake and not as a failure of the daemon.
+var ErrInvalid = errors.New("invalid request")
+
 // ErrUnsupported reports an operation this engine cannot do. An error that
 // wraps it says what cannot be done; the API answers it as such, not as a
 // failure of the daemon.

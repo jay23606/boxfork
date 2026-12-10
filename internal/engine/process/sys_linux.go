@@ -215,9 +215,16 @@ func signalUser(uid int, sig syscall.Signal) (int, error) {
 	return n, nil
 }
 
-// killUser ends every process of a user and waits until none is left. The
-// folder of a sandbox is only deleted once this has answered: a process
-// that ran on would write into the next sandbox's folder.
+// killUser ends every process of a user and waits until none of them can
+// run. The folder of a sandbox is only deleted once this has answered: a
+// process that ran on would write into the next sandbox's folder.
+//
+// A process that has ended and only waits to be collected may remain, and
+// this does not wait for it: its parent collects it, and where that parent
+// is this daemon the collecting is a moment away (reapStrays). Such a
+// process cannot write anything, so the folder is safe to delete. It does
+// still hold its user, which userBusy says and nextUID respects, so the
+// user goes to a later sandbox only once it is really gone.
 func killUser(uid int, wait time.Duration, tick func() <-chan time.Time) error {
 	deadline := time.Now().Add(wait)
 	for {
