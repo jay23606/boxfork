@@ -436,11 +436,13 @@ func tryRuntime(ctx context.Context, eng engine.Engine, runtime, image string, h
 		Image:      image,
 		Entrypoint: []string{guest.Path, "init"},
 		Labels:     map[string]string{LabelManaged: "true", LabelID: "probe"},
-		CPUs:       1,
-		MemoryMB:   256,
-		PidsLimit:  64,
-		Runtime:    runtime,
-		Network:    "none",
+		// No GPUs, whatever the image's own environment asks for.
+		Env:       map[string]string{gpuEnv: "void"},
+		CPUs:      1,
+		MemoryMB:  256,
+		PidsLimit: 64,
+		Runtime:   runtime,
+		Network:   "none",
 	})
 	if err != nil {
 		return err.Error(), nil
