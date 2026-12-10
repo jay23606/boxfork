@@ -1307,6 +1307,19 @@ class TestRunSteps(RunStepsBase):
         self.assertEqual(len(left.result.results), 2)
         self.assertIn("cannot say what stays", str(left))
 
+    def test_two_tasks_do_not_share_a_mark(self):
+        """Each task has a mark of its own, so the cleanup of one task deletes
+        no snapshot of another. With one mark for every task, the cleanup of a
+        task that ends deletes the newest snapshot of a task that still runs,
+        and that task cannot continue after its next end."""
+        daemon = self.scripted(lambda _w, _n: AS_USUAL)
+        for _ in range(2):
+            self.run_steps(["echo one", "echo two"], image="python:3.12",
+                           url=daemon.url, api_key=SOME_KEY)
+        marks = [body["metadata"]["boxfork.run_steps"] for body in daemon.asked("POST", "/snapshot")]
+        self.assertEqual(len(marks), 2)  # one save in each task
+        self.assertNotEqual(marks[0], marks[1])
+
     def test_a_list_that_left_a_cluster_out_is_not_a_complete_list(self):
         """A control service asks each cluster for its snapshots and names in
         `unreachable` each cluster that did not answer. A snapshot of the task

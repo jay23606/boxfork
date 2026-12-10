@@ -26,6 +26,7 @@ from boxfork import _api, aio, sandbox
 from boxfork import AsyncSandbox, Sandbox
 from boxfork._ahttp import DEFAULT_MAX_CONNECTIONS
 from relay import Relay
+from test_sdk import NO_OUTPUT, SOME_KEY, FakeDaemon, a_sandbox, an_error
 
 SERVER = None
 DIR = ""
@@ -324,6 +325,54 @@ class TestCancel(Base):
         self.assertEqual(run(main), ([], []))
         with open(ran) as f:
             self.assertEqual(f.read().split(), ["1", "2"])
+
+    def test_a_cancelled_task_says_what_it_left_behind(self):
+        """A cancel while the cleanup cannot remove what the task made.
+
+        The `CancelledError` reaches the caller and a `LeftBehind` is in the
+        chain of its context. It is not always the first link of that chain: a
+        caller that awaits the task it cancelled gets one `CancelledError`
+        more on Python 3.9 and 3.10, and `asyncio.wait_for` adds a
+        `TimeoutError` on each version. So a caller walks the chain, as the
+        reference says.
+        """
+        running, go = threading.Event(), threading.Event()
+        self.addCleanup(go.set)
+
+        def answer(method, where, _body):
+            if (method, where) == ("POST", "/v1/sandboxes"):
+                return 201, a_sandbox("sbx_1")
+            if (method, where) == ("GET", "/v1/snapshots"):
+                return 200, {"snapshots": []}
+            if where.endswith("/exec"):
+                running.set()
+                go.wait(30)
+                return None  # the client has gone; the connection just closes
+            if method == "DELETE":
+                return 500, an_error("internal", "the engine said no")
+            return 200, NO_OUTPUT
+
+        daemon = FakeDaemon(self, answer)
+
+        async def main():
+            task = asyncio.ensure_future(aio.run_steps(["echo one"], url=daemon.url,
+                                                       api_key=SOME_KEY))
+            await asyncio.to_thread(running.wait, 30)  # the step runs now
+            task.cancel()
+            go.set()
+            with self.assertRaises(asyncio.CancelledError) as raised:
+                await task
+            return raised.exception
+
+        chain, error = [], run(main)
+        while error is not None:
+            chain.append(error)
+            error = error.__context__
+        left = [error for error in chain if isinstance(error, boxfork.LeftBehind)]
+        self.assertEqual(len(left), 1, [type(error).__name__ for error in chain])
+        self.assertEqual((left[0].sandboxes, left[0].snapshots), (("sbx_1",), ()))
+        self.assertEqual(list(left[0].mark), ["boxfork.run_steps"])
+        self.assertIsNone(left[0].result)  # the task did not complete
 
 
 class TestAsyncOnly(Base):

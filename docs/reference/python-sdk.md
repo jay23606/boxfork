@@ -954,8 +954,31 @@ A snapshot of another task has another value, and the snapshot of the caller has
 | When | What the caller gets |
 |---|---|
 | The task completed | `LeftBehind`. Its `result` holds what the task did, and `sandboxes`, `snapshots` and `mark` say what stays. |
-| The task failed | The error of the task, with a `LeftBehind` as its context (`error.__context__`). |
-| Ctrl-C or a cancel | The `KeyboardInterrupt` or the `CancelledError`, with a `LeftBehind` as its context. |
+| The task failed | The error of the task, with a `LeftBehind` in the chain of `__context__`. |
+| Ctrl-C or a cancel | The `KeyboardInterrupt` or the `CancelledError`, with a `LeftBehind` in the chain of `__context__`. |
+
+The helper makes `LeftBehind` the `__context__` of the error that it raises.
+A caller that awaits a task that it cancelled can get one `CancelledError` more in front of that, and `asyncio.wait_for` adds a `TimeoutError`.
+So walk the chain:
+
+```python
+from boxfork import LeftBehind
+
+
+def left_behind(error):
+    """The `LeftBehind` in the chain of an error, or None."""
+    while error is not None:
+        if isinstance(error, LeftBehind):
+            return error
+        error = error.__context__
+    return None
+```
+
+The number of links depends on the version of Python, so do not take the first link.
+These chains were measured on 3.9, on 3.12 and on 3.15.
+On 3.12 and on 3.15 a caller that awaits a task that it cancelled gets `CancelledError`, then `LeftBehind`.
+With `asyncio.wait_for` a `TimeoutError` comes before those two.
+On 3.9 each of those two chains has one `CancelledError` more.
 
 One snapshot can stay after a cleanup that gives no error.
 The daemon writes a snapshot down before it asks the engine to save the files, and it gives the engine 15 minutes.
