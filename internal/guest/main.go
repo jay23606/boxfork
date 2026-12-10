@@ -23,17 +23,23 @@ import (
 // sandbox. A sandbox of an earlier build carries a helper without it, and
 // the daemon then refuses the bridge and says that the sandbox must be made
 // again: nothing of the image can do this work.
-const Version = "4"
+//
+// 5 added the confine command, the launcher of the process isolation mode.
+// Only that mode runs it, and a sandbox of that mode is always made by the
+// daemon that runs it, so no sandbox of an earlier build meets it.
+const Version = "5"
 
 // Main runs the helper. args excludes the program name.
 func Main(args []string, in io.Reader, out, errOut io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(errOut, "usage: guest init | run | serve | fs <spec> | dial <port> | listen <port> | bridge <port> | hangup <NAME>=<value> | procs | gpus | dns [server...] | own [path...] | version")
+		fmt.Fprintln(errOut, "usage: guest init | run | serve | fs <spec> | dial <port> | listen <port> | bridge <port> | hangup <NAME>=<value> | procs | gpus | dns [server...] | own [path...] | confine <spec> -- <command> [argument...] | version")
 		return 2
 	}
 	switch args[0] {
 	case "init":
 		return runInit()
+	case "confine":
+		return runConfine(args[1:], errOut)
 	case "run":
 		return runCmd(in, out)
 	case "serve":
