@@ -123,9 +123,9 @@ class LeftBehind(BoxforkError):
         stays = " and ".join(what for what in (
             "the sandboxes " + ", ".join(sandboxes) if sandboxes else "",
             "the snapshots " + ", ".join(snapshots) if snapshots else "") if what)
-        super().__init__("run_steps could not remove everything that it made: %s; the daemon said: %s. "
+        super().__init__("run_steps could not remove everything that it made: %s; the reason: %s. "
                          "Each snapshot of the task has the metadata %s."
-                         % (stays or "it could not read what stays", reason, mark))
+                         % (stays or "it cannot say what stays", reason, mark))
         #: The ids of the sandboxes that the helper could not kill.
         self.sandboxes = tuple(sandboxes)
         #: The ids of the snapshots that the helper could not delete.

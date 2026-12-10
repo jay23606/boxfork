@@ -911,7 +911,7 @@ class RunStepsBase(Base):
         self.addCleanup(done)
         return thread
 
-    def scripted(self, step, snapshot=None, others=(), delete=None):
+    def scripted(self, step, snapshot=None, others=(), delete=None, unreachable=()):
         """A stand-in daemon for a task whose commands answer as ``step`` says.
 
         ``step(which, n)`` gets the id of the sandbox and the number of the
@@ -926,6 +926,8 @@ class RunStepsBase(Base):
         it keeps that snapshot for an answer that never arrives.
 
         ``others`` are snapshots of somebody else that the daemon has.
+        ``unreachable`` are clusters that did not answer a list, which a
+        control service in front of several clusters names in that answer.
 
         The daemon answers the other calls itself: a create gives the next
         sandbox, a list gives the snapshots it has, and a delete 200. It keeps
@@ -940,7 +942,10 @@ class RunStepsBase(Base):
                 made.append("sbx_%d" % (len(made) + 1))
                 return 201, a_sandbox(made[-1])
             if (method, where) == ("GET", "/v1/snapshots"):
-                return 200, {"snapshots": [s for s in list(others) + snaps if s["id"] not in gone]}
+                body = {"snapshots": [s for s in list(others) + snaps if s["id"] not in gone]}
+                if unreachable:
+                    body["unreachable"] = list(unreachable)
+                return 200, body
             if method == "POST" and where.endswith("/exec"):
                 commands.append(where.split("/")[3])
                 out = step(commands[-1], len(commands))
@@ -1300,7 +1305,25 @@ class TestRunSteps(RunStepsBase):
         self.assertEqual(left.reason.status, 503)
         self.assertEqual(list(left.mark), ["boxfork.run_steps"])
         self.assertEqual(len(left.result.results), 2)
-        self.assertIn("could not read what stays", str(left))
+        self.assertIn("cannot say what stays", str(left))
+
+    def test_a_list_that_left_a_cluster_out_is_not_a_complete_list(self):
+        """A control service asks each cluster for its snapshots and names in
+        `unreachable` each cluster that did not answer. A snapshot of the task
+        can be on such a cluster, so the cleanup must not read that list as a
+        complete one. The caller gets a LeftBehind with the mark, which is how
+        it finds that snapshot when the cluster is back."""
+        daemon = self.scripted(lambda _w, _n: AS_USUAL, unreachable=["eu-west-1"])
+        with self.assertRaises(boxfork.LeftBehind) as raised:
+            self.run_steps(["echo one", "echo two"], image="python:3.12",
+                           url=daemon.url, api_key=SOME_KEY)
+        left = raised.exception
+        # It removed everything that it could see, and the task completed.
+        self.assertEqual((left.sandboxes, left.snapshots), ((), ()))
+        self.assertEqual(self.deleted(daemon), ["/v1/sandboxes/sbx_1", "/v1/snapshots/snap_1"])
+        self.assertEqual(len(left.result.results), 2)
+        self.assertEqual(list(left.mark), ["boxfork.run_steps"])
+        self.assertIn("eu-west-1", str(left))
 
     def test_a_cleanup_that_fails_after_a_failure_says_what_stays(self):
         """The daemon goes away in the middle of a step, and each delete of

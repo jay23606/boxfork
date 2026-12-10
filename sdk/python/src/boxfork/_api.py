@@ -625,10 +625,22 @@ def of_this_task(snapshots: Iterable[Any], mark: Mapping[str, str]) -> List[Any]
     return [snap for snap in snapshots if snap.metadata.get(MARK) == mark[MARK]]
 
 
-def daemon_options(options: Mapping[str, Any]) -> Dict[str, Any]:
-    """The options of a task that say which daemon to call, for a call that
-    is about no one sandbox, such as a list of the snapshots."""
-    return {"url": options.get("url"), "api_key": options.get("api_key")}
+def unreachable(answer: Mapping[str, Any]) -> Tuple[str, ...]:
+    """The clusters that did not answer a list, which a control service in
+    front of several clusters names in that answer. A single daemon names
+    none. A list that names one of them is not a complete list."""
+    return tuple(answer.get("unreachable") or ())
+
+
+def list_not_complete(clusters: Sequence[str]) -> BoxforkError:
+    """Why a cleanup cannot say that nothing of its task is left.
+
+    A snapshot of the task can be on a cluster that did not answer the list,
+    and the cleanup has no id for it. The mark is how a caller finds it when
+    the cluster is back.
+    """
+    return BoxforkError("the list of the snapshots left out the cluster %s, which did not answer; "
+                        "a snapshot of this task can still be there" % ", ".join(clusters))
 
 
 @dataclass(frozen=True)

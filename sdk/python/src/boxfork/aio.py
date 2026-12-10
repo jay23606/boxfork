@@ -847,9 +847,13 @@ async def _remove_all(boxes: List[AsyncSandbox], made: List[AsyncSnapshot], mark
         else:
             stays.append(snap.id)
             reasons.append(error)
+    silent: Tuple[str, ...] = ()
     try:
-        rest = [snap for snap in _api.of_this_task(
-            await AsyncSnapshot.list(**_api.daemon_options(options)), mark) if snap.id not in known]
+        conn = AsyncConnection(options.get("url"), options.get("api_key"))
+        answer = await conn.send(_api.LIST_SNAPSHOTS)
+        silent = _api.unreachable(answer)
+        listed = [AsyncSnapshot._from(s, conn) for s in _api.snapshot_list(answer)]
+        rest = [snap for snap in _api.of_this_task(listed, mark) if snap.id not in known]
     except BoxforkError as error:
         reasons.append(error)
         rest = []
@@ -858,6 +862,8 @@ async def _remove_all(boxes: List[AsyncSandbox], made: List[AsyncSnapshot], mark
         if error is not None:
             stays.append(snap.id)
             reasons.append(error)
+    if silent:
+        reasons.append(_api.list_not_complete(silent))
     if not reasons:
         return None
     return LeftBehind(kept, stays, reasons[0], mark, result)
