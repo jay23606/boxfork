@@ -163,7 +163,7 @@ The full plan and its order are in issue [#137](https://github.com/mvplab-ai/box
 
 | Item | State |
 |---|---|
-| Python SDK: a helper that runs a long task with checkpoints and continues after an end ([#135](https://github.com/mvplab-ai/boxfork/issues/135)) | Open. It needs no change to the daemon. |
+| Python SDK: a helper that runs a long task with checkpoints and continues after an end ([#135](https://github.com/mvplab-ai/boxfork/issues/135)) | Built. `run_steps` makes a snapshot after each step and continues in a new sandbox after an end, for the sync and the async client. It left no sandbox and no snapshot in two live proofs on gVisor: a kill through the API, and a container stopped with `docker kill`. It needed no change to the daemon. |
 | A sandbox that ended: keep a record, and tell the client why ([#130](https://github.com/mvplab-ai/boxfork/issues/130)) | Open. Needs a design. |
 | A job in a sandbox that does not need its client ([#131](https://github.com/mvplab-ai/boxfork/issues/131)) | Open. Needs a design. |
 | A timeout that does not end a sandbox in the middle of a task ([#134](https://github.com/mvplab-ai/boxfork/issues/134)) | Open. Needs a decision. |

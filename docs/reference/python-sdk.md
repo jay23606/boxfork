@@ -14,7 +14,7 @@ Source:
 - [sdk/python/src/boxfork/errors.py](../../sdk/python/src/boxfork/errors.py) has the exceptions.
 - [sdk/python/src/boxfork/_http.py](../../sdk/python/src/boxfork/_http.py) has the connection to the daemon.
 - [sdk/python/src/boxfork/aio.py](../../sdk/python/src/boxfork/aio.py) has the async client, and [sdk/python/src/boxfork/_ahttp.py](../../sdk/python/src/boxfork/_ahttp.py) has its connection to the daemon.
-- [sdk/python/src/boxfork/_api.py](../../sdk/python/src/boxfork/_api.py) makes the requests and reads the answers, for the two clients.
+- [sdk/python/src/boxfork/_api.py](../../sdk/python/src/boxfork/_api.py) makes the requests and reads the answers, for the two clients. It also holds the rules of `run_steps`, which the two clients share.
 
 The repository also has a TypeScript SDK in `sdk/typescript`. This page does not describe it. It does not have the pool calls. Issue [#55](https://github.com/mvplab-ai/boxfork/issues/55) brings it level.
 
@@ -56,9 +56,11 @@ with Sandbox.create("python:3.12") as sbx:
 | `GPU` | data class | A GPU of the host. |
 | `gpus` | function | List the GPUs of the host. |
 | `host_info` | function | Describe the daemon. |
+| `run_steps` | function | Run a long task in steps. See [`run_steps`](#the-helper-for-a-long-task). |
+| `StepsResult` | data class | What a `run_steps` task did. |
 | `Toolkit` | class | Give the sandbox tools to a model. |
 | `ToolResult` | data class | The result of a tool call. |
-| `BoxforkError` and six more | exceptions | See [Exceptions](#exceptions). |
+| `BoxforkError` and ten more | exceptions | See [Exceptions](#exceptions). |
 | `AsyncSandbox`, `AsyncSnapshot`, `AsyncVolume`, `AsyncPool` | classes | The async client. See [The async client](#the-async-client). |
 
 All data classes are frozen: you cannot change their fields.
@@ -848,6 +850,83 @@ for gpu in boxfork.gpus():
     print(gpu.index, gpu.name, gpu.sandbox_id or "free")
 ```
 
+## The helper for a long task
+
+`run_steps` runs a long task in steps and continues in a new sandbox when the sandbox ended.
+[Long tasks](../guide.md#long-tasks-and-a-sandbox-that-ends-in-the-middle-of-one) in the guide gives the pattern and the reason for it.
+
+```python
+boxfork.run_steps(steps, *, max_restarts=3, **options) -> StepsResult
+```
+
+| Argument | Type | Default | Meaning |
+|---|---|---|---|
+| `steps` | `Sequence[Union[str, Sequence[str]]]` | necessary | The command of each step, in the sequence of the steps. Each command is as `commands.run` takes it. |
+| `max_restarts` | `int` | `3` | How many new sandboxes the helper can start after an end of a sandbox. |
+| `**options` | | | The keyword arguments of `Sandbox.create`, for each sandbox of the task. |
+
+What the helper does:
+
+1. It creates one sandbox with `options`.
+2. It runs the steps in order. After each step but the last one, it saves the files of the sandbox as a snapshot.
+3. When a step loses its sandbox, it kills that sandbox and creates a new one from the last snapshot. Then it runs the same step again.
+4. At the end it kills the sandbox and deletes each snapshot that it made. It does this also when the task fails.
+5. When it cannot remove something that it made, it raises the error of the daemon.
+
+It returns a `StepsResult`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `results` | `Tuple[CommandResult, ...]` | The result of each step. For a step that ran two times, it is the result of the run that completed. |
+| `restarts` | `int` | How many new sandboxes the helper started. |
+
+Rules:
+
+- **A step can run two times.** A new sandbox has the files of the step before it. Write each step so that a second run from that state gives the same result.
+- **A snapshot holds files, not processes.** A step must write to a file what the next step needs. The processes of a step do not continue in a new sandbox.
+- The helper deletes each snapshot that it made. Put a result that must stay on a volume, or read it from `results`.
+- A snapshot goes as soon as nothing needs it. A task keeps a maximum of two snapshots at one time: the last one, and the one that its sandbox came from.
+- A snapshot that the caller gives with `snapshot=...` is not a snapshot of the helper. The helper does not delete it.
+- Each new sandbox gets the options of the caller, with the last snapshot in place of the image. Its timeout starts again.
+- The helper starts a new sandbox only after an end of a sandbox. It does not run a step again for another reason.
+
+Errors:
+
+| Error | Cause |
+|---|---|
+| `StepFailed` | A step failed for a reason of its own: an exit code that is not 0, a signal, or its own timeout. The sandbox still ran, so the helper does not run the step again. |
+| `TooManyRestarts` | The sandbox ended again after `max_restarts` new sandboxes. The error names the step and the last end. |
+| `ValueError` | `steps` is one string, `steps` is empty, or `max_restarts` is less than 0. |
+| Each other error | It reaches the caller as it is. The helper does not start a new sandbox for it. |
+
+How the helper tells an end of the sandbox from an error of the command:
+
+| Answer of the daemon | What the helper does |
+|---|---|
+| 404 `sandbox_not_found` | The sandbox is gone. The helper starts a new sandbox. |
+| No answer, thus `DaemonUnreachable` | The helper raises. No answer says nothing about the sandbox. |
+| Each other error | The helper asks the sandbox to run `true`. An error of that command says that the sandbox is gone. |
+
+The last row covers a sandbox whose container stopped on its own.
+The command that ran gets 500 `internal`, and so does each later call on that sandbox.
+[What your program sees](../guide.md#what-your-program-sees) in the guide gives these answers.
+
+```python
+from boxfork import StepFailed, TooManyRestarts, run_steps
+
+try:
+    out = run_steps(["python3 prepare.py", "python3 train.py"], image="python:3.12", timeout=3600)
+except StepFailed as e:
+    print("step", e.step, "failed with", e.result.exit_code, e.result.stderr)
+except TooManyRestarts as e:
+    print("step", e.step, "lost", e.restarts + 1, "sandboxes; the last end:", e.reason)
+else:
+    print(out.results[-1].stdout, "new starts:", out.restarts)
+```
+
+`boxfork.aio.run_steps` is the same call for `asyncio`, with `await`.
+A cancel of the call removes the sandbox and the snapshots of the task, and then the `CancelledError` reaches the caller.
+
 ## Exceptions
 
 ```
@@ -859,7 +938,9 @@ BoxforkError
 │   ├── GPUUnavailable
 │   └── SandboxReset
 ├── BridgeCut
-└── CommandError
+├── CommandError
+│   └── StepFailed
+└── TooManyRestarts
 ```
 
 | Exception | Cause | Attributes |
@@ -873,6 +954,8 @@ BoxforkError
 | `SandboxReset` | The code is `sandbox_reset`. A reset of the sandbox stopped the command or the file operation. Run it again if necessary. | The same as `APIError`. |
 | `BridgeCut` | A connection to a port of a sandbox ended before the program in the sandbox closed its side. What was read is not a whole answer. | none |
 | `CommandError` | A command with `check=True` failed. | `result` (`CommandResult`) |
+| `StepFailed` | A step of [`run_steps`](#the-helper-for-a-long-task) failed for a reason of its own. | `step` (`int`), `command`, and the fields of `CommandError` |
+| `TooManyRestarts` | The sandbox of a [`run_steps`](#the-helper-for-a-long-task) task ended again after `max_restarts` new sandboxes. | `step` (`int`), `command`, `restarts` (`int`), `reason` (`BoxforkError`) |
 
 `code` is the error code of the HTTP API. [http-api.md](http-api.md) lists the codes.
 If an error answer does not have the error format of the API, `code` is `http_error`.
@@ -881,7 +964,7 @@ The SDK also raises these built-in exceptions:
 
 | Exception | Raised by |
 |---|---|
-| `ValueError` | `Mount.parse`, and `Sandbox.create` for a wrong string in `volumes`. |
+| `ValueError` | `Mount.parse`, `Sandbox.create` for a wrong string in `volumes`, and `run_steps` for wrong steps. |
 | `TypeError` | `Sandbox.create` for an item of `volumes` that is not a `Mount` or a string. |
 | `TimeoutError` | `Pool.wait`. |
 | `UnicodeDecodeError` | `files.read` for a file that is not valid UTF-8. |
@@ -918,6 +1001,7 @@ The async client has the calls of the sync client for `asyncio`. Use it to contr
 | `Pool` | `AsyncPool` |
 | `PortForward`, `PortStream` | `AsyncPortForward`, `AsyncPortStream` |
 | `boxfork.gpus`, `boxfork.host_info` | `boxfork.aio.gpus`, `boxfork.aio.host_info` |
+| `boxfork.run_steps` | `boxfork.aio.run_steps` |
 | `sbx.commands`, `sbx.files` | `sbx.commands`, `sbx.files`, with the same methods |
 
 ```python
