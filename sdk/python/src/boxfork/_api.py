@@ -666,10 +666,15 @@ def probe_ended(e: Optional[BoxforkError]) -> bool:
     other answer is about something else, such as the key, a sandbox that
     somebody paused, or the request. A new sandbox does not help with those,
     so the error of the step goes to the caller.
+
+    A control service in front of several clusters answers 502 or 503
+    `cluster_unavailable` when it cannot reach the cluster of the sandbox.
+    That says as little about the sandbox as no answer at all, so the code and
+    not the status tells the two apart.
     """
     if e is None or isinstance(e, DaemonUnreachable):
         return False
-    return isinstance(e, NotFound) or (isinstance(e, APIError) and e.status >= 500)
+    return isinstance(e, NotFound) or (isinstance(e, APIError) and e.code == "internal")
 
 
 def task_options(options: Mapping[str, Any]) -> Dict[str, Any]:

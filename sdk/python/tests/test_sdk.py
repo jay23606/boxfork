@@ -1375,19 +1375,31 @@ class TestRunSteps(RunStepsBase):
                           {"image": "python:3.12", "volumes": mounted}])
 
     def test_an_error_that_is_not_about_the_sandbox_reaches_the_caller(self):
-        """The command of the step and the probe both get 401. That answer is
-        about the key and not about the sandbox, so the helper raises it and
-        starts no new sandbox: a new one would get the same answer."""
-        def step(_which, n):
-            if n == 1:
-                return 200, NO_OUTPUT
-            return 401, an_error("unauthorized", "the API key is missing or wrong")
+        """The command of the step and the probe both get an answer that is
+        about something else than this sandbox. The helper raises it and
+        starts no new sandbox: a new one would get the same answer.
 
-        daemon = self.scripted(step)
-        with self.assertRaises(Unauthorized):
-            self.run_steps(["echo one", "echo two"], url=daemon.url, api_key=SOME_KEY)
-        self.assertEqual(daemon.made, ["sbx_1"])
-        self.assertEqual(self.deleted(daemon), ["/v1/sandboxes/sbx_1", "/v1/snapshots/snap_1"])
+        401 is about the key. A control service answers 502 or 503
+        `cluster_unavailable` when it cannot reach the cluster of the sandbox,
+        and asks for the call again when the cluster is back. That says as
+        little about the sandbox as no answer at all.
+        """
+        for status, code, kind in ((401, "unauthorized", Unauthorized),
+                                   (503, "cluster_unavailable", APIError),
+                                   (502, "cluster_unavailable", APIError)):
+            with self.subTest(status=status, code=code):
+                def step(_which, n, status=status, code=code):
+                    if n == 1:
+                        return AS_USUAL
+                    return status, an_error(code, "the answer of this test")
+
+                daemon = self.scripted(step)
+                with self.assertRaises(kind) as raised:
+                    self.run_steps(["echo one", "echo two"], url=daemon.url, api_key=SOME_KEY)
+                self.assertEqual((raised.exception.status, raised.exception.code), (status, code))
+                self.assertEqual(daemon.made, ["sbx_1"])
+                self.assertEqual(self.deleted(daemon),
+                                 ["/v1/sandboxes/sbx_1", "/v1/snapshots/snap_1"])
 
     def test_a_sandbox_that_somebody_paused_is_not_an_end(self):
         """A paused sandbox answers 409 `sandbox_paused` for the command of the
