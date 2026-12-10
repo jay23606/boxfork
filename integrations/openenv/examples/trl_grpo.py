@@ -200,8 +200,17 @@ class Environments:
                 failures.append(e)
         if made:
             print("closed %d environments" % made)
-        if failures:
+        for failure in failures:
+            print("the close of an environment failed: %r" % failure, file=sys.stderr)
+        if failures and kind is None:
+            # The run itself ended well, so a close that did not is the only
+            # thing there is to report.
             raise failures[0]
+        # The body of the block raised, and that error is the one the caller
+        # has to see: a run that broke in training must not report a daemon
+        # that was restarting instead. The closes above said their piece on
+        # standard error.
+        return None
 
 
 def rollouts() -> int:
