@@ -17,7 +17,7 @@ RELEASE ?=
 SOURCE_DATE ?= $(shell TZ=UTC0 git log -1 --format=%cd --date=format-local:%Y-%m-%dT%H:%M:%SZ 2>/dev/null)
 TAR_PLAIN := --no-xattrs $(shell tar --version 2>/dev/null | grep -q bsdtar && echo "--no-mac-metadata --uid 0 --gid 0 --uname root --gname root" || echo "--owner=root --group=root")
 
-.PHONY: all guest build control dist test test-go test-control test-operator test-python test-typescript test-install testserver docs-check clean
+.PHONY: all guest build control dist test test-go test-control test-operator test-python test-typescript test-install test-openenv testserver docs-check clean
 
 all: build
 
@@ -104,6 +104,13 @@ testserver:
 
 test-python: testserver
 	cd sdk/python && python3 -W error -m unittest discover -s tests -v
+
+# The provider of OpenEnv, a package of its own in integrations/openenv.
+# It is not a part of "make test": it needs the openenv package from PyPI
+# and Python 3.10, and the required jobs of CI have neither. The job "a
+# provider of OpenEnv" of e2e.yml runs it.
+test-openenv: testserver
+	cd integrations/openenv && python3 -W error -m unittest discover -s tests -v
 
 # A fresh clone has no node_modules: install the locked packages one time.
 test-typescript: testserver

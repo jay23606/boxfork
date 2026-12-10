@@ -39,10 +39,14 @@ type cli struct {
 	env []string
 }
 
-func newCLI(t *testing.T) *cli {
+func newCLI(t *testing.T) *cli { return newCLILimited(t, 0) }
+
+// newCLILimited is newCLI for a daemon with a longest sandbox life, as
+// --max-timeout gives one. Zero means no limit.
+func newCLILimited(t *testing.T, maxTimeout time.Duration) *cli {
 	t.Helper()
 	dir := t.TempDir()
-	d, err := apitest.New(dir, 1)
+	d, err := apitest.NewLimited(dir, 1, maxTimeout)
 	if err != nil {
 		t.Fatal(err)
 	}

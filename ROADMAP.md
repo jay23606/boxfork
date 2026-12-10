@@ -83,9 +83,9 @@ The kit gives boxfork as a provider of [OpenEnv](https://github.com/huggingface/
 | Reset a sandbox to a snapshot ([#13](https://github.com/mvplab-ai/boxfork/issues/13)) | Built on a daemon. Not built on Kubernetes: the API service refuses it. Not proven with a GPU. See [internals/reset.md](docs/internals/reset.md). |
 | Async Python SDK ([#14](https://github.com/mvplab-ai/boxfork/issues/14)) | Built. `AsyncSandbox` has each call of `Sandbox`. 100 sandboxes from one thread took 7 to 12 s on a laptop, the same as 100 threads; the start of the containers is the limit. The tool kit stays sync only. See decision 22 in [decisions.md](docs/decisions.md). |
 | A port bridge: a client reaches a port in a sandbox through the daemon, and never over the network | Built on a daemon: `boxfork port-forward`, and `forward` and `open_port` in the Python SDK. See decision 26 in [decisions.md](docs/decisions.md). It is in release 0.3.0. Not built on Kubernetes ([#99](https://github.com/mvplab-ai/boxfork/issues/99)). |
-| A provider of OpenEnv for boxfork ([#98](https://github.com/mvplab-ai/boxfork/issues/98)) | In progress. The port bridge that it needs is built. |
+| A provider of OpenEnv for boxfork ([#98](https://github.com/mvplab-ai/boxfork/issues/98)) | Built: the package `boxfork-openenv` in [integrations/openenv](integrations/openenv). The client of OpenEnv ran the echo environment in a sandbox under gVisor, and CI runs that proof. It is on PyPI from release 0.3.1: `pip install boxfork-openenv`. Not built on Kubernetes ([#99](https://github.com/mvplab-ai/boxfork/issues/99)). |
 | The port bridge and terminal sessions on Kubernetes and through `boxfork-control` ([#99](https://github.com/mvplab-ai/boxfork/issues/99)) | Open. Needs a design. |
-| Measure a few hundred environments of OpenEnv on one cluster ([#100](https://github.com/mvplab-ai/boxfork/issues/100)) | Open. Needs the provider and machines. |
+| Measure a few hundred environments of OpenEnv on one cluster ([#100](https://github.com/mvplab-ai/boxfork/issues/100)) | Open. The provider is built. It needs machines. |
 | Environment wrapper with `reset()` and `step()`, on top of the provider, for a user who does not use OpenEnv ([#15](https://github.com/mvplab-ai/boxfork/issues/15)) | Open |
 | A "trusted" isolation level for your own code, which the administrator must permit ([#16](https://github.com/mvplab-ai/boxfork/issues/16)) | Open |
 | Shared-GPU mode for trusted sandboxes ([#17](https://github.com/mvplab-ai/boxfork/issues/17)) | Open |
@@ -125,13 +125,14 @@ These items make the project easy to contribute to and safe to publish.
 | Item | State |
 |---|---|
 | CI: run the tests and the documentation check for each pull request ([#26](https://github.com/mvplab-ai/boxfork/issues/26)) | Open |
-| Publish releases: where the archives live, and how a user verifies them ([#27](https://github.com/mvplab-ai/boxfork/issues/27)) | Done. A tag gives a GitHub Release, the images on GHCR, the Python SDK on PyPI and Sigstore attestations (decision 23, [docs/releasing.md](docs/releasing.md)). The first release was 0.1.0 on 6 December 2026, and 0.3.0 is the latest. |
+| Publish releases: where the archives live, and how a user verifies them ([#27](https://github.com/mvplab-ai/boxfork/issues/27)) | Done. A tag gives a GitHub Release, the images on GHCR, the Python SDK on PyPI and Sigstore attestations (decision 23, [docs/releasing.md](docs/releasing.md)). The first release was 0.1.0 on 6 December 2026, and 0.3.1 is the latest. A release publishes two packages to PyPI: `boxfork` and `boxfork-openenv`. |
 | Choose the final name of the project ([#28](https://github.com/mvplab-ai/boxfork/issues/28)) | Done. The name is boxfork (decision 16 in [docs/decisions.md](docs/decisions.md)). |
 | Make the repository public ([#29](https://github.com/mvplab-ai/boxfork/issues/29)) | Done on 5 December 2026. The project board is also public. |
 | Keep the lists of break-it checks in the repository ([#30](https://github.com/mvplab-ai/boxfork/issues/30)) | Open |
+| The tests of the Python SDK have no time limit, and an interrupted run leaves its test server ([#140](https://github.com/mvplab-ai/boxfork/issues/140)) | Open |
 | Decide the future of the TypeScript SDK ([#31](https://github.com/mvplab-ai/boxfork/issues/31)) | Decided on 5 December 2026: it stays, and [#55](https://github.com/mvplab-ai/boxfork/issues/55) brings it level with the Python SDK. |
 | Turn on private vulnerability reporting before the repository is public ([#54](https://github.com/mvplab-ai/boxfork/issues/54)) | Done on 5 December 2026. |
-| The README says what isolates a sandbox and what an escape can reach ([#105](https://github.com/mvplab-ai/boxfork/issues/105)) | Open. The question that users asked most after the launch. |
+| The README says what isolates a sandbox and what an escape can reach ([#105](https://github.com/mvplab-ai/boxfork/issues/105)) | Done. The README has the section "Security model", and [docs/security.md](docs/security.md#keep-gvisor-current) says how to keep gVisor current. |
 
 ## Known limits that have an item
 
@@ -140,6 +141,7 @@ These items make the project easy to contribute to and safe to publish.
 | Refuse a second daemon on the same engine ([#32](https://github.com/mvplab-ai/boxfork/issues/32)) | Open |
 | A sandbox can reach services that listen on the Docker host ([#33](https://github.com/mvplab-ai/boxfork/issues/33)) | Open |
 | Give a volume a size limit ([#34](https://github.com/mvplab-ai/boxfork/issues/34)) | Open |
+| A kill of a sandbox fails while the daemon saves a snapshot of it ([#143](https://github.com/mvplab-ai/boxfork/issues/143)) | Open |
 | Let a model make and mount a volume through the tools ([#35](https://github.com/mvplab-ai/boxfork/issues/35)) | Open |
 | Decide if idle suspend is on by default for GPU sandboxes ([#36](https://github.com/mvplab-ai/boxfork/issues/36)) | Open. Needs a decision. |
 | Check the version of the state file when the daemon starts ([#43](https://github.com/mvplab-ai/boxfork/issues/43)) | Open |
@@ -147,11 +149,29 @@ These items make the project easy to contribute to and safe to publish.
 | A failed GPU check answers 500 internal ([#46](https://github.com/mvplab-ai/boxfork/issues/46)) | Open |
 | A fork of a GPU sandbox asks only for the GPU count, not the model or the memory ([#47](https://github.com/mvplab-ai/boxfork/issues/47)) | Open |
 | The MCP session cannot make its own sandbox on a host with `--max-timeout` under 30 minutes ([#48](https://github.com/mvplab-ai/boxfork/issues/48)) | Open |
-| CLI: add a command to change the timeout of a sandbox ([#50](https://github.com/mvplab-ai/boxfork/issues/50)) | Open. Good first issue. |
+| CLI: add a command to change the timeout of a sandbox ([#50](https://github.com/mvplab-ai/boxfork/issues/50)) | Built. `boxfork timeout <sandbox> <duration>`. |
 | At a restart, a sandbox whose GPU another sandbox has in the state is removed with its files ([#51](https://github.com/mvplab-ai/boxfork/issues/51)) | Open. Needs a decision. |
 | The trial container for gVisor does not hide the GPUs ([#52](https://github.com/mvplab-ai/boxfork/issues/52)) | Open. The last check needs a GPU machine. |
 | Tool output: the count of the text left out is in bytes, but the text says characters ([#53](https://github.com/mvplab-ai/boxfork/issues/53)) | Open. Good first issue. |
 | Decide if the saved files of a suspended sandbox show in the list of snapshots ([#62](https://github.com/mvplab-ai/boxfork/issues/62)) | Open. Needs a decision. |
+
+## Long-running sandboxes
+
+The goal: a sandbox can be the place for work of hours or days.
+Work is not lost when a sandbox ends in the middle of a task.
+The guide says what ends a sandbox now, what a client sees, and how to continue a task with what is built.
+See [Long tasks](docs/guide.md#long-tasks-and-a-sandbox-that-ends-in-the-middle-of-one) in the guide.
+The full plan and its order are in issue [#137](https://github.com/mvplab-ai/boxfork/issues/137).
+
+| Item | State |
+|---|---|
+| Python SDK: a helper that runs a long task with checkpoints and continues after an end ([#135](https://github.com/mvplab-ai/boxfork/issues/135)) | Built. It is in release 0.3.1. `run_steps` makes a snapshot after each step and continues in a new sandbox after an end, for the sync and the async client. An end while the daemon saves the files of a step is an end too, so that step runs again. Each snapshot of a task carries the metadata `boxfork.run_steps`, and the cleanup deletes each snapshot of that mark, also one whose identifier it never read. A cleanup that cannot remove something gives the caller `LeftBehind`, which names the identifiers that stay, and holds the result when the task completed. Five live proofs on gVisor: a kill through the API, a container stopped with `docker kill`, a kill while the files were saved, Ctrl-C at that moment, and `SIGKILL` at that moment. The first three left nothing. The fourth left the sandbox that the engine had paused for the save, which `LeftBehind` named and the daemon removed within 25 seconds. The fifth left two snapshots, because no cleanup can run after `SIGKILL`, and the mark found both. It needed no change to the daemon. |
+| A sandbox that ended: keep a record, and tell the client why ([#130](https://github.com/mvplab-ai/boxfork/issues/130)) | Open. Needs a design. |
+| A job in a sandbox that does not need its client ([#131](https://github.com/mvplab-ai/boxfork/issues/131)) | Open. Needs a design. |
+| A timeout that does not end a sandbox in the middle of a task ([#134](https://github.com/mvplab-ai/boxfork/issues/134)) | Open. Needs a decision. |
+| Checkpoints: a snapshot of a sandbox on a schedule ([#132](https://github.com/mvplab-ai/boxfork/issues/132)) | Open. Needs a design. |
+| Bring a sandbox back after it ended on its own, from its last checkpoint ([#133](https://github.com/mvplab-ai/boxfork/issues/133)) | Open. Needs a design. It needs the checkpoints. |
+| Prove a sandbox that runs for days ([#136](https://github.com/mvplab-ai/boxfork/issues/136)) | Open. Needs a machine for a week. |
 
 ## Security hardening
 

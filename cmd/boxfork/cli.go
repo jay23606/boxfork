@@ -192,7 +192,7 @@ var commands = map[string]*command{}
 var parsed *flag.FlagSet
 
 // order is the order commands are listed in.
-var order = []string{"run", "create", "ls", "exec", "shell", "port-forward", "cp", "kill", "pause", "resume", "snapshot", "snapshots", "rmsnapshot", "fork", "reset", "mkvolume", "volumes", "rmvolume", "pool", "pools", "rmpool", "gpus", "info"}
+var order = []string{"run", "create", "ls", "exec", "shell", "port-forward", "cp", "kill", "pause", "resume", "timeout", "snapshot", "snapshots", "rmsnapshot", "fork", "reset", "mkvolume", "volumes", "rmvolume", "pool", "pools", "rmpool", "gpus", "info"}
 
 func init() {
 	keep := func(fl *flag.FlagSet) { parsed = fl }
@@ -405,6 +405,30 @@ func init() {
 	}
 	commands["pause"] = &command{most: 1, usage: "pause <sandbox>", about: "freeze a sandbox; its timeout stops with it", run: pauseOrResume(false)}
 	commands["resume"] = &command{most: 1, usage: "resume <sandbox>", about: "let a paused sandbox run again", run: pauseOrResume(true)}
+	commands["timeout"] = &command{
+		usage: "timeout <sandbox> <duration>", most: 2, about: "set how long a sandbox lives from now; 0 means no timeout",
+		run: func(ctx context.Context, c *client.Client, args []string, asJSON bool) error {
+			if err := need(args, 2, "a sandbox id and a duration"); err != nil {
+				return err
+			}
+			d, err := time.ParseDuration(args[1])
+			if err != nil {
+				return fmt.Errorf("duration %q: %w", args[1], err)
+			}
+			if d < 0 {
+				return fmt.Errorf("duration %q must not be negative", args[1])
+			}
+			sb, err := c.SetTimeout(ctx, args[0], d)
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				return printJSON(sb)
+			}
+			fmt.Println(sb.ID, expires(sb))
+			return nil
+		},
+	}
 	commands["snapshot"] = &command{
 		usage: "snapshot <sandbox>", most: 1, about: "save a sandbox's files and print the snapshot's id",
 		run: func(ctx context.Context, c *client.Client, args []string, asJSON bool) error {
