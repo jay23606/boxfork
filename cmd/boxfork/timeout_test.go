@@ -72,3 +72,15 @@ func TestCLITimeoutOverHostLimit(t *testing.T) {
 		t.Fatalf("a refused timeout changed the expiry to %v", sb.ExpiresAt)
 	}
 }
+
+// TestEveryCommandIsInTheHelp checks that "boxfork help" lists each command
+// that the program has. A command that is not in the list works, but a person
+// cannot find it.
+func TestEveryCommandIsInTheHelp(t *testing.T) {
+	help := usage()
+	for name, cmd := range commands {
+		if !strings.Contains(help, "  boxfork "+cmd.usage) {
+			t.Errorf("the help does not list the command %q (usage %q)", name, cmd.usage)
+		}
+	}
+}

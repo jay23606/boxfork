@@ -192,7 +192,7 @@ var commands = map[string]*command{}
 var parsed *flag.FlagSet
 
 // order is the order commands are listed in.
-var order = []string{"run", "create", "ls", "exec", "shell", "port-forward", "cp", "kill", "pause", "resume", "snapshot", "snapshots", "rmsnapshot", "fork", "reset", "mkvolume", "volumes", "rmvolume", "pool", "pools", "rmpool", "gpus", "info"}
+var order = []string{"run", "create", "ls", "exec", "shell", "port-forward", "cp", "kill", "pause", "resume", "timeout", "snapshot", "snapshots", "rmsnapshot", "fork", "reset", "mkvolume", "volumes", "rmvolume", "pool", "pools", "rmpool", "gpus", "info"}
 
 func init() {
 	keep := func(fl *flag.FlagSet) { parsed = fl }
