@@ -632,8 +632,17 @@ def sandbox_ended(e: BoxforkError) -> Optional[bool]:
 
 def probe_ended(e: Optional[BoxforkError]) -> bool:
     """Whether the answer to the probe says that the sandbox is gone. ``e`` is
-    the error of the probe, or None when the sandbox ran it."""
-    return e is not None and not isinstance(e, DaemonUnreachable)
+    the error of the probe, or None when the sandbox ran it.
+
+    A sandbox that is gone gives one of two answers: a 404, or 500 `internal`
+    while the daemon still has a record of a container that stopped. Each
+    other answer is about something else, such as the key, a sandbox that
+    somebody paused, or the request. A new sandbox does not help with those,
+    so the error of the step goes to the caller.
+    """
+    if e is None or isinstance(e, DaemonUnreachable):
+        return False
+    return isinstance(e, NotFound) or (isinstance(e, APIError) and e.status >= 500)
 
 
 def restart_options(options: Mapping[str, Any], snapshot: Any) -> Dict[str, Any]:
