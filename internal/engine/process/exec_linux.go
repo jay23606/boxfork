@@ -212,11 +212,15 @@ func (e *Engine) execCheck(b *Box, spec engine.ExecSpec) (*engine.ExecStream, er
 	if spec.WorkingDir != "" && spec.WorkingDir != b.Dir {
 		return nil, fmt.Errorf("%w: in the process isolation mode the working directory of a sandbox is its folder, %s, and not %s", engine.ErrUnsupported, b.Dir, spec.WorkingDir)
 	}
+	// Whatever is asked for runs through the launcher as the sandbox's own
+	// user, so the program itself is not this engine's business. It has to
+	// be named by a path: the launcher execs it and looks in no search
+	// path of its own.
 	argv := spec.Argv
-	if len(argv) == 0 || argv[0] != guest.Path {
-		return nil, fmt.Errorf("%w: the process isolation mode starts only the sandbox helper in a sandbox, and not %v. Everything else is run through the helper, which is what confines it", engine.ErrUnsupported, argv)
+	if len(argv) == 0 || !strings.HasPrefix(argv[0], "/") {
+		return nil, fmt.Errorf("%w: a process of a sandbox is started by its path, and %v is not one", engine.ErrUnsupported, argv)
 	}
-	if len(argv) > 1 {
+	if argv[0] == guest.Path && len(argv) > 1 {
 		switch argv[1] {
 		case "procs":
 			// The helper would count the processes of the whole container,
