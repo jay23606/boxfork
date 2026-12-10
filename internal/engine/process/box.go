@@ -31,6 +31,32 @@ import (
 	"boxfork/internal/engine"
 )
 
+// Mode is the engine of the process isolation mode: a container engine
+// that also says what the kernel of the machine enforces. The daemon
+// reports that, and no other engine has it to report.
+type Mode interface {
+	engine.Engine
+	Facts() Facts
+}
+
+// Facts are what the kernel of this machine enforces. The daemon reports
+// them as they are: what a sandbox is held to here is the kernel's answer
+// and not this engine's intention.
+type Facts struct {
+	// LandlockABI is the Landlock ABI of this kernel; see guest.LandlockABI.
+	LandlockABI int `json:"landlock_abi"`
+	// Ports is whether the kernel holds a sandbox to its own range of TCP
+	// ports, as it answered when it was asked to. It needs Landlock ABI 4,
+	// and a kernel that reports that ABI may still not hold a process to
+	// it: this is what was measured, not what the ABI says.
+	Ports bool `json:"ports"`
+	// PortsWhy says what stood in the way of the measurement, where
+	// something did.
+	PortsWhy string `json:"ports_why,omitempty"`
+	// Kernel is the kernel's release.
+	Kernel string `json:"kernel"`
+}
+
 // Box is one sandbox of this engine, as it is kept on disk. It is what the
 // daemon needs to find the sandbox again after a restart: the folder, the
 // user, and the first process.

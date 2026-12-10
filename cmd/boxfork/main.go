@@ -225,7 +225,7 @@ func serve(args []string) error {
 		if einfo, err = eng.Info(ctx); err != nil {
 			return err
 		}
-		f := peng.(interface{ Facts() process.Facts }).Facts()
+		f := peng.Facts()
 		facts = &f
 		log.Warn("sandboxes are not containers in this mode: each one is a folder and a Linux user of its own, and its programs are processes of this container. The kernel of this machine is open to every sandbox, there is no limit on memory or CPU, and all sandboxes share one network. Run only code you trust. See docs/security.md.",
 			"landlock_abi", f.LandlockABI, "ports_enforced", f.Ports, "kernel", f.Kernel, "root", root)

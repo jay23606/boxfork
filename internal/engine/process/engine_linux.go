@@ -63,13 +63,13 @@ type Engine struct {
 	stopReaper func()
 }
 
-var _ engine.Engine = (*Engine)(nil)
+var _ Mode = (*Engine)(nil)
 var _ engine.Killer = (*Engine)(nil)
 
 // New makes the engine and finds the sandboxes of an earlier daemon again.
 // It refuses, and says what is missing, where this machine cannot keep
 // sandboxes apart this way.
-func New(cfg Config) (engine.Engine, error) {
+func New(cfg Config) (Mode, error) {
 	if cfg.Root == "" {
 		return nil, errors.New("the process isolation mode needs a folder of its own")
 	}
