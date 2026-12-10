@@ -1,0 +1,480 @@
+#!/bin/sh
+# Proves the process isolation mode on a real kernel: a sandbox is a folder
+# and a Linux user of its own, and its programs are plain processes of the
+# container the daemon runs in. There is no container for a sandbox, so the
+# kernel alone keeps two sandboxes apart: a user for each, Landlock, a
+# seccomp filter, no new privileges, and a limit of processes.
+#
+# It checks what a user sees: two sandboxes run commands; one cannot read,
+# list or write the folder of the other, cannot signal its processes and
+# cannot read their environment; a write outside its folder is refused; a
+# system call the seccomp filter refuses is refused; the limit of processes
+# holds; a port bridge reaches the sandbox's own range of ports and no
+# other; a snapshot, a fork and a reset work; the daemon is killed and
+# started again and the sandbox is still there and answers; and nothing is
+# left at the end, neither a folder nor a user.
+#
+#   CONFINED=/tmp/confined BOXFORK=/tmp/boxfork sh process.sh
+#
+# Run it in a container with the default rights of Docker, with no
+# --privileged and no --cap-add: that is the shape of the rented container
+# this mode is for. Give the container an init as well, with --init. The
+# processes of a sandbox are not tied to the life of the daemon, so they
+# are collected by the container's init when they end, and a container
+# without one leaves them as they are. A run without --init proves the
+# same checks and ends with those processes left behind.
+#
+# It starts a daemon of its own, because the mode is a flag of the daemon
+# and because one check kills the daemon and starts it again. The daemon
+# needs root in its container for the users, which a container gives by
+# default.
+#
+# Needs the boxfork command, the confined probe of scripts/proof/confined,
+# and python3 for the server of the port bridge and for its client. Build
+# the probe for the chip of the container:
+#
+#   CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o /tmp/confined \
+#       ./scripts/proof/confined
+#
+# A shell cannot make most of the system calls this proof is about, and
+# the ones it can were already refused by the rights of the container,
+# which proves nothing about the seccomp filter. The probe makes them
+# itself and prints the kernel's own answer.
+# Exits 1 if a check failed.
+set -u
+BOXFORK="${BOXFORK:-boxfork}"
+CONFINED="${CONFINED:?give the path of the confined probe as CONFINED, built with: CGO_ENABLED=0 GOOS=linux go build -o /tmp/confined ./scripts/proof/confined}"
+# Not 7070: a daemon of the machine may have that one.
+PORT="${PORT:-7171}"
+# The most processes one sandbox's user may have at once. Low enough that a
+# sandbox reaches it in a moment, high enough for the commands of the other
+# checks.
+PIDS="${PIDS:-48}"
+PY="${PY:-python3 -I}"
+T="$(mktemp -d)"
+DATA="${DATA:-$T/data}"
+FAILS=0
+# The daemon and the port bridges run in the background. A script that ends
+# early, by a failure or by a signal, must leave none of them: the daemon
+# holds a port of this container and each bridge holds another.
+daemon=""
+pfpid=""
+pf2pid=""
+gone() { for p in $pfpid $pf2pid $daemon; do kill "$p" 2>/dev/null; done; }
+trap gone EXIT HUP INT TERM
+pass() { echo "PASS  $*"; }
+bad() { echo "FAIL  $*"; FAILS=$((FAILS + 1)); }
+check() { what="$1"; shift; if "$@" >/dev/null 2>&1; then pass "$what"; else bad "$what"; fi; }
+# same <what> <got> <want>
+same() { if [ "$2" = "$3" ]; then pass "$1"; else bad "$1: got [$2], want [$3]"; fi; }
+has() { case "$2" in *"$3"*) pass "$1" ;; *) bad "$1: [$2] does not hold [$3]" ;; esac; }
+lacks() { case "$2" in *"$3"*) bad "$1: [$2] holds [$3]" ;; *) pass "$1" ;; esac; }
+
+export BOXFORK_URL="http://127.0.0.1:$PORT"
+bx() { "$BOXFORK" "$@"; }
+# until_true <tenths of a second> <command...>
+until_true() { n="$1"; shift; k=0; while [ "$k" -lt "$n" ]; do "$@" >/dev/null 2>&1 && return 0; sleep 0.1; k=$((k + 1)); done; return 1; }
+# The daemon prints its report as JSON with one field a line.
+field() { sed -n "s/.*\"$1\": *\"\\([^\"]*\\)\".*/\\1/p" | head -n 1; }
+flag() { sed -n "s/.*\"$1\": *\\([a-z]*\\).*/\\1/p" | head -n 1; }
+number() { sed -n "s/.*\"$1\": *\\([0-9]*\\).*/\\1/p" | head -n 1; }
+# serve starts the daemon and waits until it answers.
+#
+# --block-metadata off is needed: a sandbox of this mode is on the network
+# of the container, and the daemon cannot keep it from the cloud metadata
+# service, so "require" refuses to start and "auto" only warns.
+#
+# The API key is written into the data directory at the first start, so it
+# is read after the start and not before.
+serve() {
+	"$BOXFORK" serve --isolation process --listen "127.0.0.1:$PORT" --data-dir "$DATA" \
+		--block-metadata off --pids-limit "$PIDS" >>"$T/daemon.log" 2>&1 &
+	daemon=$!
+	k=0
+	while [ "$k" -lt 600 ]; do
+		if [ -f "$DATA/api-key" ]; then
+			BOXFORK_API_KEY="$(cat "$DATA/api-key")"
+			export BOXFORK_API_KEY
+			"$BOXFORK" info >/dev/null 2>&1 && return 0
+		fi
+		sleep 0.1
+		k=$((k + 1))
+	done
+	return 1
+}
+# answers <sandbox>: true while a command runs in the sandbox
+answers() { bx exec "$1" -- true >/dev/null 2>&1; }
+# named_port <sandbox>: true once the server in the sandbox has named the
+# port of its own range that it took
+named_port() { bx exec "$1" 'grep -q "^port " serve.log' >/dev/null 2>&1; }
+# boxes: how many sandboxes the daemon has
+boxes() { bx ls | tail -n +2 | wc -l | tr -d ' '; }
+# users: how many users of sandboxes the machine's own list of users holds
+users() { grep -c '^boxfork5' /etc/passwd || true; }
+# folders: how many sandbox folders the engine has
+folders() { ls -A "$DATA/process/sandboxes" 2>/dev/null | wc -l | tr -d ' '; }
+no_folder() { [ "$(folders)" = 0 ]; }
+no_user() { [ "$(users)" = 0 ]; }
+
+# The server of the port bridge. It walks the sandbox's own range and takes
+# the first port it can, so that no check rests on one port staying free,
+# and it names the port it got.
+cat >"$T/server.py" <<'EOF'
+import os, socket, sys
+
+lo, hi = int(os.environ["BOXFORK_PORT_MIN"]), int(os.environ["BOXFORK_PORT_MAX"])
+page = b"hello from the sandbox"
+s = socket.socket()
+for port in range(lo, hi + 1):
+    try:
+        s.bind(("127.0.0.1", port))
+        break
+    except OSError:
+        continue
+else:
+    print("no port of %d to %d is free" % (lo, hi), flush=True)
+    sys.exit(1)
+s.listen(16)
+print("port %d" % s.getsockname()[1], flush=True)
+while True:
+    conn, _ = s.accept()
+    conn.recv(65536)
+    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s" % (len(page), page))
+    conn.close()
+EOF
+# Its client: one request to the local address the bridge printed, and what
+# came back after the headers. A bridge that is refused answers nothing, so
+# the client says what ended the connection instead.
+cat >"$T/client.py" <<'EOF'
+import socket, sys
+
+host, port = sys.argv[1].rsplit(":", 1)
+got = b""
+try:
+    s = socket.create_connection((host, int(port)), 30)
+    s.settimeout(30)
+    s.sendall(b"GET / HTTP/1.0\r\n\r\n")
+    while True:
+        part = s.recv(65536)
+        if not part:
+            break
+        got += part
+    s.close()
+except OSError as err:
+    print("the connection ended: %s" % err)
+print(got.decode("utf-8", "replace").rsplit("\r\n\r\n", 1)[-1])
+EOF
+# How many processes a sandbox can start before the kernel refuses it one
+# more. A shell says this in its own words, and the shell of a container is
+# not always the same shell, so the count and the kernel's reason are read
+# from a program that forks itself.
+cat >"$T/forks.py" <<'EOF'
+import os, sys, time
+
+want = int(sys.argv[1])
+n = 0
+try:
+    while n < want:
+        if os.fork() == 0:
+            time.sleep(120)
+            os._exit(0)
+        n += 1
+except OSError as err:
+    print("stopped at %d: %s" % (n, err))
+else:
+    print("not stopped: %d started" % n)
+EOF
+
+echo "== start"
+check "python3 is there for the server of the bridge and for its client" $PY -c 'import socket'
+check "the confined probe is there and runs" "$CONFINED" write "$T/probe.txt"
+same "this container is root, which the mode needs for the users" "$(id -u)" "0"
+# The premise of the mode. A container that can make namespaces makes a
+# container for each sandbox, and then nothing below is the kernel's own
+# doing. CAP_SYS_ADMIN is bit 21 of the set, and the default rights of
+# Docker leave it out.
+caps="$(sed -n 's/^CapEff:[[:space:]]*//p' /proc/self/status)"
+check "it has no CAP_SYS_ADMIN, so it can make no namespace of its own (capabilities $caps)" \
+	[ "$((0x$caps >> 21 & 1))" = 0 ]
+same "no user of a sandbox is in the machine's list of users yet" "$(users)" "0"
+if serve; then
+	pass "the daemon came up in the process isolation mode"
+else
+	bad "the daemon did not come up"
+	echo "      the daemon said: $(tail -n 5 "$T/daemon.log")"
+	echo "== done, every other check needs it"
+	rm -rf "$T"
+	exit 1
+fi
+info="$(bx info --json)"
+same "it reports the process isolation" "$(printf '%s' "$info" | field isolation)" "process"
+same "and that it makes no container" "$(printf '%s' "$info" | field engine)" "process"
+has "it warned at its start that the kernel is open to every sandbox" "$(cat "$T/daemon.log")" "Run only code you trust"
+release="$(printf '%s' "$info" | field release)"
+abi="$(printf '%s' "$info" | number landlock_abi)"
+ports="$(printf '%s' "$info" | flag ports)"
+check "it reports the kernel it runs on ($release)" [ -n "$release" ]
+check "and how much Landlock that kernel has (ABI $abi)" [ "${abi:-0}" -ge 1 ]
+case "$ports" in
+true | false) pass "and whether the kernel holds a sandbox to its own range of ports ($ports)" ;;
+*) bad "it reports no measurement of the ports of a sandbox: [$ports]" ;;
+esac
+
+echo "== 1. two sandboxes run commands"
+a="$(bx create --timeout 30m)"
+b="$(bx create --timeout 30m)"
+check "the first sandbox was created" [ -n "$a" ]
+check "the second was created" [ -n "$b" ]
+if [ -z "$a" ] || [ -z "$b" ]; then
+	bad "two sandboxes are what every check below is about"
+	echo "      the daemon said: $(tail -n 5 "$T/daemon.log")"
+	echo "== done, $FAILS failed"
+	rm -rf "$T"
+	exit 1
+fi
+same "a command runs in the first" "$(bx exec "$a" -- echo one)" "one"
+same "and in the second" "$(bx exec "$b" -- echo two)" "two"
+same "both are running" "$(boxes)" "2"
+uida="$(bx exec "$a" -- id -u)"
+uidb="$(bx exec "$b" -- id -u)"
+check "each runs as a user of its own ($uida and $uidb)" [ "$uida" != "$uidb" ]
+check "and neither is a user of the machine itself" [ "${uida:-0}" -ge 1000 ]
+# The engine writes the user into the machine's own list, so that a program
+# of the sandbox that asks who it is gets an answer.
+same "the user of the first has a name on the machine" "$(bx exec "$a" -- whoami)" "boxfork$uida"
+same "and the user of the second as well" "$(bx exec "$b" -- whoami)" "boxfork$uidb"
+same "the machine's list of users holds the two of them" "$(users)" "2"
+dira="$(bx exec "$a" -- pwd)"
+dirb="$(bx exec "$b" -- pwd)"
+check "each starts in a folder of its own" [ "$dira" != "$dirb" ]
+case "$dira" in
+"$DATA/process/sandboxes/"?*) pass "and the folder is the one the engine made for it ($dira)" ;;
+*) bad "the folder of the first sandbox is [$dira], not one under $DATA/process/sandboxes" ;;
+esac
+same "the engine has a folder for each of them" "$(folders)" "2"
+
+echo "== 2. a sandbox writes in its own folder and nowhere else"
+has "it writes a file in its folder" "$(bx exec "$a" -- "$CONFINED" write "$dira/mine.txt")" "allowed"
+same "and reads it back" "$(bx exec "$a" -- cat "$dira/mine.txt")" "confined"
+out="$(bx exec "$a" -- "$CONFINED" write /tmp/escape)"
+has "a write to /tmp is refused" "$out" "refused"
+has "and the kernel's reason is that it may not" "$out" "permission denied"
+out="$(bx exec "$a" -- "$CONFINED" write /usr/local/escape)"
+has "a write to /usr/local is refused" "$out" "refused"
+has "and the kernel's reason there as well" "$out" "permission denied"
+check "nothing of the sandbox is in /tmp" [ ! -e /tmp/escape ]
+check "nor in /usr/local" [ ! -e /usr/local/escape ]
+# What refused the write to /tmp was Landlock and not the rights of the
+# folder: /tmp is open to every user of this container, so the user of the
+# sandbox would be free to write there.
+has "and /tmp is open to every user here, so nothing but Landlock refused that write" "$(ls -ld /tmp)" "rwxrwxrwt"
+
+echo "== 3. one sandbox cannot reach the files of another"
+out="$(bx exec "$b" -- ls "$dira" 2>&1)"
+st=$?
+check "it cannot list the folder of the other" [ "$st" != 0 ]
+has "and the kernel's reason is that it may not" "$out" "Permission denied"
+lacks "and the listing names no file of the other" "$out" "mine.txt"
+out="$(bx exec "$b" -- cat "$dira/mine.txt" 2>&1)"
+st=$?
+check "it cannot read a file of the other" [ "$st" != 0 ]
+has "and the kernel's reason there as well" "$out" "Permission denied"
+lacks "and it reads nothing of that file" "$out" "confined"
+out="$(bx exec "$b" -- "$CONFINED" write "$dira/theirs.txt")"
+has "it cannot write into the folder of the other" "$out" "refused"
+check "and no file of it was made there" [ ! -e "$dira/theirs.txt" ]
+
+echo "== 4. one sandbox cannot signal the processes of another, nor read their environment"
+pida="$(bx exec "$a" 'nohup sleep 300 >/dev/null 2>&1 & echo $!')"
+# The default is a name and not a number: /proc of an empty number is /proc
+# itself, which is there, and the check would pass without a process.
+check "a process of the first sandbox runs ($pida)" until_true 300 test -d "/proc/${pida:-none}"
+# Through the shell of the sandbox: kill is a shell builtin, and a
+# container need carry no program of that name.
+out="$(bx exec "$b" "kill -TERM $pida" 2>&1)"
+st=$?
+check "the other sandbox cannot signal it" [ "$st" != 0 ]
+has "and the kernel's reason is that it may not" "$out" "Operation not permitted"
+check "and the process is still there" test -d "/proc/$pida"
+out="$(bx exec "$b" -- cat "/proc/$pida/environ" 2>&1)"
+st=$?
+check "the other sandbox cannot read its environment" [ "$st" != 0 ]
+has "and the kernel's reason there as well" "$out" "Permission denied"
+lacks "and it reads no variable of it" "$out" "BOXFORK_PORT_MIN"
+# A limit of this mode, which the design accepts and the docs name: the
+# processes of every sandbox are processes of one container, so their
+# command lines are there for all of them to read.
+has "it does read the command line of that process, which this mode does not hide" \
+	"$(bx exec "$b" "tr '\\0' ' ' </proc/$pida/cmdline")" "sleep"
+
+echo "== 5. what the seccomp filter refuses"
+# ptrace is the filter's own proof. Nothing else stops a process from
+# asking to be traced: a container of the default rights of Docker allows
+# it to a process of its own user, so the refusal is the filter's and
+# nothing else's. Measured: a daemon whose launcher applies no filter lets
+# this one through, and nothing else refuses it.
+out="$(bx exec "$a" -- "$CONFINED" ptrace)"
+has "ptrace is refused" "$out" "refused"
+has "and by the filter, which answers EPERM" "$out" "operation not permitted"
+# io_uring is refused as well, but not by this filter alone: the seccomp
+# profile of the container refuses it on a machine whose Docker has it in
+# that profile, and then the filter is the second of two. The check is
+# that a sandbox cannot make the call, whichever of the two refused it.
+out="$(bx exec "$a" -- "$CONFINED" iouring)"
+has "io_uring is refused as well" "$out" "refused"
+has "and with EPERM" "$out" "operation not permitted"
+
+echo "== 6. each sandbox has a range of TCP ports of its own"
+pmina="$(bx exec "$a" 'echo $BOXFORK_PORT_MIN')"
+pmaxa="$(bx exec "$a" 'echo $BOXFORK_PORT_MAX')"
+pminb="$(bx exec "$b" 'echo $BOXFORK_PORT_MIN')"
+pmaxb="$(bx exec "$b" 'echo $BOXFORK_PORT_MAX')"
+check "the first sandbox is told a range ($pmina to $pmaxa)" [ "${pmina:-0}" -lt "${pmaxa:-0}" ]
+check "the second is told another ($pminb to $pmaxb)" [ "${pminb:-0}" -lt "${pmaxb:-0}" ]
+check "and the two ranges do not meet" [ "$pmaxa" -lt "$pminb" ]
+has "a port of its own range answers the first sandbox" "$(bx exec "$a" -- "$CONFINED" ports)" "of $pmina to $pmaxa"
+has "and one of its own answers the second" "$(bx exec "$b" -- "$CONFINED" ports)" "of $pminb to $pmaxb"
+# The daemon measures at its start whether the kernel really holds a
+# sandbox to its range, because a kernel can report the Landlock ABI, take
+# the rules without a word and hold nothing to them. The check here is that
+# the report is honest in both directions: a daemon that says yes where the
+# kernel enforces nothing promises what it cannot keep, and one that says
+# no where the kernel does enforce refuses a sandbox with no network for no
+# reason.
+out="$(bx exec "$b" -- "$CONFINED" bind "$pmina")"
+if [ "$ports" = true ]; then
+	has "the kernel refuses the second sandbox a port of the first one's range, as reported" "$out" "refused"
+	nonet="$(bx create --timeout 5m --no-network)"
+	check "and a sandbox with its network off can be made on such a kernel" [ -n "$nonet" ]
+	bx kill "$nonet" >/dev/null 2>&1
+else
+	check "the daemon says why it holds no sandbox to its ports" [ -n "$(printf '%s' "$info" | field ports_why)" ]
+	echo "      it says: $(printf '%s' "$info" | field ports_why)"
+	has "and the kernel does let the second sandbox take a port of the first one's range, as reported" "$out" "allowed"
+	out="$(bx create --timeout 5m --no-network 2>&1)"
+	same "a sandbox with its network off is refused on such a kernel" "$?" "1"
+	has "and the refusal says that this kernel holds nothing to the rules" "$out" "holds nothing to them"
+	same "and no sandbox was made by it" "$(boxes)" "2"
+fi
+
+echo "== 7. a port bridge reaches the sandbox's own range and no other"
+bx exec --stdin "$a" 'cat >server.py' <"$T/server.py" >/dev/null
+bx exec "$a" 'nohup python3 -u server.py >serve.log 2>&1 & echo started' >/dev/null
+if until_true 600 named_port "$a"; then
+	sp="$(bx exec "$a" 'sed -n "s/^port //p" serve.log | head -n 1')"
+	pass "the server in the sandbox took port $sp"
+	check "and it is a port of the range the sandbox was told" [ "${sp:-0}" -ge "$pmina" ]
+	check "and not above that range" [ "${sp:-0}" -le "$pmaxa" ]
+	"$BOXFORK" port-forward "$a" "$sp" >"$T/pf" 2>"$T/pf.err" &
+	pfpid=$!
+	if until_true 600 test -s "$T/pf"; then
+		addr="$(head -n 1 "$T/pf" | tr -d ' \r')"
+		case "$addr" in
+		127.0.0.1:*) pass "port-forward prints one line with the local address ($addr)" ;;
+		*) bad "port-forward printed [$addr], not an address of this container's loopback" ;;
+		esac
+		same "a request to the local port gets the page of the sandbox" "$($PY "$T/client.py" "$addr" 2>&1)" "hello from the sandbox"
+		same "a second request works too, on a bridge of its own" "$($PY "$T/client.py" "$addr" 2>&1)" "hello from the sandbox"
+	else
+		bad "port-forward printed no address: $(cat "$T/pf.err")"
+	fi
+	kill "$pfpid" 2>/dev/null
+	wait "$pfpid" 2>/dev/null
+	pfpid=""
+else
+	bad "the server in the sandbox named no port: $(bx exec "$a" 'cat serve.log' 2>&1)"
+fi
+# The daemon holds the bridge to the range itself, so this holds on every
+# kernel, whatever the kernel does about the ports of a sandbox.
+"$BOXFORK" port-forward "$a" "$pminb" >"$T/pf2" 2>"$T/pf2.err" &
+pf2pid=$!
+if until_true 600 test -s "$T/pf2"; then
+	addr2="$(head -n 1 "$T/pf2" | tr -d ' \r')"
+	out="$($PY "$T/client.py" "$addr2" 2>&1)"
+	lacks "a bridge to a port outside the sandbox's range carries no page" "$out" "hello from the sandbox"
+	check "and the command says the bridge was refused" until_true 600 grep -q "is not this sandbox's" "$T/pf2.err"
+	err="$(cat "$T/pf2.err")"
+	has "and names the range of the sandbox" "$err" "$pmina to $pmaxa"
+	has "and where a server in the sandbox reads that range" "$err" "BOXFORK_PORT_MIN"
+else
+	bad "port-forward to a port outside the range printed no address: $(cat "$T/pf2.err")"
+fi
+kill "$pf2pid" 2>/dev/null
+wait "$pf2pid" 2>/dev/null
+pf2pid=""
+
+echo "== 8. the limit of processes holds"
+# In a sandbox of its own, and killed after it: the processes this check
+# starts hold the slots of its user until they end, so a later check in the
+# same sandbox would fail for this check's reason and not for its own.
+many="$(bx create --timeout 10m)"
+check "a sandbox for this check was created" [ -n "$many" ]
+bx exec --stdin "$many" 'cat >forks.py' <"$T/forks.py" >/dev/null
+out="$(bx exec "$many" -- python3 -I forks.py 400 2>&1)"
+has "a sandbox that starts processes without end is stopped" "$out" "stopped at"
+has "and the kernel's reason is that the user may have no more" "$out" "Resource temporarily unavailable"
+started="$(printf '%s' "$out" | sed -n 's/^stopped at \([0-9]*\).*/\1/p' | head -n 1)"
+check "it was stopped below the limit the daemon was given ($started of $PIDS)" [ "${started:-999999}" -lt "$PIDS" ]
+bx kill "$many" >/dev/null 2>&1
+same "the other sandboxes are untouched by it" "$(bx exec "$a" -- echo still-here)" "still-here"
+
+echo "== 9. a snapshot, a fork and a reset"
+snap="$(bx snapshot "$a")"
+check "a snapshot of the first sandbox was made" [ -n "$snap" ]
+bx exec "$a" -- sh -c 'echo later >later.txt' >/dev/null
+forked="$(bx fork "$a")"
+check "a fork of it was made" [ -n "$forked" ]
+same "the fork holds the file the sandbox had" "$(bx exec "$forked" -- cat mine.txt)" "confined"
+check "and it has a folder of its own" [ "$(bx exec "$forked" -- pwd)" != "$dira" ]
+check "and a user of its own" [ "$(bx exec "$forked" -- id -u)" != "$uida" ]
+has "and it cannot write into the folder it was copied from" \
+	"$(bx exec "$forked" -- "$CONFINED" write "$dira/from-the-fork.txt")" "refused"
+same "a reset gives the sandbox the files of the snapshot under the same id" "$(bx reset "$a" "$snap")" "$a"
+check "the sandbox answers after the reset" until_true 600 answers "$a"
+same "its file from before the snapshot is there" "$(bx exec "$a" -- cat mine.txt)" "confined"
+same "and the file it got after the snapshot is gone" "$(bx exec "$a" 'test -f later.txt && echo there || echo gone')" "gone"
+dira="$(bx exec "$a" -- pwd)"
+bx kill "$forked" >/dev/null 2>&1
+
+echo "== 10. the daemon is killed and started again"
+# The daemon this check kills must be the daemon that was started: one that
+# ended on its own is a failure of its own, and every check below it would
+# read as a failure of the restart.
+check "the daemon is still the one that was started" kill -0 "$daemon"
+same "the two sandboxes are the ones that are left" "$(boxes)" "2"
+keeper="$(bx exec "$a" 'nohup sleep 1800 >/dev/null 2>&1 & echo $!')"
+check "a process of the first sandbox runs before the restart ($keeper)" until_true 300 test -d "/proc/${keeper:-none}"
+kill -9 "$daemon"
+wait "$daemon" 2>/dev/null
+check "the daemon is gone" until_true 300 sh -c "! kill -0 $daemon 2>/dev/null"
+check "and that process went on without the daemon" test -d "/proc/${keeper:-none}"
+if serve; then
+	pass "the daemon came up again on the same data directory"
+else
+	bad "the daemon did not come up again: $(tail -n 5 "$T/daemon.log")"
+fi
+same "it found the two sandboxes again" "$(boxes)" "2"
+has "the first one is among them, under the same id" "$(bx ls)" "$a"
+has "and the second as well" "$(bx ls)" "$b"
+same "a command runs in the first" "$(bx exec "$a" -- echo after-the-restart)" "after-the-restart"
+same "and its files are the ones it had" "$(bx exec "$a" -- cat mine.txt)" "confined"
+same "a command runs in the second too" "$(bx exec "$b" -- echo so-does-this-one)" "so-does-this-one"
+has "and the second still cannot read the files of the first" \
+	"$(bx exec "$b" -- cat "$dira/mine.txt" 2>&1)" "Permission denied"
+
+echo "== end"
+for id in $a $b; do bx kill "$id" >/dev/null 2>&1; done
+check "the snapshot can be removed once no sandbox came from it" until_true 600 bx rmsnapshot "$snap"
+same "no sandbox is left" "$(boxes)" "0"
+check "no folder of a sandbox is left" until_true 600 no_folder
+check "no user of a sandbox is left in the machine's list of users" until_true 600 no_user
+kill "$daemon" 2>/dev/null
+wait "$daemon" 2>/dev/null
+daemon=""
+if [ "$FAILS" != 0 ]; then
+	echo "== the last lines of the daemon's own log"
+	tail -n 20 "$T/daemon.log"
+fi
+rm -rf "$T"
+echo "== done, $FAILS failed"
+[ "$FAILS" = 0 ] || exit 1

@@ -270,6 +270,55 @@ jobs:
           fi
           echo "no container of boxfork is left"
 
+  # The process isolation mode, where a sandbox is not a container: it is a
+  # folder and a Linux user of its own, and its programs are processes of
+  # the container the daemon runs in. The mode is for a machine where the
+  # daemon cannot make namespaces, so the proof runs inside a container
+  # with the default rights of Docker, with no --privileged and no
+  # --cap-add. That container is the rented container of the mode, and the
+  # runner gives nothing but Docker.
+  process:
+    name: the process isolation mode
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      # The daemon for the chip of the runner, and the probe that makes the
+      # system calls the proof reads the kernel's answer to. Both are built
+      # here and run inside the container, so the container needs no Go and
+      # no checkout of its own.
+      - name: build the daemon and the probe for the container
+        run: |
+          mkdir -p proof
+          make guest
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
+            -ldflags "-s -w -X main.version=ci-${GITHUB_SHA::12}" -o proof/boxfork ./cmd/boxfork
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o proof/confined ./scripts/proof/confined
+
+      # The evidence in the log that such a container has the default
+      # rights and no more, before the proof uses it. The proof itself
+      # checks the one capability that would make it prove nothing,
+      # CAP_SYS_ADMIN, so that the check holds wherever it runs.
+      - name: the container of the proof has the default rights of Docker
+        run: docker run --rm python:3.12-slim grep -E '^Cap(Prm|Eff|Bnd):' /proc/self/status
+
+      # --init gives the container an init that collects the processes of a
+      # sandbox: they are not tied to the life of the daemon, so a
+      # container without an init leaves them behind when they end. The
+      # image is python:3.12-slim because the proof serves a port from a
+      # sandbox with python3, and a sandbox of this mode uses the programs
+      # of the container.
+      - name: "a sandbox that is a folder and a user (scripts/proof/process.sh)"
+        run: |
+          docker run --rm --init \
+            -v "$GITHUB_WORKSPACE:/w" -w /w \
+            -e BOXFORK=/w/proof/boxfork -e CONFINED=/w/proof/confined \
+            python:3.12-slim sh scripts/proof/process.sh
+
   clusters:
     name: control service with two daemons
     runs-on: ubuntu-24.04
