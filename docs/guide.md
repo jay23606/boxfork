@@ -663,11 +663,14 @@ The daemon keeps no record of a sandbox that ended. So the answers do not say wh
 - After a kill or a timeout, a command that was running and each later call get 404 `sandbox_not_found`. The Python SDK raises `NotFound`.
 - When the container stops on its own, a command that was running gets 500 `internal` with the message `the command's connection to the sandbox was lost`.
   The Python SDK raises `APIError`.
-- For a maximum of 20 seconds after that, the sandbox is still in the list, and each call on it gets 500 `internal`.
+- For a maximum of 20 seconds after that, the sandbox is still in the list, and a command on it gets 500 `internal`.
+  `GET /v1/sandboxes/{id}` answers 200 with the state `running` in that time.
+  So no call of a client tells you in that time that the container stopped.
   Then the daemon removes the sandbox, and each call gets 404 `sandbox_not_found`.
 - The reason is only in the log of the daemon. [troubleshooting.md](troubleshooting.md#a-command-fails-the-connection-was-lost) tells you how to read it.
 
-These answers come from a run on gVisor with release 0.3.0, in which the container of a sandbox was stopped during a command.
+These answers come from runs on gVisor with release 0.3.0, in which the container of a sandbox was stopped during a command.
+The answer of `GET /v1/sandboxes/{id}` in the 20 seconds was measured on a build of 0.3.0 with one more change, which does not touch that route.
 A record of the end, with its reason, is not built yet ([#130](https://github.com/mvplab-ai/boxfork/issues/130)).
 
 ### Continue a task after its sandbox ended
