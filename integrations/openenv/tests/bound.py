@@ -21,9 +21,16 @@ if not hasattr(signal, "SIGALRM"):
         "the tests of boxfork-openenv need SIGALRM to bound the time of a test, "
         "and this platform has no SIGALRM. Run them on Linux or on macOS.")
 
-#: Seconds that one test may take. No test of this package needs half of
-#: that, and a test that hangs is reported inside the time limit of the job.
-DEFAULT = 120.0
+#: Seconds that one test may take.
+#:
+#: A bound is for a test that hangs, and not for a machine that is busy, so
+#: it is generous. The slowest test of this suite takes a few seconds on a
+#: quiet machine; two copies of the suite side by side made the whole run
+#: four times slower, 348 seconds against 83, and bounds of 60 and 90
+#: seconds fired on tests that were only waiting their turn. A hang does not
+#: end, so a bound this wide still turns one into a failure that names it,
+#: well inside the time limit of the job.
+DEFAULT = 300.0
 
 
 class TookTooLong(BaseException):
