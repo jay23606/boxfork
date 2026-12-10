@@ -645,9 +645,17 @@ func (e *Engine) Commit(_ context.Context, id, ref string) error {
 	if err := os.MkdirAll(dest, 0o700); err != nil {
 		return err
 	}
+	// From here the sandbox takes no command: one would start a process
+	// that the freeze below does not catch.
+	e.mu.Lock()
+	b.frozen = true
+	e.mu.Unlock()
 	frozen := false
 	if b.alive() && !b.Paused {
 		if _, err := signalUser(b.UID, syscall.SIGSTOP); err != nil {
+			e.mu.Lock()
+			b.frozen = false
+			e.mu.Unlock()
 			return fmt.Errorf("holding sandbox %s still to save its files: %w", b.Name, err)
 		}
 		frozen = true
@@ -659,6 +667,9 @@ func (e *Engine) Commit(_ context.Context, id, ref string) error {
 			e.cfg.Log.Error("could not let a sandbox carry on after its files were saved", "sandbox", b.Name, "error", cerr)
 		}
 	}
+	e.mu.Lock()
+	b.frozen = false
+	e.mu.Unlock()
 	if err != nil {
 		os.RemoveAll(dest)
 		return fmt.Errorf("saving the files of sandbox %s: %w", b.Name, err)

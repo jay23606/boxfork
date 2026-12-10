@@ -206,7 +206,7 @@ func (e *Engine) execCheck(b *Box, spec engine.ExecSpec) (*engine.ExecStream, er
 	if !b.alive() {
 		return nil, fmt.Errorf("sandbox %s is not running", b.Name)
 	}
-	if b.Paused {
+	if b.Paused || b.frozen {
 		return nil, fmt.Errorf("sandbox %s is paused", b.Name)
 	}
 	if spec.WorkingDir != "" && spec.WorkingDir != b.Dir {

@@ -45,6 +45,9 @@ const answerWait = 30 * time.Second
 // a sandbox through the engine interface the rest of the daemon uses.
 func TestASandboxIsMadeStartedUsedSavedAndTakenAwayAgain(t *testing.T) {
 	e := newEngine(t)
+	// Everything below is asked of the engine through the interface the
+	// rest of the daemon has of it, and nothing else.
+	var _ engine.Engine = e
 	ctx := context.Background()
 
 	info, err := e.Info(ctx)

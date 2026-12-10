@@ -101,6 +101,14 @@ type Box struct {
 	Paused bool `json:"paused,omitempty"`
 	// ExitCode is what the first process ended with, once it has.
 	ExitCode int `json:"exit_code,omitempty"`
+	// frozen is set while the sandbox's files are being saved. Its
+	// processes are stopped for that moment, and it takes no command
+	// meanwhile: one would start a process the freeze did not catch, and
+	// what it wrote would be half in the copy and half not. A container
+	// engine refuses a command in a frozen container for the same reason.
+	// It does not outlive the daemon: a daemon that was killed in the
+	// middle of saving the files saved nothing.
+	frozen bool
 }
 
 // container is the box as the rest of the daemon sees it.
