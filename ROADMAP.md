@@ -151,7 +151,7 @@ These items make the project easy to contribute to and safe to publish.
 | The MCP session cannot make its own sandbox on a host with `--max-timeout` under 30 minutes ([#48](https://github.com/mvplab-ai/boxfork/issues/48)) | Open |
 | CLI: add a command to change the timeout of a sandbox ([#50](https://github.com/mvplab-ai/boxfork/issues/50)) | Built. `boxfork timeout <sandbox> <duration>`. |
 | At a restart, a sandbox whose GPU another sandbox has in the state is removed with its files ([#51](https://github.com/mvplab-ai/boxfork/issues/51)) | Open. Needs a decision. |
-| The trial container for gVisor does not hide the GPUs ([#52](https://github.com/mvplab-ai/boxfork/issues/52)) | Open. The last check needs a GPU machine. |
+| The trial container for gVisor does not hide the GPUs ([#52](https://github.com/mvplab-ai/boxfork/issues/52)) | Open. The change is built: the trial container gets `NVIDIA_VISIBLE_DEVICES=void`, and a test holds it. The check on a GPU machine remains. |
 | Tool output: the count of the text left out is in bytes, but the text says characters ([#53](https://github.com/mvplab-ai/boxfork/issues/53)) | Open. Good first issue. |
 | Decide if the saved files of a suspended sandbox show in the list of snapshots ([#62](https://github.com/mvplab-ai/boxfork/issues/62)) | Open. Needs a decision. |
 

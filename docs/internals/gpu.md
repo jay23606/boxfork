@@ -225,6 +225,7 @@ A sandbox without a GPU must not get any GPU of the host. The code has these mec
 - With no request, `CreateSpec.GPU` is nil. Then `Docker.Create` sends no `DeviceRequests`.
 - `boot` sets the label `boxfork.gpus` on each container, with an empty value when there are no GPUs. The image of a snapshot has the labels of its source sandbox. Thus a copy does not get the GPU label of its source.
 - The trial containers of `checkSnapshots` in [snapshot.go](../../internal/sandbox/snapshot.go) also get `void` and an empty label.
+- The trial container of `tryRuntime` in [manager.go](../../internal/sandbox/manager.go) also gets `void`. The daemon starts it to find out if gVisor works, and it runs the default image, which can ask for each GPU.
 - A pool never starts a sandbox with GPUs.
 - A fork with `gpu` set to 0 makes copies with no GPU.
 
