@@ -233,6 +233,14 @@ jobs:
       - name: "the tests of the package (make test-openenv)"
         run: make test-openenv
 
+      # The package as PyPI gets it, which the release publishes. A pull
+      # request thus finds a broken package here, and not at a tag, where a
+      # version cannot be replaced. The check needs the network and Python
+      # 3.10 or a later version, which this job has. It builds the wheel of
+      # the SDK itself, because no earlier job of this workflow builds one.
+      - name: "the package as PyPI gets it (scripts/openenv_package.sh)"
+        run: sh scripts/openenv_package.sh "$RUNNER_TEMP/openenv"
+
       - name: build and install a release
         id: install
         run: |
