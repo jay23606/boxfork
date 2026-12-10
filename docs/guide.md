@@ -388,10 +388,11 @@ TRL, SkyRL and other trainers talk to that server through a client of OpenEnv.
 OpenEnv starts the image through a provider, and it has one for Docker, for Modal and for Daytona.
 
 `boxfork-openenv` is the provider for boxfork.
-Each environment of a training run is then a sandbox on your own machines, under the isolation of the daemon:
+Each environment of a training run is then a sandbox on your own machines, under the isolation of the daemon.
+The package is not on PyPI yet, so this command installs it from the repository:
 
 ```sh
-pip install boxfork-openenv
+pip install "boxfork-openenv @ git+https://github.com/mvplab-ai/boxfork#subdirectory=integrations/openenv"
 ```
 
 ```python

@@ -17,8 +17,10 @@ A shared machine is thus a machine where somebody else can drive your environmen
 
 ## Install
 
+The package is not on PyPI yet. Install it from the repository:
+
 ```sh
-pip install boxfork-openenv
+pip install "boxfork-openenv @ git+https://github.com/mvplab-ai/boxfork#subdirectory=integrations/openenv"
 ```
 
 The package needs Python 3.10 or a later version, which is what OpenEnv asks for.

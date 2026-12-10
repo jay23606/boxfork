@@ -83,9 +83,9 @@ The kit gives boxfork as a provider of [OpenEnv](https://github.com/huggingface/
 | Reset a sandbox to a snapshot ([#13](https://github.com/mvplab-ai/boxfork/issues/13)) | Built on a daemon. Not built on Kubernetes: the API service refuses it. Not proven with a GPU. See [internals/reset.md](docs/internals/reset.md). |
 | Async Python SDK ([#14](https://github.com/mvplab-ai/boxfork/issues/14)) | Built. `AsyncSandbox` has each call of `Sandbox`. 100 sandboxes from one thread took 7 to 12 s on a laptop, the same as 100 threads; the start of the containers is the limit. The tool kit stays sync only. See decision 22 in [decisions.md](docs/decisions.md). |
 | A port bridge: a client reaches a port in a sandbox through the daemon, and never over the network | Built on a daemon: `boxfork port-forward`, and `forward` and `open_port` in the Python SDK. See decision 26 in [decisions.md](docs/decisions.md). It is in release 0.3.0. Not built on Kubernetes ([#99](https://github.com/mvplab-ai/boxfork/issues/99)). |
-| A provider of OpenEnv for boxfork ([#98](https://github.com/mvplab-ai/boxfork/issues/98)) | In progress. The port bridge that it needs is built. |
+| A provider of OpenEnv for boxfork ([#98](https://github.com/mvplab-ai/boxfork/issues/98)) | Built: the package `boxfork-openenv` in [integrations/openenv](integrations/openenv). The client of OpenEnv ran the echo environment in a sandbox under gVisor, and CI runs that proof. It is not on PyPI yet. Not built on Kubernetes ([#99](https://github.com/mvplab-ai/boxfork/issues/99)). |
 | The port bridge and terminal sessions on Kubernetes and through `boxfork-control` ([#99](https://github.com/mvplab-ai/boxfork/issues/99)) | Open. Needs a design. |
-| Measure a few hundred environments of OpenEnv on one cluster ([#100](https://github.com/mvplab-ai/boxfork/issues/100)) | Open. Needs the provider and machines. |
+| Measure a few hundred environments of OpenEnv on one cluster ([#100](https://github.com/mvplab-ai/boxfork/issues/100)) | Open. The provider is built. It needs machines. |
 | Environment wrapper with `reset()` and `step()`, on top of the provider, for a user who does not use OpenEnv ([#15](https://github.com/mvplab-ai/boxfork/issues/15)) | Open |
 | A "trusted" isolation level for your own code, which the administrator must permit ([#16](https://github.com/mvplab-ai/boxfork/issues/16)) | Open |
 | Shared-GPU mode for trusted sandboxes ([#17](https://github.com/mvplab-ai/boxfork/issues/17)) | Open |
@@ -129,6 +129,7 @@ These items make the project easy to contribute to and safe to publish.
 | Choose the final name of the project ([#28](https://github.com/mvplab-ai/boxfork/issues/28)) | Done. The name is boxfork (decision 16 in [docs/decisions.md](docs/decisions.md)). |
 | Make the repository public ([#29](https://github.com/mvplab-ai/boxfork/issues/29)) | Done on 5 December 2026. The project board is also public. |
 | Keep the lists of break-it checks in the repository ([#30](https://github.com/mvplab-ai/boxfork/issues/30)) | Open |
+| The tests of the Python SDK have no time limit, and an interrupted run leaves its test server ([#140](https://github.com/mvplab-ai/boxfork/issues/140)) | Open |
 | Decide the future of the TypeScript SDK ([#31](https://github.com/mvplab-ai/boxfork/issues/31)) | Decided on 5 December 2026: it stays, and [#55](https://github.com/mvplab-ai/boxfork/issues/55) brings it level with the Python SDK. |
 | Turn on private vulnerability reporting before the repository is public ([#54](https://github.com/mvplab-ai/boxfork/issues/54)) | Done on 5 December 2026. |
 | The README says what isolates a sandbox and what an escape can reach ([#105](https://github.com/mvplab-ai/boxfork/issues/105)) | Done. The README has the section "Security model", and [docs/security.md](docs/security.md#keep-gvisor-current) says how to keep gVisor current. |

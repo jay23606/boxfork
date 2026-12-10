@@ -88,7 +88,7 @@ The name tells you what it does: a box, which is the sandbox, that you can fork.
 | **Python** | `pip install boxfork`. There is a client with threads and a client for `asyncio`. |
 | **TypeScript** | The [TypeScript SDK](sdk/typescript) in this repository. |
 | **A terminal or a different language** | The `boxfork` CLI and a plain [HTTP API](docs/reference/http-api.md). |
-| **OpenEnv, TRL and SkyRL** | `pip install boxfork-openenv` gives OpenEnv a provider, so each environment of a training run is a sandbox. See [integrations/openenv](integrations/openenv). |
+| **OpenEnv, TRL and SkyRL** | The package `boxfork-openenv` gives OpenEnv a provider, so each environment of a training run is a sandbox. It is in this repository and not on PyPI yet. See [integrations/openenv](integrations/openenv). |
 | **Kubernetes** | A Helm chart, an operator and a `Sandbox` resource. See [install.md](docs/install.md#on-kubernetes). |
 
 The daemon itself never calls a model.
@@ -270,6 +270,7 @@ boxfork is new. The first release was on 6 December 2026.
 - The core on one machine: sandboxes, commands, files, timeouts, snapshot, fork, reset, pools and volumes.
 - The Python SDK, the TypeScript SDK, the CLI, the MCP server and the tool kit for any model.
 - A coding agent in a sandbox with `boxfork run`, a terminal with `boxfork shell`, and a port of a sandbox through the API with `boxfork port-forward`.
+- A provider of [OpenEnv](https://github.com/huggingface/OpenEnv): the client of OpenEnv ran an environment in a sandbox under gVisor ([integrations/openenv](integrations/openenv)).
 - A GPU sandbox: `nvidia-smi` and a CUDA program ran under gVisor on an NVIDIA L4 on Google Cloud ([gcp.md](docs/gcp.md#what-ran-on-a-real-project)).
 - Kubernetes: the operator, snapshots, forks, pools and the move of sandboxes when a node drains.
 - More than one daemon or cluster behind one address, with `boxfork-control` ([clusters.md](docs/clusters.md)).
@@ -289,7 +290,7 @@ boxfork is new. The first release was on 6 December 2026.
 
 | When | What |
 |---|---|
-| **Now** | Reinforcement learning: boxfork as a provider of [OpenEnv](https://github.com/huggingface/OpenEnv) ([#98](https://github.com/mvplab-ai/boxfork/issues/98)), on a port bridge that is built |
+| **Now** | Reinforcement learning: the provider of OpenEnv is built. Next are a few hundred environments on one cluster ([#100](https://github.com/mvplab-ai/boxfork/issues/100)), and the port bridge on Kubernetes ([#99](https://github.com/mvplab-ai/boxfork/issues/99)) |
 | **Now** | Security hardening: people try to break a sandbox, and they do not get through ([#124](https://github.com/mvplab-ai/boxfork/issues/124)). It starts with a plain statement of the isolation ([#105](https://github.com/mvplab-ai/boxfork/issues/105)), safe defaults ([#111](https://github.com/mvplab-ai/boxfork/issues/111)) and an attack suite in CI ([#120](https://github.com/mvplab-ai/boxfork/issues/120)) |
 | **Next** | An allowlist for the network of a sandbox ([#106](https://github.com/mvplab-ai/boxfork/issues/106)), and an audit log ([#107](https://github.com/mvplab-ai/boxfork/issues/107)) |
 | **Next** | Long-running sandboxes: a task continues after its sandbox ended, and the client learns why it ended ([#137](https://github.com/mvplab-ai/boxfork/issues/137)) |
