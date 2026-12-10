@@ -141,6 +141,7 @@ These items make the project easy to contribute to and safe to publish.
 | Refuse a second daemon on the same engine ([#32](https://github.com/mvplab-ai/boxfork/issues/32)) | Open |
 | A sandbox can reach services that listen on the Docker host ([#33](https://github.com/mvplab-ai/boxfork/issues/33)) | Open |
 | Give a volume a size limit ([#34](https://github.com/mvplab-ai/boxfork/issues/34)) | Open |
+| A kill of a sandbox fails while the daemon saves a snapshot of it ([#143](https://github.com/mvplab-ai/boxfork/issues/143)) | Open |
 | Let a model make and mount a volume through the tools ([#35](https://github.com/mvplab-ai/boxfork/issues/35)) | Open |
 | Decide if idle suspend is on by default for GPU sandboxes ([#36](https://github.com/mvplab-ai/boxfork/issues/36)) | Open. Needs a decision. |
 | Check the version of the state file when the daemon starts ([#43](https://github.com/mvplab-ai/boxfork/issues/43)) | Open |

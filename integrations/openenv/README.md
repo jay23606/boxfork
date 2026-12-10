@@ -32,7 +32,7 @@ The provider reaches the server of the environment through the port bridge, whic
 An SDK of 0.2 has no `Sandbox.forward`, and a daemon of 0.2 answers no port of a sandbox.
 A sandbox that an earlier daemon made answers the code `helper_too_old`: make the sandbox again.
 
-You also need a daemon. [install.md](../../docs/install.md) gives the one command that installs it.
+You also need a daemon. [install.md](https://github.com/mvplab-ai/boxfork/blob/main/docs/install.md) gives the one command that installs it.
 The provider reads `$BOXFORK_URL` and `$BOXFORK_API_KEY`, and finds a daemon on your own machine without them.
 
 ## Use it
@@ -96,7 +96,7 @@ The provider never deletes a pool, because a pool outlives one environment.
 
 ## Train with TRL
 
-[examples/trl_grpo.py](examples/trl_grpo.py) runs GRPO of TRL on the echo environment, with one sandbox for each rollout:
+[examples/trl_grpo.py](https://github.com/mvplab-ai/boxfork/blob/main/integrations/openenv/examples/trl_grpo.py) runs GRPO of TRL on the echo environment, with one sandbox for each rollout:
 
 ```sh
 python3 examples/trl_grpo.py rollouts      # no model, no GPU
@@ -189,7 +189,7 @@ An environment whose image you do not trust is an environment whose output you d
 
 The first process of a sandbox is the helper of boxfork, and not the `CMD` of the image.
 Thus the provider starts the server itself. The providers of OpenEnv for Modal and for Daytona do the same.
-[decisions.md](../../docs/decisions.md) records the port bridge as decision 26.
+[decisions.md](https://github.com/mvplab-ai/boxfork/blob/main/docs/decisions.md) records the port bridge as decision 26.
 
 An image without `openenv.yaml` needs `cmd`:
 
@@ -211,7 +211,7 @@ BoxforkProvider(cmd="cd /app && exec python -m uvicorn app:app --host 127.0.0.1 
 
 ## The numbers of one machine
 
-Two runs of [openenv.sh](../../scripts/proof/openenv.sh), with 8 environments and 3 episodes each, on the same machine at different times:
+Two runs of [openenv.sh](https://github.com/mvplab-ai/boxfork/blob/main/scripts/proof/openenv.sh), with 8 environments and 3 episodes each, on the same machine at different times:
 
 | What | Without a pool | With a pool |
 |---|---|---|
@@ -238,12 +238,12 @@ Four runs of the steps each second gave 41.0, 45.8, 39.3 and 30.2 without a pool
 
 ## Not proven
 
-- One live proof ran: [openenv.sh](../../scripts/proof/openenv.sh) with the echo environment of OpenEnv, under gVisor on arm64. The other environments of OpenEnv are not tested.
+- One live proof ran: [openenv.sh](https://github.com/mvplab-ai/boxfork/blob/main/scripts/proof/openenv.sh) with the echo environment of OpenEnv, under gVisor on arm64. The other environments of OpenEnv are not tested.
 - The image that OpenEnv publishes for the echo environment is amd64 only. The proof builds the same environment for arm64 from the published Space.
 - A GPU for an environment is not tested. `BoxforkProvider` takes no `gpu` option at this time.
 - The provider runs against the daemon of one machine. A control service is not tested, and a forward through one is refused.
-- `train` of [examples/trl_grpo.py](examples/trl_grpo.py) ran for one optimiser step on a CPU. It used `Qwen/Qwen2.5-0.5B-Instruct`, trl 1.19.0 and transformers 5.27.0, against the real API of the daemon on the engine in memory of `make testserver`. The policy called the tool, the environment answered, and the reward of the rollout came from that answer. A GPU, vLLM, a run of many steps, and the example against a container engine are not tested.
-- The sandboxes of that engine are ordinary processes of one machine and share its network. So the two environments of that run reached one server through two forwards. [openenv.sh](../../scripts/proof/openenv.sh) proves many environments with a server of their own, under gVisor. It drives the client of OpenEnv and not the example.
+- `train` of [examples/trl_grpo.py](https://github.com/mvplab-ai/boxfork/blob/main/integrations/openenv/examples/trl_grpo.py) ran for one optimiser step on a CPU. It used `Qwen/Qwen2.5-0.5B-Instruct`, trl 1.19.0 and transformers 5.27.0, against the real API of the daemon on the engine in memory of `make testserver`. The policy called the tool, the environment answered, and the reward of the rollout came from that answer. A GPU, vLLM, a run of many steps, and the example against a container engine are not tested.
+- The sandboxes of that engine are ordinary processes of one machine and share its network. So the two environments of that run reached one server through two forwards. [openenv.sh](https://github.com/mvplab-ai/boxfork/blob/main/scripts/proof/openenv.sh) proves many environments with a server of their own, under gVisor. It drives the client of OpenEnv and not the example.
 - The reward of an echo is 1 for every well formed call. A group whose rollouts all call the tool thus has no spread of reward, and the step moves no weight. The example proves the path and not a task to learn from.
 - The floor of `trl>=0.29` comes from reading every wheel from 0.24.0 to 1.19.0. The run itself used trl 1.19.0.
 
@@ -256,7 +256,7 @@ make test-openenv            # the tests of this package
 
 The tests of the package are not a part of `make test`.
 They need the `openenv` package from PyPI, and Python 3.10. The required jobs of CI have neither.
-[testing.md](../../docs/testing.md) gives the jobs of CI and the checks of each one.
+[testing.md](https://github.com/mvplab-ai/boxfork/blob/main/docs/testing.md) gives the jobs of CI and the checks of each one.
 
 ## Licence
 
