@@ -166,14 +166,19 @@ The tests are in six modules. Each one needs a different thing of the engine. [b
 - [integrations/openenv/tests/test_real_env.py](../integrations/openenv/tests/test_real_env.py) drives the real client of OpenEnv, synchronous and asynchronous, over a real server of an environment that [integrations/openenv/tests/real_env.py](../integrations/openenv/tests/real_env.py) builds with `create_app` of OpenEnv. The client speaks a WebSocket, which `fake_env.py` does not.
 - [integrations/openenv/tests/test_example.py](../integrations/openenv/tests/test_example.py) runs the `rollouts` way of [examples/trl_grpo.py](../integrations/openenv/examples/trl_grpo.py) with a stand-in for the client and for the pool. It reads what the example asks each of them for, and which methods it gives TRL as tools.
 - [integrations/openenv/tests/test_packaging.py](../integrations/openenv/tests/test_packaging.py) reads the floor that `pyproject.toml` names for `boxfork`, the names that `provider.py` imports, and the SDK of each release tag of this repository. A floor that names a release without those names is a package that does not import.
-- [integrations/openenv/tests/test_bound.py](../integrations/openenv/tests/test_bound.py) proves the bound of `bound.py`, which every test class takes. It rings after two minutes, and `unittest` records the ring as an error of the test that was running. A regression that hangs thus fails by name, instead of holding the whole run.
+- [integrations/openenv/tests/test_bound.py](../integrations/openenv/tests/test_bound.py) proves the bound of `bound.py`, which every test class takes. It rings after five minutes, and `unittest` records the ring as an error of the test that was running. A regression that hangs thus fails by name, instead of holding the whole run.
 
 A sandbox of the test server is a process of the host, so its files are files of the host.
 The log file and the pid file of a server hold the id of the sandbox for that reason.
 Two runs of the suite thus do not read each other's output.
-What stays shared is the ports.
-`free_port` asks the machine for a free one, and the server in the sandbox binds it a moment later.
-So two runs can pick the same one.
+
+The ports are each run's own as well.
+`free_port` of [ports.py](../integrations/openenv/tests/ports.py) takes them from 20000 to 32767.
+That is below the range the kernel hands out, and the search starts where the id of the process puts it.
+So the kernel gives no such port to another program, and a second run walks other ports.
+
+A program that asks for one of those ports by number can hold it still.
+The server of the environment then says `cannot listen`, and names the port.
 
 A sandbox of the test server is not a container, and its engine gives an exec no environment of a create.
 Thus a test there cannot show where the variables of the caller go.
