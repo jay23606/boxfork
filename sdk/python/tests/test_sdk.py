@@ -903,6 +903,47 @@ class RunStepsBase(Base):
         self.addCleanup(done)
         return thread
 
+    def scripted(self, step):
+        """A stand-in daemon for a task whose commands answer as ``step`` says.
+
+        ``step(which, n)`` gets the id of the sandbox and the number of the
+        command on this daemon, counted from 1, and gives what `FakeDaemon`
+        takes: ``(status, body)``, or None for no answer. A probe is a command
+        too, so it has a number of its own.
+
+        The daemon answers the other calls itself. A create gives the next
+        sandbox, a snapshot the next snapshot, and a delete 200. It keeps the
+        ids it gave in ``made`` and ``snaps``, and the sandbox of each command
+        in ``commands``.
+        """
+        made, snaps, commands = [], [], []
+
+        def answer(method, where):
+            if (method, where) == ("POST", "/v1/sandboxes"):
+                made.append("sbx_%d" % (len(made) + 1))
+                return 201, a_sandbox(made[-1])
+            if method == "POST" and where.endswith("/exec"):
+                commands.append(where.split("/")[3])
+                return step(commands[-1], len(commands))
+            if method == "POST" and where.endswith("/snapshot"):
+                snaps.append("snap_%d" % (len(snaps) + 1))
+                return 201, {"id": snaps[-1], "sandbox_id": made[-1]}
+            if method == "DELETE":
+                return 200, {}
+            return 500, an_error("internal", "the test did not expect %s %s" % (method, where))
+
+        daemon = FakeDaemon(self, answer)
+        daemon.made, daemon.snaps, daemon.commands = made, snaps, commands
+        return daemon
+
+    def calls(self, daemon):
+        """The method and the path of each call to that daemon, in sequence."""
+        return [(was, where) for was, where, _body in daemon.heard]
+
+    def deleted(self, daemon):
+        """The paths that a task asked that daemon to delete, in order."""
+        return sorted(where for was, where, _body in daemon.heard if was == "DELETE")
+
     def live(self):
         """The sandboxes of the host now, as ``(id, the snapshot it came from)``."""
         return [(info.id, info.snapshot) for info in self.Sandbox.list()]
@@ -1108,6 +1149,97 @@ class TestRunSteps(RunStepsBase):
             self.run_steps(["echo one", "echo two"], url=daemon.url, api_key=SOME_KEY)
         self.assertEqual(len(daemon.asked("POST", "/exec")), 1)  # one step, and no second try
         self.assertEqual(len(daemon.asked("POST", "/v1/sandboxes")), 1)
+
+    def test_a_step_that_errors_while_its_sandbox_runs_is_not_run_again(self):
+        """The command of the step gets an error that could be an end, and the
+        sandbox answers the probe. So the error is about the command: it
+        reaches the caller, and the helper starts no new sandbox."""
+        def step(_which, n):
+            if n == 1:  # the command of step 1
+                return 500, an_error("internal", "the command could not start")
+            return 200, NO_OUTPUT  # the probe: the sandbox is there
+
+        daemon = self.scripted(step)
+        with self.assertRaises(APIError) as raised:
+            self.run_steps(["echo one", "echo two"], url=daemon.url, api_key=SOME_KEY)
+        self.assertEqual(raised.exception.code, "internal")
+        self.assertEqual(daemon.commands, ["sbx_1", "sbx_1"])  # the step and the probe
+        self.assertEqual(daemon.made, ["sbx_1"])  # and no new sandbox
+        self.assertEqual(self.deleted(daemon), ["/v1/sandboxes/sbx_1"])
+
+    def test_a_daemon_that_cannot_be_reached_in_the_probe_is_not_an_end(self):
+        """The probe gets no answer. No answer says nothing about the sandbox,
+        so the error of the step reaches the caller as it is."""
+        def step(_which, n):
+            if n == 1:
+                return 500, an_error("internal", "the command's connection to the sandbox was lost")
+            return None  # the probe gets no answer at all
+
+        daemon = self.scripted(step)
+        with self.assertRaises(APIError) as raised:
+            self.run_steps(["echo one"], url=daemon.url, api_key=SOME_KEY)
+        self.assertEqual(raised.exception.code, "internal")  # and not DaemonUnreachable
+        self.assertEqual(daemon.made, ["sbx_1"])
+
+    def test_the_snapshot_of_the_caller_is_not_deleted(self):
+        """A task that starts from a snapshot of the caller continues from it
+        while it has no snapshot of its own, and never deletes it."""
+        def step(which, n):
+            if n == 1:  # the first step loses its sandbox
+                return 404, an_error("sandbox_not_found", "no sandbox " + which)
+            return 200, NO_OUTPUT
+
+        daemon = self.scripted(step)
+        out = self.run_steps(["echo one", "echo two"], snapshot="snap_caller",
+                             url=daemon.url, api_key=SOME_KEY)
+        self.assertEqual(out.restarts, 1)
+        self.assertEqual(daemon.asked("POST", "/v1/sandboxes"),
+                         [{"snapshot": "snap_caller"}, {"snapshot": "snap_caller"}])
+        self.assertEqual(self.deleted(daemon),
+                         ["/v1/sandboxes/sbx_1", "/v1/sandboxes/sbx_2", "/v1/snapshots/snap_1"])
+
+    def test_a_second_end_starts_from_the_newest_snapshot(self):
+        """Two ends, with a step that completed between them. The second new
+        sandbox comes from the snapshot of that step."""
+        def step(which, n):
+            if n in (2, 4):  # step 2 in the first sandbox, step 3 in the second
+                return 404, an_error("sandbox_not_found", "no sandbox " + which)
+            return 200, NO_OUTPUT
+
+        daemon = self.scripted(step)
+        out = self.run_steps(["echo one", "echo two", "echo three"], image="python:3.12",
+                             url=daemon.url, api_key=SOME_KEY)
+        self.assertEqual((out.restarts, len(out.results)), (2, 3))
+        self.assertEqual(daemon.asked("POST", "/v1/sandboxes"),
+                         [{"image": "python:3.12"}, {"snapshot": "snap_1"}, {"snapshot": "snap_2"}])
+        self.assertEqual(self.deleted(daemon),
+                         ["/v1/sandboxes/sbx_1", "/v1/sandboxes/sbx_2", "/v1/sandboxes/sbx_3",
+                          "/v1/snapshots/snap_1", "/v1/snapshots/snap_2"])
+
+    def test_the_sandbox_that_ended_goes_before_the_next_one_starts(self):
+        """The daemon refuses to delete a snapshot while a sandbox that came
+        from it exists. So the helper kills the sandbox that ended first, and
+        the new sandbox starts after that."""
+        def step(which, n):
+            if n == 2:  # step 2 loses its sandbox
+                return 404, an_error("sandbox_not_found", "no sandbox " + which)
+            return 200, NO_OUTPUT
+
+        daemon = self.scripted(step)
+        out = self.run_steps(["echo one", "echo two"], image="python:3.12",
+                             url=daemon.url, api_key=SOME_KEY)
+        self.assertEqual(out.restarts, 1)
+        self.assertEqual(self.calls(daemon), [
+            ("POST", "/v1/sandboxes"),
+            ("POST", "/v1/sandboxes/sbx_1/exec"),      # step 1
+            ("POST", "/v1/sandboxes/sbx_1/snapshot"),
+            ("POST", "/v1/sandboxes/sbx_1/exec"),      # step 2, and the sandbox is gone
+            ("DELETE", "/v1/sandboxes/sbx_1"),         # the sandbox that ended goes first
+            ("POST", "/v1/sandboxes"),                 # and then the new one starts
+            ("POST", "/v1/sandboxes/sbx_2/exec"),      # step 2 again
+            ("DELETE", "/v1/sandboxes/sbx_2"),
+            ("DELETE", "/v1/snapshots/snap_1"),
+        ])
 
     def test_the_steps_must_be_a_list_of_commands(self):
         for steps, why in [("echo one", "one string"), ([], "no step")]:
