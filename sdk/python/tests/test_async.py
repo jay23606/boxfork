@@ -314,7 +314,7 @@ class TestCancel(Base):
 
         async def main():
             task = asyncio.ensure_future(aio.run_steps(
-                [step(1), step(2, "echo go > " + started, "sleep 120"), step(3)], timeout=600))
+                [step(1), step(2, "echo go > " + started, "sleep 30"), step(3)], timeout=600))
             await asyncio.to_thread(wait_until_it_runs)  # step 2 runs now
             task.cancel()
             with self.assertRaises(asyncio.CancelledError):

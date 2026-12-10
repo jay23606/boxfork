@@ -869,7 +869,7 @@ What the helper does:
 
 1. It creates one sandbox with `options`.
 2. It runs the steps in order. After each step but the last one, it saves the files of the sandbox as a snapshot.
-3. When a step loses its sandbox, it kills that sandbox and creates a new one from the last snapshot. Then it runs the same step again.
+3. When a step loses its sandbox, it kills that sandbox and creates a new one from the last snapshot. Then it runs the same step again. Before the first snapshot it uses the image again.
 4. At the end it kills the sandbox and deletes each snapshot that it made. It does this also when the task fails.
 5. When it cannot remove something that it made, it raises the error of the daemon.
 

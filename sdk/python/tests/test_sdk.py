@@ -740,7 +740,7 @@ class FakeDaemon:
 
     def asked(self, method, ending):
         """The body of each request of that method whose path has that ending."""
-        return [body for was, path, body in self.heard if was == method and path.endswith(ending)]
+        return [body for was, where, body in self.heard if was == method and where.endswith(ending)]
 
     def _handler(self):
         daemon = self
@@ -904,6 +904,33 @@ class TestRunSteps(RunStepsBase):
         self.assertEqual(snapshots_after, snapshots_before)  # and no second snapshot yet
         self.assert_nothing_is_left()
 
+    def test_a_sandbox_killed_in_the_first_step_starts_from_the_image(self):
+        """Before the first snapshot there is nothing to continue from. So the
+        new sandbox starts from the image, and step 1 runs again."""
+        started, block = self.fifo("started"), self.fifo("block")
+        seen = {}
+
+        def watcher():
+            self.wait_for(started)  # step 1 runs in the first sandbox
+            seen["before"] = (self.snapshots(), self.live())
+            for info in self.Sandbox.list():
+                self.Sandbox.connect(info.id).kill()
+            self.wait_for(started)  # step 1 runs again, in a new sandbox
+            seen["after"] = (self.snapshots(), self.live())
+            self.release(block)
+
+        self.watch(watcher)
+        out = self.run_steps([self.step(1, "echo go > " + started, "cat " + block + " > /dev/null"),
+                              self.step(2)], timeout=600)
+        self.assertEqual(out.restarts, 1)
+        self.assertEqual([r.stdout for r in out.results], ["step 1\n", "step 2\n"])
+        self.assertEqual(self.steps_that_ran(), ["1", "1", "2"])
+        self.assertEqual(seen["before"][0], [])  # no snapshot of step 1 yet
+        self.assertEqual(seen["after"][0], [])
+        self.assertEqual([snap for _id, snap in seen["after"][1]], [""])  # from the image
+        self.assertNotEqual(seen["after"][1][0][0], seen["before"][1][0][0])  # another sandbox
+        self.assert_nothing_is_left()
+
     def test_a_step_that_fails_for_itself_does_not_run_again(self):
         """A command that ends with an exit code that is not 0 raises, with
         the step and its result. The steps after it do not run."""
@@ -929,7 +956,7 @@ class TestRunSteps(RunStepsBase):
                     self.Sandbox.connect(info.id).kill()
 
         self.watch(watcher)
-        steps = [self.step(1), self.step(2, "echo go > " + started, "sleep 120"), self.step(3)]
+        steps = [self.step(1), self.step(2, "echo go > " + started, "sleep 30"), self.step(3)]
         with self.assertRaises(boxfork.TooManyRestarts) as raised:
             self.run_steps(steps, max_restarts=2, timeout=600)
         stopped = raised.exception
@@ -948,12 +975,12 @@ class TestRunSteps(RunStepsBase):
         snapshot."""
         made, stopped, execs = [], set(), []
 
-        def answer(method, path):
-            if (method, path) == ("POST", "/v1/sandboxes"):
+        def answer(method, where):
+            if (method, where) == ("POST", "/v1/sandboxes"):
                 made.append("sbx_%d" % (len(made) + 1))
                 return 201, a_sandbox(made[-1])
-            if method == "POST" and path.endswith("/exec"):
-                which = path.split("/")[3]
+            if method == "POST" and where.endswith("/exec"):
+                which = where.split("/")[3]
                 if which in stopped:
                     return 500, an_error("internal", "container engine: container of %s is not running" % which)
                 execs.append(which)
@@ -961,29 +988,33 @@ class TestRunSteps(RunStepsBase):
                     stopped.add(which)
                     return 500, an_error("internal", "the command's connection to the sandbox was lost")
                 return 200, NO_OUTPUT
-            if method == "POST" and path.endswith("/snapshot"):
+            if method == "POST" and where.endswith("/snapshot"):
                 return 201, {"id": "snap_1", "sandbox_id": made[-1]}
             if method == "DELETE":
                 return 200, {}
-            return 500, an_error("internal", "the test did not expect %s %s" % (method, path))
+            return 500, an_error("internal", "the test did not expect %s %s" % (method, where))
 
         daemon = FakeDaemon(self, answer)
-        out = self.run_steps(["echo one", "echo two"], url=daemon.url, api_key=SOME_KEY)
+        out = self.run_steps(["echo one", "echo two"], image="python:3.12", timeout=1234,
+                             metadata={"task": "t"}, url=daemon.url, api_key=SOME_KEY)
         self.assertEqual((out.restarts, len(out.results)), (1, 2))
         self.assertEqual(made, ["sbx_1", "sbx_2"])
-        # The new sandbox starts from the snapshot of the step that completed.
-        self.assertEqual(daemon.asked("POST", "/v1/sandboxes"), [{}, {"snapshot": "snap_1"}])
+        # Each sandbox gets the options of the caller. The new one starts from
+        # the snapshot of the step that completed, in place of the image.
+        self.assertEqual(daemon.asked("POST", "/v1/sandboxes"),
+                         [{"image": "python:3.12", "timeout_seconds": 1234, "metadata": {"task": "t"}},
+                          {"snapshot": "snap_1", "timeout_seconds": 1234, "metadata": {"task": "t"}}])
         # Nothing of the helper is left: the sandboxes and the snapshot go.
-        self.assertEqual(sorted(path for was, path, _b in daemon.heard if was == "DELETE"),
+        self.assertEqual(sorted(where for was, where, _b in daemon.heard if was == "DELETE"),
                          ["/v1/sandboxes/sbx_1", "/v1/sandboxes/sbx_2", "/v1/snapshots/snap_1"])
 
     def test_a_daemon_that_cannot_be_reached_is_not_an_end(self):
         """No answer from the daemon says nothing about the sandbox. The helper
         raises and starts no new sandbox."""
-        def answer(method, path):
-            if (method, path) == ("POST", "/v1/sandboxes"):
+        def answer(method, where):
+            if (method, where) == ("POST", "/v1/sandboxes"):
                 return 201, a_sandbox("sbx_1")
-            if path.endswith("/exec"):
+            if where.endswith("/exec"):
                 return None  # no answer at all
             return 200, {}
 
@@ -1015,7 +1046,7 @@ class TestRunStepsInterrupted(RunStepsBase):
 
         self.watch(watcher)
         with self.assertRaises(KeyboardInterrupt):
-            self.run_steps([self.step(1), self.step(2, "echo go > " + started, "sleep 120"), self.step(3)],
+            self.run_steps([self.step(1), self.step(2, "echo go > " + started, "sleep 30"), self.step(3)],
                            timeout=600)
         self.assertEqual(self.steps_that_ran(), ["1", "2"])
         self.assert_nothing_is_left()
