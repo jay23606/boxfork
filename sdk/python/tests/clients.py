@@ -143,12 +143,14 @@ def _returns_async(value):
 
 SYNC = types.SimpleNamespace(
     name="sync", Sandbox=boxfork.Sandbox, Pool=boxfork.Pool, Snapshot=boxfork.Snapshot, Volume=boxfork.Volume,
-    gpus=boxfork.gpus, host_info=boxfork.host_info, Connection=Connection, conn=Connection,
+    gpus=boxfork.gpus, host_info=boxfork.host_info, run_steps=boxfork.run_steps,
+    Connection=Connection, conn=Connection,
     returns=lambda value: (lambda *_args, **_kwargs: value))
 
 ASYNC = types.SimpleNamespace(
     name="async", Sandbox=Bridge(aio.AsyncSandbox), Pool=Bridge(aio.AsyncPool), Snapshot=Bridge(aio.AsyncSnapshot),
     Volume=Bridge(aio.AsyncVolume), gpus=Bridge(aio.gpus), host_info=Bridge(aio.host_info),
+    run_steps=Bridge(aio.run_steps),
     Connection=AsyncConnection, conn=lambda *args, **kwargs: Bridge(AsyncConnection(*args, **kwargs)),
     returns=_returns_async)
 
