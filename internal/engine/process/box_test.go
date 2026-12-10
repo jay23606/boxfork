@@ -117,6 +117,39 @@ func TestSaveLeavesNoHalfWrittenRecord(t *testing.T) {
 	}
 }
 
+// TestAVolumeKeepsItsStickyBit is the one thing that holds two sandboxes
+// which both write in one volume: without the sticky bit either of them
+// deletes and replaces the files of the other. Go drops the bit when it is
+// written as a raw 0o1000, which is what this holds.
+func TestAVolumeKeepsItsStickyBit(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "a-volume")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := sticky(dir); err != nil {
+		t.Fatalf("making the folder of a volume open to every sandbox: %v", err)
+	}
+	st, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Mode()&os.ModeSticky == 0 {
+		t.Errorf("the folder of a volume is mode %v and has no sticky bit, so one sandbox can delete what another wrote", st.Mode())
+	}
+	if st.Mode().Perm() != 0o777 {
+		t.Errorf("the folder of a volume is mode %v, want 0777: every sandbox that mounts it writes there as its own user", st.Mode())
+	}
+}
+
+// TestStickyRefusesAFolderItCannotRead is the other half: the mode is read
+// back from the kernel, so a folder that did not take the bit is a refusal
+// and not a volume two sandboxes write in.
+func TestStickyRefusesAFolderItCannotRead(t *testing.T) {
+	if err := sticky(filepath.Join(t.TempDir(), "no-such-folder")); err == nil {
+		t.Fatal("a folder that is not there was made open to every sandbox")
+	}
+}
+
 func TestSafeNameMakesOnePathElement(t *testing.T) {
 	for _, ref := range []string{"boxfork-snapshot:abc123", "process:local", "a/b:c", "../escape"} {
 		got := safeName(ref)

@@ -153,11 +153,13 @@ A volume is a folder of the machine that outlives the sandbox, and other sandbox
 So what a sandbox wrote in a volume is not in a copy of its own folder.
 
 Two sandboxes that mount one writable volume write there as their own users.
-The folder of the volume has the mode 1777 and the sticky bit.
+The folder of the volume has the mode 0777 and the sticky bit.
 Each sandbox makes its own files there and reads the files of the other.
 Neither one writes over a file that the other made.
-The sticky bit keeps each one from a delete of the files of the other.
-These answers are measured.
+The sticky bit keeps each one from a delete and from a rename of the files of the other.
+
+The engine reads the mode back from the kernel after it sets it, and refuses the mount when the sticky bit is not there.
+These answers are measured: section 11 of [scripts/proof/process.sh](../scripts/proof/process.sh) does each of the four actions.
 
 A sandbox that wants a file that the others can change makes that file writable itself.
 

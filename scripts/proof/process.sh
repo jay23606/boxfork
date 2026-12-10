@@ -462,6 +462,41 @@ same "a command runs in the second too" "$(bx exec "$b" -- echo so-does-this-one
 has "and the second still cannot read the files of the first" \
 	"$(bx exec "$b" -- cat "$dira/mine.txt" 2>&1)" "Permission denied"
 
+echo "== 11. a volume that two sandboxes share"
+# Each of them writes there as its own user, so neither can write over what
+# the other made. The folder of the volume carries the sticky bit, which is
+# what keeps each one from a delete or a rename of the other's files: a
+# delete and a new file of the same name would be a write over it.
+vol="shared-$$"
+check "a volume was made" bx mkvolume "$vol"
+m="$(bx create --timeout 10m --volume "$vol:/mnt/s")"
+p="$(bx create --timeout 10m --volume "$vol:/mnt/s")"
+check "a sandbox that mounts it was created" [ -n "$m" ]
+check "and a second one that mounts the same volume" [ -n "$p" ]
+# The daemon names the volume of an engine after the one a client asked
+# for, with its own prefix.
+has "the folder of the volume carries the sticky bit" "$(ls -ld "$DATA/process/volumes/boxfork-vol-$vol")" "rwxrwxrwt"
+same "the first sandbox writes a file of its own there" "$(bx exec "$m" 'echo mine >/mnt/s/mfile.txt && cat /mnt/s/mfile.txt')" "mine"
+same "the second reads it, which a shared volume is for" "$(bx exec "$p" -- cat /mnt/s/mfile.txt)" "mine"
+out="$(bx exec "$p" 'rm -f /mnt/s/mfile.txt' 2>&1)"
+st=$?
+check "the second cannot delete it" [ "$st" != 0 ]
+has "and the kernel's reason is that it may not" "$out" "Operation not permitted"
+out="$(bx exec "$p" 'mv /mnt/s/mfile.txt /mnt/s/theirs.txt' 2>&1)"
+has "nor rename it" "$out" "Operation not permitted"
+out="$(bx exec "$p" 'echo theirs >/mnt/s/mfile.txt' 2>&1)"
+has "nor write over it" "$out" "Permission denied"
+same "so the file is still the one the first sandbox wrote" "$(bx exec "$m" -- cat /mnt/s/mfile.txt)" "mine"
+same "the second writes a file of its own there" "$(bx exec "$p" 'echo theirs >/mnt/s/pfile.txt && cat /mnt/s/pfile.txt')" "theirs"
+same "and the first reads that one" "$(bx exec "$m" -- cat /mnt/s/pfile.txt)" "theirs"
+# The sticky bit holds nobody from the files of their own: a sandbox works
+# in a volume as it works in its own folder.
+same "the first sandbox writes over its own file" "$(bx exec "$m" 'echo again >/mnt/s/mfile.txt && cat /mnt/s/mfile.txt')" "again"
+same "renames it" "$(bx exec "$m" 'mv /mnt/s/mfile.txt /mnt/s/moved.txt && cat /mnt/s/moved.txt')" "again"
+same "and deletes it" "$(bx exec "$m" 'rm -f /mnt/s/moved.txt; test -e /mnt/s/moved.txt && echo there || echo gone')" "gone"
+for id in $m $p; do bx kill "$id" >/dev/null 2>&1; done
+check "the volume can be removed once no sandbox has it" until_true 600 bx rmvolume "$vol"
+
 echo "== end"
 for id in $a $b; do bx kill "$id" >/dev/null 2>&1; done
 check "the snapshot can be removed once no sandbox came from it" until_true 600 bx rmsnapshot "$snap"

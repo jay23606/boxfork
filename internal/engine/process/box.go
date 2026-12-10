@@ -186,6 +186,36 @@ var dirModes = map[string]os.FileMode{
 	volsDir:   0o711,
 }
 
+// volumeMode is how open the folder of a volume is: every sandbox that
+// mounts it may write there, and the sticky bit keeps each one from a
+// delete of the files of the others. Which sandbox may write at all is
+// Landlock's answer; the mode is what holds two sandboxes that both may.
+//
+// The sticky bit is os.ModeSticky and not a raw 0o1000. Go takes the
+// permission bits of a mode through FileMode.Perm(), which is mode & 0o777,
+// and reads the set-user-id, set-group-id and sticky bits only off its own
+// flags. A raw 0o1000 is dropped without a word, and the folder then ends
+// up 0777 with no sticky bit at all.
+const volumeMode = os.FileMode(0o777) | os.ModeSticky
+
+// sticky makes a volume's folder open to every sandbox and then asks the
+// kernel whether the sticky bit really took. It is read back and not taken
+// on trust, because a mode that silently lost that bit is a volume where
+// one sandbox deletes and replaces the files of another.
+func sticky(dir string) error {
+	if err := os.Chmod(dir, volumeMode); err != nil {
+		return err
+	}
+	st, err := os.Stat(dir)
+	if err != nil {
+		return err
+	}
+	if st.Mode()&os.ModeSticky == 0 || st.Mode().Perm() != volumeMode.Perm() {
+		return fmt.Errorf("the folder %s is mode %v and not %v, so one sandbox could delete or replace what another wrote in it", dir, st.Mode(), volumeMode)
+	}
+	return nil
+}
+
 // dirs makes the engine's own directories and opens the way to them.
 func (r root) dirs() error {
 	if err := os.MkdirAll(string(r), 0o711); err != nil {

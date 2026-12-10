@@ -393,8 +393,8 @@ func (e *Engine) mount(m engine.Mount) error {
 	// Open permissions, and a sticky bit so that one sandbox cannot delete
 	// what another wrote: which sandbox may write at all is Landlock's
 	// answer, and a read-only mount is refused by it.
-	if err := os.Chmod(vol, 0o1777); err != nil {
-		return err
+	if err := sticky(vol); err != nil {
+		return fmt.Errorf("mounting %s: %w", m.Path, err)
 	}
 	switch dest, err := os.Readlink(m.Path); {
 	case err == nil && dest == vol:
@@ -700,7 +700,13 @@ func (e *Engine) CreateVolume(_ context.Context, name string, labels map[string]
 		return engine.Volume{}, engine.ErrExists
 	}
 	meta := volumeMeta{Name: name, Labels: labels, CreatedAt: e.cfg.Now().UTC()}
-	if err := os.MkdirAll(e.root.volumePath(name), 0o1777); err != nil {
+	// The mode is set after the folder is made and not with it: a mode given
+	// to MkdirAll goes through this process's umask, which takes the write
+	// of the group and of the others away again.
+	if err := os.MkdirAll(e.root.volumePath(name), 0o700); err != nil {
+		return engine.Volume{}, err
+	}
+	if err := sticky(e.root.volumePath(name)); err != nil {
 		return engine.Volume{}, err
 	}
 	data, err := json.Marshal(meta)
