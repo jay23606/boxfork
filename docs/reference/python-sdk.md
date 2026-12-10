@@ -915,13 +915,14 @@ How the helper tells an end of the sandbox from an error of the command:
 |---|---|
 | 404 `sandbox_not_found` | The sandbox is gone. The helper starts a new sandbox. |
 | No answer, thus `DaemonUnreachable` | The helper raises. No answer says nothing about the sandbox. |
-| Each other error | The helper asks the sandbox to run `true`. A 404, or a status of 500 and above, for that command says that the sandbox is gone. |
+| Each other error | The helper asks the sandbox to run `true`. A 404, or the code `internal`, for that command says that the sandbox is gone. |
 
 The last row covers a sandbox whose container stopped on its own.
 The command that ran gets 500 `internal`, and so does each later command on that sandbox.
 [What your program sees](../guide.md#what-your-program-sees) in the guide gives these answers.
 
 Each other answer to `true` is about something else: the key, a sandbox that somebody paused, or the request.
+A control service answers 502 or 503 `cluster_unavailable` when it cannot reach the cluster of the sandbox, which says as little as no answer at all.
 The helper then raises the error of the step. It does not kill the sandbox and it starts no new one.
 The daemon keeps no record of an end ([#130](https://github.com/mvplab-ai/boxfork/issues/130)), so two answers of 500 `internal` in sequence are an end for the helper.
 A sandbox that still runs and gives 500 `internal` two times thus costs one new sandbox.

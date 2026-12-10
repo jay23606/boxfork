@@ -1068,7 +1068,8 @@ The daemon keeps no record of an end and gives no reason for one ([#130](https:/
   It does no input or output, as decision 22 asks, so the two clients cannot drift apart. Each client keeps its own loop.
 - A step is done when its files are saved. `StepPlan.step_done` holds the result and `StepPlan.step_saved` makes it final.
 - A 404 is an end. No answer is not an end. For each other error the helper asks the sandbox to run `true`.
-  A 404, or a status of 500 and above, for that command is an end. Each other answer is the error of the step for the caller.
+  A 404, or the code `internal`, for that command is an end. Each other answer is the error of the step for the caller.
+  A control service answers 502 or 503 `cluster_unavailable` for a cluster that it cannot reach, and that is not an end.
 - The helper kills the sandbox that ended before it starts the next one, so the daemon frees its hold on the snapshot at once.
 - There is no snapshot after the last step. A snapshot goes as soon as nothing needs it.
 - Each snapshot of one task carries the metadata `boxfork.run_steps` with the identifier of that task.
@@ -1102,4 +1103,5 @@ The daemon keeps no record of an end and gives no reason for one ([#130](https:/
 - One case can leave a snapshot with no error for the caller. That is an interrupt during a save, when the daemon records the snapshot after the cleanup read the list. The mark finds it.
   A second interrupt during the cleanup, and a cluster that does not answer the list, can leave something too. Each of those gives the caller `LeftBehind`.
 - The helper reads the list of the snapshots one time for each task. On a host with many snapshots that answer is large.
+  Behind a control service that list can leave a cluster out, and then the cleanup reports `LeftBehind` in place of a complete removal.
 - A sandbox that runs and gives 500 `internal` two times in sequence costs one new sandbox. This is safe, because a step can run two times.
