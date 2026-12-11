@@ -779,7 +779,8 @@ def host_info(*, url: Optional[str] = None, api_key: Optional[str] = None) -> Di
     cloud's metadata service (``metadata_blocked``), the name servers a new sandbox gets
     (``name_servers``, ``name_servers_from``), and in the process isolation mode what the
     kernel holds a sandbox to, as the daemon measured it at its start (``kernel``: its
-    ``release``, its ``landlock_abi``, ``ports`` and, where ports is false, ``ports_why``)."""
+    ``release``, its ``landlock_abi``, ``ports``, where ports is false ``ports_why``, and ``ports_from`` and ``ports_to``, the
+    window each sandbox's range of ports comes from)."""
     return Connection(url, api_key).send(_api.INFO)
 
 

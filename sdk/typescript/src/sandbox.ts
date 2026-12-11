@@ -721,6 +721,9 @@ export interface KernelInfo {
   ports: boolean;
   /** What stood in the way of that, where something did. */
   ports_why?: string;
+  /** The window each sandbox's range of ports comes from, below the ports the kernel picks for itself. */
+  ports_from?: number;
+  ports_to?: number;
 }
 
 export async function hostInfo(options: ConnectionOptions = {}): Promise<HostInfo> {

@@ -51,9 +51,9 @@ func TestTheKernelIsReportedOnlyInTheProcessIsolationMode(t *testing.T) {
 	if got := landlockInfo(nil); got != nil {
 		t.Errorf("a daemon of another mode reports %+v about Landlock", got)
 	}
-	f := process.Facts{Kernel: "7.1.8", LandlockABI: 9, Ports: false, PortsWhy: "a reason"}
+	f := process.Facts{Kernel: "7.1.8", LandlockABI: 9, Ports: false, PortsWhy: "a reason", PortsFrom: 10000, PortsTo: 32767}
 	got := landlockInfo(&f)
-	if got == nil || got.Release != "7.1.8" || got.LandlockABI != 9 || got.Ports || got.PortsWhy != "a reason" {
+	if got == nil || got.Release != "7.1.8" || got.LandlockABI != 9 || got.Ports || got.PortsWhy != "a reason" || got.PortsFrom != 10000 || got.PortsTo != 32767 {
 		t.Errorf("the measurement %+v is reported as %+v", f, got)
 	}
 }

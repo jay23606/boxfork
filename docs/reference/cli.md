@@ -1154,6 +1154,7 @@ This command shows the properties of the daemon. With `--json`, it prints the ob
 | `isolation` | `gvisor`, `container` or `process`. |
 | `kernel` | The release of the kernel and its Landlock ABI. The line is there only with the isolation `process`. |
 | `sandboxes held to their own ports` | `yes` if the kernel holds each sandbox to its own range of TCP ports. The line is there only with the isolation `process`. |
+| `ports of sandboxes` | The window that the range of each sandbox comes from, below the ports that the kernel picks for itself. The line is there only with the isolation `process`. |
 | `sandboxes kept apart on the network` | `yes` if the engine blocks traffic between sandboxes. |
 | `sandboxes kept from the cloud metadata service` | `yes` if the firewall rule is in position. |
 | `name servers for sandboxes` | The name servers that a new sandbox gets, and where they come from. |
@@ -1184,6 +1185,7 @@ engine                                          process 7.1.8
 isolation                                       process
 kernel                                          7.1.8 (Landlock ABI 9)
 sandboxes held to their own ports               yes
+ports of sandboxes                              10000 to 32767
 sandboxes kept apart on the network             no
 sandboxes kept from the cloud metadata service  no
 name servers for sandboxes                      the container the daemon runs in

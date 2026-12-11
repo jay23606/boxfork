@@ -80,6 +80,12 @@ type KernelInfo struct {
 	// PortsWhy says what stood in the way of that measurement, where
 	// something did.
 	PortsWhy string `json:"ports_why,omitempty"`
+	// PortsFrom and PortsTo are the window that each sandbox's range of
+	// ports comes from, both ends included. It lies below the ports the
+	// kernel picks for itself, so a port the kernel picks is in no
+	// sandbox's range, and its size is the most sandboxes at once.
+	PortsFrom int `json:"ports_from"`
+	PortsTo   int `json:"ports_to"`
 }
 
 // Server serves the API.

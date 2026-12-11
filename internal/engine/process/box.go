@@ -55,6 +55,11 @@ type Facts struct {
 	// PortsWhy says what stood in the way of the measurement, where
 	// something did.
 	PortsWhy string `json:"ports_why,omitempty"`
+	// PortsFrom and PortsTo are the window the sandboxes' ranges of ports
+	// come from: below the ports the kernel picks for itself, so that no
+	// port the kernel picks is in a sandbox's range.
+	PortsFrom int `json:"ports_from"`
+	PortsTo   int `json:"ports_to"`
 	// Kernel is the kernel's release.
 	Kernel string `json:"kernel"`
 }

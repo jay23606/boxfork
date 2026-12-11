@@ -50,5 +50,5 @@ func landlockInfo(f *process.Facts) *api.KernelInfo {
 	if f == nil {
 		return nil
 	}
-	return &api.KernelInfo{Release: f.Kernel, LandlockABI: f.LandlockABI, Ports: f.Ports, PortsWhy: f.PortsWhy}
+	return &api.KernelInfo{Release: f.Kernel, LandlockABI: f.LandlockABI, Ports: f.Ports, PortsWhy: f.PortsWhy, PortsFrom: f.PortsFrom, PortsTo: f.PortsTo}
 }

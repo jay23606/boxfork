@@ -479,6 +479,16 @@ pmaxb="$(bx exec "$b" 'echo $BOXFORK_PORT_MAX')"
 check "the first sandbox is told a range ($pmina to $pmaxa)" [ "${pmina:-0}" -lt "${pmaxa:-0}" ]
 check "the second is told another ($pminb to $pmaxb)" [ "${pminb:-0}" -lt "${pmaxb:-0}" ]
 check "and the two ranges do not meet" [ "$pmaxa" -lt "$pminb" ]
+# The window of the ranges lies below the ports the kernel picks for itself,
+# so that no such port is ever in a sandbox's range: neither the local port
+# of an outgoing connection nor a port a program asks the kernel to pick.
+eph="$(awk '{print $1}' /proc/sys/net/ipv4/ip_local_port_range)"
+pfrom="$(printf '%s' "$info" | number ports_from)"
+pto="$(printf '%s' "$info" | number ports_to)"
+check "the daemon reports the window the ranges come from ($pfrom to $pto)" [ "${pto:-0}" -gt "${pfrom:-0}" ]
+check "and the window ends below the ports the kernel picks for itself, from $eph" [ "${pto:-99999}" -lt "${eph:-0}" ]
+check "the range of each sandbox is inside the window" sh -c "[ $pmina -ge ${pfrom:-99999} ] && [ $pmaxb -le ${pto:-0} ]"
+check "and touches no port the kernel picks for itself" sh -c "[ $pmaxa -lt ${eph:-0} ] && [ $pmaxb -lt ${eph:-0} ]"
 has "a port of its own range answers the first sandbox" "$(bx exec "$a" -- "$CONFINED" ports)" "of $pmina to $pmaxa"
 has "and one of its own answers the second" "$(bx exec "$b" -- "$CONFINED" ports)" "of $pminb to $pmaxb"
 # The daemon measures at its start whether the kernel really holds a

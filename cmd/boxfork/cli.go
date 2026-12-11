@@ -727,6 +727,9 @@ func init() {
 				if k := info.Kernel; k != nil {
 					fmt.Fprintf(w, "kernel\t%s (Landlock ABI %d)\n", k.Release, k.LandlockABI)
 					fmt.Fprintf(w, "sandboxes held to their own ports\t%s\n", yes[k.Ports])
+					if k.PortsTo > 0 {
+						fmt.Fprintf(w, "ports of sandboxes\t%d to %d\n", k.PortsFrom, k.PortsTo)
+					}
 				}
 				fmt.Fprintf(w, "sandboxes kept apart on the network\t%s\n", yes[info.NetworkIsolated])
 				fmt.Fprintf(w, "sandboxes kept from the cloud metadata service\t%s\n", yes[info.MetadataBlocked])

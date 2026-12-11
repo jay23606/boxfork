@@ -102,8 +102,8 @@ These values are in the code. No flag changes them.
 | Default memory of a sandbox | 1024 MiB, or 8192 MiB for a sandbox with a GPU |
 | Shared memory (`/dev/shm`) of a sandbox | Half of its memory |
 | Maximum number of open files of one process of a sandbox, with `--isolation process` | 8192 |
-| TCP ports of one sandbox, with `--isolation process` | A range of 32, from a window of the ports 20000 to 60000 |
-| Maximum number of sandboxes at one time, with `--isolation process` | 1250, the number of ranges of 32 ports in that window. A create when no range or no user is left gets 429 `limit_reached`. |
+| TCP ports of one sandbox, with `--isolation process` | A range of 32, from a window of ports below the ports that the kernel picks for itself. The window starts at 10000 and ends at the lower of 32767 and the port before the start of `net.ipv4.ip_local_port_range`. `kernel.ports_from` and `kernel.ports_to` of `GET /v1/info` give it. |
+| Maximum number of sandboxes at one time, with `--isolation process` | The number of ranges of 32 ports in that window: 711 with the default `ip_local_port_range` of the kernel, which starts at 32768. A create when no range or no user is left gets 429 `limit_reached`. The daemon does not start in the mode when the window holds fewer than 16 ranges. |
 | Linux users of sandboxes, with `--isolation process` | 500000 to 1500000 where `/proc/self/uid_map` maps that whole range. Otherwise, the widest range of mapped users from user 1000 up. |
 | Output of a command without a stream | 4 MiB each for `stdout` and `stderr` |
 | File upload | 4 GiB |

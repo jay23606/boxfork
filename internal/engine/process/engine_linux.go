@@ -61,6 +61,8 @@ type Engine struct {
 	boxes map[string]*Box
 	// uidLo and uidHi are the users this machine lets the engine give out.
 	uidLo, uidHi int
+	// ports is the window the sandboxes' ranges of ports come from.
+	ports portWindow
 	// claimed are the users that creates have picked and not yet given to
 	// a box.
 	claimed map[int]bool
@@ -99,7 +101,12 @@ func New(cfg Config) (Mode, error) {
 	if err != nil {
 		return nil, err
 	}
-	e := &Engine{cfg: cfg, root: root(cfg.Root), facts: facts, boxes: map[string]*Box{}, uidLo: lo, uidHi: hi, claimed: map[int]bool{}, busy: userBusy}
+	ports, err := machinePortWindow()
+	if err != nil {
+		return nil, err
+	}
+	facts.PortsFrom, facts.PortsTo = ports.lo, ports.hi
+	e := &Engine{cfg: cfg, root: root(cfg.Root), facts: facts, boxes: map[string]*Box{}, uidLo: lo, uidHi: hi, ports: ports, claimed: map[int]bool{}, busy: userBusy}
 	if err := e.root.dirs(); err != nil {
 		return nil, fmt.Errorf("making the folder of the process isolation mode: %w", err)
 	}
@@ -156,6 +163,20 @@ func New(cfg Config) (Mode, error) {
 	e.stopReaper = stop
 	go e.reap(ctx)
 	return e, nil
+}
+
+// machinePortWindow is the window of ports below the ephemeral ports of
+// this container's network; see windowBelow.
+func machinePortWindow() (portWindow, error) {
+	b, err := os.ReadFile(localPortRange)
+	if err != nil {
+		return portWindow{}, fmt.Errorf("the process isolation mode reads which ports the kernel picks for itself from %s: %w", localPortRange, err)
+	}
+	lo, err := ephemeralStart(string(b))
+	if err != nil {
+		return portWindow{}, err
+	}
+	return windowBelow(lo)
 }
 
 // Facts says what the kernel of this machine enforces.
@@ -330,7 +351,7 @@ func (e *Engine) Create(_ context.Context, spec engine.CreateSpec) (string, erro
 			return "", fmt.Errorf("a sandbox named %q is already here", spec.Name)
 		}
 	}
-	lo, hi, err := nextPorts(e.list())
+	lo, hi, err := nextPorts(e.list(), e.ports)
 	if err != nil {
 		e.mu.Unlock()
 		return "", err

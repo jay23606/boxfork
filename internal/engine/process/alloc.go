@@ -104,27 +104,80 @@ func nextUID(lo, hi int, boxes []*Box, taken func(uid int) (bool, error)) (int, 
 }
 
 // The ports of sandboxes come from one window, cut into a range for each.
+// The window lies below the ports the kernel picks for itself: the local
+// port of an outgoing connection, and a listener that asks for port 0. A
+// port the kernel picked inside a sandbox's range would be in use when the
+// sandbox's server asks for it, and a sandbox that asked for port 0 would
+// get a port of another sandbox's range.
 const (
-	// firstPort is where the window starts and lastPort where it ends.
-	firstPort = 20000
-	lastPort  = 60000
+	// windowStart is where the window starts, and windowEnd where it ends
+	// at the latest: the kernel's default ephemeral ports start at 32768.
+	windowStart = 10000
+	windowEnd   = 32767
 	// portSpan is how many ports one sandbox gets.
 	portSpan = 32
+	// minRanges is the fewest ranges a window must hold for the daemon to
+	// start in the mode.
+	minRanges = 16
 )
 
-// nextPorts is the range of ports to give the next sandbox: the lowest
-// range of the window that no box holds. A range is given again once the
-// sandbox that had it is gone, which is after every process of its user
-// has been seen to end.
-func nextPorts(boxes []*Box) (lo, hi int, err error) {
-	held := make(map[int]bool, len(boxes))
-	for _, b := range boxes {
-		held[b.PortLo] = true
+// portWindow is the window the sandboxes' ranges come from, both ends
+// included.
+type portWindow struct{ lo, hi int }
+
+// ranges is how many ranges, and so how many sandboxes at once, the window
+// holds.
+func (w portWindow) ranges() int { return (w.hi - w.lo + 1) / portSpan }
+
+// localPortRange is where the kernel says which ports it picks for itself,
+// for IPv4 and IPv6 alike.
+const localPortRange = "/proc/sys/net/ipv4/ip_local_port_range"
+
+// ephemeralStart reads the first port of the kernel's ephemeral range out
+// of what localPortRange holds: two numbers, the first and the last.
+func ephemeralStart(file string) (int, error) {
+	f := strings.Fields(file)
+	if len(f) != 2 {
+		return 0, fmt.Errorf("%s holds %q, which is not two ports", localPortRange, file)
 	}
-	for lo := firstPort; lo+portSpan-1 <= lastPort; lo += portSpan {
-		if !held[lo] {
-			return lo, lo + portSpan - 1, nil
+	lo, err1 := strconv.Atoi(f[0])
+	hi, err2 := strconv.Atoi(f[1])
+	if err1 != nil || err2 != nil || lo < 1 || hi > 65535 || lo > hi {
+		return 0, fmt.Errorf("%s holds %q, which is not a range of ports", localPortRange, file)
+	}
+	return lo, nil
+}
+
+// windowBelow is the window below an ephemeral range that starts at
+// ephemeral: from windowStart to the lower of windowEnd and the port below
+// ephemeral. It refuses a window of fewer than minRanges ranges.
+func windowBelow(ephemeral int) (portWindow, error) {
+	w := portWindow{lo: windowStart, hi: min(windowEnd, ephemeral-1)}
+	if w.hi < w.lo || w.ranges() < minRanges {
+		return portWindow{}, fmt.Errorf("the kernel picks its own ports from %d up (%s), which leaves %d ports below it from %d, and the process isolation mode needs at least %d for %d sandboxes of %d ports. Set net.ipv4.ip_local_port_range of this container to start at %d or above", ephemeral, localPortRange, max(0, w.hi-w.lo+1), windowStart, minRanges*portSpan, minRanges, portSpan, windowStart+minRanges*portSpan)
+	}
+	return w, nil
+}
+
+// nextPorts is the range of ports to give the next sandbox: the lowest
+// range of the window that shares no port with a range a box holds. A box
+// that a daemon of another window made keeps its range, so a range is held
+// against every port of a box's range and not only against its first. A
+// range is given again once the sandbox that had it is gone, which is after
+// every process of its user has been seen to end.
+func nextPorts(boxes []*Box, w portWindow) (lo, hi int, err error) {
+	for lo := w.lo; lo+portSpan-1 <= w.hi; lo += portSpan {
+		hi := lo + portSpan - 1
+		free := true
+		for _, b := range boxes {
+			if lo <= b.PortHi && hi >= b.PortLo {
+				free = false
+				break
+			}
+		}
+		if free {
+			return lo, hi, nil
 		}
 	}
-	return 0, 0, fmt.Errorf("%w: every range of %d ports from %d to %d is held by a sandbox, so this daemon holds at most %d sandboxes of the process isolation mode at once", engine.ErrNoRoom, portSpan, firstPort, lastPort, (lastPort-firstPort+1)/portSpan)
+	return 0, 0, fmt.Errorf("%w: every range of %d ports from %d to %d is held by a sandbox, so this daemon holds at most %d sandboxes of the process isolation mode at once", engine.ErrNoRoom, portSpan, w.lo, w.hi, w.ranges())
 }
