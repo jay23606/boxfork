@@ -1259,7 +1259,7 @@ The daemon creates one temporary snapshot and creates each fork from it.
 |---|---|---|---|
 | `count` | integer | 1 | The number of forks, from 1 to 64. 0 gives the default. |
 | `timeout_seconds` | number | The default timeout of the daemon | The life of each fork. The limits are the same as for `POST /v1/sandboxes`. |
-| `gpu` | integer, boolean or object | The number of GPUs of the original sandbox | The GPUs of each fork. The forms are the same as for `POST /v1/sandboxes`. `0` or `false` gives forks without a GPU. |
+| `gpu` | integer, boolean or object | The original GPU request | By default, each fork keeps the count, model and minimum memory. Give a count without a model or memory requirement to use any free GPU. `0` or `false` gives forks without a GPU. |
 | `metadata` | object of strings | The metadata of the original sandbox | When present, it replaces the metadata of the original sandbox on each fork. |
 
 Each fork gets these properties from the original sandbox:
@@ -1278,7 +1278,7 @@ Status codes:
 | 201 | | All forks run. |
 | 400 | `invalid_request` | A field is wrong. |
 | 404 | `sandbox_not_found` | The sandbox does not exist. |
-| 409 | `gpu_unavailable` | Each fork of a sandbox with a GPU needs its own free GPU. |
+| 409 | `gpu_unavailable` | Each fork needs a free GPU that matches the original request, unless the request gives a count without a model or memory requirement. |
 | 429 | `limit_reached` | The forks go above the `--max-sandboxes` limit. |
 | 501 | `unsupported` | Snapshots do not work on this host. |
 

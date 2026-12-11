@@ -482,7 +482,7 @@ The machine has a GPU that answers now, and it had none at the first install.
 | `*gpu.ErrUnavailable` | "requested N GPU(s) but this host has M GPUs", or "M GPUs matching the request" | `Allocate` | 409 `gpu_unavailable` |
 | `*gpu.ErrUnavailable` | "requested N GPU(s) but only K free: H held by other sandboxes", then "B in use by programs outside boxfork" and "S no longer answering" when they apply | `Allocate` | 409 `gpu_unavailable` |
 | `*gpu.ErrUnavailable` | "sandbox ID was suspended while it sat idle and cannot carry on until it has a GPU again; its files are kept (reason)" | `wakeLocked` | 409 `gpu_unavailable` |
-| `*gpu.ErrUnavailable` | The reason, then "each copy of a GPU sandbox needs a GPU of its own, or fork with gpu set to 0 for copies without one" | `Fork`, when the copies get the count of the original | 409 `gpu_unavailable` |
+| `*gpu.ErrUnavailable` | The reason, then the inherited model and minimum memory, with a count-only option for any free GPU | `Fork`, when the copies inherit the original request | 409 `gpu_unavailable` |
 | `*sandbox.InvalidError` | "NVIDIA_VISIBLE_DEVICES is set by boxfork; ask for GPUs with the gpu option" | `Create` | 400 `invalid_request` |
 | `*sandbox.InvalidError` | "invalid JSON body: gpu must be a count, true, or an object like ..." | `gpuField.UnmarshalJSON`, `decode` | 400 `invalid_request` |
 | error | "reading GPU usage: ..." | `Allocate` | 500 `internal` |
@@ -542,7 +542,7 @@ A change must keep these rules.
 3. Keep the call to `Prober.Usage` before the lock.
 4. Record the owners only after the last check.
 5. If you add a field to `Request`, add it to `gpuField` and to [http-api.md](../reference/http-api.md).
-6. Decide if `Fork` must copy the new field. Today it copies the first request in `Want`. A record from an earlier build has only the count.
+6. Decide if `Fork` must copy the new field. Today it copies the first request in `Want`. A record without a GPU request has only the count.
 7. If you add a field to `Status`, show it in `boxfork gpus` and in `gpu_list`.
 8. Add a test in [gpu_test.go](../../internal/gpu/gpu_test.go) with `fakeProber`.
 9. Run `go test -race ./internal/gpu/ ./internal/sandbox/`.

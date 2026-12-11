@@ -943,7 +943,7 @@ The forks have the files of the original sandbox. They have none of its processe
 |---|---|---|
 | `-n <n>` | 1 | The number of forks. The maximum is 64. |
 | `--count <n>` | 1 | The same as `-n`. |
-| `--gpu <n>` | The number of GPUs of the original sandbox | The GPUs of each fork. `0` gives forks without a GPU. |
+| `--gpu <n>` | The original GPU request | By default, each fork keeps the count, model and minimum memory. A number asks for any free GPUs. `0` makes forks without GPUs. |
 | `--timeout <duration>` | The default timeout of the daemon | The life of each fork. |
 
 ```sh

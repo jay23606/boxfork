@@ -6,6 +6,13 @@ The notes of each release on [GitHub Releases](https://github.com/mvplab-ai/boxf
 
 To upgrade a machine, run the install command again. [docs/self-hosting.md](docs/self-hosting.md#upgrade) gives the steps.
 
+## Unreleased
+
+### Changed
+
+- A fork keeps the model and minimum memory of the original GPU request. A count
+  without a model or memory requirement for `gpu` asks for any free GPU.
+
 ## 0.4.1 - 11 December 2026
 
 ### Fixed

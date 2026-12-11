@@ -615,9 +615,8 @@ func (m *Manager) Fork(ctx context.Context, id string, req ForkRequest) (Fork, e
 	}
 	inherited := req.GPU == nil && rec.wantsGPUs() > 0
 	if inherited {
-		// The model and the memory the original asked for come with the
-		// count. A record from an earlier build has no request, and keeps
-		// the count alone.
+		// The model and minimum memory of the original request come with the
+		// count. A record without a GPU request keeps only the count.
 		g := gpu.Request{Count: rec.wantsGPUs()}
 		if rec.Want != nil {
 			g = *rec.Want
@@ -713,7 +712,7 @@ func (m *Manager) Fork(ctx context.Context, id string, req ForkRequest) (Fork, e
 	}
 	var noGPU *gpu.ErrUnavailable
 	if inherited && errors.As(failed, &noGPU) {
-		return Fork{}, &gpu.ErrUnavailable{Reason: noGPU.Reason + "; each copy of a GPU sandbox needs a GPU of its own, or fork with gpu set to 0 for copies without one"}
+		return Fork{}, &gpu.ErrUnavailable{Reason: noGPU.Reason + "; copies inherit the model and minimum memory of the original GPU request; set gpu to a count without a model or memory requirement to use any free GPU, or set gpu to 0 for copies without a GPU"}
 	}
 	return Fork{}, failed
 }

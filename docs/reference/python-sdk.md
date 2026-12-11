@@ -204,7 +204,7 @@ The parameters of `fork`:
 | Parameter | Type | Default | Meaning |
 |---|---|---|---|
 | `count` | `int` | `1` | The number of forks, from 1 to 64. |
-| `gpu` | `Optional[int]` | The number of GPUs of this sandbox | The GPUs of each fork. `0` gives forks without a GPU. |
+| `gpu` | `Optional[int]` | The original GPU request | By default, each fork keeps the count, model and minimum memory. A number asks for any free GPUs. `0` asks for none. |
 | `timeout` | `Optional[float]` | The default timeout of the daemon | The life of each fork in seconds. |
 | `metadata` | `Optional[Mapping[str, str]]` | The metadata of this sandbox | Metadata for the forks. |
 

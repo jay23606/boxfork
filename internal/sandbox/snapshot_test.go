@@ -1038,9 +1038,9 @@ func TestCheckSnapshots(t *testing.T) {
 	})
 }
 
-// A record that an earlier build wrote has no GPU request in the state file.
-// A fork of it asks for the count only, so the copy gets the lowest free GPU.
-func TestForkLegacyRecordKeepsCountOnly(t *testing.T) {
+// A record without a GPU request gives its copy the count only.
+// The test removes the request from the state file to make this record.
+func TestForkOfARecordWithoutAGPURequestKeepsTheCount(t *testing.T) {
 	ctx := context.Background()
 	e := setup(t, 0, nil)
 	alloc, err := gpu.NewAllocator(ctx, prober{
@@ -1059,7 +1059,7 @@ func TestForkLegacyRecordKeepsCountOnly(t *testing.T) {
 	if len(sb.GPUs) != 1 || sb.GPUs[0].UUID != "GPU-a" {
 		t.Fatalf("original GPUs: %+v", sb.GPUs)
 	}
-	// Remove the request from the state file, as an earlier build wrote it.
+	// Remove the request to model a state file without a GPU request.
 	b, err := os.ReadFile(cfg.StatePath)
 	if err != nil {
 		t.Fatal(err)
@@ -1094,8 +1094,37 @@ func TestForkLegacyRecordKeepsCountOnly(t *testing.T) {
 	}
 }
 
-// A copy asks for the model and the memory its original asked for, not only
-// for the count: here the lowest free GPU is a T4 and a small A100.
+func TestForkExplainsAnUnavailableInheritedGPURequest(t *testing.T) {
+	ctx := context.Background()
+	e := setup(t, 0, nil)
+	alloc, err := gpu.NewAllocator(ctx, prober{
+		{Index: 0, UUID: "GPU-a", Name: "NVIDIA A100", MemoryMB: 40960},
+		{Index: 1, UUID: "GPU-b", Name: "NVIDIA T4", MemoryMB: 16384},
+	}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := e.cfg
+	cfg.GPUs = alloc
+	if e.m, err = New(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	sb := mustCreate(t, e.m, CreateRequest{GPU: &gpu.Request{Count: 1, Model: "A100", MinMemoryMB: 16384}})
+	if len(sb.GPUs) != 1 || sb.GPUs[0].UUID != "GPU-a" {
+		t.Fatalf("original GPUs: %+v", sb.GPUs)
+	}
+	_, err = e.m.Fork(ctx, sb.ID, ForkRequest{Count: 1})
+	if err == nil {
+		t.Fatal("fork succeeded with only a free GPU that did not match the original request")
+	}
+	if !strings.Contains(err.Error(), "copies inherit the model and minimum memory of the original GPU request") ||
+		!strings.Contains(err.Error(), "set gpu to a count without a model or memory requirement to use any free GPU") {
+		t.Fatalf("fork error %q does not explain the inherited request and override", err)
+	}
+}
+
+// A copy asks for the model and minimum memory of its original, not only
+// for the count: the lowest free GPU is a T4 and a small A100.
 func TestForkKeepsGPURequest(t *testing.T) {
 	ctx := context.Background()
 	e := setup(t, 0, nil)
