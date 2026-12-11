@@ -1,20 +1,31 @@
 # Security policy
 
 This page tells you how to report a vulnerability in boxfork, what to put in the report and which parts the report can be about.
-It also tells you which versions get fixes.
+It also tells you what happens after a report, and which versions get fixes.
 
 ## Report a vulnerability
 
 Do not open a public issue for a vulnerability.
 A public issue shows the problem to all readers before a correction exists.
+Use one of these two private ways:
 
-1. Open the Security tab of the repository on GitHub.
-2. Click "Report a vulnerability".
-   The direct link is <https://github.com/mvplab-ai/boxfork/security/advisories/new>.
-3. Fill in the form with the data from the next section.
-4. Send the form.
+- **The form on GitHub.** Open the Security tab of the repository, and click "Report a vulnerability".
+  The direct link is <https://github.com/mvplab-ai/boxfork/security/advisories/new>.
+  The form sends a private report to the maintainers of the repository.
+- **Email.** Send the report to <support@mvplab.ai>.
 
-The form sends a private report to the maintainers of the repository.
+Put the data from the section "What to include in a report" in the report.
+
+## What happens after a report
+
+We answer each report within 7 days, to tell you that we received it. Then we do these steps:
+
+1. We confirm the problem, and we ask you if something is not clear.
+2. We correct the problem.
+3. We publish a release that has the correction.
+4. We publish the details in a security advisory on GitHub, with the credit of the section "Credit".
+
+We do not give a time for the correction. We do not pay a reward for a report.
 
 ## What to include in a report
 
