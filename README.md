@@ -83,6 +83,20 @@ The name tells you what it does: a box, which is the sandbox, that you can fork.
 | **One binary.** There is no Kubernetes, no database and no account. One command installs it. | **Kubernetes, when one machine is too small.** An operator moves sandboxes with their files when a node drains. |
 | **Reset for RL.** `sandbox.reset(snapshot)` puts the files back in 64 ms from a pool, with the same ID. | **Free and open.** The licence is Apache-2.0. There is no licence key and no telemetry. |
 
+## What people do with it
+
+| Job | Command | Measured time |
+|---|---|---|
+| Put a coding agent in a fresh sandbox, with a copy of your project | `boxfork run --env ANTHROPIC_API_KEY claude` | Not measured |
+| Give a sandbox to Claude Code or a different MCP client | `claude mcp add boxfork -- boxfork mcp` | Not measured |
+| Prepare one environment, then copy it for tries in parallel | `boxfork fork <sandbox> --count 4` | About 490 ms for a fork into one copy |
+| Put a sandbox back to a snapshot between two episodes of reinforcement learning | `boxfork reset <sandbox> <snapshot>` | 64 ms from a pool of the snapshot, 168 ms without a pool |
+| Run a job on a whole NVIDIA GPU | `boxfork create --gpu 1` | 452 ms to start, in one run on an NVIDIA L4 |
+
+The times of the fork and the reset are medians from one slow test machine, a virtual machine in a second virtual machine.
+They show the relation between two paths, not the speed of a server.
+The GPU time is one run on Google Cloud. [docs/performance.md](docs/performance.md) gives the method.
+
 ## Works with
 
 | You use | How boxfork connects |
