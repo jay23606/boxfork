@@ -261,6 +261,13 @@ func (e *Engine) LocalImage(_ context.Context, ref string) (engine.Image, error)
 	if st, err := os.Stat(e.root.imagePath(ref)); err == nil && st.IsDir() {
 		return img, nil
 	}
+	if strings.HasPrefix(ref, SnapshotPrefix) {
+		// A snapshot of this engine whose files are gone. The daemon drops
+		// such a snapshot at its start and answers a sandbox made from it
+		// as one whose files are gone, and both need to be told that it is
+		// not here at all.
+		return engine.Image{}, fmt.Errorf("%w: the saved files of %s are not in %s", engine.ErrNotFound, ref, e.root.imagePath(ref))
+	}
 	// Not ErrNotFound: an image this mode does not have is not an image
 	// that could be fetched, and the caller is told why rather than being
 	// sent to look for it.

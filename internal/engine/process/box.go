@@ -120,6 +120,11 @@ func (b *Box) container(running bool) engine.Container {
 	}
 }
 
+// SnapshotPrefix begins the name of every snapshot the daemon takes (see
+// snapshotRef in internal/sandbox). A name of that kind whose files are not
+// here is a snapshot that is gone, and not an image this mode cannot take.
+const SnapshotPrefix = "boxfork-snapshot:"
+
 // Runtime is what this engine reports as the runtime of its sandboxes. It
 // is not an OCI runtime: there is no container to run.
 const Runtime = "process"

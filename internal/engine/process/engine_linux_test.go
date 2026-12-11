@@ -483,6 +483,36 @@ func TestASandboxWithItsNetworkOffNeedsAKernelThatGovernsPorts(t *testing.T) {
 	}
 }
 
+// TestASnapshotWhoseFilesAreGoneIsNotFound is what lets the daemon drop
+// such a snapshot at its start, and tell a client that a sandbox made from
+// it cannot come back, instead of telling it to change the image of its
+// container. An image that is not a snapshot is still refused as one this
+// mode cannot take. It needs no root: it asks the engine's folder alone.
+func TestASnapshotWhoseFilesAreGoneIsNotFound(t *testing.T) {
+	e := &Engine{cfg: Config{Image: theImage}, root: root(t.TempDir())}
+	ctx := context.Background()
+	kept := SnapshotPrefix + "kept"
+	if err := os.MkdirAll(e.root.imagePath(kept), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.LocalImage(ctx, kept); err != nil {
+		t.Fatalf("a snapshot whose files are here: %v", err)
+	}
+	_, err := e.LocalImage(ctx, SnapshotPrefix+"gone")
+	if !errors.Is(err, engine.ErrNotFound) {
+		t.Errorf("a snapshot whose files are gone answered %v, want something that is not found", err)
+	}
+	if errors.Is(err, engine.ErrUnsupported) {
+		t.Errorf("a snapshot whose files are gone is answered as an image this mode cannot take: %v", err)
+	}
+	if _, err := e.LocalImage(ctx, "ubuntu:24.04"); !errors.Is(err, engine.ErrUnsupported) {
+		t.Errorf("an image that is not this container answered %v, want one this mode cannot take", err)
+	}
+	if _, err := e.LocalImage(ctx, theImage); err != nil {
+		t.Errorf("the container the daemon runs in: %v", err)
+	}
+}
+
 // TestADaemonKilledInTheMiddleOfASnapshotLeavesNoSandboxStopped is the
 // state a daemon leaves when it is killed between the stop and the continue
 // of a snapshot: the sandbox's processes stopped, and its record not
