@@ -399,7 +399,7 @@ Port 80 must be open for certbot, and port 443 must be open to each client.
 
 ### Settings
 
-The installer has its own options for the first four rows.
+Each setting has a default that works on a new machine. The installer has its own options for the first four rows.
 Give each other flag of `boxfork serve` in one `--extra-args` value, for example `--extra-args "--max-sandboxes 50 --default-timeout 15m"`.
 The settings stay in `/etc/boxfork/boxfork.env`.
 
@@ -453,6 +453,8 @@ The daemon makes the Docker network `boxfork` and the firewall chain `BOXFORK-ME
 | Apply a change of `/etc/boxfork/boxfork.env`. The sandboxes continue to run. | `sudo systemctl restart boxfork` |
 | Upgrade. The sandboxes continue to run, and the service keeps its settings. | The command of step 1 again |
 | Keep the files of a sandbox before a restart of the machine, which ends the sandboxes | `boxfork snapshot <sandbox>` |
+| Before a move of the machine, keep the API key, the state file, the settings, the images of the snapshots and the volumes | [What is lost without each](docs/self-hosting.md#where-the-data-is) |
+| Find the cause of a problem | [docs/troubleshooting.md](docs/troubleshooting.md) |
 | Remove the service and the binary. The sandboxes, the data, Docker and gVisor stay. | `curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install.sh \| sudo sh -s -- --uninstall` |
 
 ### Three rules for safety
