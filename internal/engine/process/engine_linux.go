@@ -411,12 +411,18 @@ func (e *Engine) named(name string) bool {
 // the box holds the user. Whether a process of the machine still runs as a
 // user is a read of the whole process table, so it is asked without the
 // engine's lock: a create would otherwise hold every other call of the
-// engine for that long.
+// engine for that long. The machine's lists of users and groups are read
+// at each create, without the lock as well: an account can be added to
+// the container while the daemon runs.
 func (e *Engine) claimUser() (int, error) {
+	known, err := machineAccounts()
+	if err != nil {
+		return 0, err
+	}
 	tried := map[int]bool{}
 	for {
 		e.mu.Lock()
-		uid, err := nextUID(e.uidLo, e.uidHi, e.list(), func(uid int) (bool, error) { return e.claimed[uid] || tried[uid], nil })
+		uid, err := nextUID(e.uidLo, e.uidHi, e.list(), known, func(uid int) (bool, error) { return e.claimed[uid] || tried[uid], nil })
 		if err == nil {
 			e.claimed[uid] = true
 		}
@@ -437,9 +443,6 @@ func (e *Engine) claimUser() (int, error) {
 		tried[uid] = true
 	}
 }
-
-// userName is what a sandbox's user is called in the machine's own lists.
-func userName(uid int) string { return fmt.Sprintf("boxfork%d", uid) }
 
 // make gives a box its user, its folder and its volumes.
 func (e *Engine) make(b *Box) error {

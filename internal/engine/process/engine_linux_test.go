@@ -333,6 +333,37 @@ func TestAUserIsNotGivenAgainWhileAProcessOfItMayStillRun(t *testing.T) {
 	}
 }
 
+// TestNoSandboxRunsAsAnAccountOfTheMachine puts accounts in the machine's
+// own lists at the first users the engine gives out, as an image does that
+// keeps an account there, and makes a sandbox: it runs as a user of its
+// own, and a program in it that asks who it is gets the sandbox's name.
+// The first rented container that ran the mode had ubuntu with user 1000,
+// where the engine started, and its first sandbox ran as ubuntu.
+func TestNoSandboxRunsAsAnAccountOfTheMachine(t *testing.T) {
+	e := newEngine(t)
+	user, group := e.uidLo, e.uidLo+1
+	if err := appendLine("/etc/passwd", "boxfork-test-image:", fmt.Sprintf("boxfork-test-image:x:%d:%d::/nonexistent:/usr/sbin/nologin\n", user, user)); err != nil {
+		t.Fatal(err)
+	}
+	if err := appendLine("/etc/group", "boxfork-test-group:", fmt.Sprintf("boxfork-test-group:x:%d:\n", group)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		appendLine("/etc/passwd", "boxfork-test-image:", "")
+		appendLine("/etc/group", "boxfork-test-group:", "")
+	})
+
+	id := createSandbox(t, e, "boxfork-sbx_account")
+	b := boxOf(t, e, id)
+	if b.UID == user || b.GID == user || b.UID == group || b.GID == group {
+		t.Fatalf("the sandbox runs as user %d and group %d, and the machine's account boxfork-test-image has user %d and boxfork-test-group has group %d", b.UID, b.GID, user, group)
+	}
+	startSandbox(t, e, id)
+	if got := execLine(t, e, id, "/usr/bin/id", "-un"); got != b.User {
+		t.Errorf("a program in the sandbox is told it is %q, want the sandbox's own %q", got, b.User)
+	}
+}
+
 // TestTheEngineRefusesWhatItCannotConfine is the other half of the mode:
 // what it will not do, and whether it says why. Everything of a sandbox
 // goes through the launcher, so anything that would go around it is

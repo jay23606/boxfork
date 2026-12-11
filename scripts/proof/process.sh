@@ -65,7 +65,18 @@ FAILS=0
 daemon=""
 pfpid=""
 pf2pid=""
-gone() { for p in $pfpid $pf2pid $daemon; do kill "$p" 2>/dev/null; done; }
+# The accounts that the proof puts in the machine's own lists are taken out
+# again however it ends; see the section "start".
+unaccount() {
+	for f in /etc/passwd /etc/group; do
+		grep -v '^proof\(image\|group\)[0-9]*:' "$f" >"$f.proof" && cat "$f.proof" >"$f"
+		rm -f "$f.proof"
+	done
+}
+gone() {
+	for p in $pfpid $pf2pid $daemon; do kill "$p" 2>/dev/null; done
+	unaccount
+}
 trap gone EXIT HUP INT TERM
 pass() { echo "PASS  $*"; }
 bad() { echo "FAIL  $*"; FAILS=$((FAILS + 1)); }
@@ -295,6 +306,20 @@ caps="$(sed -n 's/^CapEff:[[:space:]]*//p' /proc/self/status)"
 check "it has no CAP_SYS_ADMIN, so it can make no namespace of its own (capabilities $caps)" \
 	[ "$((0x$caps >> 21 & 1))" = 0 ]
 same "no user of a sandbox is in the machine's list of users yet" "$(users)" "0"
+# An image keeps accounts of its own, and the engine must give a sandbox no
+# user and no group of one: that sandbox would own the account's files. So
+# the proof puts an account where each window of users the engine has had
+# starts: 1000, where it started in a container of 65,536 users before
+# release 0.4.1 (the image of the first rented container had ubuntu there);
+# 40000, where it starts there now; and 500000, where it starts in a
+# container that maps every user. A user of each, and a group at the next
+# number. The lists as they are then are what the checks of section 1 read.
+for id in 1000 40000 500000; do
+	printf 'proofimage%s:x:%s:%s::/nonexistent:/usr/sbin/nologin\n' "$id" "$id" "$id" >>/etc/passwd
+	printf 'proofgroup%s:x:%s:\n' "$((id + 1))" "$((id + 1))" >>/etc/group
+done
+cp /etc/passwd "$T/passwd.before"
+cp /etc/group "$T/group.before"
 if serve; then
 	pass "the daemon came up in the process isolation mode"
 else
@@ -335,8 +360,22 @@ same "and in the second" "$(bx exec "$b" -- echo two)" "two"
 same "both are running" "$(boxes)" "2"
 uida="$(bx exec "$a" -- id -u)"
 uidb="$(bx exec "$b" -- id -u)"
-check "each runs as a user of its own ($uida and $uidb)" [ "$uida" != "$uidb" ]
-check "and neither is a user of the machine itself" [ "${uida:-0}" -ge 1000 ]
+# two_numbers <a> <b>: true where both are numbers and not the same one
+two_numbers() {
+	for n in "$1" "$2"; do case "$n" in "" | *[!0-9]*) return 1 ;; esac; done
+	[ "$1" != "$2" ]
+}
+check "each runs as a user of its own ($uida and $uidb)" two_numbers "$uida" "$uidb"
+# The accounts of the machine, as the lists named them before the daemon
+# made a sandbox, whose user or group is the number: none may be a
+# sandbox's. A floor such as "1000 or more" cannot fail where the engine
+# itself starts there, and ubuntu has 1000.
+account() { awk -F: -v id="$1" '$3 == id || $4 == id { print $1 }' "$T/passwd.before"; awk -F: -v id="$1" '$3 == id { print $1 }' "$T/group.before"; }
+gida="$(bx exec "$a" -- id -g)"
+gidb="$(bx exec "$b" -- id -g)"
+same "each is in the group of its own number" "$gida $gidb" "$uida $uidb"
+same "and neither is the user or the group of an account of the machine itself (groups $gida and $gidb)" \
+	"$(account "$uida")$(account "$gida")$(account "$uidb")$(account "$gidb")" ""
 # The engine writes the user into the machine's own list, so that a program
 # of the sandbox that asks who it is gets an answer.
 same "the user of the first has a name on the machine" "$(bx exec "$a" -- whoami)" "boxfork$uida"
@@ -939,6 +978,8 @@ check "the snapshot can be removed once no sandbox came from it" until_true 600 
 same "no sandbox is left" "$(boxes)" "0"
 check "no folder of a sandbox is left" until_true 600 no_folder
 check "no user of a sandbox is left in the machine's list of users" until_true 600 no_user
+unaccount
+lacks "and the accounts the proof put there are gone again" "$(cat /etc/passwd /etc/group)" "proofimage"
 kill "$daemon" 2>/dev/null
 wait "$daemon" 2>/dev/null
 daemon=""
