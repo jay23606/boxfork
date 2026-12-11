@@ -16,6 +16,10 @@ const (
 	// lastUID is where it ends. A machine whose own range of users is
 	// smaller gets what fits; see uidWindow.
 	lastUID = 1500000
+	// maxUID is the highest user a sandbox can have: the largest that both
+	// the kernel's uid_t and an int of 32 bits hold, which also leaves out
+	// (uid_t)-1, the user that means "no change" to setuid and its kin.
+	maxUID = 1<<31 - 1
 	// lowUID is the lowest user this engine will ever give a sandbox. Below
 	// it are the machine's own users, and a sandbox must never be one of
 	// them.
@@ -34,19 +38,30 @@ func uidWindow(uidMap string) (lo, hi int, err error) {
 	type span struct{ lo, hi int }
 	var spans []span
 	for line := range strings.SplitSeq(strings.TrimSpace(uidMap), "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		// The kernel writes three users of 32 bits: the first inside, the
+		// first outside, and how many. A line of anything else is not a map
+		// this can read, and a window computed from part of it would be a
+		// guess about which users exist.
 		f := strings.Fields(line)
-		if len(f) != 3 {
+		var n [3]uint64
+		ok := len(f) == 3
+		for i := 0; ok && i < 3; i++ {
+			var perr error
+			n[i], perr = strconv.ParseUint(f[i], 10, 32)
+			ok = perr == nil
+		}
+		if !ok {
+			return 0, 0, fmt.Errorf("the map of users of this container, /proc/self/uid_map, holds the line %q, which is not three numbers of 32 bits", strings.TrimSpace(line))
+		}
+		inside, count := n[0], n[2]
+		if count == 0 || inside > maxUID {
+			// No user, or none a sandbox can have.
 			continue
 		}
-		inside, errIn := strconv.ParseInt(f[0], 10, 64)
-		count, errCount := strconv.ParseInt(f[2], 10, 64)
-		if errIn != nil || errCount != nil || count < 1 {
-			continue
-		}
-		end := inside + count - 1
-		if end > 1<<31 {
-			end = 1 << 31
-		}
+		end := min(inside+count-1, maxUID)
 		spans = append(spans, span{int(inside), int(end)})
 	}
 	if len(spans) == 0 {

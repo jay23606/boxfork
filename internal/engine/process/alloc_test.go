@@ -56,6 +56,40 @@ func TestUIDWindowTooFewUsers(t *testing.T) {
 	}
 }
 
+// TestUIDWindowRefusesAMapItCannotRead is a map whose numbers are not the
+// 32-bit users the kernel writes there. The window is computed from those
+// numbers, so a map that is not read whole is refused, and the refusal
+// names the file and the line.
+func TestUIDWindowRefusesAMapItCannotRead(t *testing.T) {
+	for _, m := range []string{
+		"0 0 99999999999\n",          // a count above 32 bits
+		"4294967296 0 10\n",          // a first user above 32 bits
+		"0 0 -1\n",                   // below zero
+		"0 0 10\nx 0 10\n",           // not a number, beside a good line
+		"0 0 4294967295 7\n",         // four fields
+		"0 0\n",                      // two
+		"9223372036854775808 0 10\n", // above even 64 bits signed
+	} {
+		_, _, err := uidWindow(m)
+		if err == nil {
+			t.Errorf("%q was read as a map of users", m)
+			continue
+		}
+		if !strings.Contains(err.Error(), "/proc/self/uid_map") || !strings.Contains(err.Error(), strings.TrimSpace(strings.Split(strings.TrimSpace(m), "\n")[len(strings.Split(strings.TrimSpace(m), "\n"))-1])) {
+			t.Errorf("%q was refused with %q, which does not name the file and the line", m, err)
+		}
+		if errors.Unwrap(err) != nil {
+			t.Errorf("%q was refused with a wrapped error of the parser: %v", m, err)
+		}
+	}
+	// The largest numbers the kernel writes are read: a span that starts at
+	// the last user is above every user a sandbox can have and is left out.
+	lo, hi, err := uidWindow("0 0 4294967295\n4294967295 4294967295 1\n")
+	if err != nil || lo != firstUID || hi != lastUID {
+		t.Errorf("a map of the kernel's largest numbers gave %d to %d (%v)", lo, hi, err)
+	}
+}
+
 func TestNextUIDSkipsWhatIsHeld(t *testing.T) {
 	boxes := []*Box{{UID: 1000}, {UID: 1001}}
 	uid, err := nextUID(1000, 1010, boxes, func(int) (bool, error) { return false, nil })
