@@ -1047,12 +1047,25 @@ if [ "$(printf '%s' "$info" | number gpus)" -ge 1 ] 2>/dev/null; then
 	has "it opens the device file of its GPU to read and write" "$(bx exec "$g" -- "$CONFINED" open "/dev/nvidia$minor" write)" "allowed"
 	has "and the control file of the driver" "$(bx exec "$g" -- "$CONFINED" open /dev/nvidiactl write)" "allowed"
 	same "nvidia-smi in it shows that GPU" "$(bx exec "$g" -- nvidia-smi --query-gpu=uuid --format=csv,noheader 2>&1)" "$uuid"
-	if bx exec "$g" -- python3 -c 'import torch' >/dev/null 2>&1; then
+	# Whether PyTorch is there is asked without an import, and only an answer
+	# of "no" skips the call of CUDA. An import of torch loads numpy, whose
+	# OpenBLAS starts a thread for each CPU, and Linux counts each thread
+	# against the limit of processes of the sandbox's user: --pids-limit
+	# $PIDS here. On a host with more CPUs than that the import fails, and a
+	# check that took each failure for "not there" skipped the one call of
+	# CUDA on the first run with two GPUs. The call itself keeps the pools of
+	# the CPU to one thread each, so that it fits in that limit on a host of
+	# any size: it is about the GPU.
+	torch="$(bx exec "$g" -- python3 -c 'import importlib.util; print("torch", "yes" if importlib.util.find_spec("torch") else "no")' 2>&1)"
+	case "$torch" in
+	"torch yes")
 		same "PyTorch in it finds one GPU and computes on it" \
-			"$(bx exec "$g" -- python3 -c 'import torch; print(torch.cuda.device_count(), (torch.ones(4, device="cuda") * 2).sum().item())' 2>&1 | tail -n 1)" "1 8.0"
-	else
-		echo "SKIP  PyTorch is not in this container, so no call of CUDA ran"
-	fi
+			"$(bx exec --env OMP_NUM_THREADS=1 --env OPENBLAS_NUM_THREADS=1 --env MKL_NUM_THREADS=1 "$g" -- \
+				python3 -c 'import torch; print(torch.cuda.device_count(), (torch.ones(4, device="cuda") * 2).sum().item())' 2>&1 | tail -n 1)" "1 8.0"
+		;;
+	"torch no") echo "SKIP  PyTorch is not in this container, so no call of CUDA ran" ;;
+	*) bad "the sandbox could not say whether PyTorch is there: [$torch]" ;;
+	esac
 	# The first sandbox was given no GPU.
 	same "a sandbox given no GPU is told it has none, for CUDA" "$(bx exec "$a" 'echo "[$CUDA_VISIBLE_DEVICES]"')" "[]"
 	same "and for the tools of NVIDIA" "$(bx exec "$a" 'echo "$NVIDIA_VISIBLE_DEVICES"')" "void"
