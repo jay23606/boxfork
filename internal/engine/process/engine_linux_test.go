@@ -864,6 +864,50 @@ func holdsSecret(cmdline []byte, secret string) bool {
 	return false
 }
 
+// TestTwoHelpersPutInPlaceAtOnceLeaveAWholeOne is two creates that put the
+// sandbox helper on the machine at the same time, with helpers that are
+// not the same. Each one must move a whole file of its own into place, and
+// what is left there must be one of the two whole. It needs no root.
+func TestTwoHelpersPutInPlaceAtOnceLeaveAWholeOne(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), "guest")
+	helpers := make([][]byte, 8)
+	for i := range helpers {
+		helpers[i] = bytes.Repeat([]byte{byte('a' + i)}, 256<<10)
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, 8*20)
+	for i := range helpers {
+		wg.Add(1)
+		go func(data []byte) {
+			defer wg.Done()
+			for round := 0; round < 20; round++ {
+				if err := installHelperAt(dest, data, 0o755); err != nil {
+					errs <- err
+				}
+			}
+		}(helpers[i])
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Errorf("putting a helper in place while another one was: %v", err)
+	}
+	got, err := os.ReadFile(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole := false
+	for _, h := range helpers {
+		whole = whole || bytes.Equal(got, h)
+	}
+	if !whole {
+		t.Errorf("the helper left in place is %d bytes and none of the helpers that were put there", len(got))
+	}
+	if left, _ := filepath.Glob(dest + ".new*"); len(left) > 0 {
+		t.Errorf("files of the writing were left beside the helper: %v", left)
+	}
+}
+
 // TestACreateHoldsNoOtherCallWhileItAsksWhetherAUserIsBusy is the read of
 // the whole process table that a create makes for the user it picks. Every
 // other call of the engine waits for the engine's lock, so that read is

@@ -559,21 +559,39 @@ func (e *Engine) CopyIn(_ context.Context, id string, files []engine.File) error
 // installHelper puts the sandbox helper at guest.Path, unless the copy
 // there is already the same.
 func installHelper(data []byte, mode os.FileMode) error {
-	dir := path.Dir(guest.Path)
+	return installHelperAt(guest.Path, data, mode)
+}
+
+// installHelperAt is installHelper to any path. The new copy is written to a
+// file of its own and moved into place, so two creates that put the helper
+// there at once each move a whole file, and the copy a sandbox runs at the
+// time is left alone.
+func installHelperAt(dest string, data []byte, mode os.FileMode) error {
+	dir := path.Dir(dest)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	if old, err := os.ReadFile(guest.Path); err == nil && bytes.Equal(old, data) {
+	if old, err := os.ReadFile(dest); err == nil && bytes.Equal(old, data) {
 		return nil
 	}
-	tmp := filepath.Join(dir, "guest.new")
-	if err := os.WriteFile(tmp, data, mode); err != nil {
+	f, err := os.CreateTemp(dir, path.Base(dest)+".new-*")
+	if err != nil {
 		return fmt.Errorf("writing the sandbox helper: %w", err)
 	}
+	tmp := f.Name()
+	_, werr := f.Write(data)
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("writing the sandbox helper: %w", werr)
+	}
 	if err := os.Chmod(tmp, mode); err != nil {
+		os.Remove(tmp)
 		return err
 	}
-	if err := os.Rename(tmp, guest.Path); err != nil {
+	if err := os.Rename(tmp, dest); err != nil {
 		os.Remove(tmp)
 		return fmt.Errorf("putting the sandbox helper in place: %w", err)
 	}
