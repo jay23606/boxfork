@@ -6,7 +6,7 @@ The notes of each release on [GitHub Releases](https://github.com/mvplab-ai/boxf
 
 To upgrade a machine, run the install command again. [docs/self-hosting.md](docs/self-hosting.md#upgrade) gives the steps.
 
-## Unreleased
+## 0.4.1 - 11 December 2026
 
 ### Fixed
 
