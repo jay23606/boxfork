@@ -167,9 +167,7 @@ export BOXFORK_API_KEY="$(sudo cat /var/lib/boxfork/api-key)"
 boxfork info
 ```
 
-[Verify a release](docs/install.md#verify-a-release) tells you how to make sure that the files are the files that the project built.
-The page [docs/install.md](docs/install.md) tells you how to upgrade, how to use HTTPS, how to run the daemon as a container and how to remove boxfork.
-There are guides for [AWS](docs/aws.md), [Google Cloud](docs/gcp.md) and [three machines with k3s](docs/k3s.md).
+The section [Self-hosting](#self-hosting) below tells you how to reach the API from your own computer, and how to upgrade and remove boxfork.
 
 ### Use it from a terminal
 
@@ -261,6 +259,97 @@ When it is not installed, the sandboxes are plain containers, and the daemon tel
 
 </details>
 
+## Self-hosting
+
+You host boxfork yourself: there is no hosted boxfork service.
+One program, the daemon, runs as a systemd service on a Linux machine with Docker and gVisor.
+Your code and your data stay on that machine. There is no account, no licence key and no telemetry.
+The page [docs/self-hosting.md](docs/self-hosting.md) is the full guide. It gives each way to host boxfork, what the machine needs, and how to operate the service and keep it safe.
+
+### Choose how to host it
+
+| Way | Use it when | Guide |
+|---|---|---|
+| One Linux machine | You want the simple start. The steps below do this. | [docs/install.md](docs/install.md) |
+| A cloud VM | You want the machine in your own AWS or Google Cloud account | [AWS](docs/aws.md), [Google Cloud](docs/gcp.md) |
+| A GPU machine | Sandboxes need NVIDIA GPUs | [A GPU machine](docs/self-hosting.md#a-gpu-machine) |
+| The daemon as a container | All software on the machine runs in containers | [As a container](docs/install.md#as-a-container) |
+| A few machines with k3s | You have a few Linux machines and no Kubernetes | [three machines with k3s](docs/k3s.md) |
+| A Kubernetes cluster | You run Kubernetes already | [On Kubernetes](docs/install.md#on-kubernetes) |
+| Many machines behind one address | You have more than one daemon or cluster | [docs/clusters.md](docs/clusters.md) |
+
+A service that rents a container, and not a machine, cannot host boxfork, because Docker and gVisor do not run in such a container.
+
+### What you need
+
+- A Linux machine, virtual or physical, x86_64 or arm64, with `sudo`. We tested Ubuntu 24.04.
+- Docker Engine from docker.com, or no Docker. The installer installs Docker when it is missing.
+- On a GPU machine, the NVIDIA driver from the machine image. The installer does not install the driver.
+- No open port other than SSH. The API listens only on the machine itself, at `127.0.0.1:7070`.
+
+### Host it on one machine
+
+1. On the machine, install boxfork. The installer sets up Docker, gVisor and a systemd service, and runs a test sandbox:
+
+   ```sh
+   curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install.sh | sudo sh
+   ```
+
+   [Verify a release](docs/install.md#verify-a-release) tells you how to make sure that the files are the files that the project built.
+2. Read the end of the output. The line `isolation` must show `gvisor`, and the test sandbox must pass.
+3. On the machine, read the API key and create a first sandbox:
+
+   ```sh
+   export BOXFORK_API_KEY="$(sudo cat /var/lib/boxfork/api-key)"
+   id=$(boxfork create --image python:3.12)
+   boxfork exec $id -- python3 -c 'print(6 * 7)'
+   boxfork kill $id
+   ```
+
+4. On your own computer, open an SSH tunnel to the API. Then give the address and the key to the clients:
+
+   ```sh
+   ssh -N -L 7070:127.0.0.1:7070 <user>@<machine> &
+   export BOXFORK_URL=http://127.0.0.1:7070
+   export BOXFORK_API_KEY=<the key>
+   pip install boxfork
+   ```
+
+   The CLI on your computer is the same program, built for your computer: `make build` puts it in `bin/boxfork`.
+
+### Serve the API over HTTPS
+
+For clients outside a private network, give the daemon a certificate.
+You need a domain name that points to the machine, and certbot on the machine:
+
+```sh
+sudo certbot certonly --standalone -d box.example.com \
+  --deploy-hook "systemctl restart boxfork || true"
+curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install.sh | sudo sh -s -- \
+  --listen 0.0.0.0:443 \
+  --tls-cert /etc/letsencrypt/live/box.example.com/fullchain.pem \
+  --tls-key /etc/letsencrypt/live/box.example.com/privkey.pem
+```
+
+Then set `BOXFORK_URL=https://box.example.com` on each client.
+Port 80 must be open for certbot, and port 443 must be open to each client.
+[Serving the API to other machines](docs/install.md#serving-the-api-to-other-machines) also gives the way for a private network.
+
+### Operate, upgrade and remove
+
+- The settings are in `/etc/boxfork/boxfork.env`. After a change, run `sudo systemctl restart boxfork`. The log is in `journalctl -u boxfork`.
+- To upgrade, run the install command again. The sandboxes continue to run, and the service keeps its settings.
+- A restart of the machine or of Docker ends the sandboxes. Snapshots and volumes stay.
+- To remove boxfork, run the install command with `sh -s -- --uninstall` in place of `sh`. Your sandboxes, the data in `/var/lib/boxfork`, the settings, Docker and gVisor stay.
+
+### Three rules for safety
+
+1. **The API key is full control.** One key opens all sandboxes, and it has no users and no scopes. Keep it secret.
+2. **Keep the API on the machine, or behind HTTPS and a firewall.** Plain HTTP sends the key without encryption.
+3. **Give no other person an account on the machine.** A person who can use Docker has the power of root and can read the key.
+
+[Keep it safe](docs/self-hosting.md#keep-it-safe) gives the full list, and [docs/security.md](docs/security.md) gives the threat model.
+
 ## Status
 
 boxfork is new. The first release was on 6 December 2026.
@@ -309,6 +398,7 @@ The site [boxfork.dev](https://boxfork.dev/) has all pages, with a search.
 |---|---|
 | [docs/tutorial.md](docs/tutorial.md) | A tutorial, step by step: the first sandbox, snapshot and fork, Python, and a sandbox for an LLM |
 | [docs/guide.md](docs/guide.md) | How to use pools, volumes, GPUs, agents and the network of a sandbox |
+| [docs/self-hosting.md](docs/self-hosting.md) | How to host boxfork yourself: the ways, what the machine needs, the path on one machine, and how to operate it and keep it safe |
 | [docs/install.md](docs/install.md) | How to install, upgrade and remove boxfork, and how to use HTTPS |
 | [docs/k3s.md](docs/k3s.md) | How to run boxfork on three Linux machines with k3s |
 | [docs/reference/cli.md](docs/reference/cli.md) | Each command and flag of the CLI |
