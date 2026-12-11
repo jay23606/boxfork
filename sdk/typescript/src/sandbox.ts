@@ -70,6 +70,13 @@ export interface SandboxInfo {
   unsavedPaths: string[];
   /** The volumes it has mounted: its own and the host's defaults. */
   volumes: Required<Mount>[];
+  /**
+   * Where a command starts when it names no directory: the working directory of its image. In the
+   * process isolation mode it is the sandbox's own folder, the one place besides its writable volumes
+   * where a file can be written, and it changes when the sandbox is reset. "" from a daemon that does
+   * not say.
+   */
+  workdir: string;
 }
 
 /** How a command ended. */
@@ -118,6 +125,7 @@ interface RawSandbox {
   expires_at?: string; snapshot?: string; gpu_verified?: boolean; suspend_after_seconds?: number;
   unsaved_paths?: string[];
   volumes?: { name: string; path: string; read_only?: boolean }[];
+  workdir?: string;
 }
 interface RawVolume { name: string; created_at: string; sandboxes?: string[]; default_path?: string }
 interface RawEntry { name: string; path: string; type: Entry["type"]; size: number; mode: string; mtime: string }
@@ -137,6 +145,7 @@ function infoOf(d: RawSandbox): SandboxInfo {
     snapshot: d.snapshot ?? "", gpuVerified: d.gpu_verified ?? false, suspendAfter: d.suspend_after_seconds ?? 0,
     unsavedPaths: d.unsaved_paths ?? [],
     volumes: (d.volumes ?? []).map((v) => ({ name: v.name, path: v.path, readOnly: v.read_only ?? false })),
+    workdir: d.workdir ?? "",
   };
 }
 

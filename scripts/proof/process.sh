@@ -344,6 +344,8 @@ case "$dira" in
 *) bad "the folder of the first sandbox is [$dira], not one under $DATA/process/sandboxes" ;;
 esac
 same "the engine has a folder for each of them" "$(folders)" "2"
+# The folder is the one place a client may write a file, and it is told so.
+same "the sandbox reports that folder as its workdir" "$(bx ls | awk -v id="$a" '$1 == id {print $NF}')" "$dira"
 
 echo "== 2. a sandbox writes in its own folder and nowhere else"
 has "it writes a file in its folder" "$(bx exec "$a" -- "$CONFINED" write "$dira/mine.txt")" "allowed"
@@ -360,6 +362,14 @@ check "nor in /usr/local" [ ! -e /usr/local/escape ]
 # folder: /tmp is open to every user of this container, so the user of the
 # sandbox would be free to write there.
 has "and /tmp is open to every user here, so nothing but Landlock refused that write" "$(ls -ld /tmp)" "rwxrwxrwt"
+printf 'copied\n' >"$T/local.txt"
+out="$(bx cp "$T/local.txt" "$a:/tmp/local.txt" 2>&1)"
+has "a file a client copies to /tmp is refused" "$out" "outside the paths this sandbox may write"
+has "and the refusal names the folder it may be written in" "$out" "$dira"
+check "a file a client copies into the folder is written" bx cp "$T/local.txt" "$a:$dira/local.txt"
+same "and the sandbox reads it" "$(bx exec "$a" -- cat local.txt)" "copied"
+out="$(bx run --no-copy --image process:local -- /bin/true 2>&1)"
+has "boxfork run is refused in this mode, and says what to use instead" "$out" "boxfork create"
 
 echo "== 3. one sandbox cannot reach the files of another"
 out="$(bx exec "$b" -- ls "$dira" 2>&1)"

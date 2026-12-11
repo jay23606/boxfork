@@ -76,10 +76,17 @@ func gpuNames(sb sandbox.Sandbox) string {
 	return fmt.Sprintf("%d x %s", len(sb.GPUs), sb.GPUs[0].Name)
 }
 
+// printSandboxes lists sandboxes. WORKDIR is where a command starts when it
+// names no directory; in the process isolation mode it is the sandbox's
+// folder, the one place a file can be written besides its volumes.
 func printSandboxes(list []sandbox.Sandbox) {
-	table("ID\tIMAGE\tSTATE\tGPUS\tEXPIRES", func(w io.Writer) {
+	table("ID\tIMAGE\tSTATE\tGPUS\tEXPIRES\tWORKDIR", func(w io.Writer) {
 		for _, sb := range list {
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", sb.ID, sb.Image, sb.State, gpuNames(sb), expires(sb))
+			workDir := sb.WorkDir
+			if workDir == "" {
+				workDir = "-"
+			}
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", sb.ID, sb.Image, sb.State, gpuNames(sb), expires(sb), workDir)
 		}
 	})
 }

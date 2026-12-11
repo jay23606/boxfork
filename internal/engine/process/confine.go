@@ -1,6 +1,7 @@
 package process
 
 import (
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"sort"
@@ -147,6 +148,52 @@ func (b *Box) confineBridge(env []string) guest.ConfineSpec {
 	// filter of a sandbox without a network: no datagram socket at all.
 	spec.Network = false
 	return spec
+}
+
+// outsideFolder is the helper's answer to a file operation that would write
+// outside the paths the sandbox may write, with the folder named, and ""
+// for any other operation. The kernel refuses such a write in any case; the
+// helper would say only that a temporary file beside the target could not
+// be made, and a client has to be told where it may write instead.
+func (b *Box) outsideFolder(encoded string) string {
+	spec, err := guest.DecodeFSSpec(encoded)
+	if err != nil || !guest.FSWrites(spec.Op) {
+		return ""
+	}
+	paths := []string{spec.Path}
+	if spec.Op == "rename" {
+		paths = append(paths, spec.To)
+	}
+	for _, p := range paths {
+		if p == "" || b.mayWrite(p) {
+			continue
+		}
+		volumes := b.writePaths()[1:]
+		where := "its own folder, " + b.Dir
+		if len(volumes) > 0 {
+			where += ", and the volumes it mounts that are not read-only: " + strings.Join(volumes, ", ")
+		}
+		h := guest.FSHeader{Code: guest.CodePermission, Message: fmt.Sprintf("%s is outside the paths this sandbox may write: in the process isolation mode a sandbox writes only in %s. Its commands start in that folder, which the sandbox reports as its workdir", p, where)}
+		line, _ := json.Marshal(h)
+		return string(line)
+	}
+	return ""
+}
+
+// mayWrite reports whether a path is under a path the sandbox may write. A
+// path that is not absolute is the helper's to read against its working
+// directory, which is the sandbox's folder.
+func (b *Box) mayWrite(p string) bool {
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(b.Dir, p)
+	}
+	p = filepath.Clean(p)
+	for _, w := range b.writePaths() {
+		if p == w || strings.HasPrefix(p, strings.TrimSuffix(w, "/")+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // confineFor is the confinement of one process of the sandbox: a port

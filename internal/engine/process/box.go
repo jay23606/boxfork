@@ -143,7 +143,7 @@ func (b *Box) container(running bool) engine.Container {
 	return engine.Container{
 		ID: b.ID, Name: b.Name, Labels: b.Labels,
 		Running: running, Paused: running && n.paused,
-		ExitCode: n.exitCode, Runtime: Runtime,
+		ExitCode: n.exitCode, Runtime: Runtime, WorkDir: b.Dir,
 	}
 }
 

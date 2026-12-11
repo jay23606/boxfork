@@ -477,7 +477,7 @@ func (f *Fake) Inspect(_ context.Context, id string) (engine.Container, error) {
 	if f.IgnoreRuntime {
 		runtime = "oci"
 	}
-	return engine.Container{ID: c.ID, Name: c.Spec.Name, Labels: c.Spec.Labels, Running: c.Running, Paused: c.Paused, Runtime: runtime}, nil
+	return engine.Container{ID: c.ID, Name: c.Spec.Name, Labels: c.Spec.Labels, Running: c.Running, Paused: c.Paused, Runtime: runtime, WorkDir: "/"}, nil
 }
 
 func (f *Fake) List(_ context.Context, label string) ([]engine.Container, error) {

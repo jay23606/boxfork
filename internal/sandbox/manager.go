@@ -118,6 +118,12 @@ type Sandbox struct {
 	Volumes []Mount `json:"volumes,omitempty"`
 	// Snapshot is the snapshot the sandbox was created from, if any.
 	Snapshot string `json:"snapshot,omitempty"`
+	// WorkDir is the directory a command starts in when it names none: the
+	// working directory of the sandbox's image. In the process isolation
+	// mode it is the sandbox's own folder, which is also the one place
+	// besides its writable volumes where it may write, and it changes when
+	// the sandbox is reset or comes back from being suspended.
+	WorkDir string `json:"workdir,omitempty"`
 	// ExpiresAt is when the sandbox is killed. It is absent for a sandbox with
 	// no timeout, and while a sandbox is paused: the clock stops with it.
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
@@ -1007,7 +1013,7 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (Sandbox, error
 		unref()
 		return Sandbox{}, err
 	}
-	rec.ContainerID, rec.GPUs, rec.GPUVerified = l.containerID, l.gpus, l.verified
+	rec.ContainerID, rec.GPUs, rec.GPUVerified, rec.WorkDir = l.containerID, l.gpus, l.verified, l.workDir
 	rec.Layers, rec.UnsavedPaths = l.layers, l.unsaved
 	if len(l.unsaved) > 0 {
 		// The host's idle time is not for a sandbox whose files a suspension
@@ -1104,6 +1110,9 @@ type launch struct {
 	containerID string
 	gpus        []gpu.Device
 	verified    bool
+	// workDir is where a command of the container starts; see
+	// Sandbox.WorkDir.
+	workDir string
 	// unsaved are the paths the image keeps in volumes of its own that no
 	// volume of the sandbox's covers, and layers how many layers the image
 	// has.
@@ -1270,17 +1279,16 @@ func (m *Manager) boot(ctx context.Context, rec *record, b bootSpec) (launch, er
 	if err := eng.Start(ctx, l.containerID); err != nil {
 		return fail(fmt.Errorf("starting the sandbox: %w", err))
 	}
+	c, err := eng.Inspect(ctx, l.containerID)
+	if err != nil {
+		return fail(fmt.Errorf("looking at the sandbox's container: %w", err))
+	}
 	// A sandbox is only reported as isolated by a runtime the engine says it
 	// really used for this container.
-	if m.cfg.Runtime != "" {
-		c, err := eng.Inspect(ctx, l.containerID)
-		if err != nil {
-			return fail(fmt.Errorf("checking the sandbox's runtime: %w", err))
-		}
-		if c.Runtime != m.cfg.Runtime {
-			return fail(fmt.Errorf("the sandbox's container was to run with the %q runtime but the container engine used %q, so it was removed", m.cfg.Runtime, c.Runtime))
-		}
+	if m.cfg.Runtime != "" && c.Runtime != m.cfg.Runtime {
+		return fail(fmt.Errorf("the sandbox's container was to run with the %q runtime but the container engine used %q, so it was removed", m.cfg.Runtime, c.Runtime))
 	}
+	l.workDir = c.WorkDir
 	// Prove the helper answers before anyone is told the sandbox exists.
 	if err := m.probe(ctx, l.containerID); err != nil {
 		return fail(fmt.Errorf("the sandbox started but its helper does not answer: %w", err))

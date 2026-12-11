@@ -125,6 +125,11 @@ type Container struct {
 	// Runtime is the runtime the engine says it ran the container with. Only
 	// Inspect fills it in.
 	Runtime string
+	// WorkDir is the directory a process of the container starts in when it
+	// names none: the image's working directory, or the folder of a sandbox
+	// of the process isolation mode, which is also the one place such a
+	// sandbox may write. Only Inspect fills it in.
+	WorkDir string
 }
 
 // ExecStream is a running process's stdio. The process outlives the call that

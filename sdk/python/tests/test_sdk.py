@@ -387,6 +387,9 @@ class TestLifecycle(Base):
         self.assertIn("cannot be suspended", str(raised.exception))
         plain = self.sandbox()
         self.assertEqual((plain.info.unsaved_paths, plain.snapshot().excluded_paths), ((), ()))
+        # Where a command starts, as the engine says: the image's working
+        # directory, which is / for an image that names none.
+        self.assertEqual(plain.info.workdir, "/")
 
     def test_pools(self):
         self.assertEqual(self.Pool.list(), [])

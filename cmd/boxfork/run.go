@@ -496,6 +496,17 @@ func runRun(ctx context.Context, c *client.Client, args []string, _ bool) error 
 	if err != nil {
 		return err
 	}
+	// Before anything is copied or made: a run copies the project into
+	// /work of a sandbox made from an image and starts the program there,
+	// and a sandbox of the process isolation mode has no image and writes
+	// only in its own folder.
+	info, err := c.Info(ctx)
+	if err != nil {
+		return err
+	}
+	if info.Isolation == sandbox.IsolationProcess {
+		return errors.New("boxfork run does not work with a daemon in the process isolation mode: a run copies the project into /work of a sandbox made from an image, and in that mode a sandbox has no image of its own and writes only in its own folder. Make a sandbox with boxfork create, copy the project into the folder that boxfork ls shows as its WORKDIR with boxfork cp, and start the program with boxfork exec or boxfork shell")
+	}
 	// A closed output must not end this command: the clean-up of this
 	// function is what removes the sandbox that the run made, and a sandbox
 	// that is left behind holds a copy of the person's project. The Go

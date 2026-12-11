@@ -344,6 +344,12 @@ func (e *Engine) execCheck(b *Box, spec engine.ExecSpec) (*engine.ExecStream, er
 			return answer(guest.OwnKept, ""), nil
 		case "dns":
 			return nil, fmt.Errorf("%w: the sandboxes of the process isolation mode use the name servers of the container the daemon runs in, which is one file for all of them and not a sandbox's to write", engine.ErrUnsupported)
+		case "fs":
+			if len(argv) == 3 {
+				if refused := b.outsideFolder(argv[2]); refused != "" {
+					return answer(refused, ""), nil
+				}
+			}
 		}
 	}
 	// Only the sandbox's own user, and only through the launcher. The two

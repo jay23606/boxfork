@@ -275,6 +275,8 @@ describe("lifecycle", () => {
     expect(refused.message).toContain("cannot be suspended");
     const plain = await Sandbox.create();
     expect([(await plain.info()).unsavedPaths, (await plain.snapshot()).excludedPaths]).toEqual([[], []]);
+    // Where a command starts, as the engine says: the image's working directory, / for one that names none.
+    expect((await plain.info()).workdir).toBe("/");
   });
 
   test("volumes", async () => {

@@ -1,6 +1,7 @@
 package process
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -163,6 +164,49 @@ func TestABridgeIsConfinedAsABridge(t *testing.T) {
 		other := b.confineFor([]string{"/bin/sh", "-c", "true"}, nil)
 		if other.Network != network || len(other.Bind) == 0 {
 			t.Errorf("with network=%v a command of the sandbox is confined as %+v, want the sandbox's own confinement", network, other)
+		}
+	}
+}
+
+// TestAFileWrittenOutsideTheFolderIsRefusedWithTheFolderNamed is what a
+// client is told where it would write outside the sandbox's folder: where
+// it may write instead. A read is the helper's own business, and so is a
+// write in the folder or in a writable volume.
+func TestAFileWrittenOutsideTheFolderIsRefusedWithTheFolderNamed(t *testing.T) {
+	b := box()
+	b.Mounts = []engine.Mount{{Volume: "v", Path: "/mnt/v"}, {Volume: "r", Path: "/mnt/r", ReadOnly: true}}
+	for _, c := range []struct {
+		spec    guest.FSSpec
+		refused bool
+	}{
+		{guest.FSSpec{Op: "write", Path: "/tmp/x"}, true},
+		{guest.FSSpec{Op: "mkdir", Path: "/work"}, true},
+		{guest.FSSpec{Op: "remove", Path: "/etc/passwd"}, true},
+		{guest.FSSpec{Op: "rename", Path: b.Dir + "/a", To: "/tmp/a"}, true},
+		{guest.FSSpec{Op: "write", Path: "/mnt/r/x"}, true},
+		{guest.FSSpec{Op: "write", Path: b.Dir + "/../x"}, true},
+		{guest.FSSpec{Op: "write", Path: b.Dir + "x"}, true},
+		{guest.FSSpec{Op: "write", Path: b.Dir + "/x"}, false},
+		{guest.FSSpec{Op: "write", Path: "x"}, false},
+		{guest.FSSpec{Op: "rename", Path: b.Dir + "/a", To: b.Dir + "/b"}, false},
+		{guest.FSSpec{Op: "mkdir", Path: "/mnt/v/d"}, false},
+		{guest.FSSpec{Op: "read", Path: "/etc/passwd"}, false},
+		{guest.FSSpec{Op: "list", Path: "/"}, false},
+	} {
+		got := b.outsideFolder(guest.EncodeFSSpec(c.spec))
+		if c.refused != (got != "") {
+			t.Errorf("%s of %s (to %q): refused=%v, want %v (%s)", c.spec.Op, c.spec.Path, c.spec.To, got != "", c.refused, got)
+			continue
+		}
+		if !c.refused {
+			continue
+		}
+		var h guest.FSHeader
+		if err := json.Unmarshal([]byte(got), &h); err != nil {
+			t.Fatalf("the refusal is not a header of the helper: %q", got)
+		}
+		if h.OK || h.Code != guest.CodePermission || !strings.Contains(h.Message, b.Dir) || !strings.Contains(h.Message, "/mnt/v") {
+			t.Errorf("%s of %s is refused with %+v, want a refusal that names the folder %s and the writable volume", c.spec.Op, c.spec.Path, h, b.Dir)
 		}
 	}
 }
