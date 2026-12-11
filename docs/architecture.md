@@ -950,6 +950,9 @@ The daemon reads those records at its next start and keeps each sandbox whose fi
 At that start the daemon sends `SIGCONT` to each sandbox that it keeps and that the user did not pause.
 So a daemon killed in the middle of a snapshot leaves no sandbox stopped, and a paused sandbox stays paused.
 A snapshot whose copy is gone is not found, so step 8 below drops its record.
+A snapshot copies the folder beside its place, and moves it there when the copy is complete.
+The daemon deletes a copy that a killed daemon left incomplete.
+Section 10b of [scripts/proof/process.sh](../scripts/proof/process.sh) kills the daemon in these moments.
 
 ### What the daemon does at its start
 

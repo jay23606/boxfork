@@ -763,6 +763,8 @@ In the pull request, say what you ran and on which machine. Say what you did not
 - The process isolation mode ran in a container with the default rights of Docker, and on no machine of a cloud that rents containers.
   On the kernel of that run, kernel 7.1.8 with Landlock ABI 9, the daemon measures that Landlock governs TCP ports.
   [security.md](security.md#whether-the-kernel-holds-a-sandbox-to-its-own-ports) gives that measurement.
-- The proof script does not kill the daemon while a command runs or while a snapshot copies files.
-  A Go test that needs root holds the second case: a sandbox that a snapshot stopped runs again after a restart. <!-- M11 -->
+- The proof script kills the daemon at a few moments only.
+  These are: while a command runs, during a create, while a snapshot holds a sandbox still, and two times in a row.
+  It does not kill the daemon at each moment of each operation.
+  A kill during a create lands where the timing of the run puts it.
 - CI runs the proof scripts for Kubernetes only on kind clusters on one x86_64 runner, with Docker. Nobody ran them on a cloud cluster.
