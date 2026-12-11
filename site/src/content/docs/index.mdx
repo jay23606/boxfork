@@ -1,5 +1,8 @@
 ---
 title: boxfork
+head:
+  - tag: title
+    content: 'boxfork: the open-source sandbox for AI agents'
 description: The open-source AI sandbox for agents. CPU and GPU sandboxes that you can snapshot and fork, on your own machine.
 template: splash
 hero:
@@ -18,6 +21,18 @@ hero:
 import HowItWorks from '../../components/HowItWorks.astro';
 
 <div class="bf-home">
+
+<div class="bf-install">
+
+```sh frame="none" wrap
+curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install.sh | sudo sh
+```
+
+The command installs boxfork on a Linux machine. Your laptop needs only a client: see [which machine needs what](/self-hosting/#which-machine-needs-what).
+
+**Give this to your agent:** [boxfork.dev/llms.txt](/llms.txt). It tells an agent how to find boxfork, when to ask you first, and how to use a sandbox.
+
+</div>
 
 <section class="bf-screen">
 
@@ -126,7 +141,7 @@ The SDKs, the CLI and the MCP server do not change.
 ## Start here
 
 <nav class="bf-paths not-content" aria-label="Where to start">
-  <a href="/start/quickstart/"><strong>Quickstart</strong><span>Build it, start the daemon, and fork your first sandbox in 5 minutes.</span></a>
+  <a href="/start/quickstart/"><strong>Quickstart</strong><span>Install the release, create a sandbox, and fork it in 5 minutes.</span></a>
   <a href="/use/llm/"><strong>Use with an LLM</strong><span>Give a sandbox to Claude Code over MCP, or to any model through tool calls.</span></a>
   <a href="/self-hosting/"><strong>Host it yourself</strong><span>Choose a way, install it on your own machine, and reach it safely from your computer.</span></a>
   <a href="/deploy/"><strong>Run on a cluster</strong><span>One machine, AWS, Google Cloud, Kubernetes with k3s, or many clusters.</span></a>

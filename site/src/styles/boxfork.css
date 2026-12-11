@@ -363,7 +363,7 @@ starlight-toc a[aria-current='true'] {
 
 [data-has-hero] .hero {
   grid-template-columns: 100%;
-  padding-block: clamp(3rem, 12vmin, 8rem) clamp(2rem, 6vmin, 4rem);
+  padding-block: clamp(2rem, 7vmin, 5rem) clamp(1.5rem, 3vmin, 2.5rem);
 }
 [data-has-hero] .hero .stack {
   text-align: start;
@@ -438,4 +438,19 @@ starlight-toc a[aria-current='true'] {
 }
 .bf-home .bf-paths {
   border-top-width: 0;
+}
+@media (min-width: 40rem) {
+  .bf-home .bf-paths {
+    grid-template-columns: 1fr 1fr;
+  }
+  .bf-home .bf-paths a:nth-child(odd) {
+    padding-inline-start: 0;
+    border-inline-start: 0;
+  }
+}
+.bf-home .bf-install {
+  padding-block: 0 clamp(1.5rem, 5vmin, 3rem);
+}
+.bf-home .bf-install > p {
+  max-width: 38rem;
 }
