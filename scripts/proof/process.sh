@@ -114,7 +114,7 @@ named_port() { bx exec "$1" 'grep -q "^port " serve.log' >/dev/null 2>&1; }
 # boxes: how many sandboxes the daemon has
 boxes() { bx ls | tail -n +2 | wc -l | tr -d ' '; }
 # users: how many users of sandboxes the machine's own list of users holds
-users() { grep -c '^boxfork5' /etc/passwd || true; }
+users() { grep -c '^boxfork[0-9]' /etc/passwd || true; }
 # folders: how many sandbox folders the engine has
 folders() { ls -A "$DATA/process/sandboxes" 2>/dev/null | wc -l | tr -d ' '; }
 no_folder() { [ "$(folders)" = 0 ]; }
@@ -672,6 +672,91 @@ same "and its files are the ones it had" "$(bx exec "$a" -- cat mine.txt)" "conf
 same "a command runs in the second too" "$(bx exec "$b" -- echo so-does-this-one)" "so-does-this-one"
 has "and the second still cannot read the files of the first" \
 	"$(bx exec "$b" -- cat "$dira/mine.txt" 2>&1)" "Permission denied"
+
+echo "== 10b. the daemon is killed in the hard moments"
+# kill_daemon ends the daemon at once, as a machine that runs out of memory
+# does, and waits until it is gone.
+kill_daemon() { kill -9 "$daemon" 2>/dev/null; wait "$daemon" 2>/dev/null; until_true 300 sh -c "! kill -0 $daemon 2>/dev/null"; }
+# state <pid>: the letter /proc gives the state of a process, T when stopped
+state() { sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | cut -d' ' -f1; }
+stopped() { [ "$(state "$1")" = T ]; }
+# whole: what the daemon has and what the machine has agree: a folder and a
+# user for each sandbox, and no user and no range of ports twice
+whole() {
+	n="$(boxes)"
+	[ "$(folders)" = "$n" ] || return 1
+	[ "$(users)" = "$n" ] || return 1
+	ids="$(bx ls | tail -n +2 | cut -d' ' -f1)"
+	for id in $ids; do bx exec "$id" 'echo "$(id -u) $BOXFORK_PORT_MIN"' || return 1; done >"$T/held"
+	[ "$(cut -d' ' -f1 "$T/held" | sort | uniq -d | wc -l)" = 0 ] || return 1
+	[ "$(cut -d' ' -f2 "$T/held" | sort | uniq -d | wc -l)" = 0 ] || return 1
+	[ "$(wc -l <"$T/held" | tr -d ' ')" = "$n" ]
+}
+check "before: every sandbox has a folder, a user and a range of ports of its own" whole
+# In the middle of a command.
+bx exec "$a" 'sleep 3; echo finished' >"$T/mid" 2>&1 &
+mid=$!
+sleep 1
+kill_daemon
+wait "$mid" 2>/dev/null
+check "the daemon was killed while a command ran" [ -s "$T/mid" ]
+has "and the client was told that the command's end is not known" "$(cat "$T/mid")" "not known"
+if serve; then pass "the daemon came up again"; else bad "the daemon did not come up again: $(tail -n 5 "$T/daemon.log")"; fi
+same "the sandboxes are there" "$(boxes)" "2"
+same "and the one that ran the command answers" "$(bx exec "$a" -- echo answers)" "answers"
+# In the middle of a create. Whether the create got as far as its record
+# or not, nothing of it may be left without one.
+bx create --timeout 10m >"$T/mid-create" 2>&1 &
+mid=$!
+sleep 0.3
+kill_daemon
+wait "$mid" 2>/dev/null
+if serve; then pass "the daemon came up again after a kill during a create"; else bad "the daemon did not come up again: $(tail -n 5 "$T/daemon.log")"; fi
+check "every sandbox has a folder, a user and a range of ports of its own, and nothing is left without a sandbox" until_true 300 whole
+for id in $(bx ls | tail -n +2 | cut -d' ' -f1); do
+	case "$id" in "$a" | "$b") ;; *) bx kill "$id" >/dev/null 2>&1 ;; esac
+done
+same "the two sandboxes of before are the ones left" "$(boxes)" "2"
+# In the middle of a snapshot: the sandbox's processes are stopped while
+# its folder is copied, and a daemon killed then must not leave them so.
+bx exec "$a" 'mkdir -p big && i=0 && while [ $i -lt 20000 ]; do echo "$i" >big/f$i; i=$((i + 1)); done; echo made' >/dev/null
+keeper="$(bx exec "$a" 'nohup sleep 1800 >/dev/null 2>&1 & echo $!')"
+check "a process of the sandbox runs ($keeper)" until_true 300 test -d "/proc/${keeper:-none}"
+bx snapshot "$a" >"$T/mid-snap" 2>&1 &
+mid=$!
+if until_true 600 stopped "$keeper"; then
+	kill_daemon
+	pass "the daemon was killed while the snapshot held the sandbox still"
+else
+	bad "the snapshot never held the sandbox still, so this case was not reached"
+	kill_daemon
+fi
+wait "$mid" 2>/dev/null
+check "the sandbox's process is still stopped while no daemon runs" stopped "$keeper"
+if serve; then pass "the daemon came up again after a kill during a snapshot"; else bad "the daemon did not come up again: $(tail -n 5 "$T/daemon.log")"; fi
+check "the restarted daemon let the sandbox carry on" until_true 300 sh -c "[ \"\$(sed 's/.*) //' /proc/$keeper/stat | cut -d' ' -f1)\" != T ]"
+same "it answers" "$(bx exec "$a" -- echo carries-on)" "carries-on"
+same "and it is not reported as paused" "$(bx ls | awk -v id="$a" '$1 == id {print $3}')" "running"
+check "the half-made snapshot was deleted" sh -c "! ls -d '$DATA'/process/images/*,partial 2>/dev/null | grep -q ."
+bx exec "$a" 'rm -rf big' >/dev/null
+# A snapshot whose files are gone is dropped at the next start.
+gone="$(bx snapshot "$a")"
+check "a snapshot was made ($gone)" [ -n "$gone" ]
+tag="${gone#snap_}"
+check "its files are where the engine keeps them" test -d "$DATA/process/images/boxfork-snapshot_3a$tag"
+mv "$DATA/process/images/boxfork-snapshot_3a$tag" "$T/moved-$tag"
+# Twice in a row.
+kill_daemon
+if serve; then pass "the daemon came up again"; else bad "the daemon did not come up again: $(tail -n 5 "$T/daemon.log")"; fi
+kill_daemon
+if serve; then pass "and again after a second kill straight after"; else bad "the daemon did not come up a second time: $(tail -n 5 "$T/daemon.log")"; fi
+same "the sandboxes are there after two kills in a row" "$(boxes)" "2"
+same "the first answers" "$(bx exec "$a" -- echo one)" "one"
+same "and the second" "$(bx exec "$b" -- echo two)" "two"
+lacks "a snapshot whose files were gone is not listed any more" "$(bx snapshots)" "$gone"
+has "and the daemon said why it dropped it" "$(cat "$T/daemon.log")" "dropping a snapshot whose files are gone"
+check "after: every sandbox has a folder, a user and a range of ports of its own" whole
+keeper=""
 
 echo "== 11. a volume that two sandboxes share"
 # Each of them writes there as its own user, so neither can write over what

@@ -1,6 +1,7 @@
 package process
 
 import (
+	"log/slog"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -172,5 +173,34 @@ func TestImagePathStaysUnderTheRoot(t *testing.T) {
 		if !strings.HasPrefix(got, "/var/lib/boxfork/process/"+imagesDir+"/") {
 			t.Fatalf("%q leads to %q, which is outside the engine's folder", ref, got)
 		}
+	}
+}
+
+// TestAHalfMadeSnapshotIsDeletedAtTheStart is what a daemon killed in the
+// middle of a snapshot leaves: a copy of part of a folder beside the
+// snapshots. The next start deletes it and nothing else.
+func TestAHalfMadeSnapshotIsDeletedAtTheStart(t *testing.T) {
+	r := root(t.TempDir())
+	if err := r.dirs(); err != nil {
+		t.Fatal(err)
+	}
+	half := r.imagePath("boxfork-snapshot:half") + partialSuffix
+	whole := r.imagePath("boxfork-snapshot:whole")
+	for _, d := range []string{half, whole} {
+		if err := os.MkdirAll(filepath.Join(d, "sub"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if strings.Contains(safeName("boxfork-snapshot:a,partial"), partialSuffix) {
+		t.Fatal("a snapshot's own name can end like a half-made one")
+	}
+	if err := r.sweepPartial(slog.New(slog.DiscardHandler)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(half); !os.IsNotExist(err) {
+		t.Errorf("the half-made snapshot is still there: %v", err)
+	}
+	if _, err := os.Stat(whole); err != nil {
+		t.Errorf("a whole snapshot was deleted with it: %v", err)
 	}
 }

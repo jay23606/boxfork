@@ -23,6 +23,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -201,6 +202,31 @@ func safeName(ref string) string {
 		}
 	}
 	return b.String()
+}
+
+// partialSuffix ends the name of a snapshot's copy while it is being made.
+// safeName never writes a comma, so no snapshot's own name ends so.
+const partialSuffix = ",partial"
+
+// sweepPartial deletes the copies of snapshots that a daemon killed while it
+// was making them left behind. It runs at the start of the daemon, where no
+// snapshot is being made.
+func (r root) sweepPartial(log *slog.Logger) error {
+	entries, err := os.ReadDir(filepath.Join(string(r), imagesDir))
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), partialSuffix) {
+			continue
+		}
+		path := filepath.Join(string(r), imagesDir, e.Name())
+		log.Warn("deleting a half-made snapshot; a daemon was killed while it was saving a sandbox's files", "folder", path)
+		if err := os.RemoveAll(path); err != nil {
+			return fmt.Errorf("deleting a half-made snapshot: %w", err)
+		}
+	}
+	return nil
 }
 
 // dirModes is how open each of the engine's own directories is.

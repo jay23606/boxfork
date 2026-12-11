@@ -142,6 +142,9 @@ func New(cfg Config) (Mode, error) {
 	if err := e.sweep(); err != nil {
 		return nil, err
 	}
+	if err := e.root.sweepPartial(cfg.Log); err != nil {
+		return nil, err
+	}
 	if err := becomeSubreaper(); err != nil {
 		// Without it the processes a sandbox leaves running are given to
 		// the first process of the container, which may not collect them,
@@ -757,11 +760,15 @@ func (e *Engine) Commit(_ context.Context, id, ref string) error {
 	if err != nil {
 		return err
 	}
+	// The copy is made beside the snapshot's place and moved there whole,
+	// so that a daemon killed in the middle of it leaves no snapshot that
+	// holds half the files; New deletes what such a daemon left.
 	dest := e.root.imagePath(ref)
-	if err := os.RemoveAll(dest); err != nil {
+	part := dest + partialSuffix
+	if err := os.RemoveAll(part); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dest, 0o700); err != nil {
+	if err := os.MkdirAll(part, 0o700); err != nil {
 		return err
 	}
 	// From here the sandbox takes no command: one would start a process
@@ -798,7 +805,7 @@ func (e *Engine) Commit(_ context.Context, id, ref string) error {
 		}
 		frozen = true
 	}
-	err = copyTree(b.Dir, dest, 0, 0)
+	err = copyTree(b.Dir, part, 0, 0)
 	if frozen {
 		// Whatever came of the copy, the sandbox carries on.
 		if _, cerr := signalUser(b.UID, syscall.SIGCONT); cerr != nil {
@@ -809,8 +816,13 @@ func (e *Engine) Commit(_ context.Context, id, ref string) error {
 		}
 	}
 	thaw()
+	if err == nil {
+		if err = os.RemoveAll(dest); err == nil {
+			err = os.Rename(part, dest)
+		}
+	}
 	if err != nil {
-		os.RemoveAll(dest)
+		os.RemoveAll(part)
 		return fmt.Errorf("saving the files of sandbox %s: %w", b.Name, err)
 	}
 	return nil
