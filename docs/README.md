@@ -58,6 +58,7 @@ A reference page lists each item of an interface. It does not explain the design
 | Page | Content |
 |---|---|
 | [../CONTRIBUTING.md](../CONTRIBUTING.md) | The rules for a contribution, from the clone to the pull request |
+| [../AGENTS.md](../AGENTS.md) | The bar, the commands and the map of the repository, for a coding agent |
 | [development.md](development.md) | The tools, the build, a daemon on your laptop, the layout of the repository |
 | [testing.md](testing.md) | The kinds of test, break-it checks, proof scripts on a real engine |
 | [architecture.md](architecture.md) | The full system: the parts, the life of a request, the states, the locks, the limits |
