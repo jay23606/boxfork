@@ -1,8 +1,11 @@
 package process
 
 import (
+	"errors"
 	"strings"
 	"testing"
+
+	"boxfork/internal/engine"
 )
 
 func TestUIDWindowWholeRange(t *testing.T) {
@@ -89,6 +92,11 @@ func TestNextUIDRunsOut(t *testing.T) {
 	if err == nil {
 		t.Fatal("a user was given out where every one of them is taken")
 	}
+	// A limit the caller reached, which the API answers as such and not as
+	// a failure of the daemon.
+	if !errors.Is(err, engine.ErrNoRoom) {
+		t.Fatalf("running out of users is %v, want a lack of room", err)
+	}
 }
 
 func TestNextPortsGivesEachSandboxItsOwn(t *testing.T) {
@@ -130,7 +138,15 @@ func TestNextPortsRunsOut(t *testing.T) {
 	for lo := firstPort; lo+portSpan-1 <= lastPort; lo += portSpan {
 		boxes = append(boxes, &Box{PortLo: lo})
 	}
-	if _, _, err := nextPorts(boxes); err == nil {
+	_, _, err := nextPorts(boxes)
+	if err == nil {
 		t.Fatal("a range was given out where every one of them is held")
+	}
+	if !errors.Is(err, engine.ErrNoRoom) {
+		t.Fatalf("running out of ranges of ports is %v, want a lack of room", err)
+	}
+	// The ceiling is said, so that an operator knows it.
+	if !strings.Contains(err.Error(), "at most 1250 sandboxes") {
+		t.Fatalf("running out of ranges of ports does not say how many sandboxes fit: %v", err)
 	}
 }

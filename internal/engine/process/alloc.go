@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+
+	"boxfork/internal/engine"
 )
 
 // The users of sandboxes are taken from a range of their own, well above
@@ -98,7 +100,7 @@ func nextUID(lo, hi int, boxes []*Box, taken func(uid int) (bool, error)) (int, 
 			return uid, nil
 		}
 	}
-	return 0, fmt.Errorf("every user from %d to %d is taken by a sandbox or by a process of this machine", lo, hi)
+	return 0, fmt.Errorf("%w: every user from %d to %d is taken by a sandbox or by a process of this machine", engine.ErrNoRoom, lo, hi)
 }
 
 // The ports of sandboxes come from one window, cut into a range for each.
@@ -124,5 +126,5 @@ func nextPorts(boxes []*Box) (lo, hi int, err error) {
 			return lo, lo + portSpan - 1, nil
 		}
 	}
-	return 0, 0, fmt.Errorf("every range of %d ports from %d to %d is held by a sandbox", portSpan, firstPort, lastPort)
+	return 0, 0, fmt.Errorf("%w: every range of %d ports from %d to %d is held by a sandbox, so this daemon holds at most %d sandboxes of the process isolation mode at once", engine.ErrNoRoom, portSpan, firstPort, lastPort, (lastPort-firstPort+1)/portSpan)
 }

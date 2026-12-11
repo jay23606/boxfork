@@ -293,6 +293,12 @@ var ErrSessionStarted = errors.New("the session's process started in the sandbox
 // the caller's mistake and not as a failure of the daemon.
 var ErrInvalid = errors.New("invalid request")
 
+// ErrNoRoom reports that the engine has nothing left to give a new sandbox:
+// no user, no range of ports. An error that wraps it says what ran out; the
+// API answers it as a limit the caller reached, not as a failure of the
+// daemon.
+var ErrNoRoom = errors.New("no room for another sandbox")
+
 // ErrUnsupported reports an operation this engine cannot do. An error that
 // wraps it says what cannot be done; the API answers it as such, not as a
 // failure of the daemon.

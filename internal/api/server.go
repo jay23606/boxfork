@@ -246,6 +246,8 @@ func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 		WriteError(w, http.StatusNotImplemented, "unsupported", err.Error())
 	case errors.Is(err, engine.ErrInvalid):
 		WriteError(w, http.StatusBadRequest, "invalid_request", err.Error())
+	case errors.Is(err, engine.ErrNoRoom):
+		WriteError(w, http.StatusTooManyRequests, "limit_reached", err.Error())
 	case errors.As(err, &stuck):
 		// Before the "not found" answers: the sandbox is there, and a
 		// caller asking about a file in it must not read this as "no such
