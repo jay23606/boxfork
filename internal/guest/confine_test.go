@@ -77,15 +77,16 @@ func TestSplitConfineNeedsTheSeparator(t *testing.T) {
 
 func TestCheckConfineSpecRefusesWhatWouldNotConfine(t *testing.T) {
 	cases := map[string]func(*ConfineSpec){
-		"a sandbox as root":            func(s *ConfineSpec) { s.UID = 0 },
-		"a sandbox in the root group":  func(s *ConfineSpec) { s.GID = 0 },
-		"a user below zero":            func(s *ConfineSpec) { s.UID = -1 },
-		"no folder":                    func(s *ConfineSpec) { s.Dir = "" },
-		"a folder that is not a path":  func(s *ConfineSpec) { s.Dir = "sandboxes/abc" },
-		"nothing to read":              func(s *ConfineSpec) { s.Read = nil },
-		"a port below one":             func(s *ConfineSpec) { s.Bind = []PortRange{{Lo: 0, Hi: 10}} },
-		"a port over the last one":     func(s *ConfineSpec) { s.Bind = []PortRange{{Lo: 1, Hi: 65536}} },
-		"a range that is turned round": func(s *ConfineSpec) { s.Connect = []PortRange{{Lo: 100, Hi: 10}} },
+		"a sandbox as root":             func(s *ConfineSpec) { s.UID = 0 },
+		"a sandbox in the root group":   func(s *ConfineSpec) { s.GID = 0 },
+		"a user below zero":             func(s *ConfineSpec) { s.UID = -1 },
+		"no folder":                     func(s *ConfineSpec) { s.Dir = "" },
+		"a folder that is not a path":   func(s *ConfineSpec) { s.Dir = "sandboxes/abc" },
+		"nothing to read":               func(s *ConfineSpec) { s.Read = nil },
+		"a port below one":              func(s *ConfineSpec) { s.Bind = []PortRange{{Lo: 0, Hi: 10}} },
+		"a port over the last one":      func(s *ConfineSpec) { s.Bind = []PortRange{{Lo: 1, Hi: 65536}} },
+		"a range that is turned round":  func(s *ConfineSpec) { s.Connect = []PortRange{{Lo: 100, Hi: 10}} },
+		"a free port without a network": func(s *ConfineSpec) { s.EphemeralBind = true },
 	}
 	for name, break_ := range cases {
 		spec := aSpec()

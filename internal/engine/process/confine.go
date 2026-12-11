@@ -180,6 +180,10 @@ func (b *Box) confine(env []string, first bool) guest.ConfineSpec {
 		// sandbox can reach a port of another sandbox is what one network
 		// for all of them means; see docs/security.md.
 		spec.Network, spec.AnyPort = true, true
+		// A program that asks the kernel for any free port, as a kernel of
+		// Jupyter, Ray or a test runner does, gets one from the kernel's
+		// ephemeral range, which no sandbox's range is in.
+		spec.EphemeralBind = true
 	}
 	// Without a network it connects to no TCP port at all, and the filter
 	// gives it no datagram socket. A rule of Landlock names a port and no
@@ -198,7 +202,7 @@ func (b *Box) confine(env []string, first bool) guest.ConfineSpec {
 // client of the API must not reach past the sandbox it asked for.
 func (b *Box) confineBridge(env []string) guest.ConfineSpec {
 	spec := b.confine(env, false)
-	spec.Bind, spec.Connect, spec.AnyPort = nil, []guest.PortRange{{Lo: b.PortLo, Hi: b.PortHi}}, false
+	spec.Bind, spec.Connect, spec.AnyPort, spec.EphemeralBind = nil, []guest.PortRange{{Lo: b.PortLo, Hi: b.PortHi}}, false, false
 	// A bridge carries a stream of TCP and nothing else, so it takes the
 	// filter of a sandbox without a network: no datagram socket at all.
 	spec.Network = false

@@ -53,6 +53,12 @@ type ConfineSpec struct {
 	// connect calls and nothing else, and nothing holds a UDP port to a
 	// range. See filterFor.
 	Network bool `json:"network,omitempty"`
+	// EphemeralBind lets the sandbox bind port 0, which asks the kernel to
+	// pick a free port from its ephemeral range. The daemon keeps every
+	// sandbox's range below that range, so the port the kernel picks is no
+	// sandbox's. It needs Network: a sandbox without a network listens on
+	// its own range alone.
+	EphemeralBind bool `json:"ephemeral_bind,omitempty"`
 	// MaxProcs is the most processes the sandbox's user may have at once,
 	// and MaxFiles the most open files one of its processes may have.
 	// Zero leaves the limit as it is.
@@ -151,6 +157,8 @@ func checkConfineSpec(spec ConfineSpec) error {
 		return fmt.Errorf("the confinement spec names no path the sandbox may read, so nothing in it could run")
 	case spec.AnyPort && !spec.Network:
 		return fmt.Errorf("the confinement spec lets the sandbox connect to every port and says it has no network, which cannot both be true")
+	case spec.EphemeralBind && !spec.Network:
+		return fmt.Errorf("the confinement spec lets the sandbox ask the kernel for a free port and says it has no network, which cannot both be true")
 	}
 	for _, r := range append(append([]PortRange{}, spec.Bind...), spec.Connect...) {
 		if r.Lo < 1 || r.Hi > 65535 || r.Lo > r.Hi {

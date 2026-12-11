@@ -412,9 +412,16 @@ A kernel with a Landlock ABI below 4 gets `false`, and `kernel.ports_why` says t
 Where the kernel governs ports, these things hold:
 
 - A sandbox listens only on the ports of its own range. A `bind` call and a Go listener on another port are refused. Section 6 of process.sh measures this.
-- A sandbox cannot listen on port 0, which asks the kernel for a free port.
-  Landlock refuses that `bind`, because no rule names port 0.
-  A program in a sandbox takes a port of its own range: `BOXFORK_PORT_MIN` and `BOXFORK_PORT_MAX` give the range.
+- The ranges of all sandboxes come from a window below the ports that the kernel picks for itself, which `net.ipv4.ip_local_port_range` names.
+  So the local port of an outgoing connection is never a port of the range of a sandbox.
+  `kernel.ports_from` and `kernel.ports_to` give the window, and section 6 holds the window and each range below those ports.
+- A sandbox with a network can also listen on port 0, which asks the kernel for a free port.
+  A kernel of Jupyter and many test tools do that.
+  Landlock has a rule for port 0 in such a sandbox, and the kernel picks the port from its own ports.
+  So the port is in the range of no sandbox. The rule opens no other port, and section 6 measures both.
+- The port bridge reaches only the range of the sandbox, so a client of the API cannot reach a server on port 0.
+  A server that a client must reach takes a port of the range: `BOXFORK_PORT_MIN` and `BOXFORK_PORT_MAX` give it.
+- A sandbox without a network cannot listen on port 0. Section 7b measures this.
 - A sandbox with a network connects to each TCP port, as [What this mode does not protect](#what-this-mode-does-not-protect) says.
   Its UDP ports are not held to a range.
 - The daemon makes a sandbox with its network off. [A sandbox without a network](#a-sandbox-without-a-network) gives what holds for it.

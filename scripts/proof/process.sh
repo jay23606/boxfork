@@ -489,6 +489,13 @@ check "the daemon reports the window the ranges come from ($pfrom to $pto)" [ "$
 check "and the window ends below the ports the kernel picks for itself, from $eph" [ "${pto:-99999}" -lt "${eph:-0}" ]
 check "the range of each sandbox is inside the window" sh -c "[ $pmina -ge ${pfrom:-99999} ] && [ $pmaxb -le ${pto:-0} ]"
 check "and touches no port the kernel picks for itself" sh -c "[ $pmaxa -lt ${eph:-0} ] && [ $pmaxb -lt ${eph:-0} ]"
+# So a program of a sandbox with a network may ask the kernel to pick a
+# port, as a kernel of Jupyter or a test runner does: the port it gets is no
+# sandbox's.
+out="$(bx exec "$a" -- "$CONFINED" anyport)"
+got="$(printf '%s' "$out" | sed -n 's/^anyport: allowed \([0-9]*\).*/\1/p')"
+check "a sandbox with a network binds port 0 and gets a port ($out)" [ -n "$got" ]
+check "and the port is outside the window of every sandbox's range" [ "${got:-0}" -gt "${pto:-99999}" ]
 has "a port of its own range answers the first sandbox" "$(bx exec "$a" -- "$CONFINED" ports)" "of $pmina to $pmaxa"
 has "and one of its own answers the second" "$(bx exec "$b" -- "$CONFINED" ports)" "of $pminb to $pmaxb"
 # The daemon measures at its start whether the kernel really holds a
@@ -596,6 +603,7 @@ if [ "$ports" = true ]; then
 	check "a sandbox with its network off is made on this kernel ($nonet)" [ -n "$nonet" ]
 	same "a command runs in it" "$(bx exec "$nonet" -- echo off)" "off"
 	has "it cannot make a UDP socket" "$(bx exec "$nonet" -- "$CONFINED" udp 53)" "refused (socket type not supported)"
+	has "nor ask the kernel for a port of its choice" "$(bx exec "$nonet" -- "$CONFINED" anyport)" "refused (permission denied)"
 	has "nor a socket for ping" "$(bx exec "$nonet" -- "$CONFINED" socket inet dgram 1)" "refused (socket type not supported)"
 	out="$(bx exec "$nonet" -- "$CONFINED" rawconnect "$PORT")"
 	has "the connect call to the daemon's port is refused" "$out" "refused (permission denied)"

@@ -23,3 +23,4 @@ func fastOpen(int) error           { return errNeedsLinux }
 func cloneWith(uintptr) error      { return errNeedsLinux }
 func clone3() error                { return errNeedsLinux }
 func spawn() error                 { return errNeedsLinux }
+func anyPort() (int, error)        { return 0, errNeedsLinux }

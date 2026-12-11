@@ -189,3 +189,21 @@ func spawn() error {
 	wg.Wait()
 	return nil
 }
+
+// anyPort binds a socket of plain TCP to port 0 of the loopback, which asks
+// the kernel to pick a free port, and gives the port it picked.
+func anyPort() (int, error) {
+	s, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return 0, err
+	}
+	defer syscall.Close(s)
+	if err := syscall.Bind(s, &syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}); err != nil {
+		return 0, err
+	}
+	sa, err := syscall.Getsockname(s)
+	if err != nil {
+		return 0, err
+	}
+	return sa.(*syscall.SockaddrInet4).Port, nil
+}

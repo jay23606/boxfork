@@ -1188,7 +1188,8 @@ Issue [#78](https://github.com/mvplab-ai/boxfork/issues/78) asks for an engine t
 - A sandbox reads the command line of each process of the machine, also the arguments of the programs of the other sandboxes.
 - The UDP ports of a sandbox with a network are not held to a range.
 - The programs of a sandbox without a network talk to each other over Unix sockets, and not over TCP on the loopback.
-- A program in a sandbox cannot listen on port 0, because Landlock needs a rule for port 0. It takes a port of its own range.
+- A program in a sandbox without a network cannot listen on port 0.
+  In a sandbox with a network it can, and the kernel picks a port that no sandbox has. The port bridge does not reach that port.
 - Where the kernel does not govern TCP ports, two sandboxes are not held to their own ranges.
   The daemon then refuses a sandbox without a network.
   On the kernel of this build the daemon measures that Landlock governs them.

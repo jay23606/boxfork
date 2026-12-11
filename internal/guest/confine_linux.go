@@ -473,7 +473,13 @@ func buildRuleset(spec ConfineSpec) (int, error) {
 		}
 	}
 	if net&netBindTCP != 0 {
-		if err := allowPorts(ruleset, netBindTCP, spec.Bind); err != nil {
+		bind := spec.Bind
+		if spec.EphemeralBind {
+			// A rule for port 0 lets a bind ask the kernel to pick the port,
+			// and lets no bind name a port of its own.
+			bind = append(append([]PortRange{}, bind...), PortRange{Lo: 0, Hi: 0})
+		}
+		if err := allowPorts(ruleset, netBindTCP, bind); err != nil {
 			syscall.Close(ruleset)
 			return -1, err
 		}

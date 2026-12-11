@@ -117,6 +117,9 @@ func TestConfineHoldsASandboxToItsOwnPorts(t *testing.T) {
 	if !spec.Network {
 		t.Fatal("a sandbox with a network gets the filter of one without, which refuses it UDP")
 	}
+	if !spec.EphemeralBind {
+		t.Fatal("a program of a sandbox with a network cannot ask the kernel for a free port")
+	}
 }
 
 // TestConfineWithoutANetworkConnectsToNothing is what "no network" means in
@@ -136,6 +139,9 @@ func TestConfineWithoutANetworkConnectsToNothing(t *testing.T) {
 	if spec.Network {
 		t.Fatal("a sandbox with no network gets the filter of one with a network, which lets it make UDP sockets")
 	}
+	if spec.EphemeralBind {
+		t.Fatal("a sandbox with no network may ask the kernel for a free port, outside its own range")
+	}
 	if !slices.Equal(spec.Bind, []guest.PortRange{{Lo: 20032, Hi: 20063}}) {
 		t.Fatalf("a sandbox with no network may listen on %v, want its own range, where its port bridge reaches it", spec.Bind)
 	}
@@ -153,8 +159,8 @@ func TestConfineBridgeReachesOnlyTheSandboxsOwnPorts(t *testing.T) {
 	if !slices.Equal(spec.Connect, []guest.PortRange{{Lo: 20032, Hi: 20063}}) {
 		t.Fatalf("a port bridge may connect to %v, want the sandbox's own range", spec.Connect)
 	}
-	if spec.Network {
-		t.Fatal("a port bridge carries a stream of TCP and may make a UDP socket")
+	if spec.Network || spec.EphemeralBind {
+		t.Fatal("a port bridge carries a stream of TCP and may make a UDP socket or listen on a port")
 	}
 }
 

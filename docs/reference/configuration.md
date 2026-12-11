@@ -210,8 +210,10 @@ A sandbox of the mode has these properties:
 - **A directory for temporary files.** Nothing writes to the `/tmp` of the machine. Each sandbox gets a directory of its own, and `TMPDIR` names it.
 - **A range of TCP ports.** Each sandbox gets a range of its own, and three variables give it: `BOXFORK_PORT` is the first port, and `BOXFORK_PORT_MIN` and `BOXFORK_PORT_MAX` are the two ends.
   A port bridge reaches no port outside that range.
-  Where the kernel governs ports, a server listens only on a port of that range, and a `bind` to port 0 is refused.
+  Where the kernel governs ports, a server listens only on a port of that range.
   A sandbox without a network then connects to no TCP port, and its programs talk over Unix sockets in its folder.
+- **Port 0.** A program of a sandbox with a network can listen on port 0, and the kernel then picks the port.
+  The port bridge does not reach such a port. A sandbox without a network cannot listen on port 0.
 - **A snapshot is a copy of the folder.** A fork and a reset copy it back. A reset gives the sandbox a new user, a new folder and a new range of ports.
   A sandbox writes only in its folder, so the copy holds each change that it made. What a sandbox wrote in a volume is not in the copy.
 - **A volume is a folder of the machine.** A sandbox reaches it at the path of the mount, through a link.

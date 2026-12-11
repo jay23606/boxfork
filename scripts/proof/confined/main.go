@@ -31,6 +31,7 @@
 //	                           or newcgroup; or none, which is a plain fork
 //	confined clone3            clone3, with no flag
 //	confined spawn             starting a program and threads, as Go does
+//	confined anyport           port 0, which asks the kernel to pick a port
 //	confined ports             the first port of its own range it can take
 package main
 
@@ -43,7 +44,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: confined ptrace | iouring | write <path> | bind|connect|rawbind|rawconnect|fastopen|udp <port> | socket <family> <type> <protocol> | socketpair <family> | clone <flag> | clone3 | spawn | ports")
+		fmt.Fprintln(os.Stderr, "usage: confined ptrace | iouring | write <path> | bind|connect|rawbind|rawconnect|fastopen|udp <port> | socket <family> <type> <protocol> | socketpair <family> | clone <flag> | clone3 | spawn | anyport | ports")
 		os.Exit(2)
 	}
 	args := os.Args[2:]
@@ -97,6 +98,12 @@ func main() {
 		say("clone3", clone3())
 	case "spawn":
 		say("spawn", spawn())
+	case "anyport":
+		if p, err := anyPort(); err != nil {
+			say("anyport", err)
+		} else {
+			fmt.Printf("anyport: allowed %d\n", p)
+		}
 	case "ports":
 		ownPorts()
 	default:

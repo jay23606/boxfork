@@ -96,6 +96,9 @@ func confinedChild(out io.Writer) int {
 		ln.Close()
 		fmt.Fprintln(out, "golisten=allowed")
 	}
+	// A listener that asks the kernel to pick its port, as a kernel of
+	// Jupyter or a test runner does: port 0.
+	fmt.Fprintf(out, "port0=%s\n", bindPortZero())
 	// A socket of multipath TCP, which Landlock's port rules do not govern,
 	// and a socket of UDP, which the sandbox of these tests has no network
 	// for. Nothing but the seccomp filter refuses either one.
@@ -140,6 +143,24 @@ func pipesBeyondTheThree() string {
 // ptraceTraceMe is PTRACE_TRACEME, the one ptrace request a process makes
 // about itself.
 const ptraceTraceMe = 0
+
+// bindPortZero binds a socket of plain TCP to port 0 of the loopback and
+// says the port the kernel picked, or why it was refused.
+func bindPortZero() string {
+	fd, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return "refused: " + err.Error()
+	}
+	defer syscall.Close(fd)
+	if err := syscall.Bind(fd, &syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}); err != nil {
+		return "refused: " + err.Error()
+	}
+	sa, err := syscall.Getsockname(fd)
+	if err != nil {
+		return "refused: " + err.Error()
+	}
+	return "allowed:" + strconv.Itoa(sa.(*syscall.SockaddrInet4).Port)
+}
 
 // outsideTheRange is a port outside the range aConfinement gives.
 const outsideTheRange = 20040
@@ -362,6 +383,11 @@ func TestAConfinedProgramRunsAsItsOwnUserAndIsHeldToItsFolder(t *testing.T) {
 	if got := said["tcp"]; got != "allowed" {
 		t.Errorf("the confined program cannot make a socket of plain TCP: %s", got)
 	}
+	// This spec has no network and no rule for port 0, so a listener that
+	// asks the kernel to pick its port is refused where ports are governed.
+	if held, err := Enforces(); err == nil && held.Ports && !strings.HasPrefix(said["port0"], "refused") {
+		t.Errorf("a program with no rule for port 0 bound it: %s", said["port0"])
+	}
 	// What the daemon reports about ports is what a confined program meets:
 	// a listener outside its range is refused exactly where the
 	// measurement says the kernel governs ports.
@@ -375,6 +401,56 @@ func TestAConfinedProgramRunsAsItsOwnUserAndIsHeldToItsFolder(t *testing.T) {
 	}
 }
 
+// TestAProgramWithANetworkMayAskTheKernelForAPort is the rule for port 0 of
+// a sandbox with a network. The kernel picks the port from its ephemeral
+// range, which the daemon keeps every sandbox's range out of, so a program
+// that asks for any port, as a kernel of Jupyter, Ray or a test runner
+// does, gets one that no sandbox has; and the rule opens no fixed port.
+func TestAProgramWithANetworkMayAskTheKernelForAPort(t *testing.T) {
+	needsRoot(t)
+	needsEnforcedLandlock(t)
+	held, err := Enforces()
+	if err != nil || !held.Ports {
+		kerneltest.Absent(t, "this kernel holds no program to its ports (%v, %s), so a rule for port 0 shows nothing", err, held.Why)
+	}
+	helper := theHelper(t)
+	base := openDir(t)
+	child := filepath.Join(base, "child")
+	copyBinary(t, self(t), child)
+	dir := filepath.Join(base, "sandbox")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chown(dir, theSpareUser, theSpareUser); err != nil {
+		t.Fatal(err)
+	}
+	spec := aConfinement(dir)
+	spec.Network, spec.AnyPort, spec.EphemeralBind = true, true, true
+	spec.Env = []string{childMark + "=1", "HOME=" + dir, "PATH=/usr/bin:/bin"}
+	out, errOut, code := ranLauncher(t, helper, spec, child)
+	if code != 0 {
+		t.Fatalf("the confined program ended with status %d; it said %q and the launcher said %q", code, out, errOut)
+	}
+	said := saidByTheChild(t, out)
+	got, ok := strings.CutPrefix(said["port0"], "allowed:")
+	if !ok {
+		t.Fatalf("a program with a rule for port 0 could not bind it: %s", said["port0"])
+	}
+	port, _ := strconv.Atoi(got)
+	file, err := os.ReadFile("/proc/sys/net/ipv4/ip_local_port_range")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lo, hi int
+	fmt.Sscan(string(file), &lo, &hi)
+	if port < lo || port > hi {
+		t.Errorf("the kernel picked port %d, outside its ephemeral range %d to %d", port, lo, hi)
+	}
+	if got := said["golisten"]; !strings.Contains(got, "permission denied") {
+		t.Errorf("the rule for port 0 let a program listen on the fixed port %d outside its range: %s", outsideTheRange, got)
+	}
+}
+
 // saidByTheChild reads the lines the confined program wrote as the rules
 // they answer for.
 func saidByTheChild(t *testing.T, out string) map[string]string {
@@ -385,7 +461,7 @@ func saidByTheChild(t *testing.T, out string) map[string]string {
 			said[k] = v
 		}
 	}
-	for _, rule := range []string{"pipes", "uid", "own-folder", "machine-tmp", "ptrace", "golisten", "mptcp", "udp", "tcp"} {
+	for _, rule := range []string{"pipes", "uid", "own-folder", "machine-tmp", "ptrace", "golisten", "port0", "mptcp", "udp", "tcp"} {
 		if _, ok := said[rule]; !ok {
 			t.Fatalf("the confined program said nothing about %s; all it said was %q", rule, out)
 		}
