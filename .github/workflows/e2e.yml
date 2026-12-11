@@ -306,6 +306,25 @@ jobs:
       - name: the container of the proof has the default rights of Docker
         run: docker run --rm python:3.12-slim grep -E '^Cap(Prm|Eff|Bnd):' /proc/self/status
 
+      # The Go tests of the mode that need a real kernel: root, Landlock and
+      # a seccomp filter, which make test-go on the runner skips because it
+      # is not root. Here they run as root in a container with the default
+      # rights of Docker, the shape the mode is for, and
+      # BOXFORK_REQUIRE_KERNEL turns each of those skips into a failure, so
+      # that a test that could not run turns the job red. The second run is
+      # the same with the race detector, which needs cgo; the Go image has
+      # a C compiler.
+      - name: the Linux-only tests of the mode, as root in such a container
+        run: |
+          docker run --rm --init -v "$GITHUB_WORKSPACE:/w" -w /w \
+            -e BOXFORK_REQUIRE_KERNEL=1 -e CGO_ENABLED=0 \
+            golang:1.26 go test -count=1 ./internal/engine/process/... ./internal/guest/...
+      - name: the same tests with the race detector
+        run: |
+          docker run --rm --init -v "$GITHUB_WORKSPACE:/w" -w /w \
+            -e BOXFORK_REQUIRE_KERNEL=1 -e CGO_ENABLED=1 \
+            golang:1.26 go test -race -count=1 ./internal/engine/process/... ./internal/guest/...
+
       # --init gives the container an init that collects the processes of a
       # sandbox: they are not tied to the life of the daemon, so a
       # container without an init leaves them behind when they end. The

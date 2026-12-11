@@ -23,6 +23,7 @@ import (
 	"boxfork/internal/engine"
 	"boxfork/internal/guest"
 	"boxfork/internal/guestbin"
+	"boxfork/internal/kerneltest"
 )
 
 // These tests run the engine against the real machine: a real user a
@@ -944,23 +945,23 @@ func sandboxIDs(e *Engine) []string {
 func needsThisKernel(t *testing.T) {
 	t.Helper()
 	if uid := os.Geteuid(); uid != 0 {
-		t.Skipf("this mode gives each sandbox a Linux user of its own, so these tests need to be root in a container; they run as user %d", uid)
+		kerneltest.Absent(t, "this mode gives each sandbox a Linux user of its own, so these tests need to be root in a container; they run as user %d", uid)
 	}
 	if _, err := guest.LandlockABI(); err != nil {
-		t.Skipf("this kernel has no Landlock, which is what keeps a sandbox to its own folder: %v", err)
+		kerneltest.Absent(t, "this kernel has no Landlock, which is what keeps a sandbox to its own folder: %v", err)
 	}
 	if err := guest.SeccompOK(); err != nil {
-		t.Skipf("this kernel takes no seccomp filter, which refuses the calls a sandbox does not need: %v", err)
+		kerneltest.Absent(t, "this kernel takes no seccomp filter, which refuses the calls a sandbox does not need: %v", err)
 	}
 	held, err := guest.Enforces()
 	if err != nil {
-		t.Skipf("what this kernel's Landlock enforces could not be measured: %v", err)
+		kerneltest.Absent(t, "what this kernel's Landlock enforces could not be measured: %v", err)
 	}
 	if !held.Files {
-		t.Skipf("this kernel takes a Landlock ruleset and holds nothing to it (%s), so the engine will not start here", held.Why)
+		kerneltest.Absent(t, "this kernel takes a Landlock ruleset and holds nothing to it (%s), so the engine will not start here", held.Why)
 	}
 	if _, err := guestbin.For(runtime.GOARCH); err != nil {
-		t.Skipf("the sandbox helper for %s is not built into this test, so no sandbox could be started: %v", runtime.GOARCH, err)
+		kerneltest.Absent(t, "the sandbox helper for %s is not built into this test, so no sandbox could be started: %v", runtime.GOARCH, err)
 	}
 }
 

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"boxfork/internal/guestbin"
+	"boxfork/internal/kerneltest"
 )
 
 // These tests are about the launcher of the process isolation mode: the
@@ -270,15 +271,15 @@ func TestTheLauncherRunsNothingItCannotConfine(t *testing.T) {
 // anything.
 func TestEnforcesLeavesTheRestOfThisProcessAsItWas(t *testing.T) {
 	if _, err := LandlockABI(); err != nil {
-		t.Skipf("this kernel has no Landlock, so there is nothing to measure: %v", err)
+		kerneltest.Absent(t, "this kernel has no Landlock, so there is nothing to measure: %v", err)
 	}
 	const readable = "/proc/self/stat"
 	if _, err := os.ReadFile(readable); err != nil {
-		t.Skipf("this process cannot read %s even before the measurement: %v", readable, err)
+		kerneltest.Absent(t, "this process cannot read %s even before the measurement: %v", readable, err)
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		t.Skipf("this process cannot listen on a port even before the measurement: %v", err)
+		kerneltest.Absent(t, "this process cannot listen on a port even before the measurement: %v", err)
 	}
 	port := ln.Addr().(*net.TCPAddr).Port
 	ln.Close()
@@ -311,7 +312,7 @@ func TestAConfinedProgramRunsAsItsOwnUserAndIsHeldToItsFolder(t *testing.T) {
 	needsRoot(t)
 	needsEnforcedLandlock(t)
 	if err := SeccompOK(); err != nil {
-		t.Skipf("this kernel takes no seccomp filter, so a refused call cannot be refused: %v", err)
+		kerneltest.Absent(t, "this kernel takes no seccomp filter, so a refused call cannot be refused: %v", err)
 	}
 	helper := theHelper(t)
 	base := openDir(t)
@@ -448,7 +449,7 @@ func theHelper(t *testing.T) string {
 	t.Helper()
 	bin, err := guestbin.For(runtime.GOARCH)
 	if err != nil {
-		t.Skipf("the sandbox helper for %s is not built into this test, so the launcher cannot be run: %v", runtime.GOARCH, err)
+		kerneltest.Absent(t, "the sandbox helper for %s is not built into this test, so the launcher cannot be run: %v", runtime.GOARCH, err)
 	}
 	path := filepath.Join(t.TempDir(), "guest")
 	if err := os.WriteFile(path, bin, 0o755); err != nil {
@@ -462,7 +463,7 @@ func self(t *testing.T) string {
 	t.Helper()
 	path, err := os.Executable()
 	if err != nil {
-		t.Skipf("this test cannot say where its own binary is, so it has no program to confine: %v", err)
+		kerneltest.Absent(t, "this test cannot say where its own binary is, so it has no program to confine: %v", err)
 	}
 	return path
 }
@@ -502,7 +503,7 @@ func openDir(t *testing.T) string {
 func needsRoot(t *testing.T) {
 	t.Helper()
 	if uid := os.Geteuid(); uid != 0 {
-		t.Skipf("the launcher gives up the user it starts as, which needs this test to be root; it runs as user %d", uid)
+		kerneltest.Absent(t, "the launcher gives up the user it starts as, which needs this test to be root; it runs as user %d", uid)
 	}
 }
 
@@ -512,13 +513,13 @@ func needsRoot(t *testing.T) {
 func needsEnforcedLandlock(t *testing.T) {
 	t.Helper()
 	if _, err := LandlockABI(); err != nil {
-		t.Skipf("this kernel has no Landlock, which is what keeps a sandbox to its own folder: %v", err)
+		kerneltest.Absent(t, "this kernel has no Landlock, which is what keeps a sandbox to its own folder: %v", err)
 	}
 	held, err := Enforces()
 	if err != nil {
-		t.Skipf("what this kernel's Landlock enforces could not be measured: %v", err)
+		kerneltest.Absent(t, "what this kernel's Landlock enforces could not be measured: %v", err)
 	}
 	if !held.Files {
-		t.Skipf("this kernel takes a Landlock ruleset and holds nothing to it (%s), so a write outside a sandbox's folder is not refused here", held.Why)
+		kerneltest.Absent(t, "this kernel takes a Landlock ruleset and holds nothing to it (%s), so a write outside a sandbox's folder is not refused here", held.Why)
 	}
 }
