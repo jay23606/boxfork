@@ -5,9 +5,11 @@ description: Run boxfork on one Linux machine, on AWS or Google Cloud, on Kubern
 
 <p class="bf-lede">Start with one machine. Move to more machines only when you need them. The SDKs, the CLI and the MCP server work the same way with each setup.</p>
 
+[Self-hosting](/self-hosting/) is the full guide. It compares the setups, and it takes you from a new machine to a service that you reach safely, upgrade and remove.
+
 | Setup | Use it when | Guide | Proof |
 |---|---|---|---|
-| One Linux machine | You want the simple start, or a GPU sandbox | [Install](/install/) | Ran on Ubuntu 24.04 on arm64, and on one x86_64 VM with a GPU |
+| One Linux machine | You want the simple start, or a GPU sandbox | [Self-hosting](/self-hosting/), [Install](/install/) | Ran on Ubuntu 24.04 on arm64, and on one x86_64 VM with a GPU |
 | AWS | You want a cloud machine on AWS | [AWS](/aws/) | Not run on a real account yet ([#3](https://github.com/mvplab-ai/boxfork/issues/3)) |
 | Google Cloud | You want a cloud machine, also with a GPU | [Google Cloud](/gcp/) | Ran with an NVIDIA L4 on 6 December 2026 |
 | Kubernetes with k3s | You have a few Linux machines and no Kubernetes | [k3s](/k3s/) | Ran on 3 Google Cloud VMs, 46 checks passed |
@@ -20,12 +22,11 @@ One binary changes a Linux machine with Docker into a sandbox service. There is 
 On a Linux machine, one command installs gVisor and the service. On a GPU machine, it also installs the NVIDIA Container Toolkit.
 
 ```sh
-make dist VERSION=0.1.0     # on a computer with Go 1.26 or later
-scp dist/install.sh dist/boxfork-linux-amd64.tar.gz <user>@<machine>:
-ssh <user>@<machine> sudo sh install.sh --from ./boxfork-linux-amd64.tar.gz
+curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install.sh | sudo sh
 ```
 
-The [install guide](/install/) tells you how to upgrade, how to use HTTPS, and how to remove boxfork.
+[Host it on one machine](/self-hosting/#host-it-on-one-machine-step-by-step) gives each step, from the install to a client on your own computer.
+The [install guide](/install/) tells you how to verify a release, how to use HTTPS, and how to build a release yourself.
 
 ## A cloud machine
 

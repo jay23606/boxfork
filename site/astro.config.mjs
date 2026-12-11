@@ -54,6 +54,7 @@ export default defineConfig({
 						{ label: 'Use with any LLM', link: '/use/llm/' },
 						{ label: 'RL with boxfork', link: '/use/rl/' },
 						{ label: 'User guide', link: '/guide/' },
+						{ label: 'Self-hosting', link: '/self-hosting/' },
 						{ label: 'Deploy: choose a setup', link: '/deploy/' },
 						{ label: 'Install on a Linux machine', link: '/install/' },
 						{ label: 'AWS', link: '/aws/' },

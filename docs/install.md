@@ -8,6 +8,7 @@ The page also tells you how to change the settings, serve the API to other machi
 For a Kubernetes cluster, read [On Kubernetes](#on-kubernetes).
 For a few Linux machines without Kubernetes, read [k3s.md](k3s.md).
 For a cloud machine, the [AWS](aws.md) and [Google Cloud](gcp.md) guides add the steps of the cloud.
+To compare all ways to host boxfork, and to operate the service after the installation, read [self-hosting.md](self-hosting.md).
 
 ## In short
 
