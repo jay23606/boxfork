@@ -14,9 +14,13 @@ These changes are on the branch `main`. No release has them yet.
 
 - `boxfork timeout <sandbox> <duration>` changes how long a sandbox lives from now. The command refuses a negative duration ([#50](https://github.com/mvplab-ai/boxfork/issues/50), pull request [#129](https://github.com/mvplab-ai/boxfork/pull/129)).
 - A guide to host boxfork yourself: [docs/self-hosting.md](docs/self-hosting.md), and a section of the README (pull request [#148](https://github.com/mvplab-ai/boxfork/pull/148)).
+- For an agent: the site serves `llms.txt` and `/skill.md`. The source of the skill is [skills/boxfork/SKILL.md](skills/boxfork/SKILL.md).
+- [AGENTS.md](AGENTS.md) gives the bar and the commands to a coding agent that changes this repository.
+- The error tables of the HTTP API and of the tools say which errors are safe to send again, and what to do.
 
 ### Fixed
 
+- The documentation said that nothing ran on a GPU, on x86_64 or on a cloud account, and that no release existed. It now says what ran.
 - The trial container of the gVisor check at the start of the daemon gets `NVIDIA_VISIBLE_DEVICES=void`. Thus it does not see the GPUs of the machine ([#52](https://github.com/mvplab-ai/boxfork/issues/52), pull request [#128](https://github.com/mvplab-ai/boxfork/pull/128)).
 
 ## 0.3.1 - 10 December 2026
