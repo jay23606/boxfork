@@ -772,9 +772,14 @@ In the pull request, say what you ran and on which machine. Say what you did not
   [security.md](security.md#whether-the-kernel-holds-a-sandbox-to-its-own-ports) gives that measurement.
 - Release 0.4.0 ran `process.sh` in a GPU container that Runpod rents, on kernel 6.8 with Landlock ABI 4: 232 of 233 checks passed.
   Issue [#156](https://github.com/mvplab-ai/boxfork/issues/156) gives the record and the two defects that release 0.4.1 corrects.
-- Section 13 of `process.sh`, for a GPU, did not run on 0.4.1. The Go tests show the GPU rules with plain files in a stand-in `/dev`.
-- No container of a user namespace ran `process.sh`: Docker on the test machine maps each user.
-  The range of users of such a container, 40000 to 59999, comes from a Go test that reads the map of that run.
+- The build of 0.4.1 ran `process.sh` in a Pod of Runpod with two NVIDIA A40, on kernel 6.8: 251 checks passed and none failed, with section 13.
+  Its user namespace maps 65,536 users (`uid_map` `0 655360 65536`), and the sandboxes ran as users from 40000 up.
+- In that run the check of PyTorch in section 13 skipped by mistake: it took a failed import for "not there".
+  An import of PyTorch starts a thread for each CPU, and the limit of the proof, 48 processes, counts threads.
+  On a machine of 9 CPUs with a limit of 20, the same import failed in 5 runs of 5. The Pod itself did not show its cause.
+- The check now asks if PyTorch is there without an import. The corrected check ran only with the CPU in the place of a GPU.
+  Beside the proof, PyTorch ran a matrix product on each GPU of that Pod, in a sandbox with that GPU.
+- Docker on the test machine maps each user, so only that Pod ran `process.sh` in a user namespace.
 - The proof script kills the daemon at a few moments only.
   These are: while a command runs, during a create, while a snapshot holds a sandbox still, and two times in a row.
   It does not kill the daemon at each moment of each operation.

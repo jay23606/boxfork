@@ -7,7 +7,8 @@ After you read it, you know the rules that the code keeps, where each rule is, a
 The GPU code exists because two users of one GPU have no isolation of memory or of faults between them.
 Thus the daemon gives each GPU to one sandbox only, and it checks inside the sandbox that the engine really attached the correct GPUs.
 
-> **Proven on one GPU only.** On 6 December 2026, GPU sandboxes ran under gVisor on a Google Cloud VM with one NVIDIA L4 ([gcp.md](../gcp.md#what-ran-on-a-real-project)).
+> **Proven on few GPUs.** On 6 December 2026, GPU sandboxes ran under gVisor on a Google Cloud VM with one NVIDIA L4 ([gcp.md](../gcp.md#what-ran-on-a-real-project)).
+> In the process isolation mode, GPU sandboxes ran in a Pod of Runpod with two NVIDIA A40 ([#156](https://github.com/mvplab-ai/boxfork/issues/156)).
 > The other paths of this code ran only against stand-ins.
 > These are shell scripts in the place of `nvidia-smi`, GPUs in memory, the test engine and a stand-in for the Engine API.
 > See [Not proven](#not-proven).
@@ -655,7 +656,7 @@ The checks of [scripts/proof/gpu-host.sh](../../scripts/proof/gpu-host.sh) ran t
 
 The other statements about GPUs on this page come from the code and from tests with stand-ins:
 
-- **More than one GPU, other GPU models and other drivers.** Nothing ran on them.
+- **More than one GPU, other GPU models and other drivers.** With a container, nothing ran on them. The process isolation mode ran on two NVIDIA A40.
 - **The `cdi` driver.** No engine with CDI got a request from the daemon. The test engine answers `UNKNOWN` for `cdi`, thus no test makes a verified CDI sandbox.
 - **The index in the CDI names.** Nobody made sure that the index of `nvidia-smi` is the index in the CDI specification.
 - **`void`.** Nobody made sure that `NVIDIA_VISIBLE_DEVICES=void` gives no GPU on a host where the NVIDIA runtime is the default.
@@ -665,5 +666,7 @@ The other statements about GPUs on this page come from the code and from tests w
 - **The default 512 of `--gpu-busy-mb`.** The tree does not give a reason for this value. No run had a real GPU that a different program used.
 - **A snapshot, a fork or a reset of a GPU sandbox.** Nothing ran.
 - **The process isolation mode.** Release 0.4.0 ran in a GPU container of Runpod, and its sandbox did not get the use of the GPU ([#156](https://github.com/mvplab-ai/boxfork/issues/156)).
-  The rules of 0.4.1 ran only with plain files in a stand-in `/dev`. Section 13 of [process.sh](../../scripts/proof/process.sh) needs a run on a real GPU.
+- **The build of 0.4.1 in the process isolation mode** ran in a Pod with two NVIDIA A40.
+  A sandbox used its own GPU through NVML and CUDA, and Landlock refused it the file of the other.
+  The allocator refused a third request: `only 0 free: 2 held by other sandboxes`. MIG and arm64 with a GPU did not run.
 - **The installer.** The record of the run does not say if the installer installed the NVIDIA Container Toolkit or found it there. The branches for `dnf` and `yum` ran only against stand-ins.

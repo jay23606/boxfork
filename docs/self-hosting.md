@@ -69,7 +69,7 @@ The CLI, the SDKs and the MCP server work in the same way with each way below.
 | A few machines with k3s | You have a few Linux machines and no Kubernetes | Three machines with 4 CPUs, 16 GB of memory and 50 GB of disk each | One cluster. A drain moves sandboxes with their files. CPU sandboxes only. | [k3s.md](k3s.md) | Three Google Cloud VMs |
 | A Kubernetes cluster with the Helm chart | You run Kubernetes already | gVisor on each node, a network plugin that enforces network policies, and Helm | Each sandbox is a pod. Snapshots go to a registry. No GPUs through the API, and no pause. | [install.md](install.md#on-kubernetes) | kind clusters only |
 | Many machines or clusters behind one address | You have more than one daemon or cluster | `boxfork-control` on one machine, with HTTPS | One address and one API key for all of them. A label selects where a sandbox runs. | [clusters.md](clusters.md) | One computer only |
-| A container that you rent, with `--isolation process` | A cloud rents you a container and not a machine, for example a GPU container, a pod without privileges or a runner of CI, and you run only your own code | Root in the container, Linux on x86_64 or arm64, a kernel with Landlock and seccomp | Each sandbox is a folder and a Linux user of its own, kept apart by Landlock and a seccomp filter. No image, no limit of memory or CPU, and one network for all sandboxes. | [install.md](install.md#in-a-container-that-you-rent), [security.md](security.md#the-process-isolation-mode) | A container with the default rights of Docker, on one arm64 machine. Release 0.4.0 in a GPU container of Runpod: 232 of 233 checks, and two defects that 0.4.1 corrects ([#156](https://github.com/mvplab-ai/boxfork/issues/156)). |
+| A container that you rent, with `--isolation process` | A cloud rents you a container and not a machine, for example a GPU container, a pod without privileges or a runner of CI, and you run only your own code | Root in the container, Linux on x86_64 or arm64, a kernel with Landlock and seccomp | Each sandbox is a folder and a Linux user of its own, kept apart by Landlock and a seccomp filter. No image, no limit of memory or CPU, and one network for all sandboxes. | [install.md](install.md#in-a-container-that-you-rent), [security.md](security.md#the-process-isolation-mode) | A container with the default rights of Docker, on one arm64 machine. Release 0.4.0 in a GPU container of Runpod: 232 of 233 checks, and two defects that 0.4.1 corrects ([#156](https://github.com/mvplab-ai/boxfork/issues/156)). The build of 0.4.1 in a Pod with two NVIDIA A40: 251 of 251 checks, and each GPU sandbox used its own GPU. |
 
 ### What cannot host it
 
@@ -501,7 +501,8 @@ A volume has no size limit. `docker volume inspect boxfork-vol-<name>` shows whe
 - The daemon does not clear the memory of a GPU between two sandboxes ([#121](https://github.com/mvplab-ai/boxfork/issues/121)).
 
 The GPU path ran on one NVIDIA L4 on Google Cloud ([gcp.md](gcp.md#what-ran-on-a-real-project)).
-Machines with more than one GPU and other GPU types are not proven.
+With a container, machines with more than one GPU and other GPU types are not proven.
+The process isolation mode ran on two NVIDIA A40 in a rented container.
 [GPUs](guide.md#gpus) in the guide tells you how a client uses a GPU.
 
 ## Keep it safe
@@ -642,5 +643,9 @@ These items are not built. Each item with a number has an issue, and [ROADMAP.md
 - On 11 December 2026, release 0.4.0 ran in a GPU container that Runpod rents, on x86_64 with kernel 6.8 and Landlock ABI 4 ([#156](https://github.com/mvplab-ai/boxfork/issues/156)).
   Its proof passed 232 of 233 checks.
   The run found two defects. A sandbox did not get the use of its GPU, and the first sandbox got the user of the account `ubuntu` of the image.
-  Release 0.4.1 corrects both. Its GPU rules ran only against stand-in device files, and no sandbox of 0.4.1 used a real GPU.
+  Release 0.4.1 corrects both.
+- The build of 0.4.1 ran its proof in a Pod of Runpod with two NVIDIA A40: 251 checks passed and none failed.
+  A GPU sandbox used its own GPU and was refused the other, and the sandboxes ran as users from 40000 up.
 - Nobody ran `--isolation process` in a pod of Kubernetes without privileges or on a runner of a build service.
+  Nobody ran it on a kernel with a Landlock ABI below 4, or on arm64 with a GPU.
+  The provider of OpenEnv and MIG did not run in a rented container.

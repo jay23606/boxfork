@@ -936,7 +936,8 @@ The most important tests for this page:
 ## Not proven
 
 - The GPU path ran on one NVIDIA L4 ([gcp.md](../gcp.md#what-ran-on-a-real-project)): `Allocator.Allocate` with one GPU, the `nvidia` device names, `checkGPUs` in its default mode, and the release after a kill.
-  The `cdi` device names, more than one GPU, and `NVIDIA_VISIBLE_DEVICES=void` on a host with a GPU ran only with GPUs that are not real. There, the test engine answers `guest gpus` itself.
+  The `cdi` device names, more than one GPU, and `NVIDIA_VISIBLE_DEVICES=void` on a host with a GPU ran only with GPUs that are not real.
+  The one exception is two GPUs in the process isolation mode. There, the test engine answers `guest gpus` itself.
 - The daemon runs on x86_64 in CI, and it ran on one Google Cloud VM.
 - Nobody ran the daemon on a real AWS account. It ran on Google Cloud VMs in a real project.
 - By hand, the daemon ran on Docker with gVisor on arm64 in a nested virtual machine, on Podman, and on the Google Cloud VM.

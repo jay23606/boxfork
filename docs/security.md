@@ -138,7 +138,7 @@ The engine starts a process in a sandbox in no other way.
 | Landlock | A sandbox writes only in its own folder and in the volumes that it mounts read-write. It reads the rest of the machine and runs the programs of the machine. Where the kernel governs ports, a sandbox listens only on the TCP ports of its own range, and a sandbox without a network connects to no TCP port. |
 | A seccomp filter | The filter refuses the system calls that a sandbox does not need. It also reads the arguments of `socket`, `socketpair` and `clone`, so a sandbox makes only the sockets that Landlock governs and no namespace. [The seccomp filter](#the-seccomp-filter) gives each rule. |
 | No new privileges | A program with the set-user-id bit gives no more rights. |
-| A limit of processes | `--pids-limit` is the number of processes that the user of one sandbox can have at one time. The default is 4096. |
+| A limit of processes | `--pids-limit` is the number of processes that the user of one sandbox can have at one time. The default is 4096. Linux counts each thread against it, and a library such as OpenBLAS starts a thread for each CPU. |
 | A limit of open files | One process of a sandbox has a maximum of 8192 open files. |
 
 ### The users of sandboxes
@@ -474,6 +474,14 @@ These rules do not hold all of a GPU:
 - The check of `--gpu-check` is `off` without the flag in this mode, and the daemon refuses `require`.
   The daemon finds the file of each GPU itself, before the create.
   A sandbox cannot list `/dev`, so where `nvidia-smi` is not in the container, the helper has no way to look at the GPUs.
+
+These rules ran in a Pod of Runpod with two NVIDIA A40, on kernel 6.8 with Landlock ABI 4.
+Two sandboxes with one GPU each ran a matrix product of 4096 by 4096 in PyTorch, one after the other and at the same time.
+Each one saw one GPU, its own, with its own UUID. A sandbox without a GPU saw none.
+
+`nvidia-smi` in a GPU sandbox listed only its own GPU, also with `NVIDIA_VISIBLE_DEVICES=all`.
+A sandbox that set `CUDA_VISIBLE_DEVICES` to the UUID of the GPU of the other sandbox got no GPU.
+So NVML and CUDA work when Landlock refuses the file of a different GPU and a sandbox cannot list `/dev`.
 
 Release 0.4.0 permitted each sandbox to read the whole of `/dev`, and to write none of these files.
 So a sandbox with a GPU did not get the use of it, and each sandbox opened the file of each GPU to read.
@@ -1047,8 +1055,12 @@ This list is as important as the lists above: each item is a gap that boxfork do
   Its proof passed 232 of 233 checks. Issue [#156](https://github.com/mvplab-ai/boxfork/issues/156) gives the record.
   That run found two defects, and release 0.4.1 corrects them.
   A sandbox did not get the use of its GPU, and the first sandbox got the user of the account `ubuntu`.
-- The GPU rules of release 0.4.1 ran only against stand-in device files, which are plain files. No sandbox of 0.4.1 used a real GPU.
-  A sandbox with one GPU of two did not run: NVML and CUDA can answer a file that Landlock refuses otherwise than a file that is not there.
+- The build of release 0.4.1 then ran its proof in a Pod of Runpod with two NVIDIA A40, on kernel 6.8 with Landlock ABI 4.
+  The Pod had a user namespace of 65,536 users and the accounts `ubuntu` (1000) and `slurm` (64030).
+  251 checks passed and none failed, with the section for a GPU. The sandboxes ran as users from 40000 up.
+  Each GPU sandbox used its own GPU and was refused the other. [The GPUs of a sandbox](#the-gpus-of-a-sandbox) gives what ran.
+- In the process isolation mode, these are not proven: a kernel with a Landlock ABI below 4, MIG, and arm64 with a GPU.
+  The provider of OpenEnv did not run in a rented container.
 - An unprivileged pod of Kubernetes and a runner of a build service are not proven.
 - In the process isolation mode, no program of the x32 ABI ran, and no program for i386 or AArch32 ran.
   The refusal of their calls comes from the code and from a test that runs the program of the filter for amd64 and for arm64.
@@ -1067,7 +1079,8 @@ This list is as important as the lists above: each item is a gap that boxfork do
 - The GPU check is on by default.
   It asks the sandbox which GPUs it sees, and a wrong list removes the sandbox.
   The GPU sandboxes on that VM started, and `nvidia-smi` in them showed the L4.
-- A host with more than one GPU is not proven, and a GPU type other than the L4 is not proven.
+- With a container, a host with more than one GPU is not proven, and a GPU type other than the L4 is not proven.
+  The process isolation mode ran on two NVIDIA A40.
   The `cdi` driver is not proven.
   A GPU that a program outside boxfork uses is not proven.
 - `boxfork info` on that VM showed that sandboxes are kept from the metadata service.
