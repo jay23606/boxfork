@@ -293,7 +293,13 @@ type Config struct {
 	MaxTimeout      time.Duration
 	DefaultCPUs     float64
 	DefaultMemoryMB int
-	PidsLimit       int64
+	// NoLimits says why the engine holds no sandbox to a number of CPUs or
+	// to an amount of memory, where it holds none: then a request that asks
+	// for either is refused with this reason, and a sandbox reports neither,
+	// so that no number it shows is one that nothing holds. Empty where the
+	// engine enforces both.
+	NoLimits  string
+	PidsLimit int64
 	// MaxSandboxes caps how many exist at once; zero means no cap.
 	MaxSandboxes int
 	// MaxSnapshots caps how many kept snapshots exist at once; zero means no
@@ -836,6 +842,16 @@ func (m *Manager) timeout(d *time.Duration) (time.Duration, error) {
 }
 
 // Create starts a sandbox. If any step fails, nothing is left behind.
+// limitsHeld refuses a number of CPUs or an amount of memory the engine
+// would not hold a sandbox to. A sandbox that asked for a limit and got
+// none would be told a number that nothing keeps.
+func (m *Manager) limitsHeld(cpus float64, memoryMB int) error {
+	if m.cfg.NoLimits == "" || (cpus == 0 && memoryMB == 0) {
+		return nil
+	}
+	return invalid("cpus and memory_mb cannot be given to this daemon: %s. Leave both out; the sandbox reports 0 for each, which means no limit", m.cfg.NoLimits)
+}
+
 func (m *Manager) Create(ctx context.Context, req CreateRequest) (Sandbox, error) {
 	var timeout time.Duration
 	// A sandbox that waits in a pool has no timeout, whatever the host's
@@ -848,6 +864,9 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (Sandbox, error
 	}
 	if req.CPUs < 0 || req.MemoryMB < 0 {
 		return Sandbox{}, invalid("cpus and memory_mb cannot be negative")
+	}
+	if err := m.limitsHeld(req.CPUs, req.MemoryMB); err != nil {
+		return Sandbox{}, err
 	}
 	if err := checkEnv(req.Env); err != nil {
 		return Sandbox{}, err
@@ -925,14 +944,16 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (Sandbox, error
 	if rec.Image == "" {
 		rec.Image = m.cfg.DefaultImage
 	}
-	if rec.CPUs == 0 {
-		rec.CPUs = m.cfg.DefaultCPUs
-	}
-	if rec.MemoryMB == 0 {
-		rec.MemoryMB = m.cfg.DefaultMemoryMB
-		if req.GPU != nil && rec.MemoryMB < 8192 {
-			// A model does not fit in a CPU sandbox's default memory.
-			rec.MemoryMB = 8192
+	if m.cfg.NoLimits == "" {
+		if rec.CPUs == 0 {
+			rec.CPUs = m.cfg.DefaultCPUs
+		}
+		if rec.MemoryMB == 0 {
+			rec.MemoryMB = m.cfg.DefaultMemoryMB
+			if req.GPU != nil && rec.MemoryMB < 8192 {
+				// A model does not fit in a CPU sandbox's default memory.
+				rec.MemoryMB = 8192
+			}
 		}
 	}
 

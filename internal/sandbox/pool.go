@@ -156,11 +156,16 @@ func (m *Manager) SetPool(ctx context.Context, req PoolRequest) (pool Pool, crea
 	if p.Image == "" && p.Snapshot == "" {
 		p.Image = m.cfg.DefaultImage
 	}
-	if p.CPUs == 0 {
-		p.CPUs = m.cfg.DefaultCPUs
+	if err := m.limitsHeld(req.CPUs, req.MemoryMB); err != nil {
+		return Pool{}, false, err
 	}
-	if p.MemoryMB == 0 {
-		p.MemoryMB = m.cfg.DefaultMemoryMB
+	if m.cfg.NoLimits == "" {
+		if p.CPUs == 0 {
+			p.CPUs = m.cfg.DefaultCPUs
+		}
+		if p.MemoryMB == 0 {
+			p.MemoryMB = m.cfg.DefaultMemoryMB
+		}
 	}
 
 	m.mu.Lock()

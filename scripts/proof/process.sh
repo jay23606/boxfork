@@ -346,6 +346,17 @@ esac
 same "the engine has a folder for each of them" "$(folders)" "2"
 # The folder is the one place a client may write a file, and it is told so.
 same "the sandbox reports that folder as its workdir" "$(bx ls | awk -v id="$a" '$1 == id {print $NF}')" "$dira"
+# Nothing holds a sandbox of this mode to a number of CPUs or to an amount
+# of memory, so a sandbox reports neither and a request for one is refused.
+out="$($PY -c '
+import json, os, sys, urllib.request
+req = urllib.request.Request(os.environ["BOXFORK_URL"] + "/v1/sandboxes/" + sys.argv[1], headers={"Authorization": "Bearer " + os.environ["BOXFORK_API_KEY"]})
+d = json.load(urllib.request.urlopen(req, timeout=60))
+print("cpus=%s memory_mb=%s" % (d.get("cpus"), d.get("memory_mb")))' "$a" 2>&1)"
+same "the sandbox reports no limit of CPUs or of memory, since none holds" "$out" "cpus=0 memory_mb=0"
+out="$(bx create --timeout 5m --memory-mb 64 2>&1)"
+same "a request for an amount of memory is refused" "$?" "1"
+has "and the refusal says why" "$out" "control groups are read-only"
 
 echo "== 2. a sandbox writes in its own folder and nowhere else"
 has "it writes a file in its folder" "$(bx exec "$a" -- "$CONFINED" write "$dira/mine.txt")" "allowed"

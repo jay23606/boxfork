@@ -1414,3 +1414,33 @@ func TestARestartThatFindsNoGPUsKeepsTheGPUSandboxesThatRun(t *testing.T) {
 		t.Fatalf("killing the kept GPU sandbox: %v", err)
 	}
 }
+
+// TestADaemonThatHoldsNoLimitReportsNone is the process isolation mode,
+// whose engine holds a sandbox to no number of CPUs and no amount of
+// memory. A sandbox there reports none, a request that asks for one is
+// refused with the reason, and a pool is held to the same.
+func TestADaemonThatHoldsNoLimitReportsNone(t *testing.T) {
+	const why = "nothing holds a sandbox to a limit here"
+	e := setup(t, 0, func(c *Config) { c.NoLimits = why })
+	sb := mustCreate(t, e.m, CreateRequest{Image: "ubuntu:24.04"})
+	if sb.CPUs != 0 || sb.MemoryMB != 0 {
+		t.Errorf("the sandbox reports %v CPUs and %d MiB, which nothing holds it to", sb.CPUs, sb.MemoryMB)
+	}
+	for _, req := range []CreateRequest{{Image: "ubuntu:24.04", CPUs: 1}, {Image: "ubuntu:24.04", MemoryMB: 512}} {
+		_, err := e.m.Create(context.Background(), req)
+		var inv *InvalidError
+		if !errors.As(err, &inv) || !strings.Contains(err.Error(), why) {
+			t.Errorf("a request for %v CPUs and %d MiB was answered %v, want a refusal that says why", req.CPUs, req.MemoryMB, err)
+		}
+	}
+	if _, _, err := e.m.SetPool(context.Background(), PoolRequest{Image: "ubuntu:24.04", Size: 1, MemoryMB: 512}); err == nil || !strings.Contains(err.Error(), why) {
+		t.Errorf("a pool that asked for memory was answered %v, want a refusal that says why", err)
+	}
+	p, _, err := e.m.SetPool(context.Background(), PoolRequest{Image: "ubuntu:24.04", Size: 1})
+	if err != nil {
+		t.Fatalf("a pool that asked for no limit: %v", err)
+	}
+	if p.CPUs != 0 || p.MemoryMB != 0 {
+		t.Errorf("the pool reports %v CPUs and %d MiB, which nothing holds its sandboxes to", p.CPUs, p.MemoryMB)
+	}
+}

@@ -14,6 +14,10 @@ import (
 // and low enough that one sandbox cannot take the machine's whole table.
 const processMaxFiles = 8192
 
+// processNoLimits is why the process isolation mode limits neither the CPUs
+// nor the memory of a sandbox, as a client that asks for either is told.
+const processNoLimits = "in the process isolation mode a sandbox is a set of processes of the container the daemon runs in, and that container's control groups are read-only, so nothing holds a sandbox to a number of CPUs or to an amount of memory"
+
 // processFlags refuses the settings that the process isolation mode cannot
 // meet. Each one is refused where the daemon starts, and not later where a
 // sandbox would quietly go without it.

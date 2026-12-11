@@ -322,6 +322,12 @@ func serve(args []string) error {
 	if pooled <= 0 {
 		pooled = -1
 	}
+	// The process isolation mode holds a sandbox to no number of CPUs and
+	// no amount of memory, so a sandbox there reports neither.
+	noLimits := ""
+	if facts != nil {
+		noLimits = processNoLimits
+	}
 	mgr, err := sandbox.New(ctx, sandbox.Config{
 		Engine:         eng,
 		NetworkReady:   guard.ensure,
@@ -346,6 +352,7 @@ func serve(args []string) error {
 		DefaultVolumes: defaultVolumes,
 		DNS:            dns,
 		HostDNS:        hostDNS,
+		NoLimits:       noLimits,
 		Log:            log,
 	})
 	if err != nil {
