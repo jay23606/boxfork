@@ -337,6 +337,9 @@ describe("lifecycle", () => {
     expect((await gpus()).map((g) => g.sandboxId)).toEqual([""]);
     expect((await Sandbox.create()).gpus).toEqual([]);
     expect((await hostInfo()).gpus).toBe(1);
+    // A daemon whose sandboxes are containers reports nothing about the kernel: that is the
+    // process isolation mode's alone.
+    expect((await hostInfo()).kernel).toBeUndefined();
   });
 
   test("pause, timeout and kill", async () => {

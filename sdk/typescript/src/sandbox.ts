@@ -702,8 +702,25 @@ export interface HostInfo {
   sandboxes: number;
   /** The name servers a new sandbox gets where the engine names none it can reach. */
   name_servers?: string[];
-  /** Where those name servers come from: `--dns`, a resolver file of the machine, the engine, or `none`. */
+  /**
+   * Where those name servers come from: `--dns`, a resolver file of the machine, the engine, the
+   * container the daemon runs in (the process isolation mode), or `none`.
+   */
   name_servers_from?: string;
+  /** What the kernel holds a sandbox to, as the daemon measured it at its start; only in the process isolation mode. */
+  kernel?: KernelInfo;
+}
+
+/** What the kernel holds a sandbox of the process isolation mode to, as measured at the daemon's start. */
+export interface KernelInfo {
+  /** The kernel's release. */
+  release: string;
+  /** The Landlock ABI of the kernel. */
+  landlock_abi: number;
+  /** Whether the kernel holds a sandbox to its own range of TCP ports, as measured. */
+  ports: boolean;
+  /** What stood in the way of that, where something did. */
+  ports_why?: string;
 }
 
 export async function hostInfo(options: ConnectionOptions = {}): Promise<HostInfo> {
