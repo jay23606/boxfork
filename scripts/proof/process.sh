@@ -15,8 +15,9 @@
 # processes holds; a port bridge reaches the sandbox's own range of ports
 # and no other; a snapshot, a fork and a reset work; the daemon is killed
 # and started again and the sandbox is still there and answers; a shared
-# volume keeps each sandbox's files from the other; and nothing is left at
-# the end, neither a folder nor a user.
+# volume keeps each sandbox's files from the other; a link that a sandbox
+# puts in the place of the link of another's volume opens no way; and
+# nothing is left at the end, neither a folder nor a user.
 #
 #   CONFINED=/tmp/confined BOXFORK=/tmp/boxfork sh process.sh
 #
@@ -849,6 +850,42 @@ same "renames it" "$(bx exec "$m" 'mv /mnt/s/mfile.txt /mnt/s/moved.txt && cat /
 same "and deletes it" "$(bx exec "$m" 'rm -f /mnt/s/moved.txt; test -e /mnt/s/moved.txt && echo there || echo gone')" "gone"
 for id in $m $p; do bx kill "$id" >/dev/null 2>&1; done
 check "the volume can be removed once no sandbox has it" until_true 600 bx rmvolume "$vol"
+
+echo "== 11b. a link in the place of a volume's link opens no way"
+# The launcher opens the paths of its rules as root, before it becomes the
+# sandbox's user, and the kernel follows every link on the way. A volume
+# can be mounted below a folder that a sandbox owns: here one sandbox makes
+# a folder in a volume it mounts, a second sandbox mounts a volume of its
+# own in that folder, and the first puts a link to / in the place of the
+# link of that volume. The second still reads and writes its own volume
+# and nothing else, because its rule is for the folder of the volume and
+# not for the path the client mounted it at. A third sandbox holds a file
+# that every user can read in a volume that only it mounts.
+nest="nest-$$"
+inner="inner-$$"
+priv="priv-$$"
+check "a volume was made for a folder of a sandbox" bx mkvolume "$nest"
+check "a volume was made to mount in that folder" bx mkvolume "$inner"
+check "a volume was made that one sandbox mounts" bx mkvolume "$priv"
+o="$(bx create --timeout 10m --volume "$nest:/mnt/nest")"
+check "the sandbox that owns the folder was created" [ -n "$o" ]
+same "it makes the folder in its volume" "$(bx exec "$o" 'mkdir /mnt/nest/sub && echo made')" "made"
+k="$(bx create --timeout 10m --volume "$priv:/mnt/priv")"
+check "the sandbox that holds the file was created" [ -n "$k" ]
+same "it writes a file that every user can read" "$(bx exec "$k" 'echo private >/mnt/priv/secret.txt && chmod 644 /mnt/priv/secret.txt && cat /mnt/priv/secret.txt')" "private"
+v="$(bx create --timeout 10m --volume "$inner:/mnt/nest/sub/in")"
+check "a sandbox mounts a volume in the folder of the first" [ -n "$v" ]
+same "and writes in that volume" "$(bx exec "$v" 'echo inner >/mnt/nest/sub/in/f.txt && cat /mnt/nest/sub/in/f.txt')" "inner"
+same "the first puts a link to / in the place of the link of that volume" "$(bx exec "$o" 'rm /mnt/nest/sub/in && ln -s / /mnt/nest/sub/in && readlink /mnt/nest/sub/in')" "/"
+out="$(bx exec "$v" -- cat /mnt/nest/sub/in/mnt/priv/secret.txt 2>&1)"
+lacks "the second does not read the file through that link" "$out" "private"
+has "the kernel refuses the read" "$out" "Permission denied"
+out="$(bx exec "$v" 'echo theirs >/mnt/nest/sub/in/mnt/priv/theirs.txt' 2>&1)"
+has "nor does it write there" "$out" "Permission denied"
+check "and no file of it is there" [ ! -e "$DATA/process/volumes/boxfork-vol-$priv/theirs.txt" ]
+same "its own volume is still where it was" "$(cat "$DATA/process/volumes/boxfork-vol-$inner/f.txt")" "inner"
+for id in $o $k $v; do bx kill "$id" >/dev/null 2>&1; done
+for x in $nest $inner $priv; do check "volume $x can be removed once no sandbox has it" until_true 600 bx rmvolume "$x"; done
 
 echo "== 12. no sandbox reads the environment of another off a command line"
 # The command line of every process is there for every sandbox to read, so

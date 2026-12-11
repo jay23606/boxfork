@@ -375,6 +375,18 @@ So a folder that its owner opens to all users stays closed to another sandbox.
 A volume that a sandbox did not mount stays closed to it, also a file there that all users can read.
 Section 3 and section 11 of [scripts/proof/process.sh](../scripts/proof/process.sh) measure both.
 
+The rule of a volume is for the folder of the volume, and not for the path that the client mounts it at.
+The launcher opens each path of its rules as root, before it changes to the user of the sandbox.
+The kernel follows each link on that path.
+The path of a mount can go through a folder that a sandbox owns, such as a folder in a shared volume.
+That sandbox can put a link of its own in the place of the link of the volume.
+Then a rule for the path is a rule for the destination of that link, also for `/`.
+
+The folder of the volume is a path of the daemon, and only root can change a folder on that path.
+`volumeFolder` in [internal/engine/process/confine.go](../internal/engine/process/confine.go) makes this rule.
+Section 11b of the proof puts a link to `/` in the place of the link of a volume.
+The sandbox of that volume still reads and writes only its own volume.
+
 This wall has a cost:
 
 - A sandbox cannot list `/`, or a directory on the way to the folder of the engine. For the default data directory, `/var/lib` is such a directory.

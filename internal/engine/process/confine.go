@@ -179,27 +179,59 @@ func (b *Box) baseEnv() []string {
 // is pointed at a directory of its own inside its folder.
 func (b *Box) tmpDir() string { return filepath.Join(b.Dir, ".tmp") }
 
+// engineRoot is the folder of the engine this box is in, two levels above
+// the box's own (root/sandboxes/<id>).
+func (b *Box) engineRoot() root { return root(filepath.Dir(filepath.Dir(b.Dir))) }
+
+// volumeFolder is the folder of a volume this box mounts. The path the box
+// mounts it at is a link to this folder.
+//
+// The rules of a volume are for this folder and never for that path. The
+// launcher opens each path of its rules as root, before it becomes the
+// sandbox's user, and the kernel follows every link on the way. The path a
+// volume is mounted at is the client's, and it can lead through a folder
+// that a sandbox owns, such as one that a sandbox made in a volume it
+// shares: that sandbox could put a link of its own in the place of the
+// volume's link, and a rule for the path would be for wherever that link
+// leads. This folder is a path of the daemon's, through folders of root's
+// that no sandbox writes. A rule for it holds the files the path reaches,
+// as Landlock looks at the file a path leads to and not at the path.
+func (b *Box) volumeFolder(m engine.Mount) string { return b.engineRoot().volumePath(m.Volume) }
+
 // readable is what this sandbox may read: readPaths of the engine's folder,
-// which is two levels above the sandbox's own (root/sandboxes/<id>), and its
-// folder and every volume it mounts, read-only ones included. The path of a
-// volume is a link to the volume's folder, and its rule is for the folder
-// it leads to. Where the machine cannot be listed, the sandbox reads its
-// own folder and nothing else: no program of it would run, which says so.
+// and its folder and the folder of every volume it mounts, read-only ones
+// included. Where the machine cannot be listed, the sandbox reads its own
+// folder and nothing else: no program of it would run, which says so.
 func (b *Box) readable() []string {
-	out, err := readPaths(filepath.Dir(filepath.Dir(b.Dir)), os.ReadDir)
+	out, err := readPaths(string(b.engineRoot()), os.ReadDir)
 	if err != nil {
 		out = nil
 	}
 	out = append(out, b.Dir)
 	for _, m := range b.Mounts {
-		out = append(out, m.Path)
+		out = append(out, b.volumeFolder(m))
 	}
 	return out
 }
 
-// writePaths are the paths a sandbox may write under: its own folder and
-// the volumes it has that are not read-only. A read-only volume needs
-// nothing here: nothing outside these paths can be written at all.
+// writable is what this sandbox may write under: its own folder and the
+// folder of every volume it mounts that is not read-only. A read-only
+// volume needs nothing here: nothing outside these folders can be written
+// at all.
+func (b *Box) writable() []string {
+	out := []string{b.Dir}
+	for _, m := range b.Mounts {
+		if !m.ReadOnly {
+			out = append(out, b.volumeFolder(m))
+		}
+	}
+	return out
+}
+
+// writePaths are the paths where writable says a sandbox may write, as its
+// programs and its client see them: its own folder and the paths it
+// mounts its writable volumes at. They are for what a client is told, and
+// never for a rule; see volumeFolder.
 func (b *Box) writePaths() []string {
 	out := []string{b.Dir}
 	for _, m := range b.Mounts {
@@ -215,7 +247,7 @@ func (b *Box) writePaths() []string {
 func (b *Box) confine(env []string, first bool) guest.ConfineSpec {
 	spec := guest.ConfineSpec{
 		UID: b.UID, GID: b.GID, Dir: b.Dir,
-		Read: b.readable(), Write: b.writePaths(), Devices: devicePaths,
+		Read: b.readable(), Write: b.writable(), Devices: devicePaths,
 		// Its own ports and no others: a server of this sandbox cannot take
 		// a port of the next one, and the port a bridge reaches is this
 		// sandbox's own.

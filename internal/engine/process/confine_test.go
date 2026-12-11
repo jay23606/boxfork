@@ -79,27 +79,66 @@ func TestConfineWritesOnlyItsOwnFolderAndItsWritableVolumes(t *testing.T) {
 	b := box()
 	b.Mounts = []engine.Mount{{Volume: "models", Path: "/models", ReadOnly: true}, {Volume: "work", Path: "/work"}}
 	spec := b.confine(nil, false)
-	want := []string{b.Dir, "/work"}
+	// The rule of a volume is for the volume's folder; see
+	// TestARuleOfAVolumeIsForItsFolderAndNotForThePathItIsMountedAt.
+	models, work := "/var/lib/boxfork/process/volumes/models", "/var/lib/boxfork/process/volumes/work"
+	want := []string{b.Dir, work}
 	if !slices.Equal(spec.Write, want) {
 		t.Fatalf("the sandbox may write %v, want %v", spec.Write, want)
 	}
 	// It reads its own folder and every volume it mounts, and nothing of the
 	// engine's folder besides; see TestASandboxReadsTheMachineButTheWayToTheEnginesFolder.
-	for _, p := range []string{b.Dir, "/models", "/work"} {
+	for _, p := range []string{b.Dir, models, work} {
 		if !slices.Contains(spec.Read, p) {
 			t.Errorf("the sandbox may not read %s; it may read %v", p, spec.Read)
 		}
 	}
 	for _, p := range spec.Read {
-		if p == "/" || (strings.HasPrefix(p, "/var/lib/boxfork/process") && p != b.Dir) {
+		if p == "/" || (strings.HasPrefix(p, "/var/lib/boxfork/process") && p != b.Dir && p != models && p != work) {
 			t.Errorf("the sandbox may read %s, which holds the folders of other sandboxes", p)
 		}
 	}
-	if slices.Contains(spec.Write, "/models") {
+	if slices.Contains(spec.Write, models) {
 		t.Fatal("a read-only volume is among the paths the sandbox may write")
 	}
 	if slices.Contains(spec.Devices, "/dev/shm") {
 		t.Fatal("/dev/shm is writable, which is one directory for every sandbox")
+	}
+}
+
+// TestARuleOfAVolumeIsForItsFolderAndNotForThePathItIsMountedAt holds the
+// rules to paths the daemon made. The launcher opens each path of its rules
+// as root, before it becomes the sandbox's user, and the kernel follows
+// every link on the way. The path a volume is mounted at is the client's,
+// and it can lead through a folder that a sandbox owns, such as one that a
+// sandbox made in a volume that it shares: that sandbox can put a link of
+// its own in the place of the volume's link, and a rule for the path would
+// then be a rule for wherever its link leads, / as well. The rule for the
+// volume's folder holds the same files, as the kernel looks at the file a
+// path reaches and not at the path.
+func TestARuleOfAVolumeIsForItsFolderAndNotForThePathItIsMountedAt(t *testing.T) {
+	b := box()
+	b.Mounts = []engine.Mount{{Volume: "in", Path: "/mnt/n/sub/in"}, {Volume: "ro", Path: "/mnt/n/sub/ro", ReadOnly: true}}
+	for name, spec := range map[string]guest.ConfineSpec{
+		"a command": b.confine(nil, false), "the first command": b.confine(nil, true), "a port bridge": b.confineBridge(nil),
+	} {
+		for _, rules := range [][]string{spec.Read, spec.Write} {
+			for _, p := range rules {
+				if p == "/mnt/n/sub/in" || p == "/mnt/n/sub/ro" || strings.HasPrefix(p, "/mnt/n/") {
+					t.Errorf("%s has a rule for %s, the path a client mounts a volume at", name, p)
+				}
+			}
+		}
+		if !slices.Contains(spec.Write, "/var/lib/boxfork/process/volumes/in") || !slices.Contains(spec.Read, "/var/lib/boxfork/process/volumes/ro") {
+			t.Errorf("%s has no rule for the folders of its volumes: it may read %v and write %v", name, spec.Read, spec.Write)
+		}
+	}
+	// What a client is told it may write is still where it mounted them.
+	if got := b.outsideFolder(guest.EncodeFSSpec(guest.FSSpec{Op: "write", Path: "/etc/x"})); !strings.Contains(got, "/mnt/n/sub/in") {
+		t.Errorf("a refused write does not name the path the volume is mounted at: %s", got)
+	}
+	if got := b.outsideFolder(guest.EncodeFSSpec(guest.FSSpec{Op: "write", Path: "/mnt/n/sub/in/x"})); got != "" {
+		t.Errorf("a write in a writable volume is refused: %s", got)
 	}
 }
 
