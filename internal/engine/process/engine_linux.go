@@ -116,7 +116,16 @@ func New(cfg Config) (Mode, error) {
 	for _, b := range saved {
 		e.boxes[b.ID] = b
 		if b.alive() {
-			cfg.Log.Info("found a sandbox of an earlier daemon still running", "sandbox", b.Name, "user", b.UID, "pid", b.PID)
+			cfg.Log.Info("found a sandbox of an earlier daemon still running", "sandbox", b.Name, "user", b.UID, "pid", b.PID, "paused", b.Paused)
+			if !b.Paused {
+				// A daemon that was killed between the stop and the continue of
+				// a snapshot left the sandbox's processes stopped, and nothing
+				// else would ever continue them. The record says whether the
+				// user paused the sandbox; one that was not paused carries on.
+				if _, err := signalUser(b.UID, syscall.SIGCONT); err != nil {
+					cfg.Log.Warn("could not let a sandbox of an earlier daemon carry on", "sandbox", b.Name, "error", err)
+				}
+			}
 			continue
 		}
 		// Its first process is gone. The record is kept until the daemon

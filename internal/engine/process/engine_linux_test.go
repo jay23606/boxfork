@@ -483,6 +483,67 @@ func TestASandboxWithItsNetworkOffNeedsAKernelThatGovernsPorts(t *testing.T) {
 	}
 }
 
+// TestADaemonKilledInTheMiddleOfASnapshotLeavesNoSandboxStopped is the
+// state a daemon leaves when it is killed between the stop and the continue
+// of a snapshot: the sandbox's processes stopped, and its record not
+// paused. The next daemon lets it carry on, and keeps a sandbox the user
+// paused as it was.
+func TestADaemonKilledInTheMiddleOfASnapshotLeavesNoSandboxStopped(t *testing.T) {
+	needsThisKernel(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+
+	first := engineAt(t, dir)
+	saving := createSandbox(t, first, "boxfork-sbx_saving")
+	startSandbox(t, first, saving)
+	paused := createSandbox(t, first, "boxfork-sbx_paused")
+	startSandbox(t, first, paused)
+	if err := first.Pause(ctx, paused); err != nil {
+		t.Fatalf("pausing a sandbox: %v", err)
+	}
+	s, p := boxOf(t, first, saving), boxOf(t, first, paused)
+	// What Commit does before it copies the folder, and then the daemon is
+	// gone before it could do the rest.
+	if _, err := signalUser(s.UID, syscall.SIGSTOP); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the first process of the sandbox being saved to stop", func() bool { return procState(s.PID) == "T" })
+	first.Close()
+
+	second := engineAt(t, dir)
+	waitFor(t, "the restarted daemon to let the sandbox it was saving carry on", func() bool { return procState(s.PID) != "T" })
+	if c, err := second.Inspect(ctx, saving); err != nil || !c.Running || c.Paused {
+		t.Errorf("the sandbox that was being saved is reported as running=%v paused=%v (%v)", c.Running, c.Paused, err)
+	}
+	if got := execLine(t, second, saving, guest.Path, "version"); got != guest.Version {
+		t.Errorf("a command in the sandbox that was being saved answered %q", got)
+	}
+	if got := procState(p.PID); got != "T" {
+		t.Errorf("the restarted daemon let a sandbox the user paused carry on: its first process is %q", got)
+	}
+	if c, err := second.Inspect(ctx, paused); err != nil || !c.Running || !c.Paused {
+		t.Errorf("the sandbox the user paused is reported as running=%v paused=%v (%v)", c.Running, c.Paused, err)
+	}
+}
+
+// procState is the letter /proc gives a process's state: "T" for one that
+// is stopped, "" for one that is gone.
+func procState(pid int) string {
+	stat, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		return ""
+	}
+	end := strings.LastIndex(string(stat), ")")
+	if end < 0 {
+		return ""
+	}
+	f := strings.Fields(string(stat[end+1:]))
+	if len(f) == 0 {
+		return ""
+	}
+	return f[0]
+}
+
 // TestASecondSandboxOfOneNameIsRefusedAndTheEngineAnswersOn is a create
 // refused because the name is taken. The refusal must leave the engine as
 // it was: every other call of it takes the same lock.
