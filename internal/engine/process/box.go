@@ -95,8 +95,9 @@ type Box struct {
 	// and MaxFiles the most open files one of its processes may have.
 	MaxProcs int `json:"max_procs,omitempty"`
 	MaxFiles int `json:"max_files,omitempty"`
-	// GPUs are the GPUs the sandbox was told to use. Nothing holds it to
-	// them: the GPUs of the machine are shared.
+	// GPUs are the UUIDs of the GPUs the sandbox was given. Landlock lets
+	// it open their device files and the file of no other GPU; see
+	// gpuFiles.
 	GPUs []string `json:"gpus,omitempty"`
 	// mu guards the fields below, which change while the daemon runs: PID,
 	// Started, Paused, ExitCode, frozen and procs. Everything above them is

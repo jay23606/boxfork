@@ -16,8 +16,10 @@
 # and no other; a snapshot, a fork and a reset work; the daemon is killed
 # and started again and the sandbox is still there and answers; a shared
 # volume keeps each sandbox's files from the other; a volume is not
-# mounted in a folder that a sandbox owns; and nothing is left at the end,
-# neither a folder nor a user.
+# mounted in a folder that a sandbox owns; no sandbox gets the user or the
+# group of an account of the machine; where the machine has an NVIDIA GPU,
+# a sandbox given the GPU uses it and a sandbox given none cannot open its
+# device file; and nothing is left at the end, neither a folder nor a user.
 #
 #   CONFINED=/tmp/confined BOXFORK=/tmp/boxfork sh process.sh
 #
@@ -972,6 +974,57 @@ has "and the secret was on none of them, nor in any environment the other sandbo
 lacks "and on no command line of any other process" "$watched" "where "
 bx kill "$sec" >/dev/null 2>&1
 
+echo "== 13. a sandbox uses the GPU it was given, and only that one"
+# A program uses an NVIDIA GPU through device files, which every user may
+# open in a container that a cloud rents. Landlock lets a sandbox open the
+# control files of the driver and the file of each GPU it was given, and a
+# sandbox given no GPU none of them, not even to read. The section runs
+# only where the daemon found a GPU; elsewhere it says so and proves
+# nothing about GPUs.
+# gpu_of <sandbox>: the UUID of the GPU the daemon gave the sandbox
+gpu_of() { bx gpus --json | $PY -c 'import json, sys; print(",".join(g["uuid"] for g in json.load(sys.stdin) if g.get("sandbox_id") == sys.argv[1]))' "$1"; }
+# minor_of <uuid>: the number of the GPU's device file, as the driver says
+minor_of() {
+	for f in /proc/driver/nvidia/gpus/*/information; do
+		grep -q "^GPU UUID:[[:space:]]*$1[[:space:]]*\$" "$f" 2>/dev/null && sed -n 's/^Device Minor:[[:space:]]*//p' "$f"
+	done
+}
+NOGPU=""
+if [ "$(printf '%s' "$info" | number gpus)" -ge 1 ] 2>/dev/null; then
+	g="$(bx create --gpu 1 --timeout 30m)"
+	check "a sandbox with a GPU was made ($g)" [ -n "$g" ]
+	uuid="$(gpu_of "$g")"
+	minor="$(minor_of "$uuid")"
+	check "the driver names the device file of its GPU $uuid (/dev/nvidia$minor)" test -e "/dev/nvidia${minor:-none}"
+	same "it is told the GPU is its own, for CUDA" "$(bx exec "$g" 'echo "$CUDA_VISIBLE_DEVICES"')" "$uuid"
+	same "and for the tools of NVIDIA" "$(bx exec "$g" 'echo "$NVIDIA_VISIBLE_DEVICES"')" "$uuid"
+	has "it opens the device file of its GPU to read and write" "$(bx exec "$g" -- "$CONFINED" open "/dev/nvidia$minor" write)" "allowed"
+	has "and the control file of the driver" "$(bx exec "$g" -- "$CONFINED" open /dev/nvidiactl write)" "allowed"
+	same "nvidia-smi in it shows that GPU" "$(bx exec "$g" -- nvidia-smi --query-gpu=uuid --format=csv,noheader 2>&1)" "$uuid"
+	if bx exec "$g" -- python3 -c 'import torch' >/dev/null 2>&1; then
+		same "PyTorch in it finds one GPU and computes on it" \
+			"$(bx exec "$g" -- python3 -c 'import torch; print(torch.cuda.device_count(), (torch.ones(4, device="cuda") * 2).sum().item())' 2>&1 | tail -n 1)" "1 8.0"
+	else
+		echo "SKIP  PyTorch is not in this container, so no call of CUDA ran"
+	fi
+	# The first sandbox was given no GPU.
+	same "a sandbox given no GPU is told it has none, for CUDA" "$(bx exec "$a" 'echo "[$CUDA_VISIBLE_DEVICES]"')" "[]"
+	same "and for the tools of NVIDIA" "$(bx exec "$a" 'echo "$NVIDIA_VISIBLE_DEVICES"')" "void"
+	has "it is refused the device file of the GPU, to read and write" "$(bx exec "$a" -- "$CONFINED" open "/dev/nvidia$minor" write)" "permission denied"
+	has "and to read" "$(bx exec "$a" -- "$CONFINED" open "/dev/nvidia$minor" read)" "permission denied"
+	has "and the control file of the driver" "$(bx exec "$a" -- "$CONFINED" open /dev/nvidiactl read)" "permission denied"
+	lacks "nvidia-smi in it shows no GPU" "$(bx exec "$a" -- nvidia-smi --query-gpu=uuid --format=csv,noheader 2>&1)" "$uuid"
+	# The file of another GPU of this container, where it has one.
+	for f in /dev/nvidia[0-9]*; do
+		[ -e "$f" ] && [ "$f" != "/dev/nvidia$minor" ] || continue
+		has "the sandbox with a GPU is refused the device file of another GPU, $f" "$(bx exec "$g" -- "$CONFINED" open "$f" read)" "permission denied"
+	done
+	bx kill "$g" >/dev/null 2>&1
+else
+	NOGPU="skipped: no GPU. The daemon found no NVIDIA GPU here, so section 13 did not run and this run proves nothing about GPUs"
+	echo "SKIP  $NOGPU"
+fi
+
 echo "== end"
 for id in $a $b; do bx kill "$id" >/dev/null 2>&1; done
 check "the snapshot can be removed once no sandbox came from it" until_true 600 bx rmsnapshot "$snap"
@@ -989,4 +1042,5 @@ if [ "$FAILS" != 0 ]; then
 fi
 rm -rf "$T"
 echo "== done, $FAILS failed"
+[ -z "$NOGPU" ] || echo "== $NOGPU"
 [ "$FAILS" = 0 ] || exit 1

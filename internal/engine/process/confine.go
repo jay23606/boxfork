@@ -25,6 +25,10 @@ const (
 	// EnvPortMin and EnvPortMax are the whole range, both ends included.
 	EnvPortMin = "BOXFORK_PORT_MIN"
 	EnvPortMax = "BOXFORK_PORT_MAX"
+	// EnvCUDADevices and EnvNVIDIADevices name the GPUs the sandbox was
+	// given, by UUID.
+	EnvCUDADevices   = "CUDA_VISIBLE_DEVICES"
+	EnvNVIDIADevices = "NVIDIA_VISIBLE_DEVICES"
 )
 
 // defaultPath is what a sandbox gets when nothing named a search path. The
@@ -32,43 +36,71 @@ const (
 const defaultPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 // readPaths is what a sandbox may read and run: the whole machine but the
-// way to the engine's own folder, root. The programs of a sandbox are the
-// programs of the container the daemon runs in, so there is nothing to copy
-// and nothing to mount. Not one path of it may be written, except what
-// writePaths names.
+// paths of hidden and the way to them. Those are the engine's own folder
+// and the NVIDIA device files of the machine; see readable. The programs
+// of a sandbox are the programs of the container the daemon runs in, so
+// there is nothing to copy and nothing to mount. Not one path of it may be
+// written, except what writePaths names.
 //
-// At each directory on the way from / to root, every entry is given but
-// the one that leads on to root, and inside root nothing is: a sandbox
-// reaches its own folder and its volumes through rules of their own (see
-// confine). So Landlock is a second wall between sandboxes, beside the
-// user each one runs as: a folder that its owner opened to everyone is
-// still not readable by another sandbox, and neither is a volume that a
-// sandbox did not mount.
+// At each directory on the way from / to a hidden path, every entry is
+// given but the ones that lead on to a hidden path, and a hidden path
+// itself is not: a sandbox reaches its own folder, its volumes and the
+// files of its GPUs through rules of their own (see confine). So Landlock
+// is a second wall between sandboxes, beside the user each one runs as: a
+// folder that its owner opened to everyone is still not readable by
+// another sandbox, and neither is a volume that a sandbox did not mount,
+// nor a GPU that it was not given.
 //
-// A link among those entries is left out, so that a link that leads into
-// root opens no way there; the place a link leads to is readable where an
-// entry of its own gives it. What is made in one of those directories after
-// a process of the sandbox started is not readable by that process, and is
-// by the next one. A directory on the way, / among them, cannot be listed.
-func readPaths(root string, list func(dir string) ([]os.DirEntry, error)) ([]string, error) {
-	rel, err := filepath.Rel("/", filepath.Clean(root))
-	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
-		return nil, fmt.Errorf("the folder of the engine, %q, is no path below /", root)
+// A link among those entries is left out, so that a link that leads to a
+// hidden path opens no way there; the place a link leads to is readable
+// where an entry of its own gives it. What is made in one of those
+// directories after a process of the sandbox started is not readable by
+// that process, and is by the next one. A directory on the way, / among
+// them, cannot be listed.
+func readPaths(hidden []string, list func(dir string) ([]os.DirEntry, error)) ([]string, error) {
+	for _, h := range hidden {
+		if !filepath.IsAbs(h) || filepath.Clean(h) == "/" {
+			return nil, fmt.Errorf("%q is no path below / that a sandbox can be kept from", h)
+		}
+	}
+	// leadsTo reports whether p is a hidden path, or a directory on the way
+	// to one.
+	leadsTo := func(p string) (hiddenPath, onTheWay bool) {
+		for _, h := range hidden {
+			h = filepath.Clean(h)
+			hiddenPath = hiddenPath || h == p
+			onTheWay = onTheWay || strings.HasPrefix(h, p+"/")
+		}
+		return hiddenPath, onTheWay
 	}
 	var out []string
-	dir := "/"
-	for _, step := range strings.Split(rel, "/") {
+	var walk func(dir string) error
+	walk = func(dir string) error {
 		entries, err := list(dir)
 		if err != nil {
-			return nil, err
+			return err
 		}
+		var next []string
 		for _, e := range entries {
-			if e.Name() == step || e.Type()&os.ModeSymlink != 0 {
-				continue
+			p := filepath.Join(dir, e.Name())
+			hiddenPath, onTheWay := leadsTo(p)
+			switch {
+			case hiddenPath || e.Type()&os.ModeSymlink != 0:
+			case onTheWay:
+				next = append(next, p)
+			default:
+				out = append(out, p)
 			}
-			out = append(out, filepath.Join(dir, e.Name()))
 		}
-		dir = filepath.Join(dir, step)
+		for _, p := range next {
+			if err := walk(p); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := walk("/"); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -164,6 +196,19 @@ func (b *Box) baseEnv() []string {
 	env[EnvPortMax] = strconv.Itoa(b.PortHi)
 	env["HOME"] = b.Dir
 	env["TMPDIR"] = b.tmpDir()
+	// The GPUs that are the sandbox's own, as the daemon gave them, and not
+	// what the container the daemon runs in names: that container's list
+	// holds every GPU it has. CUDA uses the GPUs that CUDA_VISIBLE_DEVICES
+	// names, by UUID, and none where it is empty; NVIDIA_VISIBLE_DEVICES
+	// says the same in the words of the NVIDIA Container Toolkit, where
+	// "void" is no GPU. Landlock lets the sandbox open no other GPU in any
+	// case.
+	visible := strings.Join(b.GPUs, ",")
+	env[EnvCUDADevices] = visible
+	if visible == "" {
+		visible = "void"
+	}
+	env[EnvNVIDIADevices] = visible
 	out := make([]string, 0, len(env))
 	for k, v := range env {
 		out = append(out, k+"="+v)
@@ -198,12 +243,17 @@ func (b *Box) engineRoot() root { return root(filepath.Dir(filepath.Dir(b.Dir)))
 // as Landlock looks at the file a path leads to and not at the path.
 func (b *Box) volumeFolder(m engine.Mount) string { return b.engineRoot().volumePath(m.Volume) }
 
-// readable is what this sandbox may read: readPaths of the engine's folder,
-// and its folder and the folder of every volume it mounts, read-only ones
-// included. Where the machine cannot be listed, the sandbox reads its own
-// folder and nothing else: no program of it would run, which says so.
+// readable is what this sandbox may read: readPaths of the engine's folder
+// and of the NVIDIA device files, and its folder and the folder of every
+// volume it mounts, read-only ones included. Where the machine cannot be
+// listed, the sandbox reads its own folder and nothing else: no program of
+// it would run, which says so.
 func (b *Box) readable() []string {
-	out, err := readPaths(string(b.engineRoot()), os.ReadDir)
+	gpus, err := machineGPUFiles.all()
+	var out []string
+	if err == nil {
+		out, err = readPaths(append([]string{string(b.engineRoot())}, gpus...), os.ReadDir)
+	}
 	if err != nil {
 		out = nil
 	}
@@ -228,6 +278,19 @@ func (b *Box) writable() []string {
 	return out
 }
 
+// devices are the device files this sandbox may read, write and send an
+// ioctl to: devicePaths, and where it was given GPUs, the files of those
+// GPUs and the control files of the driver; see gpuFiles. Where the files
+// of its GPUs cannot be found now, it gets none of them: a sandbox gets no
+// GPU that the daemon cannot name by its file.
+func (b *Box) devices() []string {
+	gpus, err := machineGPUFiles.of(b.GPUs)
+	if err != nil || len(gpus) == 0 {
+		return devicePaths
+	}
+	return append(slices.Clip(devicePaths), gpus...)
+}
+
 // writePaths are the paths where writable says a sandbox may write, as its
 // programs and its client see them: its own folder and the paths it
 // mounts its writable volumes at. They are for what a client is told, and
@@ -247,7 +310,7 @@ func (b *Box) writePaths() []string {
 func (b *Box) confine(env []string, first bool) guest.ConfineSpec {
 	spec := guest.ConfineSpec{
 		UID: b.UID, GID: b.GID, Dir: b.Dir,
-		Read: b.readable(), Write: b.writable(), Devices: devicePaths,
+		Read: b.readable(), Write: b.writable(), Devices: b.devices(),
 		// Its own ports and no others: a server of this sandbox cannot take
 		// a port of the next one, and the port a bridge reaches is this
 		// sandbox's own.

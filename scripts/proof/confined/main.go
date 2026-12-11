@@ -14,6 +14,9 @@
 //	confined ptrace            tracing another process
 //	confined iouring           io_uring, a wide way into the kernel
 //	confined write <path>      writing a file
+//	confined open <path> <read|write>
+//	                           opening a file that is there, to read or to
+//	                           read and write, and closing it again
 //	confined bind <port>       listening on a TCP port, as net.Listen does
 //	confined connect <port>    connecting to a TCP port, as net.Dial does
 //	confined rawbind <port>    the bind call itself, on a socket of plain TCP
@@ -44,7 +47,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: confined ptrace | iouring | write <path> | bind|connect|rawbind|rawconnect|fastopen|udp <port> | socket <family> <type> <protocol> | socketpair <family> | clone <flag> | clone3 | spawn | anyport | ports")
+		fmt.Fprintln(os.Stderr, "usage: confined ptrace | iouring | write <path> | open <path> <read|write> | bind|connect|rawbind|rawconnect|fastopen|udp <port> | socket <family> <type> <protocol> | socketpair <family> | clone <flag> | clone3 | spawn | anyport | ports")
 		os.Exit(2)
 	}
 	args := os.Args[2:]
@@ -59,6 +62,12 @@ func main() {
 			os.Exit(2)
 		}
 		say("write "+args[0], write(args[0]))
+	case "open":
+		if len(args) != 2 || (args[1] != "read" && args[1] != "write") {
+			fmt.Fprintln(os.Stderr, "usage: confined open <path> <read|write>")
+			os.Exit(2)
+		}
+		say("open "+args[0]+" "+args[1], open(args[0], args[1] == "write"))
 	case "bind":
 		say("bind "+args[0], bindPort(port(args)))
 	case "connect":
@@ -171,6 +180,21 @@ func write(path string) error {
 		werr = cerr
 	}
 	return werr
+}
+
+// open opens a file that is there and closes it, and writes nothing to it:
+// a device file answers what it was asked, and the proof asks a GPU's
+// whether a sandbox may open it at all.
+func open(path string, write bool) error {
+	flag := os.O_RDONLY
+	if write {
+		flag = os.O_RDWR
+	}
+	f, err := os.OpenFile(path, flag, 0)
+	if err != nil {
+		return err
+	}
+	return f.Close()
 }
 
 // ownPorts says the first port of the sandbox's own range it can listen

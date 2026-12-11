@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"boxfork/internal/engine"
+	"boxfork/internal/gpu"
 	"boxfork/internal/guest"
 	"boxfork/internal/guestbin"
 	"boxfork/internal/kerneltest"
@@ -361,6 +362,92 @@ func TestNoSandboxRunsAsAnAccountOfTheMachine(t *testing.T) {
 	startSandbox(t, e, id)
 	if got := execLine(t, e, id, "/usr/bin/id", "-un"); got != b.User {
 		t.Errorf("a program in the sandbox is told it is %q, want the sandbox's own %q", got, b.User)
+	}
+}
+
+// TestASandboxOpensTheDeviceFileOfItsGPUAndNoOther is the kernel holding a
+// sandbox to the GPUs it was given. A character device cannot be made in
+// the container these tests run in, so the device files are plain files
+// that every user may write, in a stand-in /dev that the engine reads in
+// place of the machine's, as a rented container's NVIDIA files are open to
+// every user: only Landlock keeps a sandbox from them. A sandbox given a
+// GPU opens its file and the control file to read and write; a sandbox
+// given none opens neither, not even to read; and neither opens the file
+// of a GPU it was not given. A GPU whose file is not there is refused.
+func TestASandboxOpensTheDeviceFileOfItsGPUAndNoOther(t *testing.T) {
+	e := newEngine(t)
+	top := t.TempDir()
+	dev := filepath.Join(top, "dev")
+	proc := filepath.Join(top, "proc", "driver", "nvidia")
+	for minor, uuid := range []string{gpuA, gpuB, gpuC} {
+		write(t, filepath.Join(proc, "gpus", fmt.Sprintf("0000:0%d:00.0", minor+1), "information"), fmt.Sprintf("GPU UUID: \t %s\nDevice Minor: \t %d\n", uuid, minor))
+	}
+	for _, name := range []string{"nvidiactl", "nvidia-uvm", "nvidia0", "nvidia1", "other"} {
+		write(t, filepath.Join(dev, name), "")
+		if err := os.Chmod(filepath.Join(dev, name), 0o666); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The way to it is open to every user, as /dev is.
+	for _, dir := range []string{filepath.Dir(top), top, dev} {
+		if err := os.Chmod(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	was := machineGPUFiles
+	machineGPUFiles = gpuFiles{dev: dev, proc: proc}
+	t.Cleanup(func() { machineGPUFiles = was })
+
+	withGPU := func(uuids ...string) func(*engine.CreateSpec) {
+		return func(spec *engine.CreateSpec) {
+			spec.GPU = &engine.GPURequest{Driver: "nvidia", DeviceIDs: uuids}
+		}
+	}
+	given := createSandbox(t, e, "boxfork-sbx_gpu", withGPU(gpuA))
+	none := createSandbox(t, e, "boxfork-sbx_nogpu")
+	startSandbox(t, e, given)
+	startSandbox(t, e, none)
+
+	// open says what a shell in a sandbox is told when it opens a file to
+	// read (<) or to read and write (<>).
+	open := func(id, how, file string) string {
+		return execLine(t, e, id, "/bin/sh", "-c", `( eval "exec 3$1\"\$2\"" ) 2>&1 && echo opened`, "sh", how, filepath.Join(dev, file))
+	}
+	for _, c := range []struct {
+		who, id, how, file string
+		opens              bool
+	}{
+		{"the sandbox given the GPU", given, "<>", "nvidia0", true},
+		{"the sandbox given the GPU", given, "<>", "nvidiactl", true},
+		{"the sandbox given the GPU", given, "<>", "nvidia-uvm", true},
+		{"the sandbox given the GPU", given, "<", "nvidia1", false},
+		{"the sandbox given the GPU", given, "<>", "nvidia1", false},
+		{"the sandbox given no GPU", none, "<>", "nvidia0", false},
+		{"the sandbox given no GPU", none, "<", "nvidia0", false},
+		{"the sandbox given no GPU", none, "<", "nvidiactl", false},
+		{"the sandbox given no GPU", none, "<>", "nvidiactl", false},
+		{"the sandbox given no GPU", none, "<", "other", true},
+	} {
+		got := open(c.id, c.how, c.file)
+		switch {
+		case c.opens && got != "opened":
+			t.Errorf("%s cannot open %s with %s: %q", c.who, c.file, c.how, got)
+		case !c.opens && !strings.Contains(got, "Permission denied"):
+			t.Errorf("%s opens %s with %s, or is refused for another reason: %q", c.who, c.file, c.how, got)
+		}
+	}
+	if got := execLine(t, e, given, "/bin/sh", "-c", `echo "$CUDA_VISIBLE_DEVICES $NVIDIA_VISIBLE_DEVICES"`); got != gpuA+" "+gpuA {
+		t.Errorf("the sandbox given the GPU is told %q of its GPUs", got)
+	}
+
+	before := len(sandboxIDs(e))
+	_, err := e.Create(context.Background(), engine.CreateSpec{Name: "boxfork-sbx_nofile", Image: theImage, GPU: &engine.GPURequest{Driver: "nvidia", DeviceIDs: []string{gpuC}}})
+	var noGPU *gpu.ErrUnavailable
+	if !errors.As(err, &noGPU) || !strings.Contains(err.Error(), filepath.Join(dev, "nvidia2")) {
+		t.Errorf("a sandbox was asked for a GPU whose device file is not there, and the answer was %v, not a refusal of the GPU that names the file", err)
+	}
+	if after := len(sandboxIDs(e)); after != before {
+		t.Errorf("the refused create left a sandbox: %d before, %d after", before, after)
 	}
 }
 

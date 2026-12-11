@@ -13,20 +13,23 @@ import (
 // and lets the settings it can meet through.
 func TestTheProcessIsolationModeRefusesWhatItCannotMeet(t *testing.T) {
 	for _, c := range []struct {
-		what      string
-		set       map[string]bool
-		meta, gpu string
-		pids      int64
-		says      string
+		what              string
+		set               map[string]bool
+		meta, gpu, driver string
+		pids              int64
+		says              string
 	}{
-		{"another container engine", map[string]bool{"docker-host": true}, metaOff, sandbox.GPUCheckOff, 64, "--docker-host"},
-		{"name servers of its own", map[string]bool{"dns": true}, metaOff, sandbox.GPUCheckOff, 64, "--dns"},
-		{"an image to start from", map[string]bool{"default-image": true}, metaOff, sandbox.GPUCheckOff, 64, "--default-image"},
-		{"the metadata service kept away", nil, metaRequire, sandbox.GPUCheckOff, 64, "--block-metadata require"},
-		{"the GPUs checked", nil, metaOff, sandbox.GPUCheckRequire, 64, "--gpu-check require"},
-		{"no processes at all", nil, metaOff, sandbox.GPUCheckOff, 0, "--pids-limit"},
+		{"another container engine", map[string]bool{"docker-host": true}, metaOff, sandbox.GPUCheckOff, "nvidia", 64, "--docker-host"},
+		{"name servers of its own", map[string]bool{"dns": true}, metaOff, sandbox.GPUCheckOff, "nvidia", 64, "--dns"},
+		{"an image to start from", map[string]bool{"default-image": true}, metaOff, sandbox.GPUCheckOff, "nvidia", 64, "--default-image"},
+		{"the metadata service kept away", nil, metaRequire, sandbox.GPUCheckOff, "nvidia", 64, "--block-metadata require"},
+		{"the GPUs checked", nil, metaOff, sandbox.GPUCheckRequire, "nvidia", 64, "--gpu-check require"},
+		// A device of CDI is put in a container, and this mode makes none;
+		// its GPUs are named by UUID and given by their device files.
+		{"the GPUs given by CDI", map[string]bool{"gpu-driver": true}, metaOff, sandbox.GPUCheckOff, "cdi", 64, "--gpu-driver cdi"},
+		{"no processes at all", nil, metaOff, sandbox.GPUCheckOff, "nvidia", 0, "--pids-limit"},
 	} {
-		err := processFlags(c.set, c.meta, c.gpu, c.pids)
+		err := processFlags(c.set, c.meta, c.gpu, c.driver, c.pids)
 		if err == nil {
 			t.Errorf("%s was accepted with --isolation process", c.what)
 			continue
@@ -37,7 +40,7 @@ func TestTheProcessIsolationModeRefusesWhatItCannotMeet(t *testing.T) {
 	}
 	for _, meta := range []string{metaOff, metaAuto} {
 		for _, gpu := range []string{sandbox.GPUCheckOff, sandbox.GPUCheckAuto} {
-			if err := processFlags(map[string]bool{"isolation": true, "listen": true}, meta, gpu, 4096); err != nil {
+			if err := processFlags(map[string]bool{"isolation": true, "listen": true}, meta, gpu, "nvidia", 4096); err != nil {
 				t.Errorf("--block-metadata %s and --gpu-check %s were refused: %v", meta, gpu, err)
 			}
 		}

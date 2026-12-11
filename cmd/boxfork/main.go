@@ -205,7 +205,7 @@ func serve(args []string) error {
 		// boxfork cannot make one.
 		set := map[string]bool{}
 		fl.Visit(func(f *flag.Flag) { set[f.Name] = true })
-		if err := processFlags(set, *blockMetadata, *gpuCheck, *pidsLimit); err != nil {
+		if err := processFlags(set, *blockMetadata, *gpuCheck, *gpuDriver, *pidsLimit); err != nil {
 			return err
 		}
 		// A sandbox of this mode has no image: it runs the programs of this
@@ -213,8 +213,11 @@ func serve(args []string) error {
 		// request may give.
 		imageRef = sandbox.ProcessImage
 		if !set["gpu-check"] {
-			// Nothing can be checked: the GPUs of the machine are shared
-			// and a sandbox sees all of them whatever it was given.
+			// The engine checks the GPUs itself: it refuses a GPU whose
+			// device file it cannot find, and Landlock, not what a sandbox
+			// sees, keeps the sandbox to its own. Asked from inside, a
+			// sandbox without nvidia-smi has no way to look, as it may not
+			// list /dev.
 			*gpuCheck = sandbox.GPUCheckOff
 		}
 		root := filepath.Join(*dataDir, "process")
