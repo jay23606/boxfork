@@ -27,6 +27,9 @@ To upgrade a machine, run the install command again. [docs/self-hosting.md](docs
 
   The proof script puts accounts there to measure it, and stops at its start where a sandbox cannot run its probe.
   In the Pod with two NVIDIA A40, the sandboxes of this build ran as users from 40000 up.
+- A command whose input the helper takes during a pause, a resume or a snapshot no longer fails with "the sandbox's helper stopped taking what it was sent".
+  This occurred when the daemon wrote its state file for longer than 10 seconds at that moment, for example on a slow disk.
+  The daemon waited for that write to know whether the sandbox was frozen, and then ended the connection although the helper had taken the input.
 
 ## 0.4.0 - 11 December 2026
 

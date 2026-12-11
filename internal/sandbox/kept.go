@@ -209,16 +209,23 @@ func (k *cmdConn) frozen() bool { return k.held != nil && k.held() }
 
 // watch calls f once the stall time has passed outside a freeze of the
 // sandbox, unless stop is called first. stop waits for an f under way.
+//
+// Whether the sandbox is frozen is asked before the watch's own lock is
+// taken. The manager answers under its lock, which it holds while it writes
+// its state file, and that can take longer than the stall time. A write
+// that ends meanwhile was taken by the helper, and stop must be able to say
+// so before the answer comes.
 func (k *cmdConn) watch(f func()) (stop func()) {
 	var mu sync.Mutex
 	var t *time.Timer
 	stopped := false
 	fire := func() {
+		frozen := k.frozen()
 		mu.Lock()
 		defer mu.Unlock()
 		switch {
 		case stopped:
-		case k.frozen():
+		case frozen:
 			t.Reset(k.stall)
 		default:
 			f()
