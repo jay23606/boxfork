@@ -483,6 +483,38 @@ func TestASandboxWithItsNetworkOffNeedsAKernelThatGovernsPorts(t *testing.T) {
 	}
 }
 
+// TestASecondSandboxOfOneNameIsRefusedAndTheEngineAnswersOn is a create
+// refused because the name is taken. The refusal must leave the engine as
+// it was: every other call of it takes the same lock.
+func TestASecondSandboxOfOneNameIsRefusedAndTheEngineAnswersOn(t *testing.T) {
+	e := newEngine(t)
+	ctx := context.Background()
+	first := createSandbox(t, e, "boxfork-sbx_twice")
+	if _, err := e.Create(ctx, engine.CreateSpec{Name: "boxfork-sbx_twice", Image: theImage}); err == nil {
+		t.Fatal("a second sandbox was made under a name a sandbox already has")
+	}
+	answered := make(chan error, 1)
+	go func() {
+		_, err := e.List(ctx, "boxfork=1")
+		if err == nil {
+			_, err = e.Inspect(ctx, first)
+		}
+		answered <- err
+	}()
+	select {
+	case err := <-answered:
+		if err != nil {
+			t.Fatalf("the engine answered with an error after the refusal: %v", err)
+		}
+	case <-time.After(answerWait):
+		// The lock the refusal kept is let go here, so that the rest of the
+		// run, and the removal of the sandbox after it, is not held up too.
+		t.Errorf("the engine answered nothing for %s after a create was refused for a name that is taken", answerWait)
+		e.mu.Unlock()
+		<-answered
+	}
+}
+
 // TestASandboxsEnvironmentIsOnNoCommandLine watches the command line of
 // every process of the machine while commands start in a sandbox whose
 // creator gave it a secret. The command line of a process is there for

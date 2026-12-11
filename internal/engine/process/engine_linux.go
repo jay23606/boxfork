@@ -287,6 +287,7 @@ func (e *Engine) Create(_ context.Context, spec engine.CreateSpec) (string, erro
 	e.mu.Lock()
 	for _, b := range e.boxes {
 		if b.Name == spec.Name {
+			e.mu.Unlock()
 			return "", fmt.Errorf("a sandbox named %q is already here", spec.Name)
 		}
 	}
