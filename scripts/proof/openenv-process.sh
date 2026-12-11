@@ -7,6 +7,10 @@
 # learning in a container rented from a cloud, which can make no container
 # of its own.
 #
+# The daemon takes the search paths of the image from its own environment
+# (PATH by default, PYTHONPATH by --pass-env) and gives them to every
+# sandbox, so the provider is given none of them.
+#
 # It checks what a trainer sees: several environments start at the same
 # time, each on a port of its own sandbox's range; reset and steps answer;
 # the daemon is killed and started again in the middle of the work, and the
@@ -51,7 +55,7 @@ until_true() { n="$1"; shift; k=0; while [ "$k" -lt "$n" ]; do "$@" >/dev/null 2
 # serve starts the daemon in the container and writes its pid, so that the
 # kill below is of the daemon and of nothing else.
 serve() {
-	docker exec -d "$NAME-daemon" sh -c "echo \$\$ >/daemon.pid; exec /boxfork serve --isolation process --listen 127.0.0.1:$PORT --data-dir /data --block-metadata off >>/daemon.log 2>&1"
+	docker exec -d "$NAME-daemon" sh -c "echo \$\$ >/daemon.pid; exec /boxfork serve --isolation process --listen 127.0.0.1:$PORT --data-dir /data --block-metadata off --pass-env PYTHONPATH >>/daemon.log 2>&1"
 	until_true 600 docker exec "$NAME-daemon" sh -c "test -f /data/api-key && /boxfork info >/dev/null"
 }
 value() { sed -n "s/^$1=//p" "$SHARED/out" | head -n 1; }
@@ -75,7 +79,6 @@ docker run -d $(runtime) --pids-limit 4096 --name "$NAME-client" --network "cont
 	-v "$SRC:/w:ro" -v "$SHARED:/shared" -e SHARED=/shared \
 	-e BOXFORK_URL="http://127.0.0.1:$PORT" -e BOXFORK_API_KEY="$KEY" \
 	-e PYTHONPATH=/w/integrations/openenv/src:/w/sdk/python/src \
-	-e OPENENV_PATH=/app/.venv/bin:/usr/local/bin:/usr/bin:/bin -e OPENENV_PYTHONPATH=/app/env:/app/src \
 	"$CLIENT" python3 -u /w/scripts/proof/openenv_process.py "$COUNT" "$EPISODES" >/dev/null
 client_runs() { [ "$(docker inspect -f '{{.State.Running}}' "$NAME-client" 2>/dev/null)" = true ]; }
 until [ -f "$SHARED/restart-now" ] || ! client_runs; do sleep 0.2; done

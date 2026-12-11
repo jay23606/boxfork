@@ -36,6 +36,9 @@ type Config struct {
 	// and MaxFiles the most open files one of its processes may have.
 	MaxProcs int
 	MaxFiles int
+	// Inherit is what every sandbox takes from the daemon's own environment;
+	// see Inherited. A creator's own value of a name wins.
+	Inherit map[string]string
 	// Helper is the sandbox helper of this daemon. It is put on the machine
 	// when the engine starts, before any process of any sandbox, so that a
 	// daemon that was upgraded and found its sandboxes again starts their
@@ -359,7 +362,7 @@ func (e *Engine) Create(_ context.Context, spec engine.CreateSpec) (string, erro
 	b := &Box{
 		ID: newID(), Name: spec.Name, Image: spec.Image, Labels: spec.Labels,
 		UID: uid, GID: uid, User: userName(uid), PortLo: lo, PortHi: hi,
-		Network: spec.Network != "none", Env: spec.Env, Mounts: spec.Mounts,
+		Network: spec.Network != "none", Env: withInherited(e.cfg.Inherit, spec.Env), Mounts: spec.Mounts,
 		MaxProcs: e.cfg.MaxProcs, MaxFiles: e.cfg.MaxFiles,
 	}
 	if spec.PidsLimit > 0 {

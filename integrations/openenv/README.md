@@ -224,21 +224,22 @@ The daemon refuses a port bridge to a port outside the range.
   So the provider asks the sandbox in one command for its port and for the directory of `TMPDIR`.
   The server writes its output in that directory.
   A sandbox that is a container is asked nothing: it keeps port 8000 and `/tmp`.
-- A sandbox of the mode gets the environment variables of the daemon's own list, and not the `ENV` of the image.
-  So give the server what the image puts in `PATH` and `PYTHONPATH`, with `env_vars`.
-  For the echo environment that is `PATH=/app/.venv/bin:/usr/local/bin:/usr/bin:/bin` and `PYTHONPATH=/app/env:/app/src`.
+- A sandbox of the mode gets `PATH`, `LD_LIBRARY_PATH` and the `NVIDIA_*` and `CUDA_*` variables of the daemon, which runs in the container of the image.
+  So the provider needs no `PATH` from you. Start the daemon with `--pass-env` for each other variable of the image that the server needs.
+  For the echo environment that is `--pass-env PYTHONPATH`.
 - [security.md](https://github.com/mvplab-ai/boxfork/blob/main/docs/security.md#the-process-isolation-mode) gives what the mode does not protect. Run only environments that you trust in it.
 
 [openenv-process.sh](https://github.com/mvplab-ai/boxfork/blob/main/scripts/proof/openenv-process.sh) measures this shape.
 It runs a daemon of the mode in a container of the image of the echo environment, with the default rights of Docker.
 It starts many environments at the same time through the provider, each on a port of the range of its own sandbox.
 It kills the daemon and starts it again in the middle of their work, and the environments step again.
-Three runs on one machine, kernel 7.1.8 on arm64:
+Three runs on one machine, kernel 7.1.8 on arm64.
+In the run of 16 environments the provider got no variable: the daemon gave `PATH`, and `PYTHONPATH` with `--pass-env`.
 
 | What | 8 environments, 3 episodes | 16 environments, 5 episodes | 8 environments, 2 episodes, the image as its own client |
 |---|---|---|---|
-| The start of one environment, all at the same time | 5.18 s, at most 5.20 s | 8.71 s, at most 10.61 s | 5.18 s, at most 5.22 s |
-| Steps each second, all environments together | 174.1 | 333.8 | 175.3 |
+| The start of one environment, all at the same time | 5.18 s, at most 5.20 s | 8.71 s, at most 9.67 s | 5.18 s, at most 5.22 s |
+| Steps each second, all environments together | 174.1 | 320.9 | 175.3 |
 | Steps before the restart of the daemon, and after it | 72 and 72 | 240 and 240 | 48 and 48 |
 | The environments that stepped on with their client after the restart | 8 of 8 | 16 of 16 | 8 of 8 |
 

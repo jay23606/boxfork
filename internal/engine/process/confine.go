@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -86,6 +87,56 @@ var devicePaths = []string{
 	"/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom",
 	"/dev/tty", "/dev/ptmx", "/dev/pts", "/dev/console",
 	"/proc",
+}
+
+// What a sandbox of this mode takes from the daemon's own environment. A
+// sandbox runs the programs of the container the daemon runs in, and in a
+// rented container, a container of GPUs above all, the image's environment
+// is what makes those programs work: PATH with a virtual environment or
+// conda in it, LD_LIBRARY_PATH, and the variables of the CUDA stack. The
+// rest of that environment is not given: it often holds a token of the
+// machine's owner, which must not reach a sandbox. --pass-env names more.
+var (
+	inheritedNames    = []string{"PATH", "LD_LIBRARY_PATH", "LANG", "LC_ALL", "TZ"}
+	inheritedPrefixes = []string{"NVIDIA_", "CUDA_"}
+)
+
+// Inherited is what a sandbox takes from environ, the daemon's own
+// environment: the names above, every name that begins with one of the
+// prefixes above, and the names of extra. A name environ does not have is
+// not given at all.
+func Inherited(environ, extra []string) map[string]string {
+	out := map[string]string{}
+	for _, e := range environ {
+		k, v, ok := strings.Cut(e, "=")
+		if !ok || k == "" {
+			continue
+		}
+		take := slices.Contains(inheritedNames, k) || slices.Contains(extra, k)
+		for _, p := range inheritedPrefixes {
+			take = take || strings.HasPrefix(k, p)
+		}
+		if take {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// withInherited is the environment a sandbox is made with: what it inherits,
+// and over it what its creator asked for, which wins.
+func withInherited(inherited, creator map[string]string) map[string]string {
+	if len(inherited) == 0 {
+		return creator
+	}
+	out := make(map[string]string, len(inherited)+len(creator))
+	for k, v := range inherited {
+		out[k] = v
+	}
+	for k, v := range creator {
+		out[k] = v
+	}
+	return out
 }
 
 // baseEnv is the environment of everything that runs in a sandbox, before

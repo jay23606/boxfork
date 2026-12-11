@@ -57,3 +57,22 @@ func TestTheKernelIsReportedOnlyInTheProcessIsolationMode(t *testing.T) {
 		t.Errorf("the measurement %+v is reported as %+v", f, got)
 	}
 }
+
+// TestPassEnvTakesANameAndNotWhatTheDaemonSets is the flag that names more
+// of the daemon's environment for every sandbox to inherit.
+func TestPassEnvTakesANameAndNotWhatTheDaemonSets(t *testing.T) {
+	var n nameFlag
+	for _, ok := range []string{"PYTHONPATH", "HF_HOME", "_X1"} {
+		if err := n.Set(ok); err != nil {
+			t.Errorf("%s was refused: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"", "A=B", "1ABC", "has space", "HOME", "TMPDIR", "BOXFORK_PORT", "BOXFORK_PORT_MIN", "BOXFORK_PORT_MAX"} {
+		if err := n.Set(bad); err == nil {
+			t.Errorf("%q was taken as a name to pass", bad)
+		}
+	}
+	if strings.Join(n, ",") != "PYTHONPATH,HF_HOME,_X1" {
+		t.Errorf("the names kept are %v", n)
+	}
+}

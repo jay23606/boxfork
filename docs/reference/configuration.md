@@ -188,6 +188,23 @@ These flags change their behavior in the mode:
 | `--pids-limit` | The limit of the Linux user of the sandbox, and not of a control group. |
 | `--gpu-check` | Without the flag, the value is `off`. Each sandbox sees each GPU of the machine, so the answer of a sandbox proves nothing. |
 | `--data-dir` | The directory `process` under it holds the folder, the record, the snapshots and the volumes of each sandbox. |
+| `--pass-env <name>` | Only in this mode. The name of a variable of the environment of the daemon that each sandbox gets as well. You can give this flag more than one time. See [The environment of a sandbox](#the-environment-of-a-sandbox). |
+
+### The environment of a sandbox
+
+A sandbox of this mode runs the programs of the container that the daemon runs in.
+In a container that you rent, the `ENV` of the image is what makes those programs work.
+So each sandbox gets these variables from the environment of the daemon:
+
+- `PATH`, `LD_LIBRARY_PATH`, `LANG`, `LC_ALL` and `TZ`.
+- Each variable whose name starts with `NVIDIA_` or `CUDA_`.
+- Each variable that `--pass-env` names, for example `--pass-env PYTHONPATH`.
+
+A sandbox gets no other variable of the daemon.
+The environment of a rented container often holds a token of its owner, and a token must not reach a sandbox.
+The `env` of a create request wins over each of these values.
+The daemon always sets `HOME`, `TMPDIR`, `BOXFORK_PORT`, `BOXFORK_PORT_MIN` and `BOXFORK_PORT_MAX` itself, and `--pass-env` refuses those names.
+A sandbox keeps the values of its create: a later change to the environment of the daemon does not reach it.
 
 These flags are refused in the mode, each with a message that says why:
 

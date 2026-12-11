@@ -138,6 +138,8 @@ func serve(args []string) error {
 	tlsKey := fl.String("tls-key", "", "private key file (PEM) for --tls-cert")
 	var dns addrFlag
 	fl.Var(&dns, "dns", "name server for sandboxes, as an IP address; may be repeated (default: the ones the container engine uses)")
+	var passEnv nameFlag
+	fl.Var(&passEnv, "pass-env", "with --isolation process: the name of a variable of this daemon's environment that every sandbox gets as well, beside PATH, LD_LIBRARY_PATH, LANG, LC_ALL, TZ and the NVIDIA_* and CUDA_* variables; may be repeated")
 	blockMetadata := fl.String("block-metadata", metaAuto, "keep sandboxes from the cloud's metadata service, which hands out the machine's credentials: auto (where the daemon can set the machine's firewall, with a warning where it cannot), require (do not start where it cannot), or off")
 	gpuCheck := fl.String("gpu-check", sandbox.GPUCheckAuto, "ask each new GPU sandbox which GPUs it sees: auto (remove it on a wrong answer, accept one that cannot look), require (remove that one too), or off")
 	joinFlags := join.AddFlags(fl)
@@ -195,6 +197,9 @@ func serve(args []string) error {
 		facts    *process.Facts
 		imageRef = *image
 	)
+	if len(passEnv) > 0 && iso != sandbox.IsolationProcess {
+		return fmt.Errorf("--pass-env needs --isolation process: a sandbox of another mode is a container of an image, and its environment is the image's, not this daemon's")
+	}
 	if iso == sandbox.IsolationProcess {
 		// No container engine at all: the mode is for a machine where
 		// boxfork cannot make one.
@@ -222,7 +227,7 @@ func serve(args []string) error {
 		}
 		peng, err := process.New(process.Config{
 			Root: root, Image: imageRef, MaxProcs: int(*pidsLimit), MaxFiles: processMaxFiles,
-			Helper: helper, Log: log,
+			Inherit: process.Inherited(os.Environ(), passEnv), Helper: helper, Log: log,
 		})
 		if err != nil {
 			return err

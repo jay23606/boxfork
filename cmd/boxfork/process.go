@@ -3,6 +3,8 @@ package main
 import (
 	"errors"
 	"fmt"
+	"regexp"
+	"strings"
 
 	"boxfork/internal/api"
 	"boxfork/internal/engine/process"
@@ -42,6 +44,26 @@ func processFlags(set map[string]bool, blockMetadata, gpuCheck string, pidsLimit
 	}
 	return nil
 }
+
+// nameFlag collects the repeated names of --pass-env. HOME, TMPDIR and the
+// port variables are the daemon's to set for each sandbox and are refused.
+type nameFlag []string
+
+func (n *nameFlag) String() string { return strings.Join(*n, ",") }
+func (n *nameFlag) Set(v string) error {
+	if !envName.MatchString(v) {
+		return fmt.Errorf("%q is not the name of an environment variable: give a name such as PYTHONPATH, without a value", v)
+	}
+	switch v {
+	case "HOME", "TMPDIR", process.EnvPort, process.EnvPortMin, process.EnvPortMax:
+		return fmt.Errorf("%s is set by the daemon for each sandbox: it names the sandbox's own folder or ports", v)
+	}
+	*n = append(*n, v)
+	return nil
+}
+
+// envName is what a name of an environment variable may be.
+var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // landlockInfo is what the daemon reports about what this kernel enforces.
 // It is nothing at all in every mode but the process one, where a

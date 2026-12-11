@@ -348,6 +348,9 @@ Each item here is a gap of this mode. Read each one before you select the mode.
   Landlock ABI 6 can scope them. The daemon does not ask for that scope, because the daemon then cannot end what a terminal session left running.
 - **Shared memory of the machine.** `/dev/shm` is one directory for the whole machine, and no sandbox writes there.
   A sandbox that shares memory between its own programs does it in its own folder.
+- **The environment of the daemon.** A sandbox gets only `PATH`, `LD_LIBRARY_PATH`, `LANG`, `LC_ALL`, `TZ`, the `NVIDIA_*` and `CUDA_*` variables, and the names of `--pass-env`.
+  The rest of that environment often holds a token of the owner of the container, so no other variable reaches a sandbox.
+  Do not name a variable with a secret in `--pass-env`. Section 1 of process.sh measures that a token of the daemon does not reach a sandbox.
 - **The `/tmp` of the machine.** Nothing writes there. Each sandbox gets a directory of its own for temporary files, and `TMPDIR` in the sandbox names it.
 - **A program of another instruction set.** The seccomp filter refuses each call of such a program.
   So a 32-bit program for i386 or for AArch32 does not run in a sandbox.

@@ -90,9 +90,14 @@ number() { sed -n "s/.*\"$1\": *\\([0-9]*\\).*/\\1/p" | head -n 1; }
 #
 # The API key is written into the data directory at the first start, so it
 # is read after the start and not before.
+# The daemon's own environment holds what a rented container's does: a
+# search path of its own, a variable of the GPU stack, a token, and one more
+# name that --pass-env gives to sandboxes.
+DAEMON_PATH="/opt/proof/bin:$PATH"
 serve() {
-	"$BOXFORK" serve --isolation process --listen "127.0.0.1:$PORT" --data-dir "$DATA" \
-		--block-metadata off --pids-limit "$PIDS" >>"$T/daemon.log" 2>&1 &
+	env PATH="$DAEMON_PATH" NVIDIA_DRIVER_CAPABILITIES=compute PROOF_TOKEN=tok_not_for_sandboxes PROOF_PASSED=passed \
+		"$BOXFORK" serve --isolation process --listen "127.0.0.1:$PORT" --data-dir "$DATA" \
+		--block-metadata off --pids-limit "$PIDS" --pass-env PROOF_PASSED >>"$T/daemon.log" 2>&1 &
 	daemon=$!
 	k=0
 	while [ "$k" -lt 600 ]; do
@@ -344,6 +349,16 @@ case "$dira" in
 *) bad "the folder of the first sandbox is [$dira], not one under $DATA/process/sandboxes" ;;
 esac
 same "the engine has a folder for each of them" "$(folders)" "2"
+# What a sandbox takes from the daemon's environment: the search paths and
+# the variables of the GPU stack, and a name --pass-env gives; no other
+# variable, such as a token of the machine's owner.
+same "a sandbox has the daemon's PATH" "$(bx exec "$a" 'echo $PATH')" "$DAEMON_PATH"
+same "and a variable of the GPU stack" "$(bx exec "$a" 'echo $NVIDIA_DRIVER_CAPABILITIES')" "compute"
+same "and the name --pass-env gives" "$(bx exec "$a" 'echo $PROOF_PASSED')" "passed"
+same "and no other variable of the daemon, such as a token" "$(bx exec "$a" 'echo ${PROOF_TOKEN:-absent}')" "absent"
+own="$(bx create --timeout 5m --env PATH=/usr/bin:/bin)"
+same "a creator's own PATH wins over the daemon's" "$(bx exec "$own" 'echo $PATH')" "/usr/bin:/bin"
+bx kill "$own" >/dev/null 2>&1
 # The folder is the one place a client may write a file, and it is told so.
 same "the sandbox reports that folder as its workdir" "$(bx ls | awk -v id="$a" '$1 == id {print $NF}')" "$dira"
 # Nothing holds a sandbox of this mode to a number of CPUs or to an amount

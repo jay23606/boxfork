@@ -16,6 +16,7 @@ type Config struct {
 	MaxProcs int
 	MaxFiles int
 	Helper   []byte
+	Inherit  map[string]string
 	Log      *slog.Logger
 	Now      func() time.Time
 }

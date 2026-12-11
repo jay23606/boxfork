@@ -321,3 +321,60 @@ func TestMergeEnvLetsOneCommandReplaceAnEntry(t *testing.T) {
 		t.Fatalf("the environment is %v, want %v", got, want)
 	}
 }
+
+// TestASandboxInheritsTheSearchPathsOfTheContainerAndNoSecret is what a
+// sandbox of this mode takes from the daemon's own environment: the search
+// paths, the language and the time zone, and the variables of the GPU
+// stack, and nothing else unless the daemon names it. A rented container's
+// environment often holds a token, which must not reach a sandbox.
+func TestASandboxInheritsTheSearchPathsOfTheContainerAndNoSecret(t *testing.T) {
+	daemon := []string{
+		"PATH=/opt/conda/bin:/usr/bin:/bin", "LD_LIBRARY_PATH=/usr/local/cuda/lib64",
+		"LANG=C.UTF-8", "LC_ALL=C.UTF-8", "TZ=UTC",
+		"NVIDIA_VISIBLE_DEVICES=all", "NVIDIA_DRIVER_CAPABILITIES=compute,utility", "CUDA_VERSION=12.4.0",
+		"HF_TOKEN=hf_abcdefghijklmnop", "AWS_SECRET_ACCESS_KEY=abc", "OPENAI_API_KEY=sk-x",
+		"PYTHONPATH=/app/src", "HOME=/root", "BOXFORK_API_KEY=abx_x", "MY_CUDA_THING=1", "NOEQUALS",
+	}
+	got := Inherited(daemon, nil)
+	for _, name := range []string{"PATH", "LD_LIBRARY_PATH", "LANG", "LC_ALL", "TZ", "NVIDIA_VISIBLE_DEVICES", "NVIDIA_DRIVER_CAPABILITIES", "CUDA_VERSION"} {
+		if _, ok := got[name]; !ok {
+			t.Errorf("a sandbox does not inherit %s from the daemon", name)
+		}
+	}
+	for _, name := range []string{"HF_TOKEN", "AWS_SECRET_ACCESS_KEY", "OPENAI_API_KEY", "PYTHONPATH", "HOME", "BOXFORK_API_KEY", "MY_CUDA_THING", "NOEQUALS"} {
+		if v, ok := got[name]; ok {
+			t.Errorf("a sandbox inherits %s=%q from the daemon, which is on no list", name, v)
+		}
+	}
+	if got["PATH"] != "/opt/conda/bin:/usr/bin:/bin" {
+		t.Errorf("PATH came over as %q", got["PATH"])
+	}
+	// A name the daemon was told to give.
+	added := Inherited(daemon, []string{"PYTHONPATH", "NOT_SET"})
+	if added["PYTHONPATH"] != "/app/src" {
+		t.Errorf("a name given to the daemon was not inherited: %v", added)
+	}
+	if _, ok := added["NOT_SET"]; ok {
+		t.Error("a name the daemon's environment does not have was inherited as empty")
+	}
+
+	// The creator's own value wins over what the sandbox inherits, and
+	// the daemon still says where the sandbox is and which ports are its.
+	b := box()
+	b.Env = withInherited(Inherited(daemon, nil), map[string]string{"PATH": "/creator/bin", "HOME": "/elsewhere"})
+	env := b.confine(nil, false).Env
+	if got := envOf(t, env, "PATH"); got != "/creator/bin" {
+		t.Errorf("the creator's PATH lost to the daemon's: %q", got)
+	}
+	if got := envOf(t, env, "LD_LIBRARY_PATH"); got != "/usr/local/cuda/lib64" {
+		t.Errorf("the sandbox did not get the daemon's LD_LIBRARY_PATH: %q", got)
+	}
+	if got := envOf(t, env, "HOME"); got != b.Dir {
+		t.Errorf("HOME is %q, want the sandbox's folder", got)
+	}
+	for _, e := range env {
+		if strings.HasPrefix(e, "HF_TOKEN=") {
+			t.Errorf("the sandbox has %s", e)
+		}
+	}
+}

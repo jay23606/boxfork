@@ -13,9 +13,9 @@ failure prints the reason on standard error and the status is not zero.
     python3 openenv_process.py <count> <episodes>
 
 The image of the echo environment keeps its programs in a virtual
-environment of Python. A sandbox of this mode gets the daemon's own list of
-variables, not the image's, so the path to them is given to the server
-here, as OPENENV_PATH and OPENENV_PYTHONPATH.
+environment of Python, on its PATH and PYTHONPATH. The daemon gives those
+of its own environment to every sandbox (PYTHONPATH because the shell names
+it with --pass-env), so the provider is given no variable here.
 """
 
 import concurrent.futures
@@ -38,17 +38,8 @@ def say(key, value):
     print("%s=%s" % (key, value), flush=True)
 
 
-def options():
-    env = {}
-    for name in ("PATH", "PYTHONPATH"):
-        value = os.environ.get("OPENENV_" + name)
-        if value:
-            env[name] = value
-    return {"env_vars": env} if env else {}
-
-
 def start_one(client_class):
-    env, provider, took = oc.start(IMAGE, client_class, **options())
+    env, provider, took = oc.start(IMAGE, client_class)
     found = provider._sandbox.run('printf "%s %s" "$BOXFORK_PORT_MIN" "$BOXFORK_PORT_MAX"').stdout.split()
     return env, provider, took, found
 
