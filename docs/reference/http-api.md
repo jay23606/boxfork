@@ -123,37 +123,43 @@ An error answer has a status code of 400 or more and this body:
 
 `code` is a stable name for a program. `message` is text for a person.
 
-| Code | Status | Meaning |
-|---|---|---|
-| `unauthorized` | 401 | The API key is missing or wrong. |
-| `invalid_request` | 400 | The request is wrong. The message tells you which field. |
-| `not_found` | 404 | The method and the path are not a route. Also: a file or a directory does not exist in the sandbox. |
-| `sandbox_not_found` | 404 | No sandbox has that identifier. Possibly its timeout ended, or a client killed it. |
-| `snapshot_not_found` | 404 | No snapshot has that identifier. |
-| `pool_not_found` | 404 | No pool has that identifier. |
-| `volume_not_found` | 404 | No volume has that name. |
-| `unknown_tool` | 404 | No tool has that name. |
-| `sandbox_paused` | 409 | The sandbox is paused. Resume it first. |
-| `sandbox_reset` | 409 | A reset of the sandbox stopped the command or the file operation. The sandbox now has the files of the snapshot. Send the request again if necessary. |
-| `sandbox_stuck` | 409 | The sandbox is suspended and the daemon cannot wake it. The message tells you what to change. |
-| `helper_too_old` | 409 | The sandbox carries a helper of a build before the operation. Make the sandbox again. |
-| `port_closed` | 502 | Nothing in the sandbox listens on the port of the request. |
-| `already_exists` | 409 | A volume with that name exists. |
-| `in_use` | 409 | A sandbox or a pool uses the snapshot or the volume. |
-| `gpu_unavailable` | 409 | The host cannot give the GPUs that the request asks for. The message tells you why. |
-| `limit_reached` | 429 | The host is at a limit: sandboxes, snapshots, volumes or waiting sandboxes. |
-| `unsupported` | 501 | This host cannot do the operation. For example, snapshots do not work on the host. |
-| `too_large` | 413 | The request body is larger than the limit. |
-| `too_large` | 422 | The answer of the helper is larger than 32 MiB. This occurs for a directory with very many entries. |
-| `permission_denied` | 403 | A file operation got a permission error in the sandbox. |
-| `is_directory` | 400 | The path of a file operation is a directory. |
-| `not_directory` | 400 | A part of the path of a file operation is not a directory. |
-| `invalid_argument` | 400 | The helper refused a file operation. For example, the path is not a regular file. |
-| `io_error` | 500 | A file operation failed in the sandbox for a different reason. |
-| `internal` | 500 | The daemon or the engine failed. The message has the cause. |
-| `no_cluster` | 409 | Only from a control service: no cluster has the labels of `placement`, or no cluster can hold the snapshot and the volumes of the request. |
-| `cluster_unavailable` | 503 or 502 | Only from a control service: the cluster of the request has no open connection to the control service. Send the request again later. |
-| `cluster_conflict` | 409 | Only from a control service: two or more clusters say that they have the object, and the control service does not know which cluster has it. The request goes to no cluster. |
+The column "Safe to send again" says if the same request can go again with no second effect. "Yes" means that the daemon did no part of the work, or removed what it started.
+It does not say that the second request succeeds: first do what the last column says.
+An empty cell means that the code does not make the answer certain. Then read the state first, for example with `GET /v1/sandboxes/{id}`.
+
+| Code | Status | Meaning | Safe to send again | What to do |
+|---|---|---|---|---|
+| `unauthorized` | 401 | The API key is missing or wrong. | Yes. The daemon checks the key before the route runs. | Send the key of the daemon in `Authorization: Bearer`. See [The API answers 401](../troubleshooting.md#the-api-answers-401). |
+| `invalid_request` | 400 | The request is wrong. The message tells you which field. | Yes. The daemon checks the fields before it does the work, or it removes the container that it started. | Correct the field that the message names. |
+| `not_found` | 404 | The method and the path are not a route. Also: a file or a directory does not exist in the sandbox. | | Correct the path of the route, or the path in the sandbox. |
+| `sandbox_not_found` | 404 | No sandbox has that identifier. Possibly its timeout ended, or a client killed it. | | Create a new sandbox. A snapshot that you made before keeps the files. |
+| `snapshot_not_found` | 404 | No snapshot has that identifier. | Yes. The daemon looks for the snapshot before it starts a container, or it removes the container. | Use an identifier from `GET /v1/snapshots`. |
+| `pool_not_found` | 404 | No pool has that identifier. | Yes. The daemon looks for the pool before it changes it. | Use an identifier from `GET /v1/pools`. |
+| `volume_not_found` | 404 | No volume has that name. | | Create the volume first, or use a name from `GET /v1/volumes`. |
+| `unknown_tool` | 404 | No tool has that name. | Yes. The daemon looks for the tool before it calls it. | Use a name from `GET /v1/tools`. |
+| `sandbox_paused` | 409 | The sandbox is paused. Resume it first. | Yes. The daemon refuses before it starts the work. | Send `POST /v1/sandboxes/{id}/resume`, then send the request again. |
+| `sandbox_reset` | 409 | A reset of the sandbox stopped the command or the file operation. The sandbox now has the files of the snapshot. Send the request again if necessary. | | Send the request again only if the work can run two times. |
+| `sandbox_stuck` | 409 | The sandbox is suspended and the daemon cannot wake it. The message tells you what to change. | Yes. The sandbox stays suspended, with its files. | Do what the message says, for example make the volume again. Or kill the sandbox. |
+| `helper_too_old` | 409 | The sandbox carries a helper of a build before the operation. Make the sandbox again. | Yes. The helper did not know the command. | Make the sandbox again, for example from a snapshot of it. |
+| `port_closed` | 502 | Nothing in the sandbox listens on the port of the request. | Yes. No connection to the port opened. | Start the program that listens on the port, and wait until it listens. |
+| `already_exists` | 409 | A volume with that name exists. | Yes. The daemon made no volume. | Use the volume that exists, or a different name. |
+| `in_use` | 409 | A sandbox or a pool uses the snapshot or the volume. | Yes. The daemon deleted nothing. | Delete the pool or kill the sandboxes that the message names, then send the request again. |
+| `gpu_unavailable` | 409 | The host cannot give the GPUs that the request asks for. The message tells you why. | Yes. The daemon gives the GPUs before it starts the container. | Wait for a free GPU, or ask for fewer GPUs. `GET /v1/gpus` shows who holds each GPU. |
+| `limit_reached` | 429 | The host is at a limit: sandboxes, snapshots, volumes or waiting sandboxes. | Yes. The daemon checks the limit before it does the work, and a fork removes its copies. | Remove what you do not need, or ask the operator to raise the limit. |
+| `daemon_stopping` | 503 | The daemon is stopping, so it opens no terminal session and no port bridge. The sandboxes continue to run. | Yes. The daemon answers before the upgrade of the connection, and opened nothing. | Send the request again when the daemon runs. |
+| `unsupported` | 501 | This host cannot do the operation. For example, snapshots do not work on the host. | | Do not send it again to this host. The message gives the reason. |
+| `too_large` | 413 | The request body is larger than the limit. | Yes. The helper discards a file upload that is cut. | Send a smaller body: a JSON body has a maximum of 8 MiB, and a file upload of 4 GiB. |
+| `too_large` | 422 | The answer of the helper is larger than 32 MiB. This occurs for a directory with very many entries. | | List a smaller directory. |
+| `permission_denied` | 403 | A file operation got a permission error in the sandbox. | | Use a path that the user of the sandbox can write. |
+| `is_directory` | 400 | The path of a file operation is a directory. | | Give the path of a file. |
+| `not_directory` | 400 | A part of the path of a file operation is not a directory. | | Correct the path. |
+| `invalid_argument` | 400 | The helper refused a file operation. For example, the path is not a regular file. | | Read the message, and correct the path. |
+| `io_error` | 500 | A file operation failed in the sandbox for a different reason. | | Read the message. Then read the file again, to see its state. |
+| `internal` | 500 | The daemon or the engine failed. The message has the cause. | | Read the log of the daemon, which has the error. |
+| `no_cluster` | 409 | Only from a control service: no cluster has the labels of `placement`, or no cluster can hold the snapshot and the volumes of the request. | Yes. The control service sent the request to no cluster. | Change the `placement`, or join a cluster with those labels. |
+| `cluster_unavailable` | 503 | Only from a control service: the cluster of the request has no open connection to the control service. Send the request again later. | Yes. The control service sent the request to no cluster. | Send the request again when the cluster is back. |
+| `cluster_unavailable` | 502 | Only from a control service: the connection to the cluster broke during the request. | | Read the state of the object before you send the request again. |
+| `cluster_conflict` | 409 | Only from a control service: two or more clusters say that they have the object, and the control service does not know which cluster has it. The request goes to no cluster. | Yes. The request went to no cluster. | Tell the operator of the control service. `boxfork-control forget` removes a cluster. |
 
 Notes:
 
@@ -1836,6 +1842,6 @@ The API has no flag to change the first five limits.
 
 ## Not proven
 
-- The GPU fields and the `gpu_unavailable` error ran only against stand-ins, not against a real GPU.
+- The GPU fields and the error `gpu_unavailable` ran on one NVIDIA L4, through the CLI ([gcp.md](../gcp.md#what-ran-on-a-real-project)). A GPU request by model or by memory ran only against stand-ins.
 - The examples on this page show the correct field names. A person wrote the values in them by hand.
 - The control service ran only with daemons on the test engine on one machine. See [../internals/control.md](../internals/control.md).

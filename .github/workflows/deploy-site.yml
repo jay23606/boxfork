@@ -15,6 +15,7 @@ on:
     paths:
       - docs/**
       - site/**
+      - skills/**
       - ROADMAP.md
       - .github/workflows/deploy-site.yml
   workflow_dispatch:
@@ -107,7 +108,7 @@ jobs:
           elif ! git merge-base --is-ancestor "$GITHUB_SHA" "$tip"; then
             echo "::warning::$GITHUB_SHA is not on main. Nothing is deployed."
             deploy=false
-          elif git diff --quiet "$GITHUB_SHA" "$tip" -- docs site ROADMAP.md .github/workflows/deploy-site.yml; then
+          elif git diff --quiet "$GITHUB_SHA" "$tip" -- docs site skills ROADMAP.md .github/workflows/deploy-site.yml; then
             echo "main is at $tip, which changes no file of the site after $GITHUB_SHA"
             deploy=true
           else

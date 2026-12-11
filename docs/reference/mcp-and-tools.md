@@ -60,6 +60,10 @@ The command reads MCP messages on its standard input and writes the answers on i
 It writes its log on the standard error output. The standard output has only protocol messages.
 The command calls the daemon through the HTTP API. It does not start a daemon.
 
+`boxfork mcp` is a command of the program `boxfork`. A release has that program for Linux only.
+On macOS, build it from the source with `make build`, which needs Go 1.26 or later.
+[Which machine needs what](../self-hosting.md#which-machine-needs-what) gives each part for a host and for your own computer.
+
 | Flag | Default | Meaning |
 |---|---|---|
 | `--url <address>` | `BOXFORK_URL`, then `http://127.0.0.1:7070` | The address of the daemon. |
@@ -72,7 +76,7 @@ The command calls the daemon through the HTTP API. It does not start a daemon.
 
 Rules:
 
-- Put only flags after `boxfork mcp`. The command stops at the first argument that is not a flag. It ignores that argument and all arguments after it.
+- Put only flags after `boxfork mcp`. A word that is not a flag stops the command with exit status 1, and the error names the word.
 - `-h` prints the flags and gives status 0. A flag error gives status 2.
 - An `--idle-timeout` of zero or less gives status 1.
 - If the command finds no API key, it stops with status 1 before it reads a message.
@@ -453,22 +457,25 @@ The tool kit gives `text`, `data`, `is_error` and `code` to your program.
 
 ### Error codes
 
-| Code | Cause |
-|---|---|
-| `invalid_request` | An argument is wrong. The text gives the argument. |
-| `sandbox_not_found` | No sandbox has that identifier. Possibly its timeout ended, or a client killed it. |
-| `snapshot_not_found` | No snapshot has that identifier. |
-| `sandbox_paused` | The sandbox is paused. A client must resume it first. |
-| `sandbox_reset` | A reset of the sandbox stopped the command or the file operation. The sandbox now has the files of the snapshot. |
-| `limit_reached` | The daemon is at a limit, or the session is at `--max-sandboxes`. |
-| `gpu_unavailable` | The host cannot give the GPUs that the call asks for. |
-| `in_use` | The daemon cannot do the operation while a different object uses the object. |
-| `unsupported` | This host cannot do the operation. |
-| `not_found`, `permission_denied`, `is_directory`, `not_directory`, `invalid_argument`, `io_error` | A file operation failed in the sandbox. |
-| `timed_out` | The time limit of `sandbox_exec` killed the command. |
-| `failed` | A different failure. For example, the sandbox cannot start the command. |
-| `unreachable` | Session only: the daemon does not answer. |
-| a code of the HTTP API | Session only: the daemon refused the HTTP request, for example with `unauthorized` or `too_large`. The text starts with `The boxfork daemon refused the call:`. |
+The column "Safe to send again" says if the same call can go again with no second effect. It uses the code of the daemon, as [http-api.md](http-api.md#errors) does.
+An empty cell means that the code does not make the answer certain. Then call `sandbox_list` or read the file first.
+
+| Code | Cause | Safe to send again | What to do |
+|---|---|---|---|
+| `invalid_request` | An argument is wrong. The text gives the argument. | Yes. The daemon checks the arguments before it does the work. | Correct the argument that the text names. |
+| `sandbox_not_found` | No sandbox has that identifier. Possibly its timeout ended, or a client killed it. | | Create a new sandbox. A snapshot that you made keeps the files. |
+| `snapshot_not_found` | No snapshot has that identifier. | Yes. The daemon looks for the snapshot before it starts a container, or it removes the container. | Use a `snapshot_id` that `sandbox_snapshot` gave. |
+| `sandbox_paused` | The sandbox is paused. A client must resume it first. | Yes. The daemon refuses before it starts the work. | A client with the HTTP API or the CLI resumes it. The tools cannot resume a sandbox. |
+| `sandbox_reset` | A reset of the sandbox stopped the command or the file operation. The sandbox now has the files of the snapshot. | | Send the call again only if the command can run two times. |
+| `limit_reached` | The daemon is at a limit, or the session is at `--max-sandboxes`. | Yes. The daemon or the session checks the limit before it does the work. | Kill the sandboxes that you created and do not need. |
+| `gpu_unavailable` | The host cannot give the GPUs that the call asks for. | Yes. The daemon gives the GPUs before it starts the container. | Call `gpu_list`. Wait for a free GPU, or ask for fewer GPUs. |
+| `in_use` | The daemon cannot do the operation while a different object uses the object. | Yes. The daemon deleted nothing. | Read the text. It names the object that uses it. |
+| `unsupported` | This host cannot do the operation. | | Do not send the call again to this host. |
+| `not_found`, `permission_denied`, `is_directory`, `not_directory`, `invalid_argument`, `io_error` | A file operation failed in the sandbox. | | Correct the path, or read the text. |
+| `timed_out` | The time limit of `sandbox_exec` killed the command. | No. The command ran until the time limit. | Run it again with `background` set to `true`, and read its log. |
+| `failed` | A different failure. For example, the sandbox cannot start the command. | | Read the text. |
+| `unreachable` | Session only: the daemon does not answer. | | Tell the person. The daemon must run before a tool can work. |
+| a code of the HTTP API | Session only: the daemon refused the HTTP request, for example with `unauthorized` or `too_large`. The text starts with `The boxfork daemon refused the call:`. | As the table of [http-api.md](http-api.md#errors) says for the code. | As the table of [http-api.md](http-api.md#errors) says for the code. |
 
 The tool kit adds the codes `unknown_tool` and `closed`. It also gives `invalid_request` for arguments that are not valid JSON. See [python-sdk.md](python-sdk.md#tool-kit).
 
@@ -985,6 +992,7 @@ stdout:
 
 - Nobody ran the tools with a live model yet. The tests send tool calls that a person wrote. See [issue #7](https://github.com/mvplab-ai/boxfork/issues/7).
 - No test in the repository starts a real agent program. The tests of the MCP server use a stand-in agent, written in Go.
-- The tests of the MCP server and of the tool kit use the test engine. Their commands run as processes of the test machine. No proof script runs `boxfork mcp` or the tool kit against a real engine.
+- The unit tests of the MCP server and of the tool kit use the test engine. Their commands run as processes of the test machine.
+  In CI, [mcp_e2e.py](../../scripts/proof/mcp_e2e.py) and [toolkit_e2e.py](../../scripts/proof/toolkit_e2e.py) run `boxfork mcp` and the tool kit against Docker with gVisor on x86_64, with a scripted client and a scripted model.
 - The GPU fields of the tools ran only against stand-ins, not against a real GPU.
 - The examples on this page show the correct field names and texts. A person wrote the values in them by hand.

@@ -40,6 +40,8 @@ All pages follow the writing rules in [STYLE.md](STYLE.md).
 | [k3s.md](k3s.md) | A guide for a cluster of three Linux machines with k3s |
 | [troubleshooting.md](troubleshooting.md) | Problems and their solutions |
 | [security.md](security.md) | What boxfork protects and what it does not protect |
+| [llms.txt](https://boxfork.dev/llms.txt) | The setups and the rules for an agent, in short. Its source is `site/public/llms.txt`. |
+| [../skills/boxfork/SKILL.md](../skills/boxfork/SKILL.md) | A skill for an agent: when to use a sandbox, the tools, the rules and the errors. The site serves it at `/skill.md`. |
 
 ## Reference
 
@@ -58,6 +60,7 @@ A reference page lists each item of an interface. It does not explain the design
 | Page | Content |
 |---|---|
 | [../CONTRIBUTING.md](../CONTRIBUTING.md) | The rules for a contribution, from the clone to the pull request |
+| [../AGENTS.md](../AGENTS.md) | The bar, the commands and the map of the repository, for a coding agent |
 | [development.md](development.md) | The tools, the build, a daemon on your laptop, the layout of the repository |
 | [testing.md](testing.md) | The kinds of test, break-it checks, proof scripts on a real engine |
 | [architecture.md](architecture.md) | The full system: the parts, the life of a request, the states, the locks, the limits |
@@ -66,6 +69,8 @@ A reference page lists each item of an interface. It does not explain the design
 | [STYLE.md](STYLE.md) | The writing rules and the names that all pages use |
 | [../ROADMAP.md](../ROADMAP.md) | What is built, what is not proven, what comes next |
 | [../SECURITY.md](../SECURITY.md) | The procedure to report a vulnerability |
+| [../CODE_OF_CONDUCT.md](../CODE_OF_CONDUCT.md) | The rules of behavior in each place of the project, and how to report a problem |
+| [../CHANGELOG.md](../CHANGELOG.md) | The changes of each release that a user sees |
 
 ## Internals
 
@@ -106,11 +111,12 @@ The [wiki](https://github.com/mvplab-ai/boxfork/wiki) has only a home page, a FA
 
 Each page says what is not proven for its topic. These are the general limits now:
 
-- Nothing ran on a machine with an NVIDIA GPU. The GPU code ran only against stand-ins.
-- On x86_64, only CI ran the daemon: a GitHub-hosted runner with Docker and gVisor.
-- Nobody ran the cloud guides on a real account.
-- The runs on a real engine were on Docker with gVisor on arm64 in a nested virtual machine, and on Podman on macOS.
-- CI has no GPU and no Kubernetes cluster. See [testing.md](testing.md#what-ci-runs).
+- A GPU sandbox ran on one NVIDIA L4 on Google Cloud on 6 December 2026 ([gcp.md](gcp.md#what-ran-on-a-real-project)). More than one GPU, other GPU types, and a snapshot, a fork or a reset of a GPU sandbox are not proven.
+- On x86_64, the daemon runs in CI on GitHub-hosted runners with Docker and gVisor. It also ran with the installer on that Google Cloud VM.
+- The Google Cloud guide ran on a real project, with Way 1 and a GPU VM. The k3s guide ran on three Google Cloud VMs. The AWS guide and Way 2 of the Google Cloud guide did not run on a real account.
+- By hand, the runs on a real engine were on Docker with gVisor on arm64 in a nested virtual machine, and on Podman on macOS.
+  On Google Cloud, they used Docker with gVisor on the VM with the L4, and k3s with gVisor on three VMs.
+- CI has no GPU. CI runs the proof scripts for Kubernetes on kind clusters with gVisor. See [testing.md](testing.md#what-ci-runs).
 
 [../ROADMAP.md](../ROADMAP.md) has one item for each of these limits.
 

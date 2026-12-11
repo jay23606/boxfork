@@ -363,7 +363,7 @@ starlight-toc a[aria-current='true'] {
 
 [data-has-hero] .hero {
   grid-template-columns: 100%;
-  padding-block: clamp(3rem, 12vmin, 8rem) clamp(2rem, 6vmin, 4rem);
+  padding-block: clamp(2rem, 7vmin, 5rem) clamp(1.5rem, 3vmin, 2.5rem);
 }
 [data-has-hero] .hero .stack {
   text-align: start;
@@ -388,6 +388,13 @@ starlight-toc a[aria-current='true'] {
   line-height: 1.55;
   color: var(--sl-color-gray-2);
   max-width: 36rem;
+}
+[data-has-hero] .hero .tagline a {
+  color: var(--sl-color-white);
+  font-weight: 600;
+  text-decoration-color: var(--bf-orange);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.2em;
 }
 [data-has-hero] .hero .actions {
   justify-content: flex-start;
@@ -438,4 +445,19 @@ starlight-toc a[aria-current='true'] {
 }
 .bf-home .bf-paths {
   border-top-width: 0;
+}
+@media (min-width: 40rem) {
+  .bf-home .bf-paths {
+    grid-template-columns: 1fr 1fr;
+  }
+  .bf-home .bf-paths a:nth-child(odd) {
+    padding-inline-start: 0;
+    border-inline-start: 0;
+  }
+}
+.bf-home .bf-install {
+  padding-block: 0 clamp(1.5rem, 5vmin, 3rem);
+}
+.bf-home .bf-install > p {
+  max-width: 38rem;
 }

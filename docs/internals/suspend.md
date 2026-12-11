@@ -429,9 +429,10 @@ The most important tests:
 
 ## Not proven
 
-- Nobody ran a suspension or a wake on NVIDIA GPU hardware. The release and the new allocation of a GPU ran only with GPUs that are not real.
-- No test shows that a real GPU is free for a second container immediately after the engine removed the first container.
-- Nobody ran this code on x86_64, or on a real AWS or Google Cloud account.
+- A suspension and a wake of a GPU sandbox ran on one NVIDIA L4 ([gcp.md](../gcp.md#what-ran-on-a-real-project)). The GPU was free after 40 seconds idle, and the next command got the files and the GPU again in 516 ms.
+  The run used `--suspend-after` of the create. `--gpu-idle-suspend` of the daemon and more than one GPU ran only with GPUs that are not real.
+- No run gave the GPU of a suspended sandbox to a different sandbox.
+- CI runs a suspension and a wake on x86_64: section 8 of `journey.sh` and a section of `shell.sh`. The GPU run was on a Google Cloud VM in a real project. Nobody ran this code on a real AWS account.
 - The proof script ran a suspension and a wake on Docker with gVisor on arm64, in a nested virtual machine. That sandbox had no GPU and no volume.
 - The manager gives no environment variables to `boot` at a wake. If the variables of the create request stay depends on the commit of the engine. No unit test examines this.
 - The number of about 125 layers is from a comment in the code. No test finds the real limit of an engine.

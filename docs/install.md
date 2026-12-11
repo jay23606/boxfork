@@ -804,6 +804,8 @@ On 6 December 2026, the installer ran on a Google Cloud VM: x86_64, Ubuntu 24.04
 It found the GPU, set up gVisor with `--nvproxy`, and its test sandbox passed.
 [gcp.md](gcp.md#what-ran-on-a-real-project) gives the record.
 
+In CI, on GitHub-hosted x86_64 runners, the workflow `e2e` installs each pull request with the installer.
+The workflow `release` installs each release with its install command, and verifies an archive and an image with `gh attestation verify`.
 The other parts of this page did not run on x86_64 or on a real cloud account.
 On a system without `apt` (Fedora, RHEL and related systems), the steps of the installer ran only against stand-ins.
 We wrote the cloud guides ([AWS](aws.md), [Google Cloud](gcp.md)) from the documentation of the providers, and the guides say this.

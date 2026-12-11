@@ -492,10 +492,10 @@ The most important tests:
 ## Not proven
 
 - The unit tests do not use a real engine volume. The test engine keeps volumes in memory.
-- No proof script in `scripts/proof` tests a volume.
+- Section 7 of [journey.sh](../../scripts/proof/journey.sh) tests volumes through the CLI: a file outlives its sandbox, a read-only mount refuses a write, and `rmvolume` removes the volume. `reset.sh` checks that the volumes stay through a reset.
 - README.md says that the model cache example ran with `huggingface_hub` 2.6.0 on real containers. The repository has no script that repeats it.
 - No unit test changes the owner of a real directory. `own_test.go` tests the decision of the helper with a prepared system.
 - No test shows what a real engine does with `NoCopy`, with a mount in a mount, or with `v=true` at a removal. The tests of `docker.go` examine only the requests that the daemon sends.
-- No test shows the behavior of volumes on Podman or under gVisor.
-- Nobody ran this code on x86_64, on NVIDIA GPU hardware, or on a real AWS or Google Cloud account.
-- The runs on a real engine were on Docker with gVisor on arm64, in a nested virtual machine, and on Podman.
+- No test shows the behavior of volumes on Podman. Under gVisor, CI runs section 7 of `journey.sh`.
+- CI runs section 7 of `journey.sh` on x86_64. Nobody ran a volume in a GPU sandbox, or on a real AWS or Google Cloud account.
+- The runs on a real engine were on Docker with gVisor on arm64, in a nested virtual machine, on Podman, and in CI.

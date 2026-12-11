@@ -7,7 +7,10 @@
 
 # boxfork
 
-**The open-source sandbox for AI agents.**<br>
+**A sandbox for each agent. Fork it like a file.**<br>
+[A self-hosted alternative to E2B, Modal and Daytona.](#boxfork-and-the-other-choices)
+
+The open-source sandbox for AI agents.<br>
 CPU and GPU sandboxes that you can snapshot and fork, on your own machine.
 
 [![release](https://img.shields.io/github/v/release/mvplab-ai/boxfork)](https://github.com/mvplab-ai/boxfork/releases/latest)
@@ -42,6 +45,10 @@ Run only code that you trust in those containers.
 curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install.sh | sudo sh   # on a Linux machine
 pip install boxfork                                                                             # the Python SDK
 ```
+
+Your laptop needs only a client. A release has the program `boxfork` for Linux only.
+On macOS, `pip install boxfork` gives the Python SDK, but the CLI and `boxfork mcp` need a build from the source with Go.
+[Which machine needs what](docs/self-hosting.md#which-machine-needs-what) gives each part.
 
 ```python
 from boxfork import Sandbox
@@ -78,6 +85,20 @@ The name tells you what it does: a box, which is the sandbox, that you can fork.
 | **Strong isolation.** Each sandbox runs under [gVisor](https://gvisor.dev), which gives it a kernel of its own in user space. [Security model](#security-model) says what that protects. | **A whole GPU for a sandbox.** `gpu=1` gives an NVIDIA GPU, with a check when the sandbox starts. |
 | **One binary.** There is no Kubernetes, no database and no account. One command installs it. | **Kubernetes, when one machine is too small.** An operator moves sandboxes with their files when a node drains. |
 | **Reset for RL.** `sandbox.reset(snapshot)` puts the files back in 64 ms from a pool, with the same ID. | **Free and open.** The licence is Apache-2.0. There is no licence key and no telemetry. |
+
+## What people do with it
+
+| Job | Command | Measured time |
+|---|---|---|
+| Put a coding agent in a fresh sandbox, with a copy of your project | `boxfork run --env ANTHROPIC_API_KEY claude` | Not measured |
+| Give a sandbox to Claude Code or a different MCP client | `claude mcp add boxfork -- boxfork mcp` | Not measured |
+| Prepare one environment, then copy it for tries in parallel | `boxfork fork <sandbox> --count 4` | About 490 ms for a fork into one copy |
+| Put a sandbox back to a snapshot between two episodes of reinforcement learning | `boxfork reset <sandbox> <snapshot>` | 64 ms from a pool of the snapshot, 168 ms without a pool |
+| Run a job on a whole NVIDIA GPU | `boxfork create --gpu 1` | 452 ms to start, in one run on an NVIDIA L4 |
+
+The times of the reset are medians from one slow test machine, a virtual machine in a second virtual machine.
+They show the relation between two paths, not the speed of a server.
+The time of the fork is one early run on that machine. The GPU time is one run on Google Cloud. [docs/performance.md](docs/performance.md) gives the method.
 
 ## Works with
 
@@ -172,6 +193,8 @@ The section [Self-hosting](#self-hosting-for-the-person-who-runs-the-machine) be
 
 ### Use it from a terminal
 
+On the Linux machine, the installer put `boxfork` on the `PATH`. On macOS, build it with `make build`, because no release has it for macOS.
+
 ```sh
 boxfork create --image python:3.12       # prints a sandbox id
 boxfork exec <id> -- python3 -c 'print(6 * 7)'
@@ -262,7 +285,7 @@ When it is not installed, the sandboxes are plain containers, and the daemon tel
 
 ## Status
 
-boxfork is new. The first release was on 6 December 2026.
+boxfork is new. The first release was on 6 December 2026. [CHANGELOG.md](CHANGELOG.md) gives the changes of each release.
 
 **Built and proven**
 
@@ -318,6 +341,7 @@ The site [boxfork.dev](https://boxfork.dev/) has all pages, with a search.
 | [docs/security.md](docs/security.md) | The threat model: what boxfork protects and what it does not protect |
 | [docs/architecture.md](docs/architecture.md) | The parts of the system and how they work together |
 | [docs/README.md](docs/README.md) | The index of all pages |
+| [CHANGELOG.md](CHANGELOG.md) | The changes of each release that a user sees |
 
 ---
 
@@ -392,7 +416,7 @@ Port 80 must be open for certbot, and port 443 must be open to each client.
 
 ### Settings
 
-The installer has its own options for the first four rows.
+Each setting has a default that works on a new machine. The installer has its own options for the first four rows.
 Give each other flag of `boxfork serve` in one `--extra-args` value, for example `--extra-args "--max-sandboxes 50 --default-timeout 15m"`.
 The settings stay in `/etc/boxfork/boxfork.env`.
 
@@ -446,6 +470,8 @@ The daemon makes the Docker network `boxfork` and the firewall chain `BOXFORK-ME
 | Apply a change of `/etc/boxfork/boxfork.env`. The sandboxes continue to run. | `sudo systemctl restart boxfork` |
 | Upgrade. The sandboxes continue to run, and the service keeps its settings. | The command of step 1 again |
 | Keep the files of a sandbox before a restart of the machine, which ends the sandboxes | `boxfork snapshot <sandbox>` |
+| Before a move of the machine, keep the API key, the state file, the settings, the images of the snapshots and the volumes | [What is lost without each](docs/self-hosting.md#where-the-data-is) |
+| Find the cause of a problem | [docs/troubleshooting.md](docs/troubleshooting.md) |
 | Remove the service and the binary. The sandboxes, the data, Docker and gVisor stay. | `curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install.sh \| sudo sh -s -- --uninstall` |
 
 ### Three rules for safety
@@ -461,7 +487,7 @@ The daemon makes the Docker network `boxfork` and the firewall chain `BOXFORK-ME
 boxfork is new, so each contribution has a large effect now.
 The first pull request from outside the project arrived one day after the repository became public.
 
-1. Read [CONTRIBUTING.md](CONTRIBUTING.md).
+1. Read [CONTRIBUTING.md](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md).
 2. Set up your computer with [docs/development.md](docs/development.md).
 3. Select an issue with the label [`good first issue`](https://github.com/mvplab-ai/boxfork/labels/good%20first%20issue), or an item from [ROADMAP.md](ROADMAP.md).
 4. Write a comment on the issue, so that two persons do not do the same work.

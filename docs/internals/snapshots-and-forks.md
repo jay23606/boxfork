@@ -397,8 +397,8 @@ The proof script [scripts/proof/pool.sh](../../scripts/proof/pool.sh) creates a 
 
 ## Not proven
 
-- The real-engine runs were on Docker with gVisor on arm64, in a nested virtual machine, and on Podman. Nothing ran on x86_64.
-- Nothing ran on a machine with an NVIDIA GPU. A fork or a snapshot of a sandbox with a real GPU is not proven.
+- The real-engine runs by hand were on Docker with gVisor on arm64, in a nested virtual machine, and on Podman. CI runs section 5 of `journey.sh`, a snapshot and a fork, on x86_64.
+- No snapshot and no fork of a sandbox with a real GPU ran. A suspension of a GPU sandbox, which saves its files as a temporary snapshot, ran on one NVIDIA L4 ([gcp.md](../gcp.md#what-ran-on-a-real-project)).
 - The test engine does not copy the files of a container at a commit. It records which container made which image. Only the check at startup and the proof scripts compare file content on a real engine.
 - The claim that an image carries the labels of its container comes from comments in the code. No test of this repository reads the labels of a real image.
 - The behavior for `/dev/shm` comes from README.md and from the engine, not from code in this repository.

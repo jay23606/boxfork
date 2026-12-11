@@ -108,3 +108,8 @@ for (const page of pages) {
 }
 console.log(`sync-docs: ${pages.length} pages, ${sources.length} diagrams${pruned ? `, ${pruned} unused diagram file(s)` : ""}`);
 if (!existsSync(join(out, "index.mdx"))) throw new Error("index.mdx is missing");
+
+// The skill for agents has one source, skills/boxfork/SKILL.md. The site serves the same bytes at /skill.md.
+const skill = join(repo, "skills", "boxfork", "SKILL.md");
+if (!existsSync(skill)) throw new Error("skills/boxfork/SKILL.md is missing");
+writeFileSync(resolve(here, "..", "public", "skill.md"), readFileSync(skill));

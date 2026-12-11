@@ -1057,8 +1057,10 @@ Snapshots on Kubernetes need this, as on one machine. See [snapshots-and-forks.m
 ## Limits
 
 - Nothing ran on a node with an NVIDIA GPU. The tests check only the pod spec: the resource `nvidia.com/gpu` and the toleration. The proof script checks only that a Sandbox object that asks for a GPU stays `Pending` on a cluster with no GPU.
-- The proofs ran only on kind clusters on Podman: arm64, Kubernetes 1.37.0, containerd 2.3.4, kindnet.
-  Phase 1 ran on one node and on three nodes. Phase 2 ran on three nodes, two of them workers. Nothing ran on a cloud cluster.
+- The proofs ran by hand on kind clusters on Podman: arm64, Kubernetes 1.37.0, containerd 2.3.4, kindnet.
+  Phase 1 ran on one node and on three nodes. Phase 2 ran on three nodes, two of them workers.
+- CI runs phases 1, 2 and 4 on kind clusters on Docker, on x86_64 runners ([testing.md](../testing.md#the-jobs-of-k8s-e2e)).
+  The [k3s guide](../k3s.md#what-ran-on-real-machines) ran on three Google Cloud VMs. Nothing ran on a managed cloud cluster such as EKS or GKE.
 - The check of the policy at the start of a pod is proven only with kindnet. See "The start of a pod".
 - The check of the traffic out of a sandbox uses one address, the Kubernetes API server. It does not prove the other blocked ranges.
 - `pidsLimit` is kept in the spec, but the pod does not apply it. Kubernetes sets the limit of processes for each node, with `podPidsLimit` of the kubelet.

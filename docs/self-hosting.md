@@ -109,6 +109,22 @@ The documentation gives no table of sizes for one machine. These items use the m
 
 How many sandboxes one machine holds is not measured yet ([#58](https://github.com/mvplab-ai/boxfork/issues/58)).
 
+## Which machine needs what
+
+The daemon needs a Linux machine. Your own computer needs only a client.
+A release has the program `boxfork` for Linux only, on x86_64 and arm64. No release has it for macOS.
+
+| Part | On the Linux host | On your own computer |
+|---|---|---|
+| The daemon, `boxfork serve` | Necessary. The installer puts it in `/usr/local/bin/boxfork`, with Docker and gVisor. | Not necessary. On macOS, a daemon from the source runs each sandbox as a plain container, for development only. |
+| The CLI, `boxfork` | The same program as the daemon. The installer puts it on the `PATH`. | On Linux, the program in the archive of a release. On macOS, build it from the source with `make build`, which needs Go 1.26 or later. |
+| The MCP server, `boxfork mcp` | A command of the same program. | The same as the CLI. |
+| The Python SDK | `pip install boxfork`, with Python 3.9 or later. | The same. |
+| The TypeScript SDK | The source in [sdk/typescript](../sdk/typescript), for Node 20 or later or Bun. A release does not publish it to a package registry. | The same. |
+| The way to the API | Nothing more. The clients use `http://127.0.0.1:7070`. | An SSH tunnel, a private network or HTTPS. |
+
+Each client takes the API key from `BOXFORK_API_KEY`. The documentation does not cover Windows.
+
 ## What runs on your machine
 
 This section tells you what the installer and the daemon put on the machine, so that you know it before you install.
@@ -228,14 +244,9 @@ export BOXFORK_API_KEY=<the key>
 
 The machine needs no open port other than SSH.
 
-Then install a client on your own computer. Each client reads `BOXFORK_URL` and `BOXFORK_API_KEY`. Select the clients that you need:
-
-- **The Python SDK.** Install it with `pip install boxfork`. It needs Python 3.9 or later.
-- **The CLI.** The `boxfork` command on your own computer is the same program, built for your computer.
-  `make build` in the source tree puts it in `bin/boxfork`, and needs Go 1.26 or later.
-  On a Linux computer, the archive of a release also contains the program.
-- **The MCP server.** `boxfork mcp` is a command of the CLI. In Claude Code, add it with `claude mcp add boxfork -- boxfork mcp`.
-- **The TypeScript SDK.** Its source is in [sdk/typescript](../sdk/typescript). A release does not publish it to a package registry ([releasing.md](releasing.md)).
+Then install a client on your own computer. Each client reads `BOXFORK_URL` and `BOXFORK_API_KEY`.
+[Which machine needs what](#which-machine-needs-what) tells you how to get each client. On macOS, the CLI and `boxfork mcp` need a build from the source with Go.
+In Claude Code, add the MCP server with `claude mcp add boxfork -- boxfork mcp`.
 
 Then run a first command from your own computer:
 
@@ -332,6 +343,7 @@ The sandboxes continue to run while the service restarts.
 
 ### Settings for hosting
 
+Each setting has a default that works on a new machine. Change a setting only when you need a different behavior.
 Without limits, each holder of the API key can use all of the machine.
 This table has the flags of `boxfork serve` that matter most for a host.
 The first four rows are options of the installer. Give each other flag in `--extra-args`, or in `BOXFORK_EXTRA_ARGS`.
@@ -385,15 +397,20 @@ It also has the flags that a host changes seldom: `--data-dir`, `--docker-host`,
 
 **Caution:** Do not delete or edit the state file. Without its records, the daemon removes all sandbox containers at its next start.
 
-boxfork has no command to back up a machine or to move it, and nobody tested a move.
-Before you rebuild or replace a machine, keep these items:
+> **Caution:** Before you move, rebuild or replace a machine, keep the items in the table below. Without them, the new machine loses what the table says.
+> No command of boxfork backs up a machine or moves it, and nobody tested a move.
+> A sandbox that runs cannot move. Copy its files out with `boxfork cp <sandbox>:<path> <local path>`, or make a snapshot first.
 
-- The settings in `/etc/boxfork/boxfork.env`, or the installer options that you gave.
-- The files that you need from the sandboxes. Copy them out with `boxfork cp <sandbox>:<path> <local path>`.
-- The data of the volumes that you need. `docker volume inspect boxfork-vol-<name>` shows where Docker keeps a volume.
+| Item | Where it is | What is lost without it |
+|---|---|---|
+| The API key | `/var/lib/boxfork/api-key` | The key. The daemon makes a new key at its first start, and each client must get the new key. |
+| The state file | `/var/lib/boxfork/state.json` | The records of the snapshots and the pools. The images of the snapshots stay in Docker, but the daemon does not know them. |
+| The settings | `/etc/boxfork/boxfork.env` | The settings. A new installation writes the defaults: the API on `127.0.0.1:7070`, the isolation `auto`, no HTTPS and no extra flags. |
+| The images of the snapshots | `docker images boxfork-snapshot` | The snapshots. At its start, the daemon drops each snapshot record whose image is gone, and each pool of such a snapshot. |
+| The volumes | `docker volume ls --filter label=boxfork.managed=true` | The data on the volumes. A suspended sandbox that mounts a lost volume cannot wake, and its calls fail with `sandbox_stuck`. |
 
-The sandboxes, the snapshots and the pools stay with the Docker of the old machine.
-A new installation makes a new API key. Give the new key to each client.
+The sources are [State file](reference/configuration.md#state-file), [API key](reference/configuration.md#api-key) and [What the daemon does at its start](architecture.md#what-the-daemon-does-at-its-start).
+The tools of Docker can save images and volumes, but this page does not describe a move with them, because nobody tested one.
 
 ### Restarts and upgrades
 
@@ -450,6 +467,7 @@ Also use these commands:
 - `boxfork gpus` shows which sandbox holds each GPU.
 - `journalctl -u boxfork` shows the lines with `level=WARN` and `level=ERROR`.
 
+If a value is not healthy, [troubleshooting.md](troubleshooting.md) gives the cause and the correction for each symptom.
 The daemon has no route for metrics and no dashboard.
 [reference/http-api.md](reference/http-api.md#info) gives the two routes, and [reference/cli.md](reference/cli.md#boxfork-info) gives each line of `boxfork info`.
 

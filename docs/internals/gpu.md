@@ -7,9 +7,10 @@ After you read it, you know the rules that the code keeps, where each rule is, a
 The GPU code exists because two users of one GPU have no isolation of memory or of faults between them.
 Thus the daemon gives each GPU to one sandbox only, and it checks inside the sandbox that the engine really attached the correct GPUs.
 
-> **Not proven on real hardware.** None of this code ran on a machine with an NVIDIA GPU.
-> It ran only against stand-ins: shell scripts in the place of `nvidia-smi`, GPUs in memory, the test engine and a stand-in for the Engine API.
-> Issue [#1](https://github.com/mvplab-ai/boxfork/issues/1) in [ROADMAP.md](../../ROADMAP.md) is the proof on real hardware. See [Not proven](#not-proven).
+> **Proven on one GPU only.** On 6 December 2026, GPU sandboxes ran under gVisor on a Google Cloud VM with one NVIDIA L4 ([gcp.md](../gcp.md#what-ran-on-a-real-project)).
+> The other paths of this code ran only against stand-ins.
+> These are shell scripts in the place of `nvidia-smi`, GPUs in memory, the test engine and a stand-in for the Engine API.
+> See [Not proven](#not-proven).
 
 In this page, a GPU is one physical NVIDIA GPU of the host.
 The daemon knows each GPU by its UUID, for example `GPU-5b6c1d2e-...`.
@@ -616,20 +617,26 @@ The most important tests:
 
 ## Not proven
 
-None of the GPU code ran on a machine with an NVIDIA GPU. It ran only against stand-ins.
-Until issue [#1](https://github.com/mvplab-ai/boxfork/issues/1) is done, each statement about GPUs on this page comes from the code and from tests with stand-ins.
+On 6 December 2026, the GPU path ran on one Google Cloud VM with one NVIDIA L4, driver 580.178.04, under gVisor ([gcp.md](../gcp.md#what-ran-on-a-real-project)).
+The checks of [scripts/proof/gpu-host.sh](../../scripts/proof/gpu-host.sh) ran there through the CLI, as two parts. These parts of this page ran:
 
-- **Discovery.** The tests use a shell script with a fixed output. Nobody compared it with the output of a real `nvidia-smi`.
-- **The `nvidia` driver.** No engine with a GPU got a `DeviceRequests` item from the daemon. The tests examine only the request body.
+- **Discovery** with the real `nvidia-smi`: `boxfork info` counted one GPU.
+- **The `nvidia` driver.** A GPU sandbox started, and `nvidia-smi` and a CUDA program ran in it.
+- **gVisor** with `--nvproxy=true`, which the installer gave to `runsc`.
+- **The check at creation** in its default mode `auto`: no GPU sandbox failed it. The record does not show the field `gpu_verified`.
+- **The allocator.** A second GPU sandbox was refused while the GPU was taken. After a kill, the next GPU sandbox got the GPU.
+- **A suspension and a wake.** An idle GPU sandbox gave its GPU back, and its next command got the GPU again.
+- **The installer** found the GPU, and it said that gVisor supports the driver.
+
+The other statements about GPUs on this page come from the code and from tests with stand-ins:
+
+- **More than one GPU, other GPU models and other drivers.** Nothing ran on them.
 - **The `cdi` driver.** No engine with CDI got a request from the daemon. The test engine answers `UNKNOWN` for `cdi`, thus no test makes a verified CDI sandbox.
 - **The index in the CDI names.** Nobody made sure that the index of `nvidia-smi` is the index in the CDI specification.
 - **`void`.** Nobody made sure that `NVIDIA_VISIBLE_DEVICES=void` gives no GPU on a host where the NVIDIA runtime is the default.
-- **The check at creation.** The `gpus` mode never ran in a container with a GPU. The `COUNT` answer never counted real device files.
-- **gVisor.** The installer gives `--nvproxy=true` to `runsc`. No GPU sandbox ran under gVisor.
+- **The `COUNT` answer** of the check never counted real device files, because the images of the run had `nvidia-smi`.
 - **Podman.** No GPU sandbox ran on Podman.
-- **The release.** No test shows that a real GPU is free for a second container immediately after the engine removed the first container.
 - **Health.** No test used a real GPU that does not answer. The rules for `missing` and `busy` ran only with GPUs in memory.
-- **The default 512 of `--gpu-busy-mb`.** The tree does not give a reason for this value. No test with a real GPU examined it.
-- **The installer.** It ran only against stand-ins for `nvidia-smi`, `nvidia-ctk`, `runsc` and the package managers. It never ran on a GPU machine.
-
-To repeat: none of this ran on real NVIDIA hardware. It ran only against stand-ins.
+- **The default 512 of `--gpu-busy-mb`.** The tree does not give a reason for this value. No run had a real GPU that a different program used.
+- **A snapshot, a fork or a reset of a GPU sandbox.** Nothing ran.
+- **The installer.** The record of the run does not say if the installer installed the NVIDIA Container Toolkit or found it there. The branches for `dnf` and `yum` ran only against stand-ins.
