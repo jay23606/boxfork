@@ -1,6 +1,7 @@
 # Security policy
 
 This page tells you how to report a vulnerability in boxfork, what to put in the report and which parts the report can be about.
+It also tells you which versions get fixes.
 
 ## Report a vulnerability
 
@@ -18,13 +19,15 @@ The form sends a private report to the maintainers of the repository.
 ## What to include in a report
 
 - The part of boxfork that has the problem. The section "Scope" gives the parts.
-- The version: the output of `boxfork version`, or the commit of `main` that you used.
+- The version: the output of `boxfork version`, the tag of the release, or the commit of `main` that you used.
 - The output of `boxfork info`. It gives the engine, the isolation and the GPUs.
 - The machine: the operating system, the chip type, the engine and its version, and the version of gVisor.
 - The steps that show the problem. A short script is the best form.
 - The effect: what an attacker can do after the steps.
 - The access that the attacker must have first. For example: code in a sandbox, an API key, or a user account on the host.
 - What you did not test.
+- If other persons know about the problem, and where it is public.
+- The name for the credit, or a request for no name. See the section "Credit".
 
 Do not put a real API key or a different secret in the report.
 
@@ -57,7 +60,19 @@ It gives the gaps that we know.
 ## Supported versions
 
 The releases of boxfork are on [GitHub Releases](https://github.com/mvplab-ai/boxfork/releases). The first release, 0.1.0, was on 6 December 2026.
-We support only the latest release.
+
+| Version | Security fixes |
+|---|---|
+| The latest release | Yes |
+| An older release | No. Upgrade to the latest release: run the install command again. |
+| The branch `main` | Use it only for development. Report a problem in `main` in the same way. |
+
+[docs/install.md](docs/install.md#2-install) tells you how the installer upgrades a machine in place.
+
+## Credit
+
+The security advisory of a fix names the person who reported the problem, if that person agrees.
+Say in the report which name to use. If you want no name in the advisory, say that.
 
 ## Threat model
 
