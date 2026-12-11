@@ -624,15 +624,16 @@ Source: `Manager.Fork` in [internal/sandbox/snapshot.go](../internal/sandbox/sna
 1. The client sends `POST /v1/sandboxes/{id}/fork` with a count. `Server.fork` calls `Manager.Fork`.
 2. `Fork` refuses a count that is not from 1 to `MaxFork`.
 3. `Fork` builds one `CreateRequest` from the record: CPUs, memory, network, metadata and the same volumes.
-4. If the request does not give a GPU count, each copy gets the same number of GPUs as the original.
-5. `Fork` calls `snapshot` with `temporary` set. The new snapshot record starts with one user in `refs`: the fork.
-6. `Fork` puts the snapshot ID in `Manager.forks`.
-7. `Fork` calls `Manager.Create` for each copy, with a maximum of `forkParallel` at one time.
-8. Each copy gets the `Fork` mark in its record. `Get` and `List` do not show a record with this mark.
-9. After all creates, `Fork` removes the ID from `Manager.forks`.
-10. If all creates were good, `Fork` clears the `Fork` mark of all copies and writes the state file one time.
-11. If one create or the write fails, `Fork` kills all copies and returns the error.
-12. `unrefSnapshot` removes the user that the fork held. The daemon deletes a temporary snapshot that has no user.
+4. If the request has no `gpu` field, each copy gets the original's `record.Want`: count, model and memory ([snapshot.go](../internal/sandbox/snapshot.go)).
+5. A record from an earlier build has no request. Its copies get the same number of GPUs only.
+6. `Fork` calls `snapshot` with `temporary` set. The new snapshot record starts with one user in `refs`: the fork.
+7. `Fork` puts the snapshot ID in `Manager.forks`.
+8. `Fork` calls `Manager.Create` for each copy, with a maximum of `forkParallel` at one time.
+9. Each copy gets the `Fork` mark in its record. `Get` and `List` do not show a record with this mark.
+10. After all creates, `Fork` removes the ID from `Manager.forks`.
+11. If all creates were good, `Fork` clears the `Fork` mark of all copies and writes the state file one time.
+12. If one create or the write fails, `Fork` kills all copies and returns the error.
+13. `unrefSnapshot` removes the user that the fork held. The daemon deletes a temporary snapshot that has no user.
 
 The result is all copies or no copy, also after a crash.
 If the daemon stops during a fork, the copies have the `Fork` mark in the state file.
@@ -652,11 +653,11 @@ Source: `Manager.setPaused` in [internal/sandbox/manager.go](../internal/sandbox
 2. `setPaused` makes a context that is not the context of the request, with a timeout of one minute.
 3. `setPaused` locks `record.opMu`. `wakeLocked` wakes the sandbox if it is suspended.
 4. If the record already has the state that the client wants, `setPaused` returns the sandbox.
-5. `setPaused` calls `Engine.Pause` or `Engine.Unpause` without `Manager.mu`.
-6. If the engine returns an error, `setPaused` calls `Engine.Inspect`. If the container has the wanted state, the operation is good.
-7. `markPaused` sets the state `paused`, moves the time that is left to `RemainingNS` and clears `ExpiresAt`.
-8. `markResumed` sets the state `running` and makes a new `ExpiresAt` from `RemainingNS`.
-9. `setPaused` writes the state file.
+6. `setPaused` calls `Engine.Pause` or `Engine.Unpause` without `Manager.mu`.
+7. If the engine returns an error, `setPaused` calls `Engine.Inspect`. If the container has the wanted state, the operation is good.
+8. `markPaused` sets the state `paused`, moves the time that is left to `RemainingNS` and clears `ExpiresAt`.
+9. `markResumed` sets the state `running` and makes a new `ExpiresAt` from `RemainingNS`.
+10. `setPaused` writes the state file.
 
 The timeout clock stops while a sandbox is paused, and a paused sandbox refuses commands and file operations with the error code `sandbox_paused`.
 A resume of a suspended sandbox wakes it, so a client can use a resume to make a suspended sandbox ready before its next command.
@@ -682,13 +683,13 @@ The suspend saves the files and writes the state file before it removes the cont
 2. `suspend` tries to lock `record.opMu` with `TryLock`. If it cannot, it stops for this pass.
 3. `suspend` stops if the image of the container has `MaxLayers` layers or more.
 4. `suspend` runs `guest procs`. The helper counts the processes, but not process 1, itself and a helper in `serve` mode.
-5. If the count is not zero, `suspend` sets `lastUsed` to the current time and stops.
-6. `suspend` sets the state `suspended`. A new command now waits in `wake` for `record.opMu`.
-7. `suspend` calls `snapshot` with `temporary` and `held` set. The engine commits the files.
-8. `suspend` sets `Disk` to the snapshot ID, clears `ContainerID` and writes the state file.
-9. `suspend` calls `Engine.Remove` for the container.
-10. `suspend` calls `Allocator.Release`, clears the GPUs of the record and writes the state file again.
-11. `suspend` removes one user from the snapshot that was the `Disk` before.
+6. If the count is not zero, `suspend` sets `lastUsed` to the current time and stops.
+7. `suspend` sets the state `suspended`. A new command now waits in `wake` for `record.opMu`.
+8. `suspend` calls `snapshot` with `temporary` and `held` set. The engine commits the files.
+9. `suspend` sets `Disk` to the snapshot ID, clears `ContainerID` and writes the state file.
+10. `suspend` calls `Engine.Remove` for the container.
+11. `suspend` calls `Allocator.Release`, clears the GPUs of the record and writes the state file again.
+12. `suspend` removes one user from the snapshot that was the `Disk` before.
 
 The write in step 8 is before the removal in step 9.
 If the daemon stops between the two steps, the next start finds a suspended record and removes the container as a leftover.
@@ -701,10 +702,10 @@ The wake starts a new container from the saved files when a client uses the sand
 2. `use` calls `wake`. `wake` locks `record.opMu`, and thus waits for a suspend that is in progress.
 3. `wakeLocked` returns an error if an old container of the sandbox is in `Manager.orphans`.
 4. `wakeLocked` calls `boot` with the image of the `Disk` snapshot and with the GPU request in `record.Want`.
-5. `boot` does the same steps as for a create. It uses `Engine.LocalImage`, thus the engine pulls nothing.
-6. `wakeLocked` sets the state `running`, the new `ContainerID` and the new GPUs. It writes the state file.
-7. If the write fails, `wakeLocked` puts the record back to `suspended` and calls `discard` for the new container.
-8. `use` goes around its loop again and now finds a sandbox that runs.
+6. `boot` does the same steps as for a create. It uses `Engine.LocalImage`, thus the engine pulls nothing.
+7. `wakeLocked` sets the state `running`, the new `ContainerID` and the new GPUs. It writes the state file.
+8. If the write fails, `wakeLocked` puts the record back to `suspended` and calls `discard` for the new container.
+9. `use` goes around its loop again and now finds a sandbox that runs.
 
 A wake keeps the ID, the files and the volumes of the sandbox, but not the processes.
 The sandbox can get different GPUs, or no wake at all if no GPU is free (`gpu_unavailable`).
@@ -748,11 +749,11 @@ Source: `Manager.Kill`, `remove`, `forget` in [internal/sandbox/manager.go](../i
 2. `Manager.Kill` returns `ErrNotFound` for a waiting sandbox or a fork copy. A client cannot see these.
 3. `remove` sets `record.dying` with `Manager.mu` locked. For a suspended sandbox, it first locks `record.opMu`.
 4. `remove` calls `Engine.Remove`. The engine kills the container and deletes it.
-5. If the engine returns an error, `remove` clears `dying` and returns the error. The sandbox stays.
-6. `forget` deletes the record from `Manager.boxes`, calls `dropConn` and writes the state file.
-7. `forget` calls `Allocator.Release`, unless a container of the sandbox is in `Manager.orphans`.
-8. `forget` calls `unrefSnapshot` for the `Snapshot` and the `Disk` of the record.
-9. The daemon sends status 204.
+6. If the engine returns an error, `remove` clears `dying` and returns the error. The sandbox stays.
+7. `forget` deletes the record from `Manager.boxes`, calls `dropConn` and writes the state file.
+8. `forget` calls `Allocator.Release`, unless a container of the sandbox is in `Manager.orphans`.
+9. `forget` calls `unrefSnapshot` for the `Snapshot` and the `Disk` of the record.
+10. The daemon sends status 204.
 
 A command that runs in the sandbox loses its connection when the container goes.
 `Manager.cutOff` changes this error to `ErrNotFound`, because the record is gone or has `dying` set.
@@ -767,9 +768,9 @@ Source: `Manager.Sweep` and `remove` in [internal/sandbox/manager.go](../interna
 2. The client can set a new timeout with `POST /v1/sandboxes/{id}/timeout` (`Manager.SetTimeout`). Zero means no timeout.
 3. The loop in `Manager.Watch` calls `Sweep` each second.
 4. `Sweep` collects the IDs with an `ExpiresAt` that is not in the future.
-5. `Sweep` calls `remove` with `onlyExpired` set for each ID, in the sequence of the IDs.
-6. `remove` reads `ExpiresAt` again with `Manager.mu` locked. A timeout that the client extended a moment before stays valid.
-7. The other steps are those of a kill.
+6. `Sweep` calls `remove` with `onlyExpired` set for each ID, in the sequence of the IDs.
+7. `remove` reads `ExpiresAt` again with `Manager.mu` locked. A timeout that the client extended a moment before stays valid.
+8. The other steps are those of a kill.
 
 A paused sandbox has no `ExpiresAt`, so it does not time out, but a suspended sandbox keeps its `ExpiresAt` and can time out.
 A waiting sandbox has no timeout.
@@ -964,25 +965,25 @@ Source: `serve` in [cmd/boxfork/main.go](../cmd/boxfork/main.go), `New` in [inte
 2. `sandbox.Detect` selects the isolation. If the engine lists `runsc`, `tryRuntime` starts one trial container with it.
 3. `gpu.NewAllocator` reads the GPUs one time with `nvidia-smi`. With zero GPUs, the daemon has no GPU allocator.
 4. `loadKey` reads the API key from the file `api-key`, or makes a new key.
-5. `sandbox.New` starts. `ensureDefaultVolumes` makes each default volume that does not exist.
-6. `loadState` reads the state file. A file that is not correct JSON stops the start.
-7. `New` copies the `discarded` IDs to `Manager.trash`. An ID with the zero time gets the current time.
-8. `New` keeps each snapshot record, unless `Engine.LocalImage` says that its image is gone.
-9. `New` keeps each pool record, unless its snapshot is gone.
-10. `New` gets the containers with the label `boxfork.managed=true` from `Engine.List`.
-11. `New` keeps a suspended record with no container only if its `Disk` snapshot exists. It clears the GPUs of the record.
-12. A record with the state `suspended` and a container becomes `running`.
-13. `New` drops a record if its container is gone or does not run.
-14. For a record with GPUs, `Allocator.Restore` gives the GPUs to the sandbox again.
-15. `New` drops a GPU record if the machine has no GPUs now. It also drops the record if another sandbox holds one of its GPUs.
-16. If the record and the container disagree about pause, `markPaused` or `markResumed` corrects the record.
-17. `New` adds each kept sandbox as a user of its `Snapshot` and its `Disk` snapshot.
-18. `New` removes each boxfork container that no kept record owns.
-19. If a removal fails, the container goes to `Manager.orphans`. `Restore` holds the GPUs from its label `boxfork.gpus`.
-20. `New` writes the state file. Then `sweepSnapshots` deletes the temporary snapshots with no user and the images in `trash`.
-21. `Manager.CheckNetwork` makes the network `boxfork` and reads if the engine blocks traffic between sandboxes.
-22. `metadataGuard.start` sets the firewall rules. `Manager.CheckSnapshots` does a snapshot of a trial container.
-23. `serve` starts `Manager.Watch` and then the HTTP server.
+6. `sandbox.New` starts. `ensureDefaultVolumes` makes each default volume that does not exist.
+7. `loadState` reads the state file. A file that is not correct JSON stops the start.
+8. `New` copies the `discarded` IDs to `Manager.trash`. An ID with the zero time gets the current time.
+9. `New` keeps each snapshot record, unless `Engine.LocalImage` says that its image is gone.
+10. `New` keeps each pool record, unless its snapshot is gone.
+11. `New` gets the containers with the label `boxfork.managed=true` from `Engine.List`.
+12. `New` keeps a suspended record with no container only if its `Disk` snapshot exists. It clears the GPUs of the record.
+13. A record with the state `suspended` and a container becomes `running`.
+14. `New` drops a record if its container is gone or does not run.
+15. For a record with GPUs, `Allocator.Restore` gives the GPUs to the sandbox again.
+16. `New` drops a GPU record if the machine has no GPUs now. It also drops the record if another sandbox holds one of its GPUs.
+17. If the record and the container disagree about pause, `markPaused` or `markResumed` corrects the record.
+18. `New` adds each kept sandbox as a user of its `Snapshot` and its `Disk` snapshot.
+19. `New` removes each boxfork container that no kept record owns.
+20. If a removal fails, the container goes to `Manager.orphans`. `Restore` holds the GPUs from its label `boxfork.gpus`.
+21. `New` writes the state file. Then `sweepSnapshots` deletes the temporary snapshots with no user and the images in `trash`.
+22. `Manager.CheckNetwork` makes the network `boxfork` and reads if the engine blocks traffic between sandboxes.
+23. `metadataGuard.start` sets the firewall rules. `Manager.CheckSnapshots` does a snapshot of a trial container.
+24. `serve` starts `Manager.Watch` and then the HTTP server.
 
 To drop a record is to remove it from the list that the daemon keeps. A dropped record is not in the state file that step 20 writes.
 
@@ -1046,7 +1047,7 @@ Each operation uses the same pattern:
 2. Set a mark or a count that tells the other operations about this one. Unlock.
 3. Call the engine.
 4. Lock `Manager.mu` again. Make sure that `Manager.boxes[id]` is the same record and that it is not `dying`.
-5. Write the result in the record, call `save` and unlock.
+6. Write the result in the record, call `save` and unlock.
 
 The marks and counts of step 2 are:
 

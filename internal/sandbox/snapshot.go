@@ -615,7 +615,15 @@ func (m *Manager) Fork(ctx context.Context, id string, req ForkRequest) (Fork, e
 	}
 	inherited := req.GPU == nil && rec.wantsGPUs() > 0
 	if inherited {
-		base.GPU = &gpu.Request{Count: rec.wantsGPUs()}
+		// The model and the memory the original asked for come with the
+		// count. A record from an earlier build has no request, and keeps
+		// the count alone.
+		g := gpu.Request{Count: rec.wantsGPUs()}
+		if rec.Want != nil {
+			g = *rec.Want
+			g.Count = rec.wantsGPUs()
+		}
+		base.GPU = &g
 	}
 	// A copy is suspended when idle as its original is. An original without
 	// GPUs had no say in the matter of GPUs, though: a copy that is given

@@ -542,7 +542,7 @@ A change must keep these rules.
 3. Keep the call to `Prober.Usage` before the lock.
 4. Record the owners only after the last check.
 5. If you add a field to `Request`, add it to `gpuField` and to [http-api.md](../reference/http-api.md).
-6. Decide if `Fork` must copy the new field. Today it copies only the count.
+6. Decide if `Fork` must copy the new field. Today it copies the first request in `Want`. A record from an earlier build has only the count.
 7. If you add a field to `Status`, show it in `boxfork gpus` and in `gpu_list`.
 8. Add a test in [gpu_test.go](../../internal/gpu/gpu_test.go) with `fakeProber`.
 9. Run `go test -race ./internal/gpu/ ./internal/sandbox/`.
