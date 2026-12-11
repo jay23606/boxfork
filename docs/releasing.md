@@ -88,6 +88,7 @@ The name of the project on PyPI is `boxfork-openenv`, and the module that a user
    ```
 
    The script writes the version to the Helm chart, the Python SDK, the TypeScript SDK, the provider of OpenEnv and `docs/install.md`.
+   In the same pull request, move the items of `Unreleased` in [CHANGELOG.md](../CHANGELOG.md) under a new heading with the version and the date.
    The chart uses the version as the tag of its default images. PyPI gets the two Python packages with this version.
    The workflow stops for a tag with a different version.
 5. Make the tag on the last commit of `main`, and push it:
@@ -103,7 +104,7 @@ The name of the project on PyPI is `boxfork-openenv`, and the module that a user
    When the run passed, open the settings of the four packages on GHCR. Make each package public.
 7. Make sure that the job `install and verify the release as a user does` passed.
    It runs the install command of the release notes on a new runner, and it runs one sandbox.
-   It also does the steps of [Verify a release](install.md#verify-a-release) on the archive for amd64 and on the image `boxfork`.
+   It also runs `gh attestation verify` of [Verify a release](install.md#verify-a-release) on the archive for amd64 and on the image `boxfork`.
 
 ## What the workflow does
 

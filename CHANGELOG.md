@@ -1,0 +1,98 @@
+# Changelog
+
+This page lists the changes of each release of boxfork that a user sees. It is for a person who installs, upgrades or uses boxfork.
+Each release has these parts, when it has items for them: Added, Changed, Fixed and Security.
+The notes of each release on [GitHub Releases](https://github.com/mvplab-ai/boxfork/releases) list each commit.
+
+To upgrade a machine, run the install command again. [docs/self-hosting.md](docs/self-hosting.md#upgrade) gives the steps.
+
+## Unreleased
+
+These changes are on the branch `main`. No release has them yet.
+
+### Added
+
+- `boxfork timeout <sandbox> <duration>` changes how long a sandbox lives from now. The command refuses a negative duration ([#50](https://github.com/mvplab-ai/boxfork/issues/50), pull request [#129](https://github.com/mvplab-ai/boxfork/pull/129)).
+- A guide to host boxfork yourself: [docs/self-hosting.md](docs/self-hosting.md), and a section of the README (pull request [#148](https://github.com/mvplab-ai/boxfork/pull/148)).
+
+### Fixed
+
+- The trial container of the gVisor check at the start of the daemon gets `NVIDIA_VISIBLE_DEVICES=void`. Thus it does not see the GPUs of the machine ([#52](https://github.com/mvplab-ai/boxfork/issues/52), pull request [#128](https://github.com/mvplab-ai/boxfork/pull/128)).
+
+## 0.3.1 - 10 December 2026
+
+### Added
+
+- `run_steps` in the Python SDK, for the sync client and the async client. It runs a long task in steps and makes a snapshot after each step.
+  When a sandbox ends, it continues in a new sandbox from the last snapshot ([#135](https://github.com/mvplab-ai/boxfork/issues/135), pull request [#145](https://github.com/mvplab-ai/boxfork/pull/145)).
+- The package `boxfork-openenv` on PyPI: a provider of OpenEnv, so that each environment of a training run is a sandbox. It has an example for TRL (pull requests [#141](https://github.com/mvplab-ai/boxfork/pull/141) and [#144](https://github.com/mvplab-ai/boxfork/pull/144)).
+- The guide tells you what ends a sandbox and how to continue a long task (pull request [#138](https://github.com/mvplab-ai/boxfork/pull/138)).
+  The README has a security model (pull request [#139](https://github.com/mvplab-ai/boxfork/pull/139)).
+
+### Changed
+
+- A release publishes two Python packages to PyPI: `boxfork` and `boxfork-openenv`.
+
+## 0.3.0 - 9 December 2026
+
+### Added
+
+- A port bridge: a client reaches a TCP port in a sandbox through the API, and the sandbox publishes no port.
+  It is `boxfork port-forward`, `forward()` and `open_port()` in the Python SDK, and the route `POST /v1/sandboxes/{id}/ports/{port}` (pull request [#104](https://github.com/mvplab-ai/boxfork/pull/104)).
+
+### Changed
+
+- The control service refuses a connection to a port of a sandbox.
+- The daemon answers `helper_too_old` only for a helper that does not know the command.
+
+## 0.2.0 - 9 December 2026
+
+### Added
+
+- `boxfork run` puts a coding agent in a fresh sandbox, with a copy of a directory. The recipes are `claude` and `codex` (pull request [#94](https://github.com/mvplab-ai/boxfork/pull/94)).
+- `boxfork shell` opens a terminal in a sandbox, through the route `POST /v1/sandboxes/{id}/shell`. A session without a terminal takes input from a pipe (pull request [#92](https://github.com/mvplab-ai/boxfork/pull/92)).
+- `boxfork cp` copies a directory into a sandbox or out of it.
+- `boxfork info` and `GET /v1/info` give the name servers that a new sandbox gets, and where they come from (pull request [#95](https://github.com/mvplab-ai/boxfork/pull/95)).
+
+### Fixed
+
+- A sandbox under gVisor on a machine with systemd-resolved, such as a default Ubuntu machine, resolves names. The daemon gives it the name servers of the machine (pull request [#95](https://github.com/mvplab-ai/boxfork/pull/95)).
+
+### Security
+
+- `boxfork run` and `boxfork cp` do not trust what comes out of a sandbox. The copy out has bounds, follows no link that arrives after the walk, and leaves each git repository of the sandbox behind (pull request [#94](https://github.com/mvplab-ai/boxfork/pull/94)).
+- A message about a refused `--env` gives the name of the variable and not its value.
+
+## 0.1.1 - 7 December 2026
+
+### Added
+
+- The Python SDK is on PyPI: `pip install boxfork` (pull requests [#85](https://github.com/mvplab-ai/boxfork/pull/85) and [#88](https://github.com/mvplab-ai/boxfork/pull/88)).
+
+### Changed
+
+- The Helm chart uses the images of the release from GHCR by default (pull request [#84](https://github.com/mvplab-ai/boxfork/pull/84)).
+
+## 0.1.0 - 6 December 2026
+
+The first release.
+
+### Added
+
+- One daemon on one Linux machine. It runs sandboxes under gVisor, with commands, files, timeouts, pause and resume.
+- Snapshot and fork, and a reset to a snapshot under the same ID.
+- Pools of started sandboxes, and the kept connection for commands.
+- Volumes, and a read-only model cache for all sandboxes.
+- GPU sandboxes with a check at creation, and an idle suspend with a wake.
+- The CLI, and the Python SDK with a sync client and an async client.
+- The TypeScript SDK.
+- The MCP server with ten tools, and the tool kit for a model that calls tools.
+- The installer, the first-boot script for a cloud machine, and the daemon as a container image.
+- Kubernetes: a Helm chart, an operator, and the resources `Sandbox` and `SandboxSnapshot`.
+  A node agent saves snapshots, and the operator moves the sandboxes of a node that drains.
+- `boxfork-control`: many daemons and Kubernetes clusters behind one address, with a placement by labels.
+- Releases on GitHub Releases and GHCR, with attestations that Sigstore signs. The archives and the images are for x86_64 and arm64.
+
+### Security
+
+- A firewall rule keeps sandboxes from the metadata service of a cloud.

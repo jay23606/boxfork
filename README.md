@@ -268,7 +268,7 @@ When it is not installed, the sandboxes are plain containers, and the daemon tel
 
 ## Status
 
-boxfork is new. The first release was on 6 December 2026.
+boxfork is new. The first release was on 6 December 2026. [CHANGELOG.md](CHANGELOG.md) gives the changes of each release.
 
 **Built and proven**
 
@@ -324,6 +324,7 @@ The site [boxfork.dev](https://boxfork.dev/) has all pages, with a search.
 | [docs/security.md](docs/security.md) | The threat model: what boxfork protects and what it does not protect |
 | [docs/architecture.md](docs/architecture.md) | The parts of the system and how they work together |
 | [docs/README.md](docs/README.md) | The index of all pages |
+| [CHANGELOG.md](CHANGELOG.md) | The changes of each release that a user sees |
 
 ---
 
