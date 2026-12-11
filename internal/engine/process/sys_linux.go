@@ -186,14 +186,21 @@ func userBusy(uid int) (bool, error) {
 // alive reports whether the box's first process is the one that was
 // started and still runs.
 func (b *Box) alive() bool {
-	if b.PID == 0 {
+	n := b.now()
+	return n.alive(b.UID)
+}
+
+// alive reports whether the first process of a box of user uid, as it was
+// at that moment, is the one that was started and still runs.
+func (n boxNow) alive(uid int) bool {
+	if n.pid == 0 {
 		return false
 	}
-	p, err := readProc(b.PID)
+	p, err := readProc(n.pid)
 	if err != nil {
 		return false
 	}
-	return !p.zombie && p.uid == b.UID && p.started == b.Started
+	return !p.zombie && p.uid == uid && p.started == n.started
 }
 
 // signalUser sends a signal to every process of a user. It reports how

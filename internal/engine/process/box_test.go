@@ -34,7 +34,7 @@ func TestSaveAndLoadFindASandboxAgain(t *testing.T) {
 		t.Fatalf("the sandboxes came back as %s, %s", got[0].ID, got[1].ID)
 	}
 	if !reflect.DeepEqual(got[1], want) {
-		t.Fatalf("the record came back as %+v, want %+v", *got[1], *want)
+		t.Fatalf("the record came back as %+v, want %+v", got[1], want)
 	}
 }
 

@@ -149,7 +149,18 @@ func launcher(argv []string) (cmd *exec.Cmd, specR, specW *os.File, err error) {
 	return cmd, specR, specW, nil
 }
 
+// errSaving is the refusal of a command while the sandbox's files are
+// being saved.
+func errSaving(b *Box) error {
+	return fmt.Errorf("sandbox %s takes no command while its files are being saved; try again when the snapshot is done", b.Name)
+}
+
 // spawn starts one process of a sandbox under the launcher.
+//
+// The check that the sandbox's files are not being saved, the start and
+// the entry in the box's own list are one step under the box's lock, so
+// that a snapshot either sees the process in that list or refuses it
+// before it starts; see Commit.
 func (e *Engine) spawn(b *Box, argv []string, spec guest.ConfineSpec, stdin io.Reader, stdout, stderr *os.File, tty *os.File) (*run, error) {
 	cmd, specR, specW, err := launcher(argv)
 	if err != nil {
@@ -173,12 +184,25 @@ func (e *Engine) spawn(b *Box, argv []string, spec guest.ConfineSpec, stdin io.R
 	// are one step. Between them the process would be a stray to the
 	// collector, which would wait for it and take its exit status from the
 	// wait below; see started.
+	b.mu.Lock()
+	if b.frozen {
+		b.mu.Unlock()
+		specR.Close()
+		return nil, errSaving(b)
+	}
 	started.starting.Lock()
 	err = cmd.Start()
 	if err == nil {
 		started.add(cmd.Process.Pid)
 	}
 	started.starting.Unlock()
+	if err == nil {
+		if b.procs == nil {
+			b.procs = map[int]*os.Process{}
+		}
+		b.procs[cmd.Process.Pid] = cmd.Process
+	}
+	b.mu.Unlock()
 	specR.Close()
 	if err != nil {
 		return nil, fmt.Errorf("starting a process of sandbox %s: %w", b.Name, err)
@@ -197,6 +221,9 @@ func (e *Engine) spawn(b *Box, argv []string, spec guest.ConfineSpec, stdin io.R
 		r.code, r.err = code, err
 		r.mu.Unlock()
 		started.drop(pid)
+		b.mu.Lock()
+		delete(b.procs, pid)
+		b.mu.Unlock()
 		close(r.done)
 	}()
 	return r, nil
@@ -274,11 +301,15 @@ func waitConfined(b *Box, pid int, wait time.Duration) (proc, error) {
 // execCheck refuses what this engine will not start, and answers the
 // helper's questions about the machine itself.
 func (e *Engine) execCheck(b *Box, spec engine.ExecSpec) (*engine.ExecStream, error) {
-	if !b.alive() {
+	n := b.now()
+	if !n.alive(b.UID) {
 		return nil, fmt.Errorf("sandbox %s is not running", b.Name)
 	}
-	if b.Paused || b.frozen {
+	if n.paused {
 		return nil, fmt.Errorf("sandbox %s is paused", b.Name)
+	}
+	if n.frozen {
+		return nil, errSaving(b)
 	}
 	if spec.WorkingDir != "" && spec.WorkingDir != b.Dir {
 		return nil, fmt.Errorf("%w: in the process isolation mode the working directory of a sandbox is its folder, %s, and not %s", engine.ErrUnsupported, b.Dir, spec.WorkingDir)
@@ -334,9 +365,10 @@ func (e *Engine) countProcs(b *Box) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	first := b.now().pid
 	n := 0
 	for _, p := range ps {
-		if p.pid == b.PID || p.zombie {
+		if p.pid == first || p.zombie {
 			continue
 		}
 		if cmdline, err := os.ReadFile("/proc/" + strconv.Itoa(p.pid) + "/cmdline"); err == nil && string(cmdline) == guest.Path+"\x00serve\x00" {

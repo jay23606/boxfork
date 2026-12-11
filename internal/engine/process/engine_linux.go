@@ -115,9 +115,9 @@ func New(cfg Config) (Mode, error) {
 	}
 	for _, b := range saved {
 		e.boxes[b.ID] = b
-		if b.alive() {
-			cfg.Log.Info("found a sandbox of an earlier daemon still running", "sandbox", b.Name, "user", b.UID, "pid", b.PID, "paused", b.Paused)
-			if !b.Paused {
+		if n := b.now(); n.alive(b.UID) {
+			cfg.Log.Info("found a sandbox of an earlier daemon still running", "sandbox", b.Name, "user", b.UID, "pid", n.pid, "paused", n.paused)
+			if !n.paused {
 				// A daemon that was killed between the stop and the continue of
 				// a snapshot left the sandbox's processes stopped, and nothing
 				// else would ever continue them. The record says whether the
@@ -536,9 +536,9 @@ func (e *Engine) Start(_ context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	e.mu.Lock()
+	b.mu.Lock()
 	b.PID, b.Started, b.Paused, b.ExitCode = p.pid, p.started, false, 0
-	e.mu.Unlock()
+	b.mu.Unlock()
 	return e.root.save(b)
 }
 
@@ -585,9 +585,9 @@ func (e *Engine) Kill(_ context.Context, id string) error {
 	if err := killUser(b.UID, 30*time.Second, tick); err != nil {
 		return err
 	}
-	e.mu.Lock()
+	b.mu.Lock()
 	b.PID, b.Started, b.Paused = 0, 0, false
-	e.mu.Unlock()
+	b.mu.Unlock()
 	return e.root.save(b)
 }
 
@@ -599,8 +599,14 @@ func (e *Engine) setPaused(id string, pause bool) error {
 	if err != nil {
 		return err
 	}
-	if !b.alive() {
+	n := b.now()
+	if !n.alive(b.UID) {
 		return fmt.Errorf("sandbox %s is not running", b.Name)
+	}
+	if n.frozen {
+		// The snapshot stops the processes and lets them carry on again
+		// when it is done, which would undo a pause made meanwhile.
+		return fmt.Errorf("sandbox %s cannot be paused or resumed while its files are being saved", b.Name)
 	}
 	sig := syscall.SIGCONT
 	if pause {
@@ -609,9 +615,9 @@ func (e *Engine) setPaused(id string, pause bool) error {
 	if _, err := signalUser(b.UID, sig); err != nil {
 		return err
 	}
-	e.mu.Lock()
+	b.mu.Lock()
 	b.Paused = pause
-	e.mu.Unlock()
+	b.mu.Unlock()
 	return e.root.save(b)
 }
 
@@ -681,16 +687,35 @@ func (e *Engine) Commit(_ context.Context, id, ref string) error {
 		return err
 	}
 	// From here the sandbox takes no command: one would start a process
-	// that the freeze below does not catch.
-	e.mu.Lock()
+	// that the freeze below does not catch. A start takes the box's lock
+	// around its check of frozen and the start itself (see spawn), so every
+	// process started before this moment is in procs, and none after it.
+	b.mu.Lock()
 	b.frozen = true
-	e.mu.Unlock()
+	n := boxNow{pid: b.PID, started: b.Started, paused: b.Paused}
+	launched := make([]*os.Process, 0, len(b.procs))
+	for _, p := range b.procs {
+		launched = append(launched, p)
+	}
+	b.mu.Unlock()
+	thaw := func() {
+		b.mu.Lock()
+		b.frozen = false
+		b.mu.Unlock()
+	}
 	frozen := false
-	if b.alive() && !b.Paused {
+	if n.alive(b.UID) && !n.paused {
+		// The processes this daemon started first, by their own handle: a
+		// launcher that has not yet given up root is not one of the user's
+		// processes, and would run its program in the middle of the copy.
+		for _, p := range launched {
+			p.Signal(syscall.SIGSTOP)
+		}
 		if _, err := signalUser(b.UID, syscall.SIGSTOP); err != nil {
-			e.mu.Lock()
-			b.frozen = false
-			e.mu.Unlock()
+			for _, p := range launched {
+				p.Signal(syscall.SIGCONT)
+			}
+			thaw()
 			return fmt.Errorf("holding sandbox %s still to save its files: %w", b.Name, err)
 		}
 		frozen = true
@@ -701,10 +726,11 @@ func (e *Engine) Commit(_ context.Context, id, ref string) error {
 		if _, cerr := signalUser(b.UID, syscall.SIGCONT); cerr != nil {
 			e.cfg.Log.Error("could not let a sandbox carry on after its files were saved", "sandbox", b.Name, "error", cerr)
 		}
+		for _, p := range launched {
+			p.Signal(syscall.SIGCONT)
+		}
 	}
-	e.mu.Lock()
-	b.frozen = false
-	e.mu.Unlock()
+	thaw()
 	if err != nil {
 		os.RemoveAll(dest)
 		return fmt.Errorf("saving the files of sandbox %s: %w", b.Name, err)

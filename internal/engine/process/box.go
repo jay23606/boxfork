@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"boxfork/internal/engine"
 )
@@ -91,6 +92,10 @@ type Box struct {
 	// GPUs are the GPUs the sandbox was told to use. Nothing holds it to
 	// them: the GPUs of the machine are shared.
 	GPUs []string `json:"gpus,omitempty"`
+	// mu guards the fields below, which change while the daemon runs: PID,
+	// Started, Paused, ExitCode, frozen and procs. Everything above them is
+	// set when the box is made and never changes.
+	mu sync.Mutex
 	// PID is the sandbox's first process and Started the moment the kernel
 	// says it started, counted in the kernel's own ticks. The two together
 	// name that one process: after a restart of the daemon a number on its
@@ -109,14 +114,36 @@ type Box struct {
 	// It does not outlive the daemon: a daemon that was killed in the
 	// middle of saving the files saved nothing.
 	frozen bool
+	// procs are the processes this daemon started in the sandbox and has
+	// not yet seen end, by pid. A process is in it from the moment it is
+	// started, while the launcher is still root and the kernel does not yet
+	// say it is the sandbox's, so that a snapshot can hold it still too.
+	procs map[int]*os.Process
+}
+
+// boxNow is what changes of a box, read at one moment.
+type boxNow struct {
+	pid      int
+	started  uint64
+	paused   bool
+	frozen   bool
+	exitCode int
+}
+
+// now reads what changes of a box, under its lock.
+func (b *Box) now() boxNow {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return boxNow{pid: b.PID, started: b.Started, paused: b.Paused, frozen: b.frozen, exitCode: b.ExitCode}
 }
 
 // container is the box as the rest of the daemon sees it.
 func (b *Box) container(running bool) engine.Container {
+	n := b.now()
 	return engine.Container{
 		ID: b.ID, Name: b.Name, Labels: b.Labels,
-		Running: running, Paused: running && b.Paused,
-		ExitCode: b.ExitCode, Runtime: Runtime,
+		Running: running, Paused: running && n.paused,
+		ExitCode: n.exitCode, Runtime: Runtime,
 	}
 }
 
@@ -272,7 +299,9 @@ func (r root) openWay() ([]string, error) {
 // written to a new file and moved into place, so a daemon that is killed
 // in the middle of it leaves either the record it had or the new one.
 func (r root) save(b *Box) error {
+	b.mu.Lock()
 	data, err := json.Marshal(b)
+	b.mu.Unlock()
 	if err != nil {
 		return err
 	}

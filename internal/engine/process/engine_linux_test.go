@@ -484,6 +484,91 @@ func TestASandboxWithItsNetworkOffNeedsAKernelThatGovernsPorts(t *testing.T) {
 	}
 }
 
+// TestASnapshotWhileCommandsStartHoldsEveryOneStill takes snapshots of a
+// sandbox over and over while commands start in it and the daemon asks
+// about it. A command is either refused while the files are being saved or
+// runs; the sandbox is never left stopped; and under the race detector no
+// field of the box is read while another goroutine writes it.
+func TestASnapshotWhileCommandsStartHoldsEveryOneStill(t *testing.T) {
+	e := newEngine(t)
+	ctx := context.Background()
+	id := createSandbox(t, e, "boxfork-sbx_saverace")
+	startSandbox(t, e, id)
+	b := boxOf(t, e, id)
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	var ran, refused atomic.Int64
+	var wrong atomic.Value
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				stream, err := e.ExecPipes(ctx, id, engine.ExecSpec{Argv: []string{"/bin/sh", "-c", "echo x >>log"}})
+				if err != nil {
+					if strings.Contains(err.Error(), "files are being saved") {
+						refused.Add(1)
+					} else {
+						wrong.Store("a command was refused for another reason: " + err.Error())
+					}
+					continue
+				}
+				if code, err := stream.Wait(ctx); err != nil || code != 0 {
+					wrong.Store(fmt.Sprintf("a command ended with %d (%v)", code, err))
+				}
+				stream.Close()
+				ran.Add(1)
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if _, err := e.Inspect(ctx, id); err != nil {
+				wrong.Store("looking at the sandbox: " + err.Error())
+			}
+			if _, err := e.List(ctx, "boxfork=1"); err != nil {
+				wrong.Store("listing the sandboxes: " + err.Error())
+			}
+		}
+	}()
+	snaps := 0
+	for deadline := time.Now().Add(8 * time.Second); time.Now().Before(deadline); snaps++ {
+		ref := fmt.Sprintf("%ssaverace-%d", SnapshotPrefix, snaps)
+		if err := e.Commit(ctx, id, ref); err != nil {
+			t.Fatalf("snapshot %d: %v", snaps, err)
+		}
+		e.RemoveImage(ctx, ref)
+	}
+	close(stop)
+	wg.Wait()
+	t.Logf("%d snapshots; %d commands ran and %d were refused while the files were being saved", snaps, ran.Load(), refused.Load())
+	if w := wrong.Load(); w != nil {
+		t.Error(w)
+	}
+	if ran.Load() == 0 || refused.Load() == 0 {
+		t.Fatalf("%d commands ran and %d were refused; both have to happen for this to prove anything", ran.Load(), refused.Load())
+	}
+	if got := procState(b.now().pid); got == "T" {
+		t.Fatal("the sandbox's first process is still stopped after the last snapshot")
+	}
+	if got := execLine(t, e, id, guest.Path, "version"); got != guest.Version {
+		t.Errorf("a command after the snapshots answered %q", got)
+	}
+}
+
 // TestAKillWhileCommandsStartTakesNoExitStatusAway is a reset's moment: it
 // ends every process of the sandbox while new commands are being started
 // and waited for, and the collector of strays runs as well. Each command
