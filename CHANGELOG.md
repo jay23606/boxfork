@@ -34,10 +34,6 @@ These changes are on the branch `main`. No release has them yet.
 - The sandbox helper is version 6. The daemon puts its own helper on the machine when it starts in the process mode.
 - The provider of OpenEnv asks a sandbox that is a container for nothing before it starts the server, and uses port 8000 and `/tmp` there.
 
-### Security
-
-- The process mode is new in this version. The other modes, and each released version, are not affected by what the reviews of that mode found.
-
 ### Fixed
 
 - The documentation said that nothing ran on a GPU, on x86_64 or on a cloud account, and that no release existed. It now says what ran.
