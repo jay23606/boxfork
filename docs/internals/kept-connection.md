@@ -503,7 +503,7 @@ The writer `guest.MuxWriter` has its own lock, which makes each frame one write.
 | `TestAHelperThatCannotBeAskedNowIsAskedAgainLater` | A failure to open is not permanent, and the daemon asks again after `openRetry`. |
 | `TestAHelperThatDoesNotSayHelloIsNotWaitedForByEveryCommand` | Eight commands at the same time cost one wait for the hello. |
 | `TestACommandWaitingForTheConnectionGivesUpWithItsCaller`, `TestAnEngineThatHangsWhileTheConnectionIsOpenedDoesNotHoldTheCaller` | The context of the request ends the wait for the gate and the engine call. The engine starts no process for a request that stopped. |
-| `TestACommandUnderWayWhileTheSandboxIsFrozenIsNotGivenUp` | A snapshot and a pause longer than `stall` do not retire the connection, with and without input in progress. |
+| `TestACommandUnderWayWhileTheSandboxIsFrozenIsNotGivenUp` | A snapshot and a pause longer than `stall` do not retire the connection, with and without input in progress. The freeze starts before the daemon sends the command, and the helper takes frames again at the end of the freeze. The daemon writes the state file before and after a freeze, and the helper must not wait for that. |
 | `TestAHelperThatSaysNothingAfterAFreezeIsStillGivenUp` | After the freeze and the thaw margin, the retire behavior applies again. |
 | `TestAnAnswerThatComesWithTheEndOfTheWaitIsKept` | An answer that arrives with the end of the timer wins. The test holds the daemon at that moment through `held`. |
 | `TestAFrameTakenWhileTheDaemonAsksAboutAFreezeKeepsTheConnection` | A frame that the helper takes while `held` waits for `m.mu` is taken. The command gets its answer and the connection stays. The test holds the daemon in `held`. |

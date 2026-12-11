@@ -1202,12 +1202,14 @@ func TestAnEngineThatHangsWhileTheConnectionIsOpenedDoesNotHoldTheCaller(t *test
 	}
 }
 
-// answerLater stands in for a helper that takes a command and then nothing
-// more, neither its stdin nor anything else, until let is closed. It then
-// answers for it with an exit status of zero.
-func answerLater(let <-chan struct{}, got chan<- uint32) *engine.ExecStream {
+// answerLater stands in for a helper that says hello once frozen is closed,
+// takes a command and then nothing more, neither its stdin nor anything
+// else, until let is closed. It then answers for it with an exit status of
+// zero.
+func answerLater(frozen, let <-chan struct{}, got chan<- uint32) *engine.ExecStream {
 	s := newStandIn("")
 	go func() {
+		<-frozen
 		s.hello()
 		for {
 			id, ok := s.spec()
@@ -1221,6 +1223,56 @@ func answerLater(let <-chan struct{}, got chan<- uint32) *engine.ExecStream {
 		}
 	}()
 	return s.stream
+}
+
+// freezeOnOpen gives the engine's stand-in for the helper of a sandbox's next
+// connection for commands. When the daemon opens that connection, the engine
+// freezes the sandbox for hold, for a snapshot or as a pause, and then thaws
+// it. done is closed once the sandbox runs again.
+//
+// helper makes the stand-in. frozen is closed once the sandbox is frozen, and
+// thawing when the freeze ends, a moment before the engine thaws the sandbox.
+// A stand-in that says hello once frozen is closed, and takes up again once
+// thawing is closed, is quiet only while the sandbox is frozen. A helper that
+// is quiet while its sandbox runs has stopped, and the daemon writes its
+// state file before a snapshot freezes the sandbox and after a thaw, for as
+// long as the disk takes.
+func freezeOnOpen(t *testing.T, e *env, id, freeze string, hold time.Duration,
+	helper func(frozen, thawing <-chan struct{}) *engine.ExecStream) (hook func(engine.ExecSpec) *engine.ExecStream, done <-chan struct{}) {
+	ctx := context.Background()
+	frozen, thawing, over := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	held := func() {
+		close(frozen)
+		time.Sleep(hold)
+		close(thawing)
+	}
+	if freeze == "snapshot" {
+		e.eng.OnCommit = func(string) { held() }
+	}
+	return func(spec engine.ExecSpec) *engine.ExecStream {
+		if !isServe(spec) {
+			return nil
+		}
+		go func() {
+			defer close(over)
+			switch freeze {
+			case "snapshot":
+				if _, err := e.m.Snapshot(ctx, id, nil); err != nil {
+					t.Error(err)
+				}
+			case "pause":
+				if _, err := e.m.Pause(ctx, id); err != nil {
+					t.Error(err)
+					return
+				}
+				held()
+				if _, err := e.m.Resume(ctx, id); err != nil {
+					t.Error(err)
+				}
+			}
+		}()
+		return helper(frozen, thawing)
+	}, over
 }
 
 // The engine freezes a sandbox while it saves a snapshot of it, and while it
@@ -1241,14 +1293,12 @@ func TestACommandUnderWayWhileTheSandboxIsFrozenIsNotGivenUp(t *testing.T) {
 		e.m.stall = 300 * time.Millisecond
 		ctx := context.Background()
 		sb := mustCreate(t, e.m, CreateRequest{Timeout: dur(time.Hour)})
-		let := make(chan struct{})
 		got := make(chan uint32, 4)
-		e.eng.ExecHook = func(spec engine.ExecSpec) *engine.ExecStream {
-			if !isServe(spec) {
-				return nil
-			}
-			return answerLater(let, got)
-		}
+		// Frozen for four times the wait, then the helper answers.
+		hook, thawed := freezeOnOpen(t, e, sb.ID, freeze, 4*e.m.stall, func(frozen, thawing <-chan struct{}) *engine.ExecStream {
+			return answerLater(frozen, thawing, got)
+		})
+		e.eng.ExecHook = hook
 		answer := make(chan error, 1)
 		go func() {
 			_, err := e.m.Run(ctx, sb.ID, guest.RunSpec{Cmd: "cat"}, tc.stdin, 1<<20)
@@ -1256,28 +1306,6 @@ func TestACommandUnderWayWhileTheSandboxIsFrozenIsNotGivenUp(t *testing.T) {
 		}()
 		<-got
 		k := connOf(e, sb.ID)
-		// Frozen for four times the wait, then the helper answers.
-		switch freeze {
-		case "snapshot":
-			e.eng.OnCommit = func(string) { time.Sleep(4 * e.m.stall) }
-			go func() {
-				if _, err := e.m.Snapshot(ctx, sb.ID, nil); err != nil {
-					t.Error(err)
-				}
-				close(let)
-			}()
-		case "pause":
-			if _, err := e.m.Pause(ctx, sb.ID); err != nil {
-				t.Fatal(err)
-			}
-			go func() {
-				time.Sleep(4 * e.m.stall)
-				if _, err := e.m.Resume(ctx, sb.ID); err != nil {
-					t.Error(err)
-				}
-				close(let)
-			}()
-		}
 		select {
 		case err := <-answer:
 			if err != nil {
@@ -1286,6 +1314,7 @@ func TestACommandUnderWayWhileTheSandboxIsFrozenIsNotGivenUp(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			t.Fatalf("%s, %d bytes of stdin: no answer", freeze, len(tc.stdin))
 		}
+		<-thawed
 		if connOf(e, sb.ID) != k || k.over() || !k.usable() {
 			t.Fatalf("%s, %d bytes of stdin: the connection was given up", freeze, len(tc.stdin))
 		}
@@ -1302,13 +1331,10 @@ func TestAHelperThatSaysNothingAfterAFreezeIsStillGivenUp(t *testing.T) {
 	never := make(chan struct{})
 	defer close(never)
 	got := make(chan uint32, 4)
-	e.eng.ExecHook = func(spec engine.ExecSpec) *engine.ExecStream {
-		if !isServe(spec) {
-			return nil
-		}
-		return answerLater(never, got)
-	}
-	e.eng.OnCommit = func(string) { time.Sleep(2 * e.m.stall) }
+	hook, thawed := freezeOnOpen(t, e, sb.ID, "snapshot", 2*e.m.stall, func(frozen, _ <-chan struct{}) *engine.ExecStream {
+		return answerLater(frozen, never, got)
+	})
+	e.eng.ExecHook = hook
 	answer := make(chan error, 1)
 	start := time.Now()
 	go func() {
@@ -1316,9 +1342,7 @@ func TestAHelperThatSaysNothingAfterAFreezeIsStillGivenUp(t *testing.T) {
 		answer <- err
 	}()
 	<-got
-	if _, err := e.m.Snapshot(ctx, sb.ID, nil); err != nil {
-		t.Fatal(err)
-	}
+	<-thawed
 	select {
 	case err := <-answer:
 		if err == nil || !strings.Contains(err.Error(), "did not answer for the command") {
