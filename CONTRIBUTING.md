@@ -266,7 +266,7 @@ Send a private report with the form "Report a vulnerability" in the Security tab
 
 These things are not proven at this time. A report of a run on one of them is a useful contribution.
 
-- A GPU sandbox ran on one NVIDIA L4 on Google Cloud. Machines with more than one GPU, other GPU types and GPU nodes on Kubernetes are not proven.
+- A GPU sandbox ran on one NVIDIA L4 on Google Cloud, and in the process isolation mode on two NVIDIA A40. With a container, machines with more than one GPU, other GPU types and GPU nodes on Kubernetes are not proven.
 - On x86_64, the daemon runs in CI on GitHub-hosted runners with Docker and gVisor. It also ran on one Google Cloud VM.
 - Nobody did a run on a real AWS account. On Google Cloud, Way 1 of the guide and the k3s guide ran on a real project.
 - By hand, the daemon ran on Docker with gVisor on arm64 in a nested virtual machine, on Podman, and on Google Cloud VMs.

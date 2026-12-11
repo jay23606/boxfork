@@ -89,7 +89,7 @@ See [../internals/kubernetes.md](../internals/kubernetes.md#join-a-control-servi
 - A `--dns` address must not be a loopback address or an unspecified address such as `0.0.0.0`.
 - A value of `--max-pooled` or `--connection-idle` below zero has the same effect as `0`.
 - `--pids-limit` must be more than zero. A sandbox with no process runs nothing.
-- With `--isolation process` the daemon refuses `--docker-host`, `--dns`, `--default-image`, `--block-metadata require` and `--gpu-check require`. See [The process mode](#the-process-mode).
+- With `--isolation process` the daemon refuses `--docker-host`, `--dns`, `--default-image`, `--block-metadata require`, `--gpu-check require` and `--gpu-driver cdi`. See [The process mode](#the-process-mode).
 - A wrong flag or a wrong value stops the daemon before it starts a sandbox. The exit status is 1.
 
 ### Values without a flag
@@ -104,7 +104,7 @@ These values are in the code. No flag changes them.
 | Maximum number of open files of one process of a sandbox, with `--isolation process` | 8192 |
 | TCP ports of one sandbox, with `--isolation process` | A range of 32, from a window of ports below the ports that the kernel picks for itself. The window starts at 10000 and ends at the lower of 32767 and the port before the start of `net.ipv4.ip_local_port_range`. `kernel.ports_from` and `kernel.ports_to` of `GET /v1/info` give it. |
 | Maximum number of sandboxes at one time, with `--isolation process` | The number of ranges of 32 ports in that window: 711 with the default `ip_local_port_range` of the kernel, which starts at 32768. A create when no range or no user is left gets 429 `limit_reached`. The daemon does not start in the mode when the window holds fewer than 16 ranges. |
-| Linux users of sandboxes, with `--isolation process` | 500000 to 1500000 where `/proc/self/uid_map` maps that whole range. Otherwise, the widest range of mapped users from user 1000 up. |
+| Linux users of sandboxes, with `--isolation process` | 500000 to 1500000 where `/proc/self/uid_map` maps that whole range. Otherwise 40000 to 59999 where it maps that whole range, as a user namespace of 65,536 users does. Otherwise, the widest range of mapped users from user 1000 up. In each case, the daemon gives no number that an account of `/etc/passwd` or `/etc/group` has as its user or its group. See [The users of sandboxes](../security.md#the-users-of-sandboxes). |
 | Output of a command without a stream | 4 MiB each for `stdout` and `stderr` |
 | File upload | 4 GiB |
 | JSON request body | 8 MiB |
@@ -186,7 +186,7 @@ These flags change their behavior in the mode:
 | Flag | In the process mode |
 |---|---|
 | `--pids-limit` | The limit of the Linux user of the sandbox, and not of a control group. |
-| `--gpu-check` | Without the flag, the value is `off`. Each sandbox sees each GPU of the machine, so the answer of a sandbox proves nothing. |
+| `--gpu-check` | Without the flag, the value is `off`. The daemon finds the device file of each GPU itself before the create, and refuses a GPU whose file is not there. Landlock holds a sandbox to the files of its own GPUs. See [The GPUs of a sandbox](../security.md#the-gpus-of-a-sandbox). |
 | `--data-dir` | The directory `process` under it holds the folder, the record, the snapshots and the volumes of each sandbox. |
 | `--volume` | The path of a volume is a link that the daemon makes. The folder of that link must belong to root, and only root can write it, or it has the sticky bit. The same rule applies to the volumes of a create request. Else the request gets the code `unsupported`. |
 | `--pass-env <name>` | Only in this mode. The name of a variable of the environment of the daemon that each sandbox gets as well. You can give this flag more than one time. See [The environment of a sandbox](#the-environment-of-a-sandbox). |
@@ -207,6 +207,10 @@ The `env` of a create request wins over each of these values.
 The daemon always sets `HOME`, `TMPDIR`, `BOXFORK_PORT`, `BOXFORK_PORT_MIN` and `BOXFORK_PORT_MAX` itself, and `--pass-env` refuses those names.
 A sandbox keeps the values of its create: a later change to the environment of the daemon does not reach it.
 
+The daemon also sets `CUDA_VISIBLE_DEVICES` and `NVIDIA_VISIBLE_DEVICES` to the UUIDs of the GPUs of the sandbox.
+A sandbox without a GPU gets an empty `CUDA_VISIBLE_DEVICES` and `NVIDIA_VISIBLE_DEVICES=void`.
+The values of the daemon and of a create request do not change them.
+
 These flags are refused in the mode, each with a message that says why:
 
 | Flag | Reason |
@@ -215,7 +219,8 @@ These flags are refused in the mode, each with a message that says why:
 | `--default-image` | A sandbox has no image of its own: it runs the programs of the container that the daemon runs in. The default image is `process:local`, and each sandbox reports that image. A create request with another image gets `unsupported`, and the message says why. |
 | `--dns` | The sandboxes use the name servers of the container that the daemon runs in. That is one file for all of them. Set the name servers of the container itself. |
 | `--block-metadata require` | The sandboxes are on the network of that container, so a rule that keeps them from the metadata service keeps the daemon from it as well. Use `--block-metadata off`, and keep the container itself away from that service. |
-| `--gpu-check require` | A sandbox sees each GPU of the machine, so nothing can be checked. |
+| `--gpu-check require` | Where `nvidia-smi` is not in the container, a sandbox has no way to look at its GPUs, because it cannot list `/dev`. `require` removes such a sandbox. |
+| `--gpu-driver cdi` | The mode puts no device in a container. A sandbox gets the device files of its GPUs through rules of Landlock, and the daemon names its GPUs by their UUIDs. |
 
 A sandbox of the mode has these properties:
 

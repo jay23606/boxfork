@@ -442,13 +442,18 @@ More rules for such a container:
   The daemon writes the folder, the user and the first process of each sandbox there, and reads them again at its next start.
 - The API listens on `127.0.0.1:7070`, which is this container alone.
   To reach it from outside, read [Serving the API to other machines](#serving-the-api-to-other-machines).
-- The daemon refuses `--dns`, `--docker-host`, `--default-image`, `--block-metadata require` and `--gpu-check require` with this mode.
+- The daemon refuses `--dns`, `--docker-host`, `--default-image`, `--block-metadata require`, `--gpu-check require` and `--gpu-driver cdi` with this mode.
   [reference/configuration.md](reference/configuration.md#isolation) gives the reason for each one.
 - A sandbox writes files only in its folder and in its writable volumes.
   `boxfork run` does not work with this mode. Use `boxfork create`, `boxfork cp` into the folder, and `boxfork exec` or `boxfork shell`.
 - The daemon sets no limit on memory or CPU in this mode, and it refuses a sandbox that asks for one.
 - Keep the container itself away from the metadata service of the cloud, and give it no role and no service account.
   The sandboxes are on the network of the container, so a rule for their traffic is a rule for the traffic of the daemon.
+- In a GPU container, `boxfork create --gpu 1` gives a sandbox a GPU of the container, and the sandbox opens only the device files of that GPU.
+  A sandbox without `--gpu` opens no GPU.
+  [The GPUs of a sandbox](security.md#the-gpus-of-a-sandbox) gives the rules and what they do not hold.
+- The users of sandboxes are not the users of the accounts of the image.
+  [The users of sandboxes](security.md#the-users-of-sandboxes) gives the range of users.
 
 ## On Kubernetes
 

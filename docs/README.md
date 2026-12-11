@@ -111,7 +111,7 @@ The [wiki](https://github.com/mvplab-ai/boxfork/wiki) has only a home page, a FA
 
 Each page says what is not proven for its topic. These are the general limits now:
 
-- A GPU sandbox ran on one NVIDIA L4 on Google Cloud on 6 December 2026 ([gcp.md](gcp.md#what-ran-on-a-real-project)). More than one GPU, other GPU types, and a snapshot, a fork or a reset of a GPU sandbox are not proven.
+- A GPU sandbox ran on one NVIDIA L4 on Google Cloud on 6 December 2026 ([gcp.md](gcp.md#what-ran-on-a-real-project)). In the process isolation mode, GPU sandboxes ran on two NVIDIA A40. With a container, more than one GPU, other GPU types, and a snapshot, a fork or a reset of a GPU sandbox are not proven.
 - On x86_64, the daemon runs in CI on GitHub-hosted runners with Docker and gVisor. It also ran with the installer on that Google Cloud VM.
 - The Google Cloud guide ran on a real project, with Way 1 and a GPU VM. The k3s guide ran on three Google Cloud VMs. The AWS guide and Way 2 of the Google Cloud guide did not run on a real account.
 - By hand, the runs on a real engine were on Docker with gVisor on arm64 in a nested virtual machine, and on Podman on macOS.

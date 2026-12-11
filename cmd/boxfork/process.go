@@ -23,7 +23,7 @@ const processNoLimits = "in the process isolation mode a sandbox is a set of pro
 // processFlags refuses the settings that the process isolation mode cannot
 // meet. Each one is refused where the daemon starts, and not later where a
 // sandbox would quietly go without it.
-func processFlags(set map[string]bool, blockMetadata, gpuCheck string, pidsLimit int64) error {
+func processFlags(set map[string]bool, blockMetadata, gpuCheck, gpuDriver string, pidsLimit int64) error {
 	if set["docker-host"] {
 		return fmt.Errorf("--docker-host cannot be used with --isolation %s: that mode makes no containers, so it talks to no container engine", sandbox.IsolationProcess)
 	}
@@ -37,7 +37,10 @@ func processFlags(set map[string]bool, blockMetadata, gpuCheck string, pidsLimit
 		return fmt.Errorf("--block-metadata require cannot be met with --isolation %s: the sandboxes of that mode are on this container's own network, so a rule that kept them from the cloud metadata service would keep this daemon from it as well. Keep the container itself away from that service, and start the daemon with --block-metadata off", sandbox.IsolationProcess)
 	}
 	if gpuCheck == sandbox.GPUCheckRequire {
-		return fmt.Errorf("--gpu-check require cannot be met with --isolation %s: the GPUs of the machine are shared by every sandbox and a sandbox sees all of them, so what a sandbox answers proves nothing. A variable tells a sandbox which GPUs to use and nothing holds it to them", sandbox.IsolationProcess)
+		return fmt.Errorf("--gpu-check require cannot be met with --isolation %s: where nvidia-smi is not in this container, a sandbox of that mode has no way to look at its GPUs, as it may not list /dev, and require removes such a sandbox. The daemon finds the device file of each GPU it gives a sandbox instead, and refuses the GPU where that file is not there", sandbox.IsolationProcess)
+	}
+	if gpuDriver == "cdi" {
+		return fmt.Errorf("--gpu-driver cdi cannot be used with --isolation %s: that mode makes no containers, so no device is put in one. A sandbox of that mode gets the device files of its GPUs through rules of Landlock, and its GPUs are named by their UUIDs", sandbox.IsolationProcess)
 	}
 	if pidsLimit <= 0 {
 		return errors.New("--pids-limit must be more than zero: a sandbox with no processes could run nothing")

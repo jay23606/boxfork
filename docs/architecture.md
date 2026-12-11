@@ -1405,13 +1405,15 @@ These statements tell you what nobody ran, so you know which parts of this page 
 - **NVIDIA hardware.** The daemon ran on one Google Cloud VM with one NVIDIA L4 ([gcp.md](gcp.md#what-ran-on-a-real-project)).
   There, the GPU allocator gave the GPU, refused a second GPU sandbox, and took the GPU back at a kill and at a suspension.
   The `nvidia` driver ran, and the check at creation ran in its default mode without a failure.
-  The `cdi` driver and a machine with more than one GPU ran only with stand-ins. These are the test engine and the GPUs that are not real in [internal/apitest/apitest.go](../internal/apitest/apitest.go).
+  The `cdi` driver and a machine with more than one GPU ran only with stand-ins, except two GPUs in the process isolation mode. These are the test engine and the GPUs that are not real in [internal/apitest/apitest.go](../internal/apitest/apitest.go).
 - **x86_64.** The daemon and the `amd64` helper run in CI on GitHub-hosted x86_64 runners, and they ran on the Google Cloud VM.
 - **Cloud accounts.** The installer and the metadata rules ran on one Google Cloud VM in a real project, and `boxfork info` showed the rules in position. No sandbox asked the real metadata service.
   Nothing ran on a real AWS account. The first-start script did not run on a real cloud.
 - **Real engines.** By hand, the daemon ran on Docker with gVisor on arm64 in a nested virtual machine, on Podman, and on the Google Cloud VM. CI runs Docker with gVisor on x86_64.
 - **The process isolation mode.** It ran in a container with the default rights of Docker, on one kernel.
-  [security.md](security.md#not-proven) gives what that run showed and what is open.
+  Release 0.4.0 also ran in a GPU container of Runpod, on kernel 6.8. That run found two defects, and 0.4.1 corrects them.
+  [security.md](security.md#not-proven) gives what those runs showed and what is open.
+  The build of 0.4.1 then passed its proof in a Pod of Runpod with two NVIDIA A40.
 - **Unit tests.** The unit tests use the test engine. The test engine does not isolate anything: a command runs as a process of the test.
 - **Measurements.** All times and sizes on this page are from one test machine. They are not a promise for a different machine.
 

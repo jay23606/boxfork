@@ -34,7 +34,7 @@ These are single runs, not medians. The [Google Cloud guide](/gcp/#what-ran-on-a
 
 ## Not proven
 
-- Machines with more than one GPU, other GPU models and other drivers.
+- With a container, machines with more than one GPU, other GPU models and other drivers. The process isolation mode ran on two NVIDIA A40.
 - GPUs on Kubernetes. The API service on Kubernetes refuses a sandbox with a GPU at this time.
 - A shared GPU for trusted sandboxes is planned ([#17](https://github.com/mvplab-ai/boxfork/issues/17)).
 

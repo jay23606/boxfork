@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"boxfork/internal/engine"
+	"boxfork/internal/gpu"
 	"boxfork/internal/guest"
 )
 
@@ -334,6 +335,15 @@ func (e *Engine) Create(_ context.Context, spec engine.CreateSpec) (string, erro
 	if e.named(spec.Name) {
 		return "", fmt.Errorf("a sandbox named %q is already here", spec.Name)
 	}
+	var gpus []string
+	if spec.GPU != nil {
+		// The GPUs are given by their device files, so a GPU whose file
+		// cannot be found is refused here, before anything is made.
+		if _, err := machineGPUFiles.of(spec.GPU.DeviceIDs); err != nil {
+			return "", &gpu.ErrUnavailable{Reason: err.Error()}
+		}
+		gpus = spec.GPU.DeviceIDs
+	}
 	uid, err := e.claimUser()
 	if err != nil {
 		return "", err
@@ -363,13 +373,10 @@ func (e *Engine) Create(_ context.Context, spec engine.CreateSpec) (string, erro
 		ID: newID(), Name: spec.Name, Image: spec.Image, Labels: spec.Labels,
 		UID: uid, GID: uid, User: userName(uid), PortLo: lo, PortHi: hi,
 		Network: spec.Network != "none", Env: withInherited(e.cfg.Inherit, spec.Env), Mounts: spec.Mounts,
-		MaxProcs: e.cfg.MaxProcs, MaxFiles: e.cfg.MaxFiles,
+		MaxProcs: e.cfg.MaxProcs, MaxFiles: e.cfg.MaxFiles, GPUs: gpus,
 	}
 	if spec.PidsLimit > 0 {
 		b.MaxProcs = int(spec.PidsLimit)
-	}
-	if spec.GPU != nil {
-		b.GPUs = spec.GPU.DeviceIDs
 	}
 	b.Dir = e.root.fsPath(b.ID)
 	// Put in the list before anything is made, so that no other create
@@ -411,12 +418,18 @@ func (e *Engine) named(name string) bool {
 // the box holds the user. Whether a process of the machine still runs as a
 // user is a read of the whole process table, so it is asked without the
 // engine's lock: a create would otherwise hold every other call of the
-// engine for that long.
+// engine for that long. The machine's lists of users and groups are read
+// at each create, without the lock as well: an account can be added to
+// the container while the daemon runs.
 func (e *Engine) claimUser() (int, error) {
+	known, err := machineAccounts()
+	if err != nil {
+		return 0, err
+	}
 	tried := map[int]bool{}
 	for {
 		e.mu.Lock()
-		uid, err := nextUID(e.uidLo, e.uidHi, e.list(), func(uid int) (bool, error) { return e.claimed[uid] || tried[uid], nil })
+		uid, err := nextUID(e.uidLo, e.uidHi, e.list(), known, func(uid int) (bool, error) { return e.claimed[uid] || tried[uid], nil })
 		if err == nil {
 			e.claimed[uid] = true
 		}
@@ -437,9 +450,6 @@ func (e *Engine) claimUser() (int, error) {
 		tried[uid] = true
 	}
 }
-
-// userName is what a sandbox's user is called in the machine's own lists.
-func userName(uid int) string { return fmt.Sprintf("boxfork%d", uid) }
 
 // make gives a box its user, its folder and its volumes.
 func (e *Engine) make(b *Box) error {

@@ -8,14 +8,24 @@ import (
 	"boxfork/internal/engine"
 )
 
-// The users of sandboxes are taken from a range of their own, well above
-// the users a Linux machine gives out itself.
+// The users of sandboxes are taken from a range of their own, away from the
+// users that a Linux machine and its images give out themselves: the
+// accounts of the system below 1000, the accounts of people from 1000 up,
+// and the accounts that the distributions keep from 60000 up, such as
+// nobody (65534). Whatever the range, a user or a group that an account of
+// the machine has is never given to a sandbox; see accounts.
 const (
-	// firstUID is where the range starts where the machine lets it.
+	// firstUID is where the range starts where the machine maps it whole.
 	firstUID = 500000
-	// lastUID is where it ends. A machine whose own range of users is
-	// smaller gets what fits; see uidWindow.
+	// lastUID is where it ends.
 	lastUID = 1500000
+	// nsFirstUID and nsLastUID are the range where the machine maps fewer
+	// users but this range whole: a container in a user namespace of
+	// 65,536 users, as a container that a cloud rents often is. It is far
+	// above the first accounts of people, which an image adds from 1000
+	// up, and below the users that the distributions keep.
+	nsFirstUID = 40000
+	nsLastUID  = 59999
 	// maxUID is the highest user a sandbox can have: the largest that both
 	// the kernel's uid_t and an int of 32 bits hold, which also leaves out
 	// (uid_t)-1, the user that means "no change" to setuid and its kin.
@@ -82,29 +92,72 @@ func uidWindow(uidMap string) (lo, hi int, err error) {
 		return 0, 0, fmt.Errorf("this machine maps no user above %d, so no user can be given to a sandbox; it is a container in a user namespace that maps too few users", lowUID)
 	}
 	lo, hi = best.lo, best.hi
-	// Where the machine maps the usual whole range, the users of sandboxes
-	// sit where nothing else puts a user.
-	if lo <= firstUID && hi >= lastUID {
-		return firstUID, lastUID, nil
+	// The first of these ranges that the machine maps whole, where nothing
+	// else puts a user. A map that holds neither is used as it is, from
+	// lowUID up, and only the accounts of the machine are left out of it.
+	for _, r := range []span{{firstUID, lastUID}, {nsFirstUID, nsLastUID}} {
+		if lo <= r.lo && hi >= r.hi {
+			return r.lo, r.hi, nil
+		}
 	}
 	return lo, hi, nil
 }
 
-// nextUID is the user to give the next sandbox: one that no box has and
-// that no process of the machine runs as. The second part matters most: a
-// user given again while a process of the sandbox before still ran would
-// hand that process's files and signals to the new sandbox.
+// userName is what a sandbox's user is called in the machine's own lists.
+func userName(uid int) string { return fmt.Sprintf("boxfork%d", uid) }
+
+// accounts are the users and the groups that the machine's own lists name,
+// read from the text of /etc/passwd and /etc/group: the user and the group
+// of each account, and the number of each group. A sandbox's group has the
+// number of its user, so a number among them is not given to a sandbox as
+// either. An account that an image keeps owns that image's files, and a
+// sandbox that was given its user or its group would own them too.
+//
+// The lines this engine writes for its own sandboxes are left out: a line
+// whose name is userName of its own number. Such a number is held by its
+// box while the box is there, and one that a daemon left behind is free
+// again, as the line is written anew for the next sandbox that gets it.
+func accounts(passwd, group string) map[int]bool {
+	out := map[int]bool{}
+	read := func(list string, fields ...int) {
+		for line := range strings.SplitSeq(list, "\n") {
+			f := strings.Split(strings.TrimSpace(line), ":")
+			if len(f) < 3 || strings.HasPrefix(f[0], "#") {
+				continue
+			}
+			for _, i := range fields {
+				if i >= len(f) {
+					continue
+				}
+				n, err := strconv.Atoi(f[i])
+				if err != nil || f[0] == userName(n) {
+					continue
+				}
+				out[n] = true
+			}
+		}
+	}
+	read(passwd, 2, 3)
+	read(group, 2)
+	return out
+}
+
+// nextUID is the user to give the next sandbox: one that no box has, that
+// no account of the machine has as its user or its group, and that no
+// process of the machine runs as. The last part matters as much: a user
+// given again while a process of the sandbox before still ran would hand
+// that process's files and signals to the new sandbox.
 //
 // taken says which users have a process. It is asked only about a user the
-// boxes do not hold, so a machine with many processes is read once a user
-// and not once a box.
-func nextUID(lo, hi int, boxes []*Box, taken func(uid int) (bool, error)) (int, error) {
+// boxes and the accounts do not hold, so a machine with many processes is
+// read once a user and not once a box.
+func nextUID(lo, hi int, boxes []*Box, accounts map[int]bool, taken func(uid int) (bool, error)) (int, error) {
 	held := make(map[int]bool, len(boxes))
 	for _, b := range boxes {
 		held[b.UID] = true
 	}
 	for uid := lo; uid <= hi; uid++ {
-		if held[uid] {
+		if held[uid] || accounts[uid] {
 			continue
 		}
 		busy, err := taken(uid)
@@ -115,7 +168,7 @@ func nextUID(lo, hi int, boxes []*Box, taken func(uid int) (bool, error)) (int, 
 			return uid, nil
 		}
 	}
-	return 0, fmt.Errorf("%w: every user from %d to %d is taken by a sandbox or by a process of this machine", engine.ErrNoRoom, lo, hi)
+	return 0, fmt.Errorf("%w: every user from %d to %d is taken by a sandbox, by an account of this machine or by a process of this machine", engine.ErrNoRoom, lo, hi)
 }
 
 // The ports of sandboxes come from one window, cut into a range for each.

@@ -302,13 +302,19 @@ boxfork is new. The first release was on 6 December 2026. [CHANGELOG.md](CHANGEL
 - Each release installs on x86_64 and on arm64 before it is published.
 - A container that you rent, with `--isolation process`, from release 0.4.0. A sandbox is a folder and a Linux user of its own, kept apart by Landlock and a seccomp filter. It is for your own code.
   Its proof script ran by hand in a container with the default rights of Docker, on one arm64 machine. CI runs it in such a container on x86_64 runners. Environments of OpenEnv ran there ([security.md](docs/security.md#the-process-isolation-mode)).
+- Release 0.4.0 of `--isolation process` in a GPU container that Runpod rents, on kernel 6.8: 232 of 233 checks passed ([#156](https://github.com/mvplab-ai/boxfork/issues/156)).
+  The run found two defects. A sandbox did not get the use of its GPU, and the first sandbox got the user of an account of the image.
+  Release 0.4.1 corrects both.
+- The build of 0.4.1 in a Pod of Runpod with two NVIDIA A40: 251 checks passed.
+  There each GPU sandbox used its own GPU and was refused the other.
 
 **Not proven yet**
 
-- Machines with more than one GPU, and GPU types other than the L4.
+- Machines with more than one GPU, and GPU types other than the L4, with a container. The process isolation mode ran on two NVIDIA A40.
 - GPU nodes on Kubernetes, and a managed cluster such as EKS or GKE.
 - The tool kit with models other than GLM 5.4.
-- `--isolation process` in a real container that a cloud rents, on a GPU and on an older kernel ([#156](https://github.com/mvplab-ai/boxfork/issues/156)).
+- `--isolation process` on a kernel with a Landlock ABI below 4, with MIG, and on arm64 with a GPU ([#156](https://github.com/mvplab-ai/boxfork/issues/156)).
+  Also the provider of OpenEnv in a rented container.
   Also in a pod of Kubernetes without privileges, and on a runner of a build service.
 
 [ROADMAP.md](ROADMAP.md) gives each proof that remains and the work that comes next.

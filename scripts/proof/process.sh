@@ -16,10 +16,16 @@
 # and no other; a snapshot, a fork and a reset work; the daemon is killed
 # and started again and the sandbox is still there and answers; a shared
 # volume keeps each sandbox's files from the other; a volume is not
-# mounted in a folder that a sandbox owns; and nothing is left at the end,
-# neither a folder nor a user.
+# mounted in a folder that a sandbox owns; no sandbox gets the user or the
+# group of an account of the machine; where the machine has an NVIDIA GPU,
+# a sandbox given the GPU uses it and a sandbox given none cannot open its
+# device file; and nothing is left at the end, neither a folder nor a user.
 #
 #   CONFINED=/tmp/confined BOXFORK=/tmp/boxfork sh process.sh
+#
+# A sandbox runs the probe as a user of its own, so put the probe where
+# every user may read and run it, such as /tmp or /usr/local/bin, and not
+# in /root: the proof stops at its start where the probe is not there.
 #
 # Run it in a container with the default rights of Docker, with no
 # --privileged and no --cap-add: that is the shape of the rented container
@@ -65,7 +71,18 @@ FAILS=0
 daemon=""
 pfpid=""
 pf2pid=""
-gone() { for p in $pfpid $pf2pid $daemon; do kill "$p" 2>/dev/null; done; }
+# The accounts that the proof puts in the machine's own lists are taken out
+# again however it ends; see the section "start".
+unaccount() {
+	for f in /etc/passwd /etc/group; do
+		grep -v '^proof\(image\|group\)[0-9]*:' "$f" >"$f.proof" && cat "$f.proof" >"$f"
+		rm -f "$f.proof"
+	done
+}
+gone() {
+	for p in $pfpid $pf2pid $daemon; do kill "$p" 2>/dev/null; done
+	unaccount
+}
 trap gone EXIT HUP INT TERM
 pass() { echo "PASS  $*"; }
 bad() { echo "FAIL  $*"; FAILS=$((FAILS + 1)); }
@@ -283,9 +300,48 @@ _, status = os.waitpid(pid, 0)
 print("posix_spawn ok" if os.WEXITSTATUS(status) == 5 else "posix_spawn failed")
 EOF
 
+# runnable <path>: true where a user that is not root may read and run the
+# file at path. A sandbox runs as such a user, and a program it cannot run
+# answers nothing: each check that runs it would fail with an empty answer
+# and say nothing of why. The user is nobody (65534); a container that
+# maps no such user is asked about the mode of the file and of each
+# directory on the way to it instead.
+runnable() {
+	$PY -c '
+import os, sys
+path = sys.argv[1]
+try:
+    os.setgroups([])
+    os.setgid(65534)
+    os.setuid(65534)
+except OSError:
+    p = os.path.realpath(path)
+    ok = os.stat(p).st_mode & 0o005 == 0o005
+    while ok and p != "/":
+        p = os.path.dirname(p)
+        ok = os.stat(p).st_mode & 0o001 != 0
+    sys.exit(0 if ok else 1)
+sys.exit(0 if os.access(path, os.R_OK | os.X_OK) else 1)
+' "$1" 2>/dev/null
+}
+# stop_unless_runnable <what> <path>: stops the proof where a sandbox could
+# not run the file, and says where to put it
+stop_unless_runnable() {
+	if runnable "$2"; then
+		pass "a user that is not root can read and run $1 ($2), as a sandbox has to"
+		return
+	fi
+	bad "a user that is not root cannot read and run $1, $2, so a sandbox cannot run it"
+	echo "      Put it where every user may read and run it, with mode 0755 and each directory on the way open to every user, such as /tmp or /usr/local/bin and not /root. $3"
+	echo "== done, every other check needs it"
+	rm -rf "$T"
+	exit 1
+}
+
 echo "== start"
 check "python3 is there for the server of the bridge and for its client" $PY -c 'import socket'
 check "the confined probe is there and runs" "$CONFINED" write "$T/probe.txt"
+stop_unless_runnable "the confined probe" "$CONFINED" "Then give its path as CONFINED."
 same "this container is root, which the mode needs for the users" "$(id -u)" "0"
 # The premise of the mode. A container that can make namespaces makes a
 # container for each sandbox, and then nothing below is the kernel's own
@@ -295,6 +351,20 @@ caps="$(sed -n 's/^CapEff:[[:space:]]*//p' /proc/self/status)"
 check "it has no CAP_SYS_ADMIN, so it can make no namespace of its own (capabilities $caps)" \
 	[ "$((0x$caps >> 21 & 1))" = 0 ]
 same "no user of a sandbox is in the machine's list of users yet" "$(users)" "0"
+# An image keeps accounts of its own, and the engine must give a sandbox no
+# user and no group of one: that sandbox would own the account's files. So
+# the proof puts an account where each window of users the engine has had
+# starts: 1000, where it started in a container of 65,536 users before
+# release 0.4.1 (the image of the first rented container had ubuntu there);
+# 40000, where it starts there now; and 500000, where it starts in a
+# container that maps every user. A user of each, and a group at the next
+# number. The lists as they are then are what the checks of section 1 read.
+for id in 1000 40000 500000; do
+	printf 'proofimage%s:x:%s:%s::/nonexistent:/usr/sbin/nologin\n' "$id" "$id" "$id" >>/etc/passwd
+	printf 'proofgroup%s:x:%s:\n' "$((id + 1))" "$((id + 1))" >>/etc/group
+done
+cp /etc/passwd "$T/passwd.before"
+cp /etc/group "$T/group.before"
 if serve; then
 	pass "the daemon came up in the process isolation mode"
 else
@@ -304,6 +374,9 @@ else
 	rm -rf "$T"
 	exit 1
 fi
+# The daemon puts its helper there, and a sandbox runs every program of
+# its own through it.
+stop_unless_runnable "the helper of the daemon" /.boxfork/guest "The daemon puts it there itself, so a directory on the way that only root may enter is the machine's doing."
 info="$(bx info --json)"
 same "it reports the process isolation" "$(printf '%s' "$info" | field isolation)" "process"
 same "and that it makes no container" "$(printf '%s' "$info" | field engine)" "process"
@@ -335,8 +408,22 @@ same "and in the second" "$(bx exec "$b" -- echo two)" "two"
 same "both are running" "$(boxes)" "2"
 uida="$(bx exec "$a" -- id -u)"
 uidb="$(bx exec "$b" -- id -u)"
-check "each runs as a user of its own ($uida and $uidb)" [ "$uida" != "$uidb" ]
-check "and neither is a user of the machine itself" [ "${uida:-0}" -ge 1000 ]
+# two_numbers <a> <b>: true where both are numbers and not the same one
+two_numbers() {
+	for n in "$1" "$2"; do case "$n" in "" | *[!0-9]*) return 1 ;; esac; done
+	[ "$1" != "$2" ]
+}
+check "each runs as a user of its own ($uida and $uidb)" two_numbers "$uida" "$uidb"
+# The accounts of the machine, as the lists named them before the daemon
+# made a sandbox, whose user or group is the number: none may be a
+# sandbox's. A floor such as "1000 or more" cannot fail where the engine
+# itself starts there, and ubuntu has 1000.
+account() { awk -F: -v id="$1" '$3 == id || $4 == id { print $1 }' "$T/passwd.before"; awk -F: -v id="$1" '$3 == id { print $1 }' "$T/group.before"; }
+gida="$(bx exec "$a" -- id -g)"
+gidb="$(bx exec "$b" -- id -g)"
+same "each is in the group of its own number" "$gida $gidb" "$uida $uidb"
+same "and neither is the user or the group of an account of the machine itself (groups $gida and $gidb)" \
+	"$(account "$uida")$(account "$gida")$(account "$uidb")$(account "$gidb")" ""
 # The engine writes the user into the machine's own list, so that a program
 # of the sandbox that asks who it is gets an answer.
 same "the user of the first has a name on the machine" "$(bx exec "$a" -- whoami)" "boxfork$uida"
@@ -933,12 +1020,78 @@ has "and the secret was on none of them, nor in any environment the other sandbo
 lacks "and on no command line of any other process" "$watched" "where "
 bx kill "$sec" >/dev/null 2>&1
 
+echo "== 13. a sandbox uses the GPU it was given, and only that one"
+# A program uses an NVIDIA GPU through device files, which every user may
+# open in a container that a cloud rents. Landlock lets a sandbox open the
+# control files of the driver and the file of each GPU it was given, and a
+# sandbox given no GPU none of them, not even to read. The section runs
+# only where the daemon found a GPU; elsewhere it says so and proves
+# nothing about GPUs.
+# gpu_of <sandbox>: the UUID of the GPU the daemon gave the sandbox
+gpu_of() { bx gpus --json | $PY -c 'import json, sys; print(",".join(g["uuid"] for g in json.load(sys.stdin) if g.get("sandbox_id") == sys.argv[1]))' "$1"; }
+# minor_of <uuid>: the number of the GPU's device file, as the driver says
+minor_of() {
+	for f in /proc/driver/nvidia/gpus/*/information; do
+		grep -q "^GPU UUID:[[:space:]]*$1[[:space:]]*\$" "$f" 2>/dev/null && sed -n 's/^Device Minor:[[:space:]]*//p' "$f"
+	done
+}
+NOGPU=""
+if [ "$(printf '%s' "$info" | number gpus)" -ge 1 ] 2>/dev/null; then
+	g="$(bx create --gpu 1 --timeout 30m)"
+	check "a sandbox with a GPU was made ($g)" [ -n "$g" ]
+	uuid="$(gpu_of "$g")"
+	minor="$(minor_of "$uuid")"
+	check "the driver names the device file of its GPU $uuid (/dev/nvidia$minor)" test -e "/dev/nvidia${minor:-none}"
+	same "it is told the GPU is its own, for CUDA" "$(bx exec "$g" 'echo "$CUDA_VISIBLE_DEVICES"')" "$uuid"
+	same "and for the tools of NVIDIA" "$(bx exec "$g" 'echo "$NVIDIA_VISIBLE_DEVICES"')" "$uuid"
+	has "it opens the device file of its GPU to read and write" "$(bx exec "$g" -- "$CONFINED" open "/dev/nvidia$minor" write)" "allowed"
+	has "and the control file of the driver" "$(bx exec "$g" -- "$CONFINED" open /dev/nvidiactl write)" "allowed"
+	same "nvidia-smi in it shows that GPU" "$(bx exec "$g" -- nvidia-smi --query-gpu=uuid --format=csv,noheader 2>&1)" "$uuid"
+	# Whether PyTorch is there is asked without an import, and only an answer
+	# of "no" skips the call of CUDA. An import of torch loads numpy, whose
+	# OpenBLAS starts a thread for each CPU, and Linux counts each thread
+	# against the limit of processes of the sandbox's user: --pids-limit
+	# $PIDS here. On a host with more CPUs than that the import fails, and a
+	# check that took each failure for "not there" skipped the one call of
+	# CUDA on the first run with two GPUs. The call itself keeps the pools of
+	# the CPU to one thread each, so that it fits in that limit on a host of
+	# any size: it is about the GPU.
+	torch="$(bx exec "$g" -- python3 -c 'import importlib.util; print("torch", "yes" if importlib.util.find_spec("torch") else "no")' 2>&1)"
+	case "$torch" in
+	"torch yes")
+		same "PyTorch in it finds one GPU and computes on it" \
+			"$(bx exec --env OMP_NUM_THREADS=1 --env OPENBLAS_NUM_THREADS=1 --env MKL_NUM_THREADS=1 "$g" -- \
+				python3 -c 'import torch; print(torch.cuda.device_count(), (torch.ones(4, device="cuda") * 2).sum().item())' 2>&1 | tail -n 1)" "1 8.0"
+		;;
+	"torch no") echo "SKIP  PyTorch is not in this container, so no call of CUDA ran" ;;
+	*) bad "the sandbox could not say whether PyTorch is there: [$torch]" ;;
+	esac
+	# The first sandbox was given no GPU.
+	same "a sandbox given no GPU is told it has none, for CUDA" "$(bx exec "$a" 'echo "[$CUDA_VISIBLE_DEVICES]"')" "[]"
+	same "and for the tools of NVIDIA" "$(bx exec "$a" 'echo "$NVIDIA_VISIBLE_DEVICES"')" "void"
+	has "it is refused the device file of the GPU, to read and write" "$(bx exec "$a" -- "$CONFINED" open "/dev/nvidia$minor" write)" "permission denied"
+	has "and to read" "$(bx exec "$a" -- "$CONFINED" open "/dev/nvidia$minor" read)" "permission denied"
+	has "and the control file of the driver" "$(bx exec "$a" -- "$CONFINED" open /dev/nvidiactl read)" "permission denied"
+	lacks "nvidia-smi in it shows no GPU" "$(bx exec "$a" -- nvidia-smi --query-gpu=uuid --format=csv,noheader 2>&1)" "$uuid"
+	# The file of another GPU of this container, where it has one.
+	for f in /dev/nvidia[0-9]*; do
+		[ -e "$f" ] && [ "$f" != "/dev/nvidia$minor" ] || continue
+		has "the sandbox with a GPU is refused the device file of another GPU, $f" "$(bx exec "$g" -- "$CONFINED" open "$f" read)" "permission denied"
+	done
+	bx kill "$g" >/dev/null 2>&1
+else
+	NOGPU="skipped: no GPU. The daemon found no NVIDIA GPU here, so section 13 did not run and this run proves nothing about GPUs"
+	echo "SKIP  $NOGPU"
+fi
+
 echo "== end"
 for id in $a $b; do bx kill "$id" >/dev/null 2>&1; done
 check "the snapshot can be removed once no sandbox came from it" until_true 600 bx rmsnapshot "$snap"
 same "no sandbox is left" "$(boxes)" "0"
 check "no folder of a sandbox is left" until_true 600 no_folder
 check "no user of a sandbox is left in the machine's list of users" until_true 600 no_user
+unaccount
+lacks "and the accounts the proof put there are gone again" "$(cat /etc/passwd /etc/group)" "proofimage"
 kill "$daemon" 2>/dev/null
 wait "$daemon" 2>/dev/null
 daemon=""
@@ -948,4 +1101,5 @@ if [ "$FAILS" != 0 ]; then
 fi
 rm -rf "$T"
 echo "== done, $FAILS failed"
+[ -z "$NOGPU" ] || echo "== $NOGPU"
 [ "$FAILS" = 0 ] || exit 1

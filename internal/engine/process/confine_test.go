@@ -281,7 +281,7 @@ func TestASandboxReadsTheMachineButTheWayToTheEnginesFolder(t *testing.T) {
 		}
 		return entries, nil
 	}
-	got, err := readPaths("/data/process", list)
+	got, err := readPaths([]string{"/data/process"}, list)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +290,7 @@ func TestASandboxReadsTheMachineButTheWayToTheEnginesFolder(t *testing.T) {
 		t.Fatalf("a sandbox may read %v, want %v", got, want)
 	}
 	for _, root := range []string{"/", "", "relative/path"} {
-		if _, err := readPaths(root, list); err == nil {
+		if _, err := readPaths([]string{root}, list); err == nil {
 			t.Errorf("an engine folder of %q was taken, and no way to it can be left out", root)
 		}
 	}

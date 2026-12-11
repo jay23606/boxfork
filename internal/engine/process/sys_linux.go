@@ -265,6 +265,23 @@ func killUser(uid int, wait time.Duration, tick func() <-chan time.Time) error {
 	}
 }
 
+// machineAccounts are the users and the groups of the accounts in the
+// machine's own lists; see accounts. A list that is not there names no
+// account. A list that is there and cannot be read is a refusal: the
+// daemon cannot tell which users are an account's, and a sandbox given one
+// would own that account's files.
+func machineAccounts() (map[int]bool, error) {
+	var lists [2]string
+	for i, path := range []string{"/etc/passwd", "/etc/group"} {
+		b, err := os.ReadFile(path)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("reading %s, which says which users and groups the accounts of this machine have: %w", path, err)
+		}
+		lists[i] = string(b)
+	}
+	return accounts(lists[0], lists[1]), nil
+}
+
 // addUser puts a sandbox's user in the machine's own lists, so that a
 // program in the sandbox that asks who it is gets an answer. The processes
 // need no entry to run as the user: the kernel takes a number. A machine

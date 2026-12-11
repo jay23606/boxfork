@@ -2,6 +2,7 @@ package process
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -19,17 +20,24 @@ func TestUIDWindowWholeRange(t *testing.T) {
 	}
 }
 
+// TestUIDWindowMappedRange is a container in a user namespace of 65,536
+// users, as a container that a cloud rents often is, and as Podman without
+// root maps one. Its image keeps the accounts of people from 1000 up, such
+// as ubuntu (1000), and the distribution keeps its own from 60000 up, such
+// as slurm (64030) and nobody (65534). The users of sandboxes are between
+// the two, so a sandbox does not start where the image keeps an account.
 func TestUIDWindowMappedRange(t *testing.T) {
-	// What a container in a user namespace says: a window of its own.
-	lo, hi, err := uidWindow("         0     100000      65536\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if lo != lowUID || hi != 65535 {
-		t.Fatalf("the users of sandboxes come from %d to %d, want %d to %d", lo, hi, lowUID, 65535)
-	}
-	if lo >= hi {
-		t.Fatal("the window holds no user")
+	for _, m := range []string{
+		"         0     165536      65536\n",
+		"         0       1000          1\n         1     100000      65536\n",
+	} {
+		lo, hi, err := uidWindow(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if lo != 40000 || hi != 59999 {
+			t.Errorf("with the map %q the users of sandboxes come from %d to %d, want 40000 to 59999", m, lo, hi)
+		}
 	}
 }
 
@@ -92,7 +100,7 @@ func TestUIDWindowRefusesAMapItCannotRead(t *testing.T) {
 
 func TestNextUIDSkipsWhatIsHeld(t *testing.T) {
 	boxes := []*Box{{UID: 1000}, {UID: 1001}}
-	uid, err := nextUID(1000, 1010, boxes, func(int) (bool, error) { return false, nil })
+	uid, err := nextUID(1000, 1010, boxes, nil, func(int) (bool, error) { return false, nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +114,7 @@ func TestNextUIDSkipsAUserWithProcesses(t *testing.T) {
 	// runs. Giving that user to a new sandbox would hand the process the
 	// new sandbox's files and signals, so it is skipped.
 	asked := 0
-	uid, err := nextUID(1000, 1010, nil, func(uid int) (bool, error) {
+	uid, err := nextUID(1000, 1010, nil, nil, func(uid int) (bool, error) {
 		asked++
 		return uid < 1003, nil
 	})
@@ -121,8 +129,87 @@ func TestNextUIDSkipsAUserWithProcesses(t *testing.T) {
 	}
 }
 
+// The lists of a machine whose image keeps accounts of its own, as the
+// image of the first rented container that ran the mode did: ubuntu (1000)
+// and slurm (64030) beside the accounts of the system. Three more accounts
+// are where the engine gives users out: a user (40000), a group (40001),
+// and a user whose group is not in the list of groups (40002, group
+// 40003). The engine's own line for a sandbox that is gone is there too
+// (40004).
+const (
+	imagePasswd = `root:x:0:0:root:/root:/bin/bash
+daemon:x:1:1:daemon:/usr/sbin:/usr/sbin/nologin
+nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin
+ubuntu:x:1000:1000:Ubuntu:/home/ubuntu:/bin/bash
+slurm:x:64030:64030::/nonexistent:/usr/sbin/nologin
+# a line that is not an account
+app:x:40000:40000::/home/app:/bin/sh
+other:x:40002:40003::/home/other:/bin/sh
+boxfork40004:x:40004:40004:boxfork sandbox:/data/process/sandboxes/x:/usr/sbin/nologin
+`
+	imageGroup = `root:x:0:
+nogroup:x:65534:
+ubuntu:x:1000:
+slurm:x:64030:
+video:x:40001:app
+boxfork40004:x:40004:
+`
+)
+
+// TestNoSandboxGetsTheUserOrGroupOfAnAccountOfTheMachine is the defect the
+// first rented container found: the image had ubuntu with user 1000, the
+// engine gave users from 1000 up, and the first sandbox ran as ubuntu and
+// owned that account's files. Sandboxes are given users one after another,
+// as creates are, and none of them is the user or the group of an account;
+// the engine's own line does not hold its user.
+func TestNoSandboxGetsTheUserOrGroupOfAnAccountOfTheMachine(t *testing.T) {
+	notBusy := func(int) (bool, error) { return false, nil }
+	known := accounts(imagePasswd, imageGroup)
+	taken := []int{0, 1, 1000, 64030, 65534, 40000, 40001, 40002, 40003}
+
+	lo, hi, err := uidWindow("         0     165536      65536\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var boxes []*Box
+	for range 8 {
+		uid, err := nextUID(lo, hi, boxes, known, notBusy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.Contains(taken, uid) {
+			t.Fatalf("a sandbox was given user %d, which an account of the machine has as its user or its group", uid)
+		}
+		boxes = append(boxes, &Box{UID: uid, GID: uid})
+	}
+	if boxes[0].UID != 40004 {
+		t.Errorf("the first sandbox was given user %d, want 40004: the engine's own line for a sandbox that is gone does not hold its user", boxes[0].UID)
+	}
+
+	// A window where the accounts are, as a map that holds neither of the
+	// usual ranges gives: every user of it that no account has goes to a
+	// sandbox, and no other.
+	known = accounts("a:x:1000:1000::/:/bin/sh\nb:x:1003:1005::/:/bin/sh\n", "c:x:1002:\n")
+	var got []int
+	boxes = nil
+	for {
+		uid, err := nextUID(1000, 1007, boxes, known, notBusy)
+		if errors.Is(err, engine.ErrNoRoom) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, uid)
+		boxes = append(boxes, &Box{UID: uid, GID: uid})
+	}
+	if want := []int{1001, 1004, 1006, 1007}; !slices.Equal(got, want) {
+		t.Errorf("sandboxes were given users %v of 1000 to 1007, want %v: the others are an account's user or group", got, want)
+	}
+}
+
 func TestNextUIDRunsOut(t *testing.T) {
-	_, err := nextUID(1000, 1001, []*Box{{UID: 1000}, {UID: 1001}}, func(int) (bool, error) { return false, nil })
+	_, err := nextUID(1000, 1001, []*Box{{UID: 1000}, {UID: 1001}}, nil, func(int) (bool, error) { return false, nil })
 	if err == nil {
 		t.Fatal("a user was given out where every one of them is taken")
 	}

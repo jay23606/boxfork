@@ -1142,7 +1142,7 @@ Issue [#78](https://github.com/mvplab-ai/boxfork/issues/78) asks for an engine t
   A sandbox without a network connects to no TCP port at all.
 - The daemon needs root in its container, Landlock that the kernel enforces, a seccomp filter and `/proc`.
   Without one of them it refuses the mode and says what is missing.
-- The daemon refuses `--docker-host`, `--dns`, `--block-metadata require` and `--gpu-check require` with the mode.
+- The daemon refuses `--docker-host`, `--dns`, `--block-metadata require`, `--gpu-check require` and `--gpu-driver cdi` with the mode.
 - Each process of a sandbox is a child of the daemon, in a session of its own.
   So the sandboxes outlive a restart and a crash of the daemon.
   The daemon writes the folder, the user and the first process of each sandbox to disk.
@@ -1182,7 +1182,9 @@ Issue [#78](https://github.com/mvplab-ai/boxfork/issues/78) asks for an engine t
   A defect in that kernel is a way out of the sandbox.
   The page [security.md](security.md#the-process-isolation-mode) gives the full list of what the mode does not protect.
 - One sandbox can take the memory and the CPU of all the others, because there is no limit on either.
-- All sandboxes share one network, the GPUs of the machine and the list of processes, so one sandbox sees that the others exist.
+- All sandboxes share one network and the list of processes, so one sandbox sees that the others exist.
+  From release 0.4.1, Landlock lets a sandbox open the device files of its own GPUs and of no other GPU.
+  All GPU sandboxes share the control files of the driver.
 - An operator puts what a sandbox needs in the container that the daemon runs in, because a sandbox has no image of its own.
 - The engine is Linux and `amd64` or `arm64` only. A build for another system gets a stub that refuses the mode.
 - A sandbox reads the command line of each process of the machine, also the arguments of the programs of the other sandboxes.
