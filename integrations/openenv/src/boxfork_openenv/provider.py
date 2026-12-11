@@ -20,7 +20,7 @@ import shlex
 import time
 import urllib.error
 import urllib.request
-from typing import Any, Dict, Iterable, Mapping, Optional, Sequence, Set
+from typing import Any, Dict, Iterable, Mapping, Optional, Sequence, Set, Tuple
 
 import yaml
 from boxfork import Pool, PortForward, Sandbox
@@ -95,14 +95,21 @@ START_OPTIONS = frozenset({
 WORKERS_OF_UVICORN = 1
 
 
-def log_path(sandbox_id: str) -> str:
-    """Where the server of that sandbox writes its output."""
-    return f"{FILE_PREFIX}-{sandbox_id}.log"
+def log_path(sandbox_id: str, tmp: str = "/tmp") -> str:
+    """Where the server of that sandbox writes its output.
+
+    `tmp` is the sandbox's directory for temporary files: `/tmp` in a
+    sandbox that is a container, and the directory that `TMPDIR` names in a
+    sandbox of the `process` isolation, which may write in its own folder
+    alone; see :func:`process_places`.
+    """
+    return f"{FILE_PREFIX.replace('/tmp', tmp.rstrip('/') or '/', 1)}-{sandbox_id}.log"
 
 
-def pid_path(sandbox_id: str) -> str:
-    """Where the provider writes the process id of that sandbox's server."""
-    return f"{FILE_PREFIX}-{sandbox_id}.pid"
+def pid_path(sandbox_id: str, tmp: str = "/tmp") -> str:
+    """Where the provider writes the process id of that sandbox's server.
+    `tmp` is as for :func:`log_path`."""
+    return f"{FILE_PREFIX.replace('/tmp', tmp.rstrip('/') or '/', 1)}-{sandbox_id}.pid"
 
 
 class ServerDied(RuntimeError):
@@ -179,6 +186,29 @@ def sandbox_port(sandbox: Any) -> int:
     return check_port(int(text))
 
 
+def isolation_of(sandbox: Any) -> str:
+    """The isolation the daemon reports for a sandbox, or "" where it says
+    none."""
+    info = getattr(sandbox, "info", None)
+    return getattr(info, "isolation", "") or ""
+
+
+def process_places(sandbox: Any) -> Tuple[int, str]:
+    """The port and the directory for temporary files of a sandbox of the
+    `process` isolation, in one command.
+
+    Such a sandbox is a folder and a Linux user of the container the daemon
+    runs in. It listens on a port of its own range (see :func:`sandbox_port`)
+    and writes in its own folder alone: the `/tmp` of the machine is every
+    sandbox's and none of them may write there. The daemon names a
+    directory of the folder in `TMPDIR`, and the server's output goes there.
+    """
+    found = sandbox.run('printf "%s %s" "${BOXFORK_PORT:-}" "${TMPDIR:-/tmp}"')
+    port_text, _, tmp = (found.stdout or "").strip().partition(" ")
+    port = check_port(int(port_text)) if port_text.isdigit() else DEFAULT_PORT
+    return port, tmp.strip() or "/tmp"
+
+
 def server_command(sandbox: Any, port: int = DEFAULT_PORT) -> str:
     """The command that starts the server of the environment in the sandbox.
 
@@ -219,7 +249,8 @@ def server_command(sandbox: Any, port: int = DEFAULT_PORT) -> str:
             f"--host 127.0.0.1 --port {port}")
 
 
-def start_server(sandbox: Any, cmd: str, env_vars: Optional[Mapping[str, str]] = None) -> None:
+def start_server(sandbox: Any, cmd: str, env_vars: Optional[Mapping[str, str]] = None,
+                 tmp: str = "/tmp") -> None:
     """Start the server in the sandbox and leave it running.
 
     A job that a command leaves in the background keeps running, and the
@@ -240,7 +271,7 @@ def start_server(sandbox: Any, cmd: str, env_vars: Optional[Mapping[str, str]] =
         RuntimeError: The command that starts the server failed, or the log
             file of the server could not be made.
     """
-    log, pid = log_path(sandbox.id), pid_path(sandbox.id)
+    log, pid = log_path(sandbox.id, tmp), pid_path(sandbox.id, tmp)
     start = (f": > {log} || exit 1\n"
              f"nohup sh -c {shlex.quote(cmd)} >> {log} 2>&1 &\n"
              f"echo $! > {pid}\n")
@@ -251,7 +282,7 @@ def start_server(sandbox: Any, cmd: str, env_vars: Optional[Mapping[str, str]] =
             f"{result.exit_code}: {shorten(result.stderr or result.stdout)}")
 
 
-def server_runs(sandbox: Any) -> bool:
+def server_runs(sandbox: Any, tmp: str = "/tmp") -> bool:
     """Whether the process of the server is still in the sandbox.
 
     A failure of the check itself counts as a server that runs. The caller
@@ -259,20 +290,20 @@ def server_runs(sandbox: Any) -> bool:
     """
     try:
         seen = sandbox.run(
-            f"kill -0 $(cat {pid_path(sandbox.id)}) 2>/dev/null && echo RUNS || echo GONE")
+            f"kill -0 $(cat {pid_path(sandbox.id, tmp)}) 2>/dev/null && echo RUNS || echo GONE")
     except Exception:
         return True
     return "GONE" not in seen.stdout
 
 
-def server_output(sandbox: Any, secrets: Iterable[str] = ()) -> str:
+def server_output(sandbox: Any, secrets: Iterable[str] = (), tmp: str = "/tmp") -> str:
     """The last lines of the output of the server in the sandbox.
 
     Each value in `secrets` is replaced, and :func:`hide` says what that
     does and does not cover. The characters that drive a terminal go as
     well; see :func:`plain`.
     """
-    log = log_path(sandbox.id)
+    log = log_path(sandbox.id, tmp)
     try:
         text = sandbox.run(f"tail -n {LOG_LINES} {log} 2>/dev/null").stdout
     except Exception as e:
@@ -511,6 +542,9 @@ class BoxforkProvider(ContainerProvider):
         self._api_key = api_key
 
         self._sandbox: Optional[Sandbox] = None
+        # The sandbox's directory for temporary files, where the server's
+        # output and process id go; see process_places.
+        self._tmp = "/tmp"
         self._forward: Optional[PortForward] = None
         self._base_url: Optional[str] = None
         # Set by a second start that the guard refused, and read by the one
@@ -635,13 +669,21 @@ class BoxforkProvider(ContainerProvider):
             raise
 
         try:
-            if port is None:
-                # Only the sandbox knows: the daemon tells it which ports are
-                # its own, and the answer is 8000 where it has no range.
-                port = sandbox_port(self._sandbox)
+            if isolation_of(self._sandbox) == "process":
+                # Only the sandbox knows its own range of ports and the
+                # folder it may write in; one command asks for both.
+                own_port, self._tmp = process_places(self._sandbox)
+                if port is None:
+                    port = own_port
+            elif port is None:
+                # A sandbox that is a container, or one the daemon says
+                # nothing about: the sandbox tells which port is its own
+                # where it has a range, and the answer is 8000 where not.
+                port = (DEFAULT_PORT if isolation_of(self._sandbox) in ("container", "gvisor")
+                        else sandbox_port(self._sandbox))
             if cmd is None:
                 cmd = server_command(self._sandbox, port)
-            start_server(self._sandbox, cmd, env_vars)
+            start_server(self._sandbox, cmd, env_vars, self._tmp)
             self._forward = self._sandbox.forward(port, local_port)
             self._base_url = self._forward.url
         except BaseException as first:
@@ -736,7 +778,7 @@ class BoxforkProvider(ContainerProvider):
             # A server that stopped never answers. Report that at once,
             # rather than after the whole wait: the output of the server
             # says why it stopped.
-            if self._sandbox is not None and not server_runs(self._sandbox):
+            if self._sandbox is not None and not server_runs(self._sandbox, self._tmp):
                 raise ServerDied(
                     "the server of the environment stopped while the provider waited "
                     f"for it.\n{self.server_output()}")
@@ -779,6 +821,7 @@ class BoxforkProvider(ContainerProvider):
                 self._sandbox.kill()
                 self._sandbox = None
                 self._secrets = set()
+                self._tmp = "/tmp"
 
     def close(self) -> None:
         """Kill the sandbox. The provider holds nothing else.
@@ -834,4 +877,4 @@ class BoxforkProvider(ContainerProvider):
         """The last lines of the output of the server of the environment."""
         if self._sandbox is None:
             return "the output of the server is gone with the sandbox."
-        return server_output(self._sandbox, self._secrets)
+        return server_output(self._sandbox, self._secrets, self._tmp)

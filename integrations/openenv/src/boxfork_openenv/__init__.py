@@ -18,7 +18,8 @@ create of each environment of a trainer takes no time.
 
 from .provider import (DEFAULT_PORT, DEFAULT_READY_TIMEOUT, DEFAULT_TIMEOUT, ENV_YAML, FILE_PREFIX,
                        START_OPTIONS, BoxforkProvider, LeftBehind, ServerDied, answers_200, env_yaml_path, hide, openenv_app,
-                       log_path, pid_path, plain, pooled_sandboxes, sandbox_port, server_command, server_output,
+                       isolation_of, log_path, pid_path, plain, pooled_sandboxes, process_places, sandbox_port,
+                       server_command, server_output,
                        server_runs,
                        start_server)
 
@@ -31,6 +32,8 @@ __all__ = [
     "env_yaml_path",
     "server_command",
     "sandbox_port",
+    "process_places",
+    "isolation_of",
     "start_server",
     "server_runs",
     "server_output",

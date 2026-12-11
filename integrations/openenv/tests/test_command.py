@@ -121,6 +121,37 @@ class TestThePortOfTheSandbox(bound.TestCase):
         self.assertIn("BOXFORK_PORT", sb.commands[0][0])
 
 
+class TestTheFolderOfAProcessSandbox(bound.TestCase):
+    """A sandbox of the process isolation writes in its own folder alone,
+    so the output and the process id of its server go to the directory that
+    TMPDIR names, and the port and that directory are asked in one command.
+    """
+
+    def test_one_command_gives_the_port_and_the_directory(self):
+        sb = FakeSandbox(answers={"BOXFORK_PORT": Result(stdout="20064 /data/process/sandboxes/abc/.tmp")})
+        self.assertEqual(bo.process_places(sb), (20064, "/data/process/sandboxes/abc/.tmp"))
+        self.assertEqual(len(sb.commands), 1, sb.commands)
+        self.assertIn("TMPDIR", sb.commands[0][0])
+
+    def test_a_sandbox_that_names_neither_keeps_the_usual_ones(self):
+        self.assertEqual(bo.process_places(FakeSandbox()), (bo.DEFAULT_PORT, "/tmp"))
+
+    def test_the_files_of_the_server_go_to_that_directory(self):
+        tmp = "/data/process/sandboxes/abc/.tmp"
+        self.assertEqual(bo.log_path("sbx_one", tmp), tmp + "/boxfork-openenv-server-sbx_one.log")
+        self.assertEqual(bo.pid_path("sbx_one", tmp), tmp + "/boxfork-openenv-server-sbx_one.pid")
+        # A sandbox that is a container keeps /tmp.
+        self.assertEqual(bo.log_path("sbx_one"), "/tmp/boxfork-openenv-server-sbx_one.log")
+        sb = FakeSandbox()
+        bo.start_server(sb, "exec one", tmp=tmp)
+        bo.server_runs(sb, tmp)
+        bo.server_output(sb, tmp=tmp)
+        said = " ".join(cmd for cmd, _ in sb.commands)
+        self.assertIn(bo.log_path("sbx_fake", tmp), said)
+        self.assertIn(bo.pid_path("sbx_fake", tmp), said)
+        self.assertNotIn("/tmp/boxfork-openenv", said, "nothing of a process sandbox's server goes to the machine's /tmp")
+
+
 class TestTheAppField(bound.TestCase):
     """openenv_app reads the app field of an openenv.yaml."""
 
@@ -542,7 +573,7 @@ class TestWhenTheCleanupOfAWaitAlsoFails(StandInSandbox):
         same rule holds there: the exit of the user wins over a kill that
         could not run. An interrupt lands here when the server is slow to
         start, or the forward slow to open."""
-        def pressed(sandbox, cmd, env_vars=None):
+        def pressed(sandbox, cmd, env_vars=None, tmp="/tmp"):
             raise KeyboardInterrupt("the user pressed Ctrl-C")
         real = p.start_server
         p.start_server = pressed

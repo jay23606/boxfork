@@ -260,6 +260,19 @@ jobs:
             COUNT=8 COUNT2=0 EPISODES=2 PY="$(which python3) -I" \
             sh -c 'KEY="$(cat /var/lib/boxfork/api-key)" exec sh scripts/proof/openenv.sh'
 
+      # The same environments in a rented container of the shape the
+      # process isolation mode is for: a daemon of that mode runs inside a
+      # container of the environment's image with the default rights of
+      # Docker, each environment is a sandbox of it, and the daemon is
+      # killed and started again in the middle of their work. The image of
+      # the environment is its own client: it carries python3 and openenv.
+      - name: "OpenEnv against a daemon of the process isolation mode (scripts/proof/openenv-process.sh)"
+        if: ${{ !cancelled() }}
+        run: |
+          make guest && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/boxfork-process" ./cmd/boxfork
+          sudo env BOXFORK="$RUNNER_TEMP/boxfork-process" SRC="$GITHUB_WORKSPACE" IMAGE="$IMAGE" \
+            PORT=7291 COUNT=8 EPISODES=2 sh scripts/proof/openenv-process.sh
+
       - name: nothing of boxfork is left
         if: ${{ !cancelled() }}
         run: |

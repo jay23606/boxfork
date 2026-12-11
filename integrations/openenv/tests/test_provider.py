@@ -110,9 +110,9 @@ class Base(bound.TestCase):
         self.servers = []
         real = bo.provider.start_server
 
-        def record(sandbox, cmd, env_vars=None):
+        def record(sandbox, cmd, env_vars=None, tmp="/tmp"):
             self.servers.append(sandbox.id)
-            return real(sandbox, cmd, env_vars)
+            return real(sandbox, cmd, env_vars, tmp)
 
         bo.provider.start_server = record
         self.addCleanup(setattr, bo.provider, "start_server", real)
