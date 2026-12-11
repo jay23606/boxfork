@@ -1,0 +1,499 @@
+# Host boxfork yourself
+
+This page is for you if you want boxfork on machines that you control, and you did not use boxfork before.
+It helps you choose a way to host boxfork, and then it takes you step by step through the way for one Linux machine.
+At the end, the daemon runs as a service, and you reach it safely from your own computer.
+You also know how to operate the service, how to upgrade it and how to remove it.
+
+This page is the map and the path. It does not repeat the pages that hold the details, and each section links to them.
+On one machine, the installation takes about 10 minutes.
+
+## In short
+
+- boxfork is one program, the daemon, on a Linux machine with Docker and gVisor. Your code and your data stay on that machine.
+- One command installs it: `curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install.sh | sudo sh`.
+- The API listens only on the machine itself. Reach it through an SSH tunnel, a private network or HTTPS.
+- One API key gives full control of all sandboxes. Keep it secret.
+- Run the install command again to upgrade. The sandboxes continue to run.
+- A restart of the machine ends the sandboxes. Snapshots and volumes stay.
+
+## What self-hosted means here
+
+There is no hosted boxfork service. You run all of boxfork on your own machines:
+
+- One program, the daemon (`boxfork serve`), owns all sandboxes on one machine. It runs as a systemd service.
+- The daemon is the only process that runs all the time. On one machine, there is no database, no Kubernetes and no account.
+- The daemon controls Docker on the same machine. Each sandbox is a container that runs under gVisor.
+- Your code, your files and your data stay on the machine. The daemon never calls a model.
+- There is no licence key and no telemetry. The licence is Apache-2.0.
+- One API key, which the daemon makes at its first start, opens the API. The CLI, the SDKs and the MCP server send it.
+
+[architecture.md](architecture.md) gives the full design.
+
+## Choose how to host it
+
+Start with one machine. Add machines only when one machine is not sufficient.
+The CLI, the SDKs and the MCP server work in the same way with each way below.
+
+| Way | Use it when | What you need | What you get | Page | What ran |
+|---|---|---|---|---|---|
+| One Linux machine with the installer | You want the simple start, on a VM or on a server of your own | A Linux machine, x86_64 or arm64, with `sudo` | The daemon as a systemd service, gVisor, and an API on the machine itself | [The path on one machine](#host-it-on-one-machine-step-by-step), [install.md](install.md) | Ubuntu 24.04 on arm64, and one x86_64 VM on Google Cloud |
+| A cloud VM on AWS or Google Cloud | You want the machine in your own cloud account | A cloud account | The same service. The guide adds the machine type, the firewall and the credentials of the machine. `cloud-startup.sh` installs boxfork at the first boot. | [aws.md](aws.md), [gcp.md](gcp.md) | Google Cloud: Way 1 with a GPU VM. AWS: not run on a real account. |
+| A GPU machine | Sandboxes need NVIDIA GPUs | A machine image with the NVIDIA driver | A whole GPU for each GPU sandbox, with a check | [A GPU machine](#a-gpu-machine), [gcp.md](gcp.md) | One NVIDIA L4 on Google Cloud |
+| The daemon as a container | All software on the machine runs in containers | Docker, and gVisor from `install.sh --engine-only` | The daemon from the image `ghcr.io/mvplab-ai/boxfork`. No GPUs, and no block of the metadata service. | [install.md](install.md#as-a-container) | Ubuntu 24.04 on arm64 |
+| A few machines with k3s | You have a few Linux machines and no Kubernetes | Three machines with 4 CPUs, 16 GB of memory and 50 GB of disk each | One cluster. A drain moves sandboxes with their files. CPU sandboxes only. | [k3s.md](k3s.md) | Three Google Cloud VMs |
+| A Kubernetes cluster with the Helm chart | You run Kubernetes already | gVisor on each node, a network plugin that enforces network policies, and Helm | Each sandbox is a pod. Snapshots go to a registry. No GPUs through the API, and no pause. | [install.md](install.md#on-kubernetes) | kind clusters only |
+| Many machines or clusters behind one address | You have more than one daemon or cluster | `boxfork-control` on one machine, with HTTPS | One address and one API key for all of them. A label selects where a sandbox runs. | [clusters.md](clusters.md) | One computer only |
+
+### What cannot host it
+
+- **A service that rents a container, and not a machine.** Docker and gVisor do not run in such a container, so you need a virtual machine or a physical machine.
+  A mode for such containers is in work ([#79](https://github.com/mvplab-ai/boxfork/issues/79)). It is only for code that you trust.
+- **Docker from a snap package, or a different engine that answers to `docker`.** The installer tells you and changes nothing. Install Docker Engine from docker.com first.
+- **macOS, for sandboxes that run code that you do not trust.** gVisor does not run on macOS.
+  A daemon that you build from the source runs there, but each sandbox is a plain container. Use it for development and for code that you trust.
+
+[install.md](install.md#what-cannot-host-it) gives the details.
+
+## What the machine needs
+
+| Item | What you need | Source |
+|---|---|---|
+| System | Linux on a virtual machine or a physical machine. We tested Ubuntu 24.04. On a system without `apt`, the steps of the installer ran only against stand-ins. | [install.md](install.md#what-we-tested) |
+| Chip type | x86_64 or arm64. The installer stops on a different chip type. | [scripts/install.sh](../scripts/install.sh) |
+| Root | `sudo` for the installer. The service runs the daemon as root, which the block of the metadata service needs. | [reference/configuration.md](reference/configuration.md#systemd-unit) |
+| Docker | Docker Engine from docker.com as the systemd service `docker.service`, or no Docker. The installer installs Docker when it is missing. | [install.md](install.md#before-you-start) |
+| gVisor | Nothing. The installer installs the newest release of gVisor and registers it with Docker. | [install.md](install.md#2-install) |
+| NVIDIA GPU | The NVIDIA driver, from the machine image. The installer installs the NVIDIA Container Toolkit, and it checks that gVisor supports the version of the driver. | [install.md](install.md#2-install) |
+| Open ports | None by default: the API listens on `127.0.0.1:7070`. SSH for the tunnel. For HTTPS, port 443 for the clients and port 80 for certbot. | [install.md](install.md#serving-the-api-to-other-machines) |
+| Access to the internet | The installer downloads the release, Docker, gVisor and the NVIDIA tools. Docker pulls the images of the sandboxes. | [install.md](install.md#2-install) |
+
+### Size of the machine
+
+The documentation gives no table of sizes for one machine. These items use the memory, the CPUs and the disk:
+
+- **Each sandbox.** A sandbox gets a limit of 2 CPU cores and 1024 MiB of memory by default, and 8192 MiB with a GPU. A client can ask for more.
+  [reference/configuration.md](reference/configuration.md#values-without-a-flag) gives the defaults.
+- **Each waiting sandbox of a pool.** One waiting `ubuntu:24.04` sandbox used about 27 MB of the memory of the test machine.
+  The daemon keeps a maximum of 64 waiting sandboxes by default. See [performance.md](performance.md#memory).
+- **Images, snapshots and volumes.** They are in the storage of Docker. A snapshot is an image.
+  A volume has no size limit, and the daemon sets no disk limit for a sandbox.
+- **Examples from the guides.** The AWS guide starts with a disk of 100 GB. The Google Cloud guide uses 100 GB for a CPU VM and 200 GB for a GPU VM.
+  The k3s guide uses 4 CPUs, 16 GB of memory and 50 GB of disk for each machine.
+
+How many sandboxes one machine holds is not measured yet ([#58](https://github.com/mvplab-ai/boxfork/issues/58)).
+
+## Host it on one machine, step by step
+
+These steps take a new Linux machine to a service that you reach from your own computer.
+Do steps 1 to 4 on the machine. Do steps 5 to 7 on your own computer.
+
+### 1. Install boxfork
+
+Run this command on the machine:
+
+```sh
+curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install.sh | sudo sh
+```
+
+The installer installs Docker if it is missing, gVisor, the binary and a systemd service.
+On a GPU machine, it also installs the NVIDIA Container Toolkit.
+Then it starts a test sandbox, runs a command in it and removes it.
+[2. Install](install.md#2-install) gives each step of the installer.
+
+- The command runs the installer before you can read it.
+  To read and verify the files first, do the steps of [Verify a release](install.md#verify-a-release). The last step installs from the files that you verified.
+- To install a specific release, replace `latest/download` with `download/<tag>`, for example `download/v0.1.0`.
+- To give options to the installer, put them after `sh -s --`, for example `| sudo sh -s -- --isolation gvisor`.
+- With `--isolation gvisor`, the daemon does not start without gVisor. Use it on a machine that runs code that you do not trust.
+
+### 2. Read the result of the installer
+
+At the end, the installer prints the part `Done`. Read these items in it:
+
+- The lines of `boxfork info`. The line `isolation` must show `gvisor`.
+  On a cloud machine, the line `sandboxes kept from the cloud metadata service` must show `yes`.
+- The address of the API, the path of the API key, the settings file and the command for the log.
+- The line `A sandbox was created, ran a command and was removed.` This line tells you that the test sandbox passed.
+- The list `Warnings from this run:`, when the run had warnings. Each warning tells you what is missing or not safe.
+
+If the service does not answer, the installer gives a warning and still ends with success.
+Then read the log with `journalctl -u boxfork`, and see [troubleshooting.md](troubleshooting.md#the-daemon-does-not-start).
+The function `summary` in [scripts/install.sh](../scripts/install.sh) prints the part `Done`.
+
+### 3. Get the API key
+
+At its first start, the daemon wrote the API key to `/var/lib/boxfork/api-key`. Only root can read the file.
+Give the key to your terminal on the machine:
+
+```sh
+export BOXFORK_API_KEY="$(sudo cat /var/lib/boxfork/api-key)"
+```
+
+The key gives full control of all sandboxes, so keep it secret.
+The page [reference/configuration.md](reference/configuration.md#api-key) tells you how the daemon makes the key and how to make a new one.
+
+### 4. Create the first sandbox on the machine
+
+```sh
+boxfork info
+id=$(boxfork create --image python:3.12)
+boxfork exec $id -- python3 -c 'print(6 * 7)'
+boxfork kill $id
+```
+
+The `exec` command prints `42`.
+The first create of an image pulls the image, so it takes more time than the next creates.
+
+### 5. Reach the API from your own computer
+
+The API listens only on the machine. An SSH tunnel brings the port of the API to your own computer, and SSH encrypts the traffic.
+Run these commands on your own computer:
+
+```sh
+ssh -N -L 7070:127.0.0.1:7070 <user>@<machine> &
+export BOXFORK_URL=http://127.0.0.1:7070
+export BOXFORK_API_KEY=<the key>
+```
+
+The machine needs no open port other than SSH.
+
+### 6. Install a client on your own computer
+
+Each client reads `BOXFORK_URL` and `BOXFORK_API_KEY`. Select the clients that you need:
+
+- **The Python SDK.** Install it with `pip install boxfork`. It needs Python 3.9 or later.
+- **The CLI.** The `boxfork` command on your own computer is the same program, built for your computer.
+  `make build` in the source tree puts it in `bin/boxfork`, and needs Go 1.26 or later.
+  On a Linux computer, the archive of a release also contains the program.
+- **The MCP server.** `boxfork mcp` is a command of the CLI. In Claude Code, add it with `claude mcp add boxfork -- boxfork mcp`.
+- **The TypeScript SDK.** Its source is in [sdk/typescript](../sdk/typescript). A release does not publish it to a package registry ([releasing.md](releasing.md)).
+
+Then run a first command from your own computer:
+
+```sh
+boxfork info
+```
+
+```python
+from boxfork import Sandbox
+
+with Sandbox.create("python:3.12") as sbx:
+    print(sbx.run("python3 -c 'print(6 * 7)'").stdout)
+```
+
+### 7. Choose how other clients reach the API
+
+The tunnel of step 5 is the safe default. Other machines and programs can reach the API in two more ways:
+
+| Way | Use it when | What to do |
+|---|---|---|
+| SSH tunnel | A few computers have SSH access to the machine. | Step 5. |
+| A private network | The clients are in a network that you trust, for example the same VPC. | Install with `--listen <private address>:7070`, and open that port in the firewall only to those clients. |
+| HTTPS | The clients are outside a private network. | Give the daemon a certificate, as the commands below show. |
+
+**Caution:** Use a private network only where you trust the network between the machines. It is plain HTTP, so the API key goes through the network without encryption.
+
+For HTTPS, you need a domain name that points to the machine, and [certbot](https://certbot.eff.org) on the machine (`sudo apt-get install certbot` on Ubuntu).
+These commands get a certificate and set HTTPS to on. They also upgrade boxfork to the latest release:
+
+```sh
+sudo certbot certonly --standalone -d box.example.com \
+  --deploy-hook "systemctl restart boxfork || true"
+curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install.sh | sudo sh -s -- \
+  --listen 0.0.0.0:443 \
+  --tls-cert /etc/letsencrypt/live/box.example.com/fullchain.pem \
+  --tls-key /etc/letsencrypt/live/box.example.com/privkey.pem
+```
+
+Then set `BOXFORK_URL=https://box.example.com` on each client.
+
+- Port 80 must be open to the internet when certbot gets the certificate and at each renewal. Port 443 must be open to each client.
+- The hook restarts the daemon after each renewal, because the daemon reads the certificate only at its start. The sandboxes continue to run.
+- With a certificate of your own that no authority signed, give the certificate file to each client in `BOXFORK_PIN_CERT`. See [reference/cli.md](reference/cli.md#environment-variables).
+
+**Caution:** Also with HTTPS, open the port only to the addresses that need it. One API key gives full control of all sandboxes.
+
+[Over HTTPS](install.md#over-https) gives the details, also for a machine that the first-boot script installed.
+
+## Operate the service
+
+### The service and its log
+
+The installer makes the systemd service `boxfork`. systemd starts it at boot, after Docker and the network.
+If the daemon stops with an error, systemd starts it again after 2 seconds.
+
+| Task | Command |
+|---|---|
+| See the state of the service | `systemctl status boxfork` |
+| Read the log | `journalctl -u boxfork` |
+| Restart the daemon | `sudo systemctl restart boxfork` |
+
+Each line of the log has a level: `level=INFO`, `level=WARN` or `level=ERROR`.
+At each start, the daemon writes the line `boxfork is serving`, with the address, the isolation, the GPUs, the number of sandboxes and the data directory.
+The daemon writes text lines only, and no flag changes the format.
+See [troubleshooting.md](troubleshooting.md#where-to-find-the-log-and-the-data).
+
+### Change a setting
+
+The daemon has no configuration file of its own: all its settings are flags of `boxfork serve`.
+The service reads them from `/etc/boxfork/boxfork.env`:
+
+| Setting | Installer option | Default |
+|---|---|---|
+| `BOXFORK_LISTEN` | `--listen` | `127.0.0.1:7070` |
+| `BOXFORK_ISOLATION` | `--isolation` | `auto` |
+| `BOXFORK_TLS_CERT` | `--tls-cert` | empty: plain HTTP |
+| `BOXFORK_TLS_KEY` | `--tls-key` | empty: plain HTTP |
+| `BOXFORK_EXTRA_ARGS` | `--extra-args` | empty |
+
+To change a setting, use one of these two ways:
+
+- Edit the file, and then run `sudo systemctl restart boxfork`.
+- Run the installer again with the new option. It keeps each setting that you do not give again. `--extra-args` replaces all the extra flags that you gave before.
+
+Put all other flags of `boxfork serve` in `BOXFORK_EXTRA_ARGS`, as on a command line, for example:
+
+```sh
+BOXFORK_EXTRA_ARGS=--max-sandboxes 50 --gpu-idle-suspend 15m
+```
+
+The sandboxes continue to run while the service restarts.
+[reference/configuration.md](reference/configuration.md#flags-of-boxfork-serve) gives each flag, and [Environment file](reference/configuration.md#environment-file) gives the rules of the file.
+
+### Where the data is
+
+| Data | Where | Restart of the daemon, or an upgrade | Restart of the machine or of Docker |
+|---|---|---|---|
+| The API key | `/var/lib/boxfork/api-key`, mode `0600` | Kept | Kept |
+| The state file: the records of the sandboxes, the snapshots and the pools | `/var/lib/boxfork/state.json` | Kept | Kept |
+| The settings | `/etc/boxfork/boxfork.env` | Kept | Kept |
+| Sandboxes, with their files and processes | Containers in Docker, with the name `boxfork-<sandbox ID>` | Kept. They continue to run. | Lost. Each sandbox ends. |
+| Snapshots | Images in Docker, with the name `boxfork-snapshot:<ID without snap_>` | Kept | Kept |
+| Volumes | Volumes in Docker, with the name `boxfork-vol-<name>` | Kept | Kept |
+| Pools | Records in the state file | Kept | The record stays, and the daemon fills the pool again. |
+
+[What a restart keeps](reference/configuration.md#what-a-restart-keeps) and [What the daemon does at its start](architecture.md#what-the-daemon-does-at-its-start) give the rules.
+
+**Caution:** Do not delete or edit the state file. Without its records, the daemon removes all sandbox containers at its next start.
+
+boxfork has no command to back up a machine or to move it, and nobody tested a move.
+Before you rebuild or replace a machine, keep these items:
+
+- The settings in `/etc/boxfork/boxfork.env`, or the installer options that you gave.
+- The files that you need from the sandboxes. Copy them out with `boxfork cp <sandbox>:<path> <local path>`.
+- The data of the volumes that you need. `docker volume inspect boxfork-vol-<name>` shows where Docker keeps a volume.
+
+The sandboxes, the snapshots and the pools stay with the Docker of the old machine.
+A new installation makes a new API key. Give the new key to each client.
+
+### Restarts and upgrades
+
+| Event | What happens to the sandboxes |
+|---|---|
+| The daemon restarts, stops with an error or gets an upgrade | They continue to run, and the daemon finds them again at its start. A command that a client ran through the API at that time ends. |
+| Docker restarts, or the machine restarts | Each sandbox ends. Snapshots, volumes, the API key and the settings stay. |
+| The timeout of a sandbox passes | The sandbox ends. The default timeout is 5 minutes. |
+| A sandbox uses all its memory | The sandbox ends. |
+
+Before a planned restart of the machine, take a snapshot of each sandbox whose files you need.
+A new sandbox can then start from the snapshot: `boxfork snapshot <sandbox>`, and later `boxfork create --snapshot <snapshot>`.
+[What ends a sandbox](guide.md#what-ends-a-sandbox) gives each event.
+
+### Upgrade
+
+Run the install command again on the machine:
+
+```sh
+curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install.sh | sudo sh
+```
+
+- The installer upgrades boxfork in place. The sandboxes continue to run, and the service keeps its settings.
+- For a specific release, use `download/<tag>` in place of `latest/download`.
+- After the upgrade, the line `daemon` of `boxfork info` shows the new version.
+- The daemon replaces the waiting sandboxes of the pools, because the build changed.
+- The installer does not update gVisor. See [Keep gVisor current](security.md#keep-gvisor-current).
+
+[GitHub Releases](https://github.com/mvplab-ai/boxfork/releases) lists each release.
+
+### See that it is healthy
+
+`GET /v1/health` needs no API key, so a check on the machine can call it:
+
+```sh
+curl http://127.0.0.1:7070/v1/health
+```
+
+The answer of a daemon that works is `{"status":"ok"}`.
+`boxfork info`, or `GET /v1/info` with the key, gives more. These are the values of a healthy machine:
+
+| Line of `boxfork info` | Healthy value |
+|---|---|
+| `isolation` | `gvisor` |
+| `sandboxes kept apart on the network` | `yes`, on Docker |
+| `sandboxes kept from the cloud metadata service` | `yes`, on a cloud machine |
+| `snapshot and fork` | `yes` |
+| `GPUs` | The number of GPUs of the machine |
+
+Also use these commands:
+
+- `boxfork ls` lists the sandboxes, and its column `EXPIRES` shows the time that is left.
+- `boxfork pools` shows if each pool is full. Its last column gives the cause of a problem.
+- `boxfork gpus` shows which sandbox holds each GPU.
+- `journalctl -u boxfork` shows the lines with `level=WARN` and `level=ERROR`.
+
+The daemon has no route for metrics and no dashboard.
+[reference/http-api.md](reference/http-api.md#info) gives the two routes, and [reference/cli.md](reference/cli.md#boxfork-info) gives each line of `boxfork info`.
+
+### Limits that you can set
+
+Without limits, each holder of the API key can use all of the machine.
+Set these flags of `boxfork serve` in `BOXFORK_EXTRA_ARGS`:
+
+| Flag | Default | What it does |
+|---|---|---|
+| `--max-sandboxes <n>` | `0`, no limit | The maximum number of sandboxes at one time. Paused and suspended sandboxes count. |
+| `--max-snapshots <n>` | `0`, no limit | The maximum number of snapshots at one time. |
+| `--max-volumes <n>` | `0`, no limit | The maximum number of volumes at one time. |
+| `--max-pooled <n>` | `64` | The maximum number of waiting sandboxes in all pools together. |
+| `--max-timeout <duration>` | `0`, no limit | The longest life of a sandbox. With this flag, the daemon refuses a sandbox without a timeout. |
+| `--default-timeout <duration>` | `5m` | The life of a sandbox that sets none. |
+| `--gpu-idle-suspend <duration>` | `0`, never | Suspend a GPU sandbox after this idle time, so that its GPU is free for other sandboxes. |
+| `--isolation gvisor` | `auto` | The daemon does not start without gVisor. |
+| `--block-metadata require` | `auto` | The daemon does not start where it cannot keep sandboxes from the metadata service of the cloud. |
+
+No flag limits the CPU cores or the memory that one sandbox asks for.
+No flag limits the disk of a sandbox or the size of a volume.
+[reference/configuration.md](reference/configuration.md#flags-of-boxfork-serve) gives all flags.
+
+### Pools and volumes
+
+- **Pools.** A pool keeps sandboxes started, so a create from a pool took 1.5 ms and not 139 ms. Each waiting sandbox uses memory, and `--max-pooled` limits them. See [Sandboxes kept ready](guide.md#sandboxes-kept-ready).
+- **Volumes.** A volume keeps data after a sandbox goes. `--volume models:/models:ro` gives each sandbox one shared, read-only directory, for example for model weights. See [Volumes](guide.md#volumes) and [One shared directory for all sandboxes](install.md#one-shared-directory-for-all-sandboxes).
+
+A volume has no size limit, so examine the free space of the disk of Docker from time to time.
+
+### A GPU machine
+
+- Start from a machine image that includes the NVIDIA driver. The installer does not install the driver.
+- The installer installs the NVIDIA Container Toolkit. It gives a warning if gVisor does not support the version of the driver.
+- `boxfork info` must count the GPUs of the machine. If it shows 0, read the warnings at the end of the output of the installer.
+- A GPU sandbox gets whole GPUs. A machine with four GPUs runs four GPU sandboxes at the same time.
+- `--gpu-idle-suspend 15m` frees the GPU of an idle sandbox for other sandboxes. It does not decrease the bill of a cloud machine.
+- The daemon reads the GPUs one time, at its start. After a change of the hardware, restart the service.
+- The container image of the daemon gives no GPUs, so use the installer on a GPU machine.
+- The daemon does not clear the memory of a GPU between two sandboxes ([#121](https://github.com/mvplab-ai/boxfork/issues/121)).
+
+The GPU path ran on one NVIDIA L4 on Google Cloud ([gcp.md](gcp.md#what-ran-on-a-real-project)).
+Machines with more than one GPU and other GPU types are not proven.
+[GPUs](guide.md#gpus) in the guide tells you how a client uses a GPU.
+
+## Keep it safe
+
+Read [security.md](security.md) before you run code from an unknown source. These items come from that page and from [install.md](install.md):
+
+- **The API key is full control.** One key opens each operation on each sandbox, snapshot, volume and pool. It has no users, no scopes and no expiry.
+  Give it only to clients that you trust.
+  To change it, stop the service, delete `/var/lib/boxfork/api-key`, start the service, and give the new key to each client.
+  See [The API key](security.md#the-api-key).
+- **Keep the API on the machine, or behind HTTPS and a firewall.** The default address is `127.0.0.1:7070`.
+  On a network address, plain HTTP sends the key without encryption, and the daemon only writes a warning.
+  See [Serving the API to other machines](install.md#serving-the-api-to-other-machines).
+- **Give no other person an account on the machine.** A person who can use Docker has the same power as root and can read the API key.
+  See [What it assumes about the machine](install.md#what-it-assumes-about-the-machine).
+- **Keep the credentials of the cloud from the sandboxes.** Give the machine no role or service account that it does not need.
+  Make sure that `boxfork info` shows `yes` in the line `sandboxes kept from the cloud metadata service`.
+  With `--block-metadata require`, the daemon does not start without that block.
+  See [The cloud's metadata service](install.md#the-clouds-metadata-service), and the guides for [AWS](aws.md) and [Google Cloud](gcp.md).
+- **Keep gVisor current.** The installer does not update gVisor. On a system with `apt`, run `sudo apt-get update` and `sudo apt-get install --only-upgrade runsc`.
+  Then replace the sandboxes that run and the waiting sandboxes of the pools. See [Keep gVisor current](security.md#keep-gvisor-current).
+- **Know what a plain container means.** Without gVisor, a sandbox uses the kernel of the machine, and a defect in that kernel is a way out.
+  With `--isolation auto`, the daemon only writes a warning. Use `--isolation gvisor` for code that you do not trust.
+  See [The isolation](security.md#the-isolation).
+- **Make a machine image only after you delete the key.** A machine image of the machine contains the API key.
+  Stop the service and delete `/var/lib/boxfork/api-key` first. Each new machine then writes its own key.
+  See [What it assumes about the machine](install.md#what-it-assumes-about-the-machine).
+- **Run one daemon for each Docker.** A second daemon removes the sandboxes of the first one at its start.
+- **Keep the other services of the machine on `127.0.0.1`.** A sandbox with a network can reach a service that listens on a different address of the machine.
+  See [What a sandbox can reach](guide.md#what-a-sandbox-can-reach).
+
+[What is not protected](security.md#what-is-not-protected) lists each gap.
+
+## Remove it
+
+The removal keeps the sandboxes that run. Thus, first delete the objects that you do not need, in this sequence:
+
+```sh
+boxfork pools
+boxfork rmpool <pool>...
+boxfork ls
+boxfork kill <sandbox>...
+boxfork snapshots
+boxfork rmsnapshot <snapshot>...
+boxfork volumes
+boxfork rmvolume <volume>...
+```
+
+The daemon refuses to delete a snapshot that a pool or a sandbox uses, and a volume that a sandbox mounts.
+
+Then remove the service and the binary:
+
+```sh
+curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install.sh | sudo sh -s -- --uninstall
+```
+
+With an installer file on the machine, `sudo sh install.sh --uninstall` does the same.
+These items stay after the removal:
+
+- the sandboxes that run
+- the data in `/var/lib/boxfork`: the API key and the state file
+- the settings in `/etc/boxfork`
+- Docker
+- gVisor
+
+A machine that the first-boot script installed stays without boxfork at later boots.
+See [Remove it](install.md#remove-it).
+
+## What is not there yet
+
+These items are not built. Each item with a number has an issue, and [ROADMAP.md](../ROADMAP.md) gives its state.
+
+- **One API key, and no users.** All clients share the key, and each client sees all sandboxes.
+  More than one key is a part of the plan for a hosted service ([#39](https://github.com/mvplab-ai/boxfork/issues/39)).
+  A change of the key without a stop of the daemon is [#116](https://github.com/mvplab-ai/boxfork/issues/116).
+- **No limit on the disk of a sandbox** ([#114](https://github.com/mvplab-ai/boxfork/issues/114)), and no size limit for a volume ([#34](https://github.com/mvplab-ai/boxfork/issues/34)).
+- **No limit on the CPU cores or the memory that one sandbox asks for.** The roadmap has no item for it.
+- **No record of why a sandbox ended** ([#130](https://github.com/mvplab-ai/boxfork/issues/130)). The reason is only in the log of the daemon.
+- **No allowlist for the network of a sandbox** ([#106](https://github.com/mvplab-ai/boxfork/issues/106)). A sandbox with a network can reach each address on the internet.
+- **No audit log** ([#107](https://github.com/mvplab-ai/boxfork/issues/107)). The log has one line for a create and one for a removal.
+- **No host in a container that you rent.** A mode for such containers is in work ([#79](https://github.com/mvplab-ai/boxfork/issues/79)).
+- **No refusal of a second daemon on the same Docker** ([#32](https://github.com/mvplab-ai/boxfork/issues/32)).
+- **Sandboxes can reach the services of the machine** ([#33](https://github.com/mvplab-ai/boxfork/issues/33)).
+- **No certificate that the daemon gets by itself** ([#63](https://github.com/mvplab-ai/boxfork/issues/63)). Use certbot as step 7 shows.
+- **No check of the version of gVisor** ([#113](https://github.com/mvplab-ai/boxfork/issues/113)).
+- **The daemon runs as root** ([#117](https://github.com/mvplab-ai/boxfork/issues/117) is the item for the least rights).
+- **No dashboard** ([#21](https://github.com/mvplab-ai/boxfork/issues/21)), and no route for metrics. The roadmap has no item for the route for metrics.
+- **No command to back up a machine or to move it to a different machine.** The roadmap has no item for it.
+- **No package of the TypeScript SDK in a registry.** The roadmap has no item for it.
+- **No machine images and no Terraform templates for the clouds** ([#69](https://github.com/mvplab-ai/boxfork/issues/69), [#25](https://github.com/mvplab-ai/boxfork/issues/25)).
+- **No hosted version.** It comes after the self-hosted version is proven ([#39](https://github.com/mvplab-ai/boxfork/issues/39)).
+
+## Where to go next
+
+- [tutorial.md](tutorial.md): the first sandbox, snapshot and fork, Python, and a sandbox for an LLM, step by step.
+- [guide.md](guide.md): pools, volumes, GPUs, agents and the network of a sandbox.
+- [install.md](install.md): each step of the installer, the container image and Kubernetes.
+- [reference/configuration.md](reference/configuration.md): each flag of `boxfork serve` and each file of the service.
+- [reference/cli.md](reference/cli.md), [reference/python-sdk.md](reference/python-sdk.md) and [reference/http-api.md](reference/http-api.md): each command, call and route.
+- [security.md](security.md): what boxfork protects and what it does not protect.
+- [troubleshooting.md](troubleshooting.md): problems and their solutions.
+- [clusters.md](clusters.md): many daemons and clusters behind one address.
+
+## Not proven
+
+- Nobody ran this page from the start to the end as one procedure. Each step comes from a page that says what ran.
+- This page uses the install command with the options for HTTPS and with `--uninstall`. Nobody ran these two combinations.
+- The installer ran on Ubuntu 24.04 on arm64, and on one x86_64 VM with an NVIDIA L4 on Google Cloud.
+  The upgrade, HTTPS, the first-boot script and the container image ran on arm64 only. See [What we tested](install.md#what-we-tested).
+- Nobody ran the AWS guide on a real account.
+- Nobody tested a move of a machine, with its snapshots and volumes, to a different machine.
