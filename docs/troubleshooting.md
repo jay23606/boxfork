@@ -318,6 +318,7 @@ The daemon reads the list of GPUs with `nvidia-smi` one time, at its start. If t
 |---|---|
 | `boxfork info` shows `GPUs` `0`, and `boxfork gpus` prints `This host has no GPUs.` | `nvidia-smi` was not on the host at the start of the daemon. |
 | A create with `--gpu` fails with `this host has no GPUs` | The same cause. |
+| A create with `--gpu` fails with `GPU check failed`, and the code is `gpu_check_failed` (HTTP 502) | The sandbox sees other GPUs than it was given, or its GPU driver fails. The daemon removed the sandbox. Check the GPU setup of the container engine, for example `--gpu-driver`. |
 | `boxfork gpus` shows `another program` in the column `USED BY` | A program outside boxfork uses more memory of the GPU than `--gpu-busy-mb` (default 512 MiB). The daemon does not give that GPU. |
 | `boxfork gpus` shows `nobody: not answering`, or `(not answering)` after a sandbox | `nvidia-smi` no longer lists the GPU. |
 | `boxfork gpus` shows `- (the last sandbox given it could not use it)` | The GPU check of the last sandbox with this GPU failed. The daemon gives this GPU after all other free GPUs. |

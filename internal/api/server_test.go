@@ -816,3 +816,14 @@ func TestAnEngineWithNoRoomLeftIsALimit(t *testing.T) {
 		t.Fatalf("an engine with no room left is answered %d %s", w.Code, w.Body.Bytes())
 	}
 }
+
+// A sandbox whose GPU check fails is a failure of the GPU, not of the daemon:
+// it answers with its own code, and not with "internal".
+func TestAFailedGPUCheckHasItsOwnCode(t *testing.T) {
+	c := newServer(t, nil)
+	c.eng.GPUsSeen = func(string) string { return "ERR Failed to initialize NVML" }
+	status, out := c.do("POST", "/v1/sandboxes", map[string]any{"gpu": 1})
+	if status != http.StatusBadGateway || errCode(t, out) != "gpu_check_failed" {
+		t.Fatalf("a failed GPU check: got %d %s, want 502 gpu_check_failed", status, out)
+	}
+}

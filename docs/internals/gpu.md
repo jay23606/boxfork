@@ -486,7 +486,7 @@ The machine has a GPU that answers now, and it had none at the first install.
 | `*sandbox.InvalidError` | "NVIDIA_VISIBLE_DEVICES is set by boxfork; ask for GPUs with the gpu option" | `Create` | 400 `invalid_request` |
 | `*sandbox.InvalidError` | "invalid JSON body: gpu must be a count, true, or an object like ..." | `gpuField.UnmarshalJSON`, `decode` | 400 `invalid_request` |
 | error | "reading GPU usage: ..." | `Allocate` | 500 `internal` |
-| error | "the sandbox's container was given ... but ..., so it was removed", in six forms | `checkGPUs` | 500 `internal` |
+| error | "GPU check failed: the sandbox's container was given ... but ..., so it was removed", in six forms | `boot`, which wraps the error of `checkGPUs` with `ErrGPUCheck` | 502 `gpu_check_failed` |
 | error | "gpu count must be at least 1" | `Allocate`. `Create` never sends such a count. | A client cannot cause it. |
 | error | "reading this host's GPUs: nvidia-smi: ..." | `serve` | The daemon does not start. |
 | error | "unknown --gpu-driver", "unknown --gpu-check", "--gpu-idle-suspend must be 0 or at least 10s" | `serve` | The daemon does not start. |
@@ -522,7 +522,7 @@ A change must keep these rules.
 | A free GPU does not answer | `Allocate` does not give it. The status shows `missing`. | `Allocate` |
 | A held GPU does not answer | The sandbox keeps it and runs. The status shows `missing` with the owner. | `Status` |
 | Not enough free GPUs | 409 `gpu_unavailable` with the causes. | `Allocate` |
-| The engine attaches no GPU or other GPUs | `checkGPUs` fails. `boot` distrusts the GPUs and removes the container. HTTP 500 `internal`. | `boot` |
+| The engine attaches no GPU or other GPUs | `checkGPUs` fails. `boot` distrusts the GPUs and removes the container. HTTP 502 `gpu_check_failed`. | `boot` |
 | The GPU driver fails in the sandbox | The answer is `ERR`. The same result as the line above. | `checkGPUs` |
 | The image has no `nvidia-smi` | The helper counts the device files. A correct count gives a sandbox that is not verified. With `require`, the create fails. | `deviceFiles`, `checkGPUs` |
 | The engine cannot remove the container after a failed check | The container goes to `orphans`. The GPUs stay held until `retryOrphans` removes it. | `discard` |

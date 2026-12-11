@@ -31,7 +31,7 @@ import warnings
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 import boxfork  # noqa: E402
-from boxfork import (BoxforkError, APIError, CommandError, DaemonUnreachable, GPUUnavailable, NotFound,  # noqa: E402
+from boxfork import (BoxforkError, APIError, CommandError, DaemonUnreachable, GPUCheckFailed, GPUUnavailable, NotFound,  # noqa: E402
                       BridgeCut, Mount, Pool, Sandbox, Snapshot, Toolkit, Unauthorized, Volume)
 import clients
 from relay import Relay, certificate
@@ -3113,6 +3113,7 @@ class TestTransport(Base):
             (401, answer("unauthorized", "the key is wrong"), Unauthorized, "unauthorized", "the key is wrong"),
             (404, answer("sandbox_not_found", "no sandbox sbx_1"), NotFound, "sandbox_not_found", "no sandbox sbx_1"),
             (409, answer("gpu_unavailable", "no free GPU"), GPUUnavailable, "gpu_unavailable", "no free GPU"),
+            (502, answer("gpu_check_failed", "GPU check failed: it sees no GPU"), GPUCheckFailed, "gpu_check_failed", "GPU check failed: it sees no GPU"),
             (409, answer("sandbox_reset", "it was reset"), boxfork.SandboxReset, "sandbox_reset", "it was reset"),
             (429, answer("limit_reached", "too many"), APIError, "limit_reached", "too many"),
             (500, b"oops", APIError, "http_error", "the daemon answered 500 X"),

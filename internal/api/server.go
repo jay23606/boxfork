@@ -288,6 +288,10 @@ func (s *Server) writeErr(w http.ResponseWriter, r *http.Request, err error) {
 		WriteError(w, http.StatusTooManyRequests, "limit_reached", limit.Msg)
 	case errors.As(err, &noGPU):
 		WriteError(w, http.StatusConflict, "gpu_unavailable", noGPU.Reason)
+	case errors.Is(err, sandbox.ErrGPUCheck):
+		// The engine gave the sandbox other GPUs, or its driver fails: an
+		// upstream failure, not a defect of the daemon.
+		WriteError(w, http.StatusBadGateway, "gpu_check_failed", err.Error())
 	case errors.As(err, &fsErr):
 		status, ok := fsStatus[fsErr.Code]
 		if !ok {

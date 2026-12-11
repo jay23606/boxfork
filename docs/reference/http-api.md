@@ -145,6 +145,7 @@ An empty cell means that the code does not make the answer certain. Then read th
 | `already_exists` | 409 | A volume with that name exists. | Yes. The daemon made no volume. | Use the volume that exists, or a different name. |
 | `in_use` | 409 | A sandbox or a pool uses the snapshot or the volume. | Yes. The daemon deleted nothing. | Delete the pool or kill the sandboxes that the message names, then send the request again. |
 | `gpu_unavailable` | 409 | The host cannot give the GPUs that the request asks for. The message tells you why. | Yes. The daemon gives the GPUs before it starts the container. | Wait for a free GPU, or ask for fewer GPUs. `GET /v1/gpus` shows who holds each GPU. |
+| `gpu_check_failed` | 502 | A new sandbox was removed because the GPUs it sees are not the GPUs it was given, or its GPU driver fails. The message tells you what it saw. | Yes. The daemon removed the sandbox and gave back its GPUs. | Check the GPU setup of the container engine, for example `--gpu-driver`. |
 | `limit_reached` | 429 | The host is at a limit: sandboxes, snapshots, volumes or waiting sandboxes. | Yes. The daemon checks the limit before it does the work, and a fork removes its copies. | Remove what you do not need, or ask the operator to raise the limit. |
 | `daemon_stopping` | 503 | The daemon is stopping, so it opens no terminal session and no port bridge. The sandboxes continue to run. | Yes. The daemon answers before the upgrade of the connection, and opened nothing. | Send the request again when the daemon runs. |
 | `unsupported` | 501 | This host cannot do the operation. For example, snapshots do not work on the host. | | Do not send it again to this host. The message gives the reason. |
@@ -332,6 +333,7 @@ Status codes:
 | 404 | `snapshot_not_found` | The snapshot does not exist. |
 | 404 | `volume_not_found` | A volume in `volumes` does not exist. |
 | 409 | `gpu_unavailable` | The host has no GPU, or not sufficient free GPUs. |
+| 502 | `gpu_check_failed` | The engine gave the sandbox other GPUs than it asked for, or its GPU driver fails. The daemon removed the sandbox. |
 | 429 | `limit_reached` | The host is at its `--max-sandboxes` limit. |
 | 501 | `unsupported` | The request has `suspend_after_seconds` larger than 0, and the host cannot save the files of a sandbox. |
 
