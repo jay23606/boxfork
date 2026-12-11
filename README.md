@@ -300,8 +300,9 @@ boxfork is new. The first release was on 6 December 2026. [CHANGELOG.md](CHANGEL
 - More than one daemon or cluster behind one address, with `boxfork-control` ([clusters.md](docs/clusters.md)).
 - For each pull request, CI installs boxfork with gVisor on a new machine and runs about 300 end-to-end checks ([testing.md](docs/testing.md#what-ci-runs)).
 - Each release installs on x86_64 and on arm64 before it is published.
-- A container that you rent, with `--isolation process`, from release 0.4.0. A sandbox is a folder and a Linux user of its own, kept apart by Landlock and a seccomp filter. It is for your own code.
-  Its proof script ran by hand in a container with the default rights of Docker, on one arm64 machine. CI runs it in such a container on x86_64 runners. Environments of OpenEnv ran there ([security.md](docs/security.md#the-process-isolation-mode)).
+- A container that you rent, with `--isolation process`. Use release 0.4.1 or later, because 0.4.0 had the two defects below.
+  A sandbox is a folder and a Linux user of its own, kept apart by Landlock and a seccomp filter. It is for your own code.
+- The proof script of `--isolation process` ran by hand in a container with the default rights of Docker, on one arm64 machine. CI runs it in such a container on x86_64 runners. Environments of OpenEnv ran there ([security.md](docs/security.md#the-process-isolation-mode)).
 - Release 0.4.0 of `--isolation process` in a GPU container that Runpod rents, on kernel 6.8: 232 of 233 checks passed ([#156](https://github.com/mvplab-ai/boxfork/issues/156)).
   The run found two defects. A sandbox did not get the use of its GPU, and the first sandbox got the user of an account of the image.
   Release 0.4.1 corrects both.

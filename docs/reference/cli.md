@@ -1180,7 +1180,7 @@ On a daemon with `--isolation process`, the output has two more lines:
 ```sh
 $ boxfork info
 
-daemon                                          http://127.0.0.1:7070 (version 0.4.0)
+daemon                                          http://127.0.0.1:7070 (version 0.4.1)
 engine                                          process 7.1.8
 isolation                                       process
 kernel                                          7.1.8 (Landlock ABI 9)

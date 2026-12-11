@@ -390,6 +390,7 @@ A create request names the image `process:local`, or no image at all, and each s
 
 These steps run in any such container, and they name no provider.
 Run them as the root user of the container.
+They take the latest release. For this mode, use release 0.4.1 or later, because 0.4.0 had two defects of the mode ([The process isolation mode](security.md#the-process-isolation-mode)).
 
 1. Install the binary for the chip type of the container.
    `uname -m` gives `x86_64` for amd64 and `aarch64` for arm64, and these lines select the archive from that:
