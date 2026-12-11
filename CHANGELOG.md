@@ -6,6 +6,24 @@ The notes of each release on [GitHub Releases](https://github.com/mvplab-ai/boxf
 
 To upgrade a machine, run the install command again. [docs/self-hosting.md](docs/self-hosting.md#upgrade) gives the steps.
 
+## Unreleased
+
+### Fixed
+
+- In the process isolation mode, a sandbox with a GPU now uses its GPU ([#156](https://github.com/mvplab-ai/boxfork/issues/156)).
+  In 0.4.0 Landlock refused to open `/dev/nvidiactl` and the file of the GPU to write, so `nvidia-smi` said `Failed to initialize NVML: Unknown Error`.
+  A sandbox now opens the control files of the driver and the file of each of its GPUs, and no file of a different GPU.
+  A sandbox without a GPU opens none of them, also to read. A GPU whose file is not in the container is refused with `gpu_unavailable`.
+
+  The daemon sets `CUDA_VISIBLE_DEVICES` and `NVIDIA_VISIBLE_DEVICES` of each sandbox to its own GPUs, and refuses `--gpu-driver cdi` with the mode.
+  [The GPUs of a sandbox](docs/security.md#the-gpus-of-a-sandbox) gives what the rules do not hold.
+- In the process isolation mode, no sandbox gets the user or the group of an account of the machine ([#156](https://github.com/mvplab-ai/boxfork/issues/156)).
+  In 0.4.0, in a container of 65,536 users, the first sandbox got user 1000.
+  That was the account `ubuntu` of the image, so the sandbox owned the files of that account.
+  In such a container the users of sandboxes now come from 40000 to 59999.
+  In each container, the daemon gives no number that `/etc/passwd` or `/etc/group` gives to an account.
+  The proof script puts accounts there to measure it, and stops at its start where a sandbox cannot run its probe.
+
 ## 0.4.0 - 11 December 2026
 
 ### Added

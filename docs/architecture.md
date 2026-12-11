@@ -1411,7 +1411,8 @@ These statements tell you what nobody ran, so you know which parts of this page 
   Nothing ran on a real AWS account. The first-start script did not run on a real cloud.
 - **Real engines.** By hand, the daemon ran on Docker with gVisor on arm64 in a nested virtual machine, on Podman, and on the Google Cloud VM. CI runs Docker with gVisor on x86_64.
 - **The process isolation mode.** It ran in a container with the default rights of Docker, on one kernel.
-  [security.md](security.md#not-proven) gives what that run showed and what is open.
+  Release 0.4.0 also ran in a GPU container of Runpod, on kernel 6.8. That run found two defects, and 0.4.1 corrects them.
+  [security.md](security.md#not-proven) gives what those runs showed and what is open.
 - **Unit tests.** The unit tests use the test engine. The test engine does not isolate anything: a command runs as a process of the test.
 - **Measurements.** All times and sizes on this page are from one test machine. They are not a promise for a different machine.
 

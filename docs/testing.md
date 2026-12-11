@@ -403,6 +403,8 @@ In that mode the daemon makes no container, and `docker` inside the container pr
 - For `recipes.sh`: access to the npm registry, and about 2 minutes for the two installs.
 - For `process.sh`: a container with the default rights of Docker, the root user in it, and a kernel with Landlock that it enforces.
   It takes the daemon and the probe as the variables `BOXFORK` and `CONFINED`, built outside that container.
+  A sandbox runs the probe as a user that is not root, so put the probe in `/tmp` or `/usr/local/bin`, and not in `/root`.
+  The script stops at its start, with a message, where a user that is not root cannot read and run the probe.
   It needs no service, no container engine in that container, and no image for a sandbox.
 
 **Caution:** Use a machine that has no sandboxes that you want to keep. The scripts restart the daemon and kill containers.
@@ -513,6 +515,9 @@ The program writes one line for each fact and always ends with status 0, so each
 These are the facts that the script shows:
 
 - Two sandboxes each run commands. A sandbox reports no limit of CPUs or of memory, and a request for one is refused.
+- No sandbox gets the user or the group of an account of the machine.
+  Before the daemon starts, the script puts an account at 1000, 40000 and 500000, and a group at the next number.
+  It removes them again at its end.
 - Each sandbox reports its folder as its `workdir`.
 - One sandbox cannot read, list or write the folder of the other.
 - One sandbox cannot send a signal to the other, and it cannot read the environment of the other.
@@ -530,6 +535,9 @@ These are the facts that the script shows:
 - A folder that its owner opened to all users, and a volume that a sandbox did not mount, stay closed to another sandbox.
 - The daemon is killed while a command runs, during a create, during a snapshot, and two times one after the other.
   After each kill, each sandbox answers, and no folder, user or range of ports is left over or given two times.
+- Where the daemon finds an NVIDIA GPU, section 13 runs. A sandbox with the GPU runs `nvidia-smi`, and a call of CUDA if PyTorch is there.
+  A sandbox without a GPU cannot open the device file of the GPU, also to read.
+  On a machine without a GPU, the script writes `skipped: no GPU` at the section and at its end.
 
 [security.md](security.md#the-process-isolation-mode) gives each of these facts in full, with the section of the script that measures it.
 
@@ -735,7 +743,7 @@ It also makes sure that five pages of the site answer with 200.
 | Kubernetes | `k8s-phase1.sh`: the chart, Sandbox objects under gVisor, the SDK through the API service, and the network policies. `k8s-phase2.sh`: snapshots, forks and pools across nodes, the registry, and suspensions. `make test-operator`: the operator against fake clients. |
 | Clusters | `control-phase3.sh`: two daemons join one control service, and the SDK places, runs, forks and kills through it. `make test-control`. |
 | Drains | `k8s-phase4.sh`: a cordon, the budget of each sandbox, and `kubectl drain` of a node with four sandboxes. Each sandbox moves to the other worker with its files, and a client that writes during the move loses no write that it saw end. |
-| The process isolation mode | `process.sh`, in a container with the default rights of Docker: two sandboxes that keep their files, their signals and their environment apart, a write outside the folder, the seccomp filter and the sockets it refuses, the ports, a sandbox without a network, the limit of processes, a snapshot, a fork, a reset, a port bridge, a shared volume, a volume that a client mounts in a folder of a sandbox, and a sandbox that outlives a kill of the daemon. The Linux tests of `internal/engine/process` and `internal/guest` run as root in the job `the process isolation mode`, with `BOXFORK_REQUIRE_KERNEL=1`, without and with the race detector. `make test-go` on the runner of `fast` is not root, so it runs most of those tests only as skips. |
+| The process isolation mode | `process.sh`, in a container with the default rights of Docker: two sandboxes that keep their files, their signals and their environment apart, a write outside the folder, the seccomp filter and the sockets it refuses, the ports, a sandbox without a network, the limit of processes, a snapshot, a fork, a reset, a port bridge, a shared volume, a volume that a client mounts in a folder of a sandbox, a sandbox that outlives a kill of the daemon, and the users and groups of the accounts of the machine, which no sandbox gets. The runner has no GPU, so section 13 writes `skipped: no GPU`. The Linux tests of `internal/engine/process` and `internal/guest` run as root in the job `the process isolation mode`, with `BOXFORK_REQUIRE_KERNEL=1`, without and with the race detector. `make test-go` on the runner of `fast` is not root, so it runs most of those tests only as skips. |
 
 ## The rule for a change
 
@@ -759,9 +767,14 @@ In the pull request, say what you ran and on which machine. Say what you did not
   A nested virtual machine changes the times. Do not compare its numbers with numbers from a different machine.
 - Nobody ran the installer on a system without `apt`. Nobody ran the tools with a live model.
 - CI has no GPU. The proof scripts for GPUs run only by hand.
-- The process isolation mode ran in a container with the default rights of Docker, and on no machine of a cloud that rents containers.
+- The process isolation mode ran in a container with the default rights of Docker.
   On the kernel of that run, kernel 7.1.8 with Landlock ABI 9, the daemon measures that Landlock governs TCP ports.
   [security.md](security.md#whether-the-kernel-holds-a-sandbox-to-its-own-ports) gives that measurement.
+- Release 0.4.0 ran `process.sh` in a GPU container that Runpod rents, on kernel 6.8 with Landlock ABI 4: 232 of 233 checks passed.
+  Issue [#156](https://github.com/mvplab-ai/boxfork/issues/156) gives the record and the two defects that release 0.4.1 corrects.
+- Section 13 of `process.sh`, for a GPU, did not run on 0.4.1. The Go tests show the GPU rules with plain files in a stand-in `/dev`.
+- No container of a user namespace ran `process.sh`: Docker on the test machine maps each user.
+  The range of users of such a container, 40000 to 59999, comes from a Go test that reads the map of that run.
 - The proof script kills the daemon at a few moments only.
   These are: while a command runs, during a create, while a snapshot holds a sandbox still, and two times in a row.
   It does not kill the daemon at each moment of each operation.

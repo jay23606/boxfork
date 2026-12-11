@@ -134,12 +134,41 @@ The engine starts a process in a sandbox in no other way.
 
 | Layer | What it does |
 |---|---|
-| A Linux user for each sandbox | The kernel refuses a read of the files, a signal and a read of the environment of another user. The environment of a process is in `/proc/<pid>/environ`, and only the user of the process reads that file. No two sandboxes have the same user, and a user goes to a later sandbox only after each process of the earlier one ended. |
+| A Linux user for each sandbox | The kernel refuses a read of the files, a signal and a read of the environment of another user. The environment of a process is in `/proc/<pid>/environ`, and only the user of the process reads that file. No two sandboxes have the same user, and a user goes to a later sandbox only after each process of the earlier one ended. No sandbox gets the user or the group of an account of the machine. See [The users of sandboxes](#the-users-of-sandboxes). |
 | Landlock | A sandbox writes only in its own folder and in the volumes that it mounts read-write. It reads the rest of the machine and runs the programs of the machine. Where the kernel governs ports, a sandbox listens only on the TCP ports of its own range, and a sandbox without a network connects to no TCP port. |
 | A seccomp filter | The filter refuses the system calls that a sandbox does not need. It also reads the arguments of `socket`, `socketpair` and `clone`, so a sandbox makes only the sockets that Landlock governs and no namespace. [The seccomp filter](#the-seccomp-filter) gives each rule. |
 | No new privileges | A program with the set-user-id bit gives no more rights. |
 | A limit of processes | `--pids-limit` is the number of processes that the user of one sandbox can have at one time. The default is 4096. |
 | A limit of open files | One process of a sandbox has a maximum of 8192 open files. |
+
+### The users of sandboxes
+
+Each sandbox gets a Linux user and a group with the same number.
+`uidWindow` and `nextUID` in [internal/engine/process/alloc.go](../internal/engine/process/alloc.go) select the number.
+The range comes from `/proc/self/uid_map`, the users that the container maps:
+
+| The container maps | The users of sandboxes |
+|---|---|
+| Each user, as a container outside a user namespace does | 500000 to 1500000 |
+| The users from 40000 to 59999, as a user namespace of 65,536 users does | 40000 to 59999 |
+| Neither range in full | The widest range of mapped users, from user 1000 up |
+
+An image keeps accounts of its own, and a sandbox with the user of an account owns the files of that account.
+An image adds the accounts of people from user 1000 up, and the Linux distributions keep users from 60000 up, such as `nobody` with 65534.
+So the range of a user namespace is between the two.
+
+At each create, the daemon reads `/etc/passwd` and `/etc/group`.
+It gives no number that an account has as its user, as its group, or that a group has.
+The lines `boxfork<number>` that the daemon writes for its own sandboxes do not count.
+It also gives no user that a process of the machine has.
+Section 1 of [scripts/proof/process.sh](../scripts/proof/process.sh) puts an account at the start of each range, and measures that no sandbox gets it.
+
+**Caution:** The daemon does not see a number that owns files and has no account.
+The owner of the files of a volume of the host can be such a number.
+Do not give such files a number in the range of the sandboxes.
+
+Release 0.4.0 gave users from 1000 up in a container of 65,536 users, and did not read the lists of accounts.
+In the first container of a cloud that ran it, the first sandbox got the user of the account `ubuntu` of the image.
 
 ### What another sandbox reads of a process
 
@@ -339,7 +368,9 @@ Each item here is a gap of this mode. Read each one before you select the mode.
   A change to them needs `CAP_NET_ADMIN`, which a sandbox does not have.
 - **The metadata service of the cloud.** The daemon cannot keep the sandboxes from it, because a rule for their traffic is a rule for its own traffic.
   Keep the container itself away from that service, and start the daemon with `--block-metadata off`.
-- **The GPUs.** Each sandbox sees each GPU of the machine. A variable tells a sandbox which GPUs to use, and nothing holds it to them.
+- **The GPUs, in part.** Landlock holds a sandbox to the device files of its own GPUs.
+  But all GPU sandboxes share the control files of the driver, and the memory of a GPU is not divided.
+  [The GPUs of a sandbox](#the-gpus-of-a-sandbox) gives what Landlock holds and what it does not hold.
 - **The list of processes.** A sandbox reads the processes of the other sandboxes in `/proc`, with their command lines.
   [What another sandbox reads of a process](#what-another-sandbox-reads-of-a-process) gives what is not on a command line.
 - **Reads between sandboxes have two walls, and the second has a cost.** [Two walls for reads](#two-walls-for-reads) gives both.
@@ -349,6 +380,7 @@ Each item here is a gap of this mode. Read each one before you select the mode.
 - **Shared memory of the machine.** `/dev/shm` is one directory for the whole machine, and no sandbox writes there.
   A sandbox that shares memory between its own programs does it in its own folder.
 - **The environment of the daemon.** A sandbox gets only `PATH`, `LD_LIBRARY_PATH`, `LANG`, `LC_ALL`, `TZ`, the `NVIDIA_*` and `CUDA_*` variables, and the names of `--pass-env`.
+  The daemon sets `CUDA_VISIBLE_DEVICES` and `NVIDIA_VISIBLE_DEVICES` of each sandbox itself, to the GPUs of that sandbox.
   The rest of that environment often holds a token of the owner of the container, so no other variable reaches a sandbox.
   Do not name a variable with a secret in `--pass-env`. Section 1 of process.sh measures that a token of the daemon does not reach a sandbox.
 - **The `/tmp` of the machine.** Nothing writes there. Each sandbox gets a directory of its own for temporary files, and `TMPDIR` in the sandbox names it.
@@ -369,7 +401,9 @@ Landlock is the second wall.
 A sandbox reads each entry of `/` but one: the entry that leads on to the folder of the engine.
 The same holds in each directory on the way to that folder.
 In the folder of the engine, a sandbox reads only its own folder and the volumes that it mounts.
+
 `readPaths` in [internal/engine/process/confine.go](../internal/engine/process/confine.go) makes this rule.
+The same rule keeps each sandbox from the NVIDIA device files in `/dev`. See [The GPUs of a sandbox](#the-gpus-of-a-sandbox).
 
 So a folder that its owner opens to all users stays closed to another sandbox.
 A volume that a sandbox did not mount stays closed to it, also a file there that all users can read.
@@ -395,9 +429,54 @@ Section 11b of the proof mounts a volume in a folder of a sandbox, and the daemo
 This wall has a cost:
 
 - A sandbox cannot list `/`, or a directory on the way to the folder of the engine. For the default data directory, `/var/lib` is such a directory.
+  On a machine with NVIDIA device files, a sandbox cannot list `/dev` either.
 - A program does not read an entry that the machine makes in such a directory after the program started. The next program reads it.
 - The rule does not follow a link in such a directory. A link that leads to a place that no other entry gives is not readable.
 - A second path to the folder of the engine, such as a bind mount, goes around this wall. There the user still holds.
+
+### The GPUs of a sandbox
+
+A program uses an NVIDIA GPU through device files.
+These are the control files of the driver, such as `/dev/nvidiactl` and `/dev/nvidia-uvm`, and one file for each GPU, `/dev/nvidia<minor>`.
+In a container that a cloud rents, each user can read and write these files.
+So the user of a sandbox does not keep it from a GPU. Landlock does.
+[internal/engine/process/gpu.go](../internal/engine/process/gpu.go) and `devices` in [confine.go](../internal/engine/process/confine.go) make these rules:
+
+- The read rules of each sandbox leave out each file of `/dev` whose name starts with `nvidia`.
+  Thus a sandbox without a GPU cannot open one of them, also to read.
+- A sandbox with GPUs gets rules to read and write `nvidiactl`, `nvidia-uvm`, `nvidia-uvm-tools` and `nvidia-modeset`, and the file of each GPU that it got.
+  The rules also permit an `ioctl` to these files where Landlock governs an `ioctl`, from ABI 5.
+- A sandbox with one GPU of two has no rule for the file of the other GPU.
+
+A read rule alone is not sufficient.
+The driver takes its calls on a file that a program opened only to read, and Landlock below ABI 5 does not govern those calls.
+
+The daemon knows a GPU by its UUID, as `nvidia-smi` and the GPU allocator give it.
+The driver gives the UUID and the minor number of each GPU of the host in `/proc/driver/nvidia/gpus/<bus>/information`, as `GPU UUID` and `Device Minor`.
+The file of the GPU is `/dev/nvidia<Device Minor>`.
+The index of `nvidia-smi` is not that number.
+In a container with the eighth GPU of a host, the index is 0 and the file is `/dev/nvidia7`.
+
+The driver can leave out the UUID, or the file can be missing from the container.
+Then the daemon refuses the GPU with 409 `gpu_unavailable` and the reason.
+It does not give the sandbox each GPU instead.
+
+The daemon sets `CUDA_VISIBLE_DEVICES` and `NVIDIA_VISIBLE_DEVICES` of each sandbox to the UUIDs of its GPUs.
+A sandbox without a GPU gets an empty `CUDA_VISIBLE_DEVICES` and `NVIDIA_VISIBLE_DEVICES=void`.
+The values of the container that the daemon runs in do not reach a sandbox, and a create request does not change them.
+
+These rules do not hold all of a GPU:
+
+- All GPU sandboxes share the control files, and send their calls through them to the one driver of the host.
+- The memory of a GPU is not divided. A GPU has one sandbox at a time, and the daemon does not clear its memory between two sandboxes.
+- A second device file of a GPU at a different path, outside `/dev`, goes around these rules. A sandbox cannot make one, because it has no `CAP_MKNOD`.
+- No sandbox gets the files of `/dev/nvidia-caps`, so MIG and other capabilities of the driver do not work in a sandbox.
+- The check of `--gpu-check` is `off` without the flag in this mode, and the daemon refuses `require`.
+  The daemon finds the file of each GPU itself, before the create.
+  A sandbox cannot list `/dev`, so where `nvidia-smi` is not in the container, the helper has no way to look at the GPUs.
+
+Release 0.4.0 permitted each sandbox to read the whole of `/dev`, and to write none of these files.
+So a sandbox with a GPU did not get the use of it, and each sandbox opened the file of each GPU to read.
 
 ### Whether the kernel holds a sandbox to its own ports
 
@@ -605,6 +684,9 @@ The GPU allocator in [internal/gpu/gpu.go](../internal/gpu/gpu.go) gives full GP
 
 The check that asks the helper is a check of the configuration of the engine: it finds an engine that gives the incorrect devices.
 It is not a defense against a sandbox, because the helper is in the sandbox.
+
+In the process isolation mode there is no container and no engine that attaches a device.
+Landlock holds a sandbox to the device files of its GPUs, and [The GPUs of a sandbox](#the-gpus-of-a-sandbox) gives the rules.
 
 ## Boundary 6: volumes and the model cache
 
@@ -958,9 +1040,16 @@ This list is as important as the lists above: each item is a gap that boxfork do
 
 ## Not proven
 
-- The process isolation mode ran on one machine by hand: a container with the default rights of Docker, on kernel 7.1.8 with Landlock ABI 9.
+- The process isolation mode ran by hand in a container with the default rights of Docker, on kernel 7.1.8 with Landlock ABI 9.
   On that kernel the daemon measures that Landlock governs TCP ports; [Whether the kernel holds a sandbox to its own ports](#whether-the-kernel-holds-a-sandbox-to-its-own-ports) gives the measurement.
-  A container of a cloud, an unprivileged pod of Kubernetes and a runner of a build service are not proven.
+- On 11 December 2026, release 0.4.0 ran in a GPU container that Runpod rents, a Pod.
+  It had kernel 6.8, Landlock ABI 4, a user namespace of 65,536 users and an NVIDIA RTX A4000.
+  Its proof passed 232 of 233 checks. Issue [#156](https://github.com/mvplab-ai/boxfork/issues/156) gives the record.
+  That run found two defects, and release 0.4.1 corrects them.
+  A sandbox did not get the use of its GPU, and the first sandbox got the user of the account `ubuntu`.
+- The GPU rules of release 0.4.1 ran only against stand-in device files, which are plain files. No sandbox of 0.4.1 used a real GPU.
+  A sandbox with one GPU of two did not run: NVML and CUDA can answer a file that Landlock refuses otherwise than a file that is not there.
+- An unprivileged pod of Kubernetes and a runner of a build service are not proven.
 - In the process isolation mode, no program of the x32 ABI ran, and no program for i386 or AArch32 ran.
   The refusal of their calls comes from the code and from a test that runs the program of the filter for amd64 and for arm64.
 - In a container with the default rights of Docker, the profile of Docker refuses the namespace flags of `clone` and `clone3` first.

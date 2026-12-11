@@ -35,6 +35,7 @@ The daemon knows each GPU by its UUID, for example `GPU-5b6c1d2e-...`.
 | [internal/sandbox/snapshot.go](../../internal/sandbox/snapshot.go) | `Fork` gives a GPU request to each copy. |
 | [internal/engine/engine.go](../../internal/engine/engine.go) | The type `GPURequest` and the field `CreateSpec.GPU`. |
 | [internal/engine/docker.go](../../internal/engine/docker.go) | `Docker.Create` writes `HostConfig.DeviceRequests`. |
+| [internal/engine/process/gpu.go](../../internal/engine/process/gpu.go) | `gpuFiles`: the device files of a GPU of the process isolation mode, from its UUID. |
 | [internal/api/server.go](../../internal/api/server.go) | `gpuField` reads the `gpu` field of a request. `Server.gpus` serves `GET /v1/gpus`. |
 | [cmd/boxfork/main.go](../../cmd/boxfork/main.go) | `serve` reads the flags `--gpu-driver`, `--gpu-busy-mb`, `--gpu-idle-suspend`, `--gpu-check` and makes the GPU allocator. |
 | [cmd/boxfork/cli.go](../../cmd/boxfork/cli.go) | The command `boxfork gpus`. |
@@ -162,6 +163,28 @@ After a restart, this label tells the daemon which GPUs a container holds when n
 
 `Docker.Info` fills `Info.CDIDevices` with the CDI devices that the engine reports.
 No code of the daemon reads this field. Thus the daemon does not make sure at its start that the CDI names exist.
+
+### How the process isolation mode gives a GPU
+
+The process isolation mode has no container, so no engine attaches a device.
+A program uses an NVIDIA GPU through device files, which each user can open in a rented container.
+So Landlock holds a sandbox to the files of its own GPUs.
+[security.md](../security.md#the-gpus-of-a-sandbox) gives the rules for an operator.
+
+The mode names a GPU by its UUID, as the allocator and the `nvidia` driver do. `--gpu-driver cdi` is refused with the mode.
+`gpuFiles.of` in [gpu.go](../../internal/engine/process/gpu.go) finds the files of a list of UUIDs:
+
+1. It reads `/proc/driver/nvidia/gpus/*/information`. The driver writes one such file for each GPU of the host.
+   The container can have fewer GPUs.
+2. It takes `GPU UUID` and `Device Minor` from each file.
+3. The file of a GPU is `/dev/nvidia<Device Minor>`. The index of `nvidia-smi` is not the minor number.
+4. It adds the control files that are in `/dev`: `nvidiactl`, `nvidia-uvm`, `nvidia-uvm-tools` and `nvidia-modeset`.
+
+A UUID that the driver does not give, or a file that is not in `/dev`, is an error.
+`Engine.Create` gives that error as `gpu.ErrUnavailable`, so the client gets 409 `gpu_unavailable` with the reason.
+`Box.devices` gives the files as rules to read, write and send an `ioctl`.
+`Box.readable` leaves out each file of `/dev` whose name starts with `nvidia` from the read rules of each sandbox.
+`Box.baseEnv` sets `CUDA_VISIBLE_DEVICES` and `NVIDIA_VISIBLE_DEVICES` to the UUIDs of the sandbox, and to an empty value and `void` for a sandbox without a GPU.
 
 ### The check at creation
 
@@ -612,6 +635,8 @@ The most important tests:
 | `TestSuspendingFreesTheGPU`, `TestASandboxComesBackWithTheKindOfGPUItHad` | The release at a suspension, and `Want` at a wake. |
 | `TestCreateSendsLimitsHardeningAndGPUs`, `TestCreateWithCDIAndWithoutOptionalSettings` | The body of `DeviceRequests` for `nvidia` and for `cdi`. |
 | `TestGPURequests` | The forms of the `gpu` field and `GET /v1/gpus`. |
+| [internal/engine/process/gpu_test.go](../../internal/engine/process/gpu_test.go) | The rules of the process isolation mode from a stand-in `/proc/driver/nvidia` and `/dev`, on each machine: a sandbox gets the files of its own GPUs and no other, a sandbox without a GPU gets none, a GPU without its file is refused, and the variables. |
+| `TestASandboxOpensTheDeviceFileOfItsGPUAndNoOther` | In [engine_linux_test.go](../../internal/engine/process/engine_linux_test.go), as root on Linux: with plain files in a stand-in `/dev`, the kernel lets a sandbox open the file of its GPU to write, and refuses the other sandbox and the other GPU. |
 
 [testing.md](../testing.md) has a break-it check for the refusal of `NVIDIA_VISIBLE_DEVICES`.
 
@@ -639,4 +664,6 @@ The other statements about GPUs on this page come from the code and from tests w
 - **Health.** No test used a real GPU that does not answer. The rules for `missing` and `busy` ran only with GPUs in memory.
 - **The default 512 of `--gpu-busy-mb`.** The tree does not give a reason for this value. No run had a real GPU that a different program used.
 - **A snapshot, a fork or a reset of a GPU sandbox.** Nothing ran.
+- **The process isolation mode.** Release 0.4.0 ran in a GPU container of Runpod, and its sandbox did not get the use of the GPU ([#156](https://github.com/mvplab-ai/boxfork/issues/156)).
+  The rules of 0.4.1 ran only with plain files in a stand-in `/dev`. Section 13 of [process.sh](../../scripts/proof/process.sh) needs a run on a real GPU.
 - **The installer.** The record of the run does not say if the installer installed the NVIDIA Container Toolkit or found it there. The branches for `dnf` and `yum` ran only against stand-ins.

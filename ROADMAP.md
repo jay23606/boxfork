@@ -50,7 +50,7 @@ If you have the hardware or the account, you can do the item with the procedure 
 | Run the tool kit with a live model ([#7](https://github.com/mvplab-ai/boxfork/issues/7)) | An API key for a model |
 | Measure the pool and the kept connection on real hardware ([#8](https://github.com/mvplab-ai/boxfork/issues/8)) | A Linux server that is not a nested virtual machine |
 | Measure how many sandboxes one machine holds ([#58](https://github.com/mvplab-ai/boxfork/issues/58)) | A Linux server that is not a nested virtual machine |
-| Prove the process isolation mode in a real container that a cloud rents, on a GPU, on an older kernel and in a pod of Kubernetes without privileges ([#156](https://github.com/mvplab-ai/boxfork/issues/156)) | A rented container of a GPU cloud, a kernel with a Landlock ABI below 4, and a cluster of Kubernetes |
+| Prove the process isolation mode in a real container that a cloud rents, on a GPU, on an older kernel and in a pod of Kubernetes without privileges ([#156](https://github.com/mvplab-ai/boxfork/issues/156)) | Part done on 11 December 2026: release 0.4.0 ran in a GPU container of Runpod, on kernel 6.8 with Landlock ABI 4, and its proof passed 232 of 233 checks. The run found two defects, and the branch for 0.4.1 corrects them: a sandbox now opens the device files of its own GPUs ([security.md](docs/security.md#the-gpus-of-a-sandbox)), and no sandbox gets the user of an account of the image ([security.md](docs/security.md#the-users-of-sandboxes)). Open: section 13 of the proof on a real GPU with 0.4.1, a kernel with a Landlock ABI below 4, and a cluster of Kubernetes. |
 
 The GPU path ran on one machine with one NVIDIA L4. Machines with more than one GPU, other GPU models and other drivers are not proven.
 
