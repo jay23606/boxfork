@@ -22,6 +22,7 @@ import (
 	"boxfork/internal/apikey"
 	"boxfork/internal/client"
 	"boxfork/internal/engine"
+	"boxfork/internal/engine/process"
 	"boxfork/internal/gpu"
 	"boxfork/internal/guestbin"
 	"boxfork/internal/hostfw"
@@ -118,7 +119,7 @@ func serve(args []string) error {
 	listen := fl.String("listen", "127.0.0.1:7070", "address to serve the API on")
 	dataDir := fl.String("data-dir", defaultDataDir(), "where the API key and sandbox state are kept")
 	dockerHost := fl.String("docker-host", "", "container engine address (default: $DOCKER_HOST, then "+engine.DefaultDockerHost+")")
-	isolation := fl.String("isolation", "auto", "auto (gVisor if installed), gvisor (required), or container (shared kernel, trusted code only)")
+	isolation := fl.String("isolation", "auto", "auto (gVisor if installed), gvisor (required), container (shared kernel, trusted code only), or process (no container at all: a sandbox is a folder and a Linux user of its own, for a machine where boxfork cannot make containers; your own code only)")
 	image := fl.String("default-image", "ubuntu:24.04", "image for sandboxes that do not name one")
 	timeout := fl.Duration("default-timeout", 5*time.Minute, "lifetime of sandboxes that do not set one")
 	maxTimeout := fl.Duration("max-timeout", 0, "longest lifetime a sandbox may ask for (0 = no limit)")
@@ -128,6 +129,7 @@ func serve(args []string) error {
 	gpuBusyMB := fl.Int("gpu-busy-mb", 512, "treat a free GPU as taken by another program at or above this much used memory, in MiB (0 = off)")
 	gpuIdle := fl.Duration("gpu-idle-suspend", 0, "suspend a GPU sandbox that has sat idle this long, such as 15m: its files are kept, its GPUs freed, and its next use brings it back; a sandbox can set its own time (0 = never)")
 	maxVolumes := fl.Int("max-volumes", 0, "most volumes at once (0 = no limit)")
+	pidsLimit := fl.Int64("pids-limit", 4096, "most processes one sandbox may have at once")
 	maxPooled := fl.Int("max-pooled", sandbox.DefaultMaxPooled, "most sandboxes kept ready in all pools together; they are not counted by --max-sandboxes (0 = keep none ready)")
 	connectionIdle := fl.Duration("connection-idle", sandbox.DefaultConnectionIdle, "how long a sandbox's connection for commands is kept after its last command, which is what makes the commands that follow fast (0 = every command gets a connection of its own)")
 	var defaultVolumes mountFlag
@@ -136,6 +138,8 @@ func serve(args []string) error {
 	tlsKey := fl.String("tls-key", "", "private key file (PEM) for --tls-cert")
 	var dns addrFlag
 	fl.Var(&dns, "dns", "name server for sandboxes, as an IP address; may be repeated (default: the ones the container engine uses)")
+	var passEnv nameFlag
+	fl.Var(&passEnv, "pass-env", "with --isolation process: the name of a variable of this daemon's environment that every sandbox gets as well, beside PATH, LD_LIBRARY_PATH, LANG, LC_ALL, TZ and the NVIDIA_* and CUDA_* variables; may be repeated")
 	blockMetadata := fl.String("block-metadata", metaAuto, "keep sandboxes from the cloud's metadata service, which hands out the machine's credentials: auto (where the daemon can set the machine's firewall, with a warning where it cannot), require (do not start where it cannot), or off")
 	gpuCheck := fl.String("gpu-check", sandbox.GPUCheckAuto, "ask each new GPU sandbox which GPUs it sees: auto (remove it on a wrong answer, accept one that cannot look), require (remove that one too), or off")
 	joinFlags := join.AddFlags(fl)
@@ -184,24 +188,82 @@ func serve(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	eng, err := engine.NewDocker(*dockerHost)
-	if err != nil {
-		return err
+	var (
+		eng      engine.Engine
+		einfo    engine.Info
+		runtime  string
+		iso      = *isolation
+		remote   bool
+		facts    *process.Facts
+		imageRef = *image
+	)
+	if len(passEnv) > 0 && iso != sandbox.IsolationProcess {
+		return fmt.Errorf("--pass-env needs --isolation process: a sandbox of another mode is a container of an image, and its environment is the image's, not this daemon's")
 	}
-	einfo, err := eng.Info(ctx)
-	if err != nil {
-		return fmt.Errorf("%w\nboxfork needs a running container engine such as Docker", err)
-	}
-	det, err := sandbox.Detect(ctx, eng, *isolation, *image, guestbin.For)
-	if err != nil {
-		return err
-	}
-	runtime, iso := det.Runtime, det.Isolation
-	if det.Note != "" {
-		log.Warn(det.Note)
-	}
-	if iso == sandbox.IsolationContainer {
-		log.Warn("gVisor is not in use: sandboxes share the host kernel. Run only code you trust, or install gVisor (runsc).")
+	if iso == sandbox.IsolationProcess {
+		// No container engine at all: the mode is for a machine where
+		// boxfork cannot make one.
+		set := map[string]bool{}
+		fl.Visit(func(f *flag.Flag) { set[f.Name] = true })
+		if err := processFlags(set, *blockMetadata, *gpuCheck, *pidsLimit); err != nil {
+			return err
+		}
+		// A sandbox of this mode has no image: it runs the programs of this
+		// container. The name says so, and it is the only one a create
+		// request may give.
+		imageRef = sandbox.ProcessImage
+		if !set["gpu-check"] {
+			// Nothing can be checked: the GPUs of the machine are shared
+			// and a sandbox sees all of them whatever it was given.
+			*gpuCheck = sandbox.GPUCheckOff
+		}
+		root := filepath.Join(*dataDir, "process")
+		// The helper of this build is put on the machine before any process
+		// of a sandbox starts: an earlier build's launcher would not read
+		// the spec this build gives it.
+		helper, err := guestbin.For(goruntime.GOARCH)
+		if err != nil {
+			return err
+		}
+		peng, err := process.New(process.Config{
+			Root: root, Image: imageRef, MaxProcs: int(*pidsLimit), MaxFiles: processMaxFiles,
+			Inherit: process.Inherited(os.Environ(), passEnv), Helper: helper, Log: log,
+		})
+		if err != nil {
+			return err
+		}
+		eng = peng
+		if einfo, err = eng.Info(ctx); err != nil {
+			return err
+		}
+		f := peng.Facts()
+		facts = &f
+		log.Warn("sandboxes are not containers in this mode: each one is a folder and a Linux user of its own, and its programs are processes of this container. The kernel of this machine is open to every sandbox, there is no limit on memory or CPU, and all sandboxes share one network. Run only code you trust. See docs/security.md.",
+			"landlock_abi", f.LandlockABI, "ports_enforced", f.Ports, "kernel", f.Kernel, "root", root)
+		if !f.Ports {
+			log.Warn("this kernel does not hold a sandbox to its own range of TCP ports, so a sandbox can listen on a port of another sandbox's range, and a sandbox with its network off cannot be made at all. The port bridge is still held to the range by the daemon. It needs Landlock ABI 4 and a kernel that enforces it.",
+				"landlock_abi", f.LandlockABI, "measured", f.PortsWhy)
+		}
+	} else {
+		dockerEng, err := engine.NewDocker(*dockerHost)
+		if err != nil {
+			return err
+		}
+		if einfo, err = dockerEng.Info(ctx); err != nil {
+			return fmt.Errorf("%w\nboxfork needs a running container engine such as Docker", err)
+		}
+		det, err := sandbox.Detect(ctx, dockerEng, *isolation, *image, guestbin.For)
+		if err != nil {
+			return err
+		}
+		runtime, iso, remote = det.Runtime, det.Isolation, dockerEng.Remote()
+		if det.Note != "" {
+			log.Warn(det.Note)
+		}
+		if iso == sandbox.IsolationContainer {
+			log.Warn("gVisor is not in use: sandboxes share the host kernel. Run only code you trust, or install gVisor (runsc).")
+		}
+		eng = dockerEng
 	}
 
 	// Which name servers sandboxes get, and where they come from. The
@@ -209,6 +271,11 @@ func serve(args []string) error {
 	// needs a restart of the daemon, which also replaces the sandboxes that
 	// wait in pools, because they hold the servers of before.
 	servers, from := nameServers(dns, iso == sandbox.IsolationGVisor, hostResolv, stubResolv)
+	if facts != nil {
+		// No engine named them: a sandbox of this mode is a process of this
+		// container and reads this container's own resolver file.
+		servers, from = nil, fromContainer
+	}
 	// Only what the machine named is a fallback. What --dns named is given
 	// to every sandbox, through Config.DNS.
 	var hostDNS []string
@@ -220,6 +287,8 @@ func serve(args []string) error {
 		log.Info("sandboxes get the name servers of --dns", "name_servers", strings.Join(servers, " "))
 	case fromEngine:
 		log.Info("sandboxes keep the name servers the container engine gives them")
+	case fromContainer:
+		log.Info("sandboxes read the name servers of the container the daemon runs in, which is one file for all of them")
 	case fromNone:
 		log.Warn("names will not resolve in sandboxes unless the container engine names a name server a sandbox can reach: the resolver files of this machine name none. Start the daemon with --dns <address> for each name server sandboxes should use.")
 	default:
@@ -243,7 +312,7 @@ func serve(args []string) error {
 		mode:    *blockMetadata,
 		subnets: func(ctx context.Context) ([]string, error) { return eng.NetworkSubnets(ctx, sandbox.NetworkName) },
 		run:     hostfw.Exec,
-		remote:  eng.Remote(),
+		remote:  remote,
 		linux:   goruntime.GOOS == "linux",
 		log:     log,
 	}
@@ -256,6 +325,12 @@ func serve(args []string) error {
 	if pooled <= 0 {
 		pooled = -1
 	}
+	// The process isolation mode holds a sandbox to no number of CPUs and
+	// no amount of memory, so a sandbox there reports neither.
+	noLimits := ""
+	if facts != nil {
+		noLimits = processNoLimits
+	}
 	mgr, err := sandbox.New(ctx, sandbox.Config{
 		Engine:         eng,
 		NetworkReady:   guard.ensure,
@@ -264,10 +339,11 @@ func serve(args []string) error {
 		StatePath:      filepath.Join(*dataDir, "state.json"),
 		Runtime:        runtime,
 		Isolation:      iso,
+		PidsLimit:      *pidsLimit,
 		GPUDriver:      *gpuDriver,
 		GPUCheck:       *gpuCheck,
 		GPUIdleSuspend: *gpuIdle,
-		DefaultImage:   *image,
+		DefaultImage:   imageRef,
 		DefaultTimeout: *timeout,
 		MaxTimeout:     *maxTimeout,
 		MaxSandboxes:   *maxSandboxes,
@@ -279,6 +355,7 @@ func serve(args []string) error {
 		DefaultVolumes: defaultVolumes,
 		DNS:            dns,
 		HostDNS:        hostDNS,
+		NoLimits:       noLimits,
 		Log:            log,
 	})
 	if err != nil {
@@ -311,7 +388,7 @@ func serve(args []string) error {
 	}
 	srv := &api.Server{
 		Manager: mgr, GPUs: alloc, Key: key, Log: log, MetadataBlocked: guard.Blocked,
-		Info: api.Info{Version: version, Isolation: iso, NetworkIsolated: netIsolated, Snapshots: noSnapshots == "", Engine: einfo.Product, EngineVersion: einfo.Version, GPUs: gpus, NameServers: servers, NameServersFrom: from},
+		Info: api.Info{Version: version, Isolation: iso, Kernel: landlockInfo(facts), NetworkIsolated: netIsolated, Snapshots: noSnapshots == "", Engine: einfo.Product, EngineVersion: einfo.Version, GPUs: gpus, NameServers: servers, NameServersFrom: from},
 	}
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {

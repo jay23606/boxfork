@@ -462,8 +462,11 @@ func (d *Docker) Unpause(ctx context.Context, id string) error {
 
 func (d *Docker) Inspect(ctx context.Context, id string) (Container, error) {
 	var raw struct {
-		Id, Name   string
-		Config     struct{ Labels map[string]string }
+		Id, Name string
+		Config   struct {
+			Labels     map[string]string
+			WorkingDir string
+		}
 		HostConfig struct{ Runtime string }
 		State      struct {
 			Running, Paused, OOMKilled bool
@@ -473,11 +476,16 @@ func (d *Docker) Inspect(ctx context.Context, id string) (Container, error) {
 	if err := d.call(ctx, "GET", "/containers/"+id+"/json", nil, nil, &raw); err != nil {
 		return Container{}, err
 	}
+	// An image that names no working directory starts its processes in /.
+	workDir := raw.Config.WorkingDir
+	if workDir == "" {
+		workDir = "/"
+	}
 	return Container{
 		ID: raw.Id, Name: strings.TrimPrefix(raw.Name, "/"), Labels: raw.Config.Labels,
 		Running: raw.State.Running, Paused: raw.State.Paused,
 		OOMKilled: raw.State.OOMKilled, ExitCode: raw.State.ExitCode,
-		Runtime: raw.HostConfig.Runtime,
+		Runtime: raw.HostConfig.Runtime, WorkDir: workDir,
 	}, nil
 }
 

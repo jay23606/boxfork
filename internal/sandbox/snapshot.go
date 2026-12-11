@@ -438,6 +438,12 @@ func (m *Manager) CheckSnapshots(ctx context.Context) string {
 
 func (m *Manager) checkSnapshots(ctx context.Context) string {
 	eng := m.cfg.Engine
+	// An engine that makes the copy itself knows whether the copy holds the
+	// sandbox's files, so it is asked instead of being tried: the trial
+	// costs two sandboxes at every start of the daemon.
+	if known, ok := eng.(engine.SnapshotCheck); ok {
+		return known.CheckSnapshots()
+	}
 	img, err := eng.EnsureImage(ctx, m.cfg.DefaultImage)
 	if err != nil {
 		return "the check could not get the image " + m.cfg.DefaultImage + ": " + err.Error()

@@ -76,10 +76,17 @@ func gpuNames(sb sandbox.Sandbox) string {
 	return fmt.Sprintf("%d x %s", len(sb.GPUs), sb.GPUs[0].Name)
 }
 
+// printSandboxes lists sandboxes. WORKDIR is where a command starts when it
+// names no directory; in the process isolation mode it is the sandbox's
+// folder, the one place a file can be written besides its volumes.
 func printSandboxes(list []sandbox.Sandbox) {
-	table("ID\tIMAGE\tSTATE\tGPUS\tEXPIRES", func(w io.Writer) {
+	table("ID\tIMAGE\tSTATE\tGPUS\tEXPIRES\tWORKDIR", func(w io.Writer) {
 		for _, sb := range list {
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", sb.ID, sb.Image, sb.State, gpuNames(sb), expires(sb))
+			workDir := sb.WorkDir
+			if workDir == "" {
+				workDir = "-"
+			}
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n", sb.ID, sb.Image, sb.State, gpuNames(sb), expires(sb), workDir)
 		}
 	})
 }
@@ -717,6 +724,13 @@ func init() {
 				fmt.Fprintf(w, "daemon\t%s (version %s)\n", c.URL, info.Version)
 				fmt.Fprintf(w, "engine\t%s %s\n", info.Engine, info.EngineVersion)
 				fmt.Fprintf(w, "isolation\t%s\n", info.Isolation)
+				if k := info.Kernel; k != nil {
+					fmt.Fprintf(w, "kernel\t%s (Landlock ABI %d)\n", k.Release, k.LandlockABI)
+					fmt.Fprintf(w, "sandboxes held to their own ports\t%s\n", yes[k.Ports])
+					if k.PortsTo > 0 {
+						fmt.Fprintf(w, "ports of sandboxes\t%d to %d\n", k.PortsFrom, k.PortsTo)
+					}
+				}
 				fmt.Fprintf(w, "sandboxes kept apart on the network\t%s\n", yes[info.NetworkIsolated])
 				fmt.Fprintf(w, "sandboxes kept from the cloud metadata service\t%s\n", yes[info.MetadataBlocked])
 				fmt.Fprintf(w, "name servers for sandboxes\t%s\n", nameServerLine(info))

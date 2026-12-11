@@ -125,6 +125,11 @@ type Container struct {
 	// Runtime is the runtime the engine says it ran the container with. Only
 	// Inspect fills it in.
 	Runtime string
+	// WorkDir is the directory a process of the container starts in when it
+	// names none: the image's working directory, or the folder of a sandbox
+	// of the process isolation mode, which is also the one place such a
+	// sandbox may write. Only Inspect fills it in.
+	WorkDir string
 }
 
 // ExecStream is a running process's stdio. The process outlives the call that
@@ -249,6 +254,17 @@ type NoSessions interface {
 	NoSessions() string
 }
 
+// SnapshotCheck is an engine that can say for itself whether a snapshot of
+// a sandbox holds what the sandbox wrote. An engine whose snapshot is a
+// copy it makes itself knows; one that hands the work to another program
+// does not, and the daemon then tries it with a pair of trial sandboxes
+// (Manager.CheckSnapshots).
+type SnapshotCheck interface {
+	// CheckSnapshots says why a snapshot would not hold a sandbox's files,
+	// in words for the client, or nothing at all when it would.
+	CheckSnapshots() string
+}
+
 // Killer is an engine that can stop every process of a container at once and
 // leave the container where it is. A reset uses it when the engine does not
 // remove the container that the sandbox had: no process of that container
@@ -270,6 +286,18 @@ var ErrInUse = errors.New("in use")
 // no call that ends an exec, so the caller must end what the session left:
 // the daemon sends it the hangup.
 var ErrSessionStarted = errors.New("the session's process started in the sandbox")
+
+// ErrInvalid reports a request the caller got wrong, which the engine can
+// say before it touches the sandbox: a port that is not the sandbox's, for
+// one. An error that wraps it says what is wrong, and the API answers it as
+// the caller's mistake and not as a failure of the daemon.
+var ErrInvalid = errors.New("invalid request")
+
+// ErrNoRoom reports that the engine has nothing left to give a new sandbox:
+// no user, no range of ports. An error that wraps it says what ran out; the
+// API answers it as a limit the caller reached, not as a failure of the
+// daemon.
+var ErrNoRoom = errors.New("no room for another sandbox")
 
 // ErrUnsupported reports an operation this engine cannot do. An error that
 // wraps it says what cannot be done; the API answers it as such, not as a

@@ -77,15 +77,34 @@ func EncodeFSSpec(spec FSSpec) string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
-// runFS implements `guest fs <spec>`.
-func runFS(arg string, in io.Reader, out io.Writer) int {
+// DecodeFSSpec unpacks what EncodeFSSpec wrote.
+func DecodeFSSpec(arg string) (FSSpec, error) {
 	raw, err := base64.RawURLEncoding.DecodeString(arg)
 	if err != nil {
-		return fsFail(out, invalid("bad spec encoding"))
+		return FSSpec{}, invalid("bad spec encoding")
 	}
 	var spec FSSpec
 	if err := json.Unmarshal(raw, &spec); err != nil {
-		return fsFail(out, invalid("bad spec: %v", err))
+		return FSSpec{}, invalid("bad spec: %v", err)
+	}
+	return spec, nil
+}
+
+// FSWrites reports whether an operation of `guest fs` changes what is on
+// disk, as opposed to reading it.
+func FSWrites(op string) bool {
+	switch op {
+	case "write", "mkdir", "remove", "rename":
+		return true
+	}
+	return false
+}
+
+// runFS implements `guest fs <spec>`.
+func runFS(arg string, in io.Reader, out io.Writer) int {
+	spec, err := DecodeFSSpec(arg)
+	if err != nil {
+		return fsFail(out, err)
 	}
 	if spec.Path == "" {
 		// A write has a body on stdin that the daemon is already sending.

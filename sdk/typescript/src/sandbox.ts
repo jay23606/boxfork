@@ -70,6 +70,13 @@ export interface SandboxInfo {
   unsavedPaths: string[];
   /** The volumes it has mounted: its own and the host's defaults. */
   volumes: Required<Mount>[];
+  /**
+   * Where a command starts when it names no directory: the working directory of its image. In the
+   * process isolation mode it is the sandbox's own folder, the one place besides its writable volumes
+   * where a file can be written, and it changes when the sandbox is reset. "" from a daemon that does
+   * not say.
+   */
+  workdir: string;
 }
 
 /** How a command ended. */
@@ -118,6 +125,7 @@ interface RawSandbox {
   expires_at?: string; snapshot?: string; gpu_verified?: boolean; suspend_after_seconds?: number;
   unsaved_paths?: string[];
   volumes?: { name: string; path: string; read_only?: boolean }[];
+  workdir?: string;
 }
 interface RawVolume { name: string; created_at: string; sandboxes?: string[]; default_path?: string }
 interface RawEntry { name: string; path: string; type: Entry["type"]; size: number; mode: string; mtime: string }
@@ -137,6 +145,7 @@ function infoOf(d: RawSandbox): SandboxInfo {
     snapshot: d.snapshot ?? "", gpuVerified: d.gpu_verified ?? false, suspendAfter: d.suspend_after_seconds ?? 0,
     unsavedPaths: d.unsaved_paths ?? [],
     volumes: (d.volumes ?? []).map((v) => ({ name: v.name, path: v.path, readOnly: v.read_only ?? false })),
+    workdir: d.workdir ?? "",
   };
 }
 
@@ -693,8 +702,28 @@ export interface HostInfo {
   sandboxes: number;
   /** The name servers a new sandbox gets where the engine names none it can reach. */
   name_servers?: string[];
-  /** Where those name servers come from: `--dns`, a resolver file of the machine, the engine, or `none`. */
+  /**
+   * Where those name servers come from: `--dns`, a resolver file of the machine, the engine, the
+   * container the daemon runs in (the process isolation mode), or `none`.
+   */
   name_servers_from?: string;
+  /** What the kernel holds a sandbox to, as the daemon measured it at its start; only in the process isolation mode. */
+  kernel?: KernelInfo;
+}
+
+/** What the kernel holds a sandbox of the process isolation mode to, as measured at the daemon's start. */
+export interface KernelInfo {
+  /** The kernel's release. */
+  release: string;
+  /** The Landlock ABI of the kernel. */
+  landlock_abi: number;
+  /** Whether the kernel holds a sandbox to its own range of TCP ports, as measured. */
+  ports: boolean;
+  /** What stood in the way of that, where something did. */
+  ports_why?: string;
+  /** The window each sandbox's range of ports comes from, below the ports the kernel picks for itself. */
+  ports_from?: number;
+  ports_to?: number;
 }
 
 export async function hostInfo(options: ConnectionOptions = {}): Promise<HostInfo> {

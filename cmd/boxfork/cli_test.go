@@ -102,7 +102,7 @@ func (c *cli) ok(args ...string) string {
 
 func TestCLIWalkthrough(t *testing.T) {
 	c := newCLI(t)
-	if out := c.ok("ls"); out != "ID  IMAGE  STATE  GPUS  EXPIRES" {
+	if out := c.ok("ls"); out != "ID  IMAGE  STATE  GPUS  EXPIRES  WORKDIR" {
 		t.Fatalf("an empty list printed %q", out)
 	}
 	id := c.ok("create", "--gpu", "1", "--timeout", "20m", "--image", "python:3.12", "--suspend-after", "15m")
@@ -112,6 +112,13 @@ func TestCLIWalkthrough(t *testing.T) {
 	sb, err := c.d.Manager.Get(id)
 	if err != nil || sb.Image != "python:3.12" || len(sb.GPUs) != 1 || !sb.GPUVerified || sb.SuspendAfterSeconds != 900 || sb.ExpiresAt == nil || time.Until(*sb.ExpiresAt) < 19*time.Minute {
 		t.Fatalf("created %+v %v", sb, err)
+	}
+	// Where its commands start, as the engine reported it.
+	if sb.WorkDir != "/" {
+		t.Fatalf("the sandbox reports its working directory as %q, want the image's, /", sb.WorkDir)
+	}
+	if out := c.ok("ls"); !strings.Contains(out, id) || !strings.HasSuffix(strings.TrimSpace(strings.Split(out, "\n")[1]), " /") {
+		t.Fatalf("ls does not show the sandbox's working directory:\n%s", out)
 	}
 	row := c.ok("ls")
 	for _, want := range []string{id, "python:3.12", "running", "1 x NVIDIA A100"} {

@@ -167,6 +167,7 @@ A sandbox runs code that nobody trusts. This is what stands between that code an
 - **A way out needs more than one defect.** Code that breaks the kernel of gVisor is in a process that gVisor limits to a small set of system calls. To get further, such code needs a second defect, in the kernel of your machine. [The security model of gVisor](https://gvisor.dev/docs/architecture_guide/security/) gives the design.
 - **boxfork adds limits of its own.** A sandbox gets no path of the host, no published port and no privileged mode. The daemon checks for each sandbox that the engine used gVisor. On Docker on Linux, a sandbox cannot reach a different sandbox.
 - **Without gVisor, a sandbox is a plain container.** This is the case on macOS, and on Linux when `runsc` is not installed. A defect in the kernel is then a way out. Start the daemon with `--isolation gvisor`, and it refuses to run without gVisor.
+- **On a machine where no container can be made, `--isolation process` makes none.** A sandbox is then a folder and a Linux user of its own, kept apart by that user, Landlock and a seccomp filter. It is for your own code, `--isolation auto` never selects it, and [docs/security.md](docs/security.md#the-process-isolation-mode) gives each gap of it.
 - **Some things are not protected.** gVisor does not stop an attack through a side channel of the hardware. A sandbox with a GPU sends calls to the NVIDIA driver in the kernel of your machine. A sandbox with a network can reach the internet, and the API has one key for all clients.
 - **For code that nobody trusts on a machine with other tenants,** give each tenant a machine of its own. A microVM backend with a kernel for each sandbox on virtual hardware is planned and not built ([#37](https://github.com/mvplab-ai/boxfork/issues/37)).
 
@@ -299,12 +300,14 @@ boxfork is new. The first release was on 6 December 2026. [CHANGELOG.md](CHANGEL
 - More than one daemon or cluster behind one address, with `boxfork-control` ([clusters.md](docs/clusters.md)).
 - For each pull request, CI installs boxfork with gVisor on a new machine and runs about 300 end-to-end checks ([testing.md](docs/testing.md#what-ci-runs)).
 - Each release installs on x86_64 and on arm64 before it is published.
+- A container that you rent, with `--isolation process`. A sandbox is a folder and a Linux user of its own, kept apart by Landlock and a seccomp filter. A proof script runs in a container with the default rights of Docker, and environments of OpenEnv ran there ([security.md](docs/security.md#the-process-isolation-mode)).
 
 **Not proven yet**
 
 - Machines with more than one GPU, and GPU types other than the L4.
 - GPU nodes on Kubernetes, and a managed cluster such as EKS or GKE.
 - The tool kit with models other than GLM 5.4.
+- `--isolation process` in a container of a cloud, in a pod of Kubernetes without privileges, and on a runner of a build service.
 
 [ROADMAP.md](ROADMAP.md) gives each proof that remains and the work that comes next.
 [What it does not do yet](docs/guide.md#what-it-does-not-do-yet) gives the limits of the current build.
@@ -319,6 +322,7 @@ boxfork is new. The first release was on 6 December 2026. [CHANGELOG.md](CHANGEL
 | **Next** | Long-running sandboxes: a task continues after its sandbox ended, and the client learns why it ended ([#137](https://github.com/mvplab-ai/boxfork/issues/137)) |
 | **Next** | A trusted isolation level for your own code ([#16](https://github.com/mvplab-ai/boxfork/issues/16)), and one GPU for many sandboxes ([#17](https://github.com/mvplab-ai/boxfork/issues/17)) |
 | **Next** | Adapters for agent frameworks ([#73](https://github.com/mvplab-ai/boxfork/issues/73)), and the TypeScript SDK level with Python ([#55](https://github.com/mvplab-ai/boxfork/issues/55)) |
+| **Next** | The CLI for macOS ([#150](https://github.com/mvplab-ai/boxfork/issues/150)), a plugin for coding agents ([#151](https://github.com/mvplab-ai/boxfork/issues/151)), and an OpenAPI file of the API ([#152](https://github.com/mvplab-ai/boxfork/issues/152)) |
 | **Later** | A microVM backend, for a kernel of its own for each sandbox and for snapshots that keep memory and processes ([#37](https://github.com/mvplab-ai/boxfork/issues/37)) |
 
 [ROADMAP.md](ROADMAP.md) has the full list, with an issue for each item.
@@ -364,8 +368,10 @@ The page [docs/self-hosting.md](docs/self-hosting.md) is the full guide, with a 
 | A few machines with k3s | You have a few Linux machines and no Kubernetes | [three machines with k3s](docs/k3s.md) |
 | A Kubernetes cluster | You run Kubernetes already | [On Kubernetes](docs/install.md#on-kubernetes) |
 | Many machines behind one address | You have more than one daemon or cluster | [docs/clusters.md](docs/clusters.md) |
+| A container that you rent | A cloud rents you a container and not a machine, and you run only your own code | [In a container that you rent](docs/install.md#in-a-container-that-you-rent) |
 
-A service that rents a container, and not a machine, cannot host boxfork, because Docker and gVisor do not run in such a container.
+Docker and gVisor do not run in a container that you rent, so there the daemon runs with `--isolation process`.
+A sandbox is then a folder and a Linux user of its own. The kernel of the machine is open to it, so that mode is for your own code only.
 
 You need a Linux machine, virtual or physical, x86_64 or arm64, with `sudo`. We tested Ubuntu 24.04.
 Docker Engine from docker.com can be on the machine already. If Docker is missing, the installer installs it.
@@ -423,7 +429,7 @@ The settings stay in `/etc/boxfork/boxfork.env`.
 | Setting | Default | What it does |
 |---|---|---|
 | `--listen` | `127.0.0.1:7070` | The address of the API. The default address is open only to the machine itself. |
-| `--isolation` | `auto` | With `gvisor`, the daemon does not start without gVisor. With `auto`, it uses plain containers and writes a warning where gVisor does not work. |
+| `--isolation` | `auto` | With `gvisor`, the daemon does not start without gVisor. With `auto`, it uses plain containers and writes a warning where gVisor does not work. `process` is for a container that you rent, for your own code only. |
 | `--tls-cert`, `--tls-key` | none: plain HTTP | The certificate and its key, to serve the API over HTTPS. |
 | `--extra-args` | empty | The other flags of `boxfork serve`. A new value replaces the old one. |
 | `--max-sandboxes` | `0`: no limit | The maximum number of sandboxes at one time. |

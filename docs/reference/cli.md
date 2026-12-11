@@ -144,6 +144,10 @@ This command creates a sandbox and prints its identifier. It accepts no argument
 | `--volume name:/path[:ro]` | none | A volume to mount. `:ro` mounts it read-only. `:rw` is the default. You can give this flag more than one time. |
 | `--placement key=value` | none | For a control service: a label that the cluster of the sandbox must have, for example `region=eu-west-1`. A daemon ignores it. You can give this flag more than one time. See [../clusters.md](../clusters.md). |
 
+On a daemon with `--isolation process`, leave `--image` out or give the default image of that daemon, `process:local`.
+A sandbox of that mode runs the programs of the container that the daemon runs in, so another image gets the code `unsupported`.
+Leave `--cpus` and `--memory-mb` out as well. That daemon holds a sandbox to no limit of either, so it refuses them with the code `invalid_request`.
+
 The program sends `--timeout` and `--suspend-after` only if you give them.
 The program examines `--env` and `--volume` before it calls the daemon. A wrong value gives status 2.
 A message about `--env` names the flag by its position and prints no part of the argument.
@@ -175,13 +179,18 @@ This command lists the sandboxes, the oldest first.
 | `STATE` | `running`, `paused` or `suspended`. |
 | `GPUS` | The number of GPUs and the name of the first one, for example `1 x NVIDIA A100-SXM4-40GB`. `-` for none. |
 | `EXPIRES` | The time that is left, for example `in 4m12s`. `never` for a sandbox without a timeout. `paused` for a paused sandbox. `now` when the time is at its end. |
+| `WORKDIR` | The directory where a command starts when it names none: the working directory of the image. `-` from a daemon of an earlier build. |
 
 ```sh
 $ boxfork ls
-ID                    IMAGE         STATE    GPUS  EXPIRES
-sbx_k3v7q2mzj5xw4n6a  python:3.12   running  -     in 28m41s
-sbx_a6r3n5wq2zk7m4xc  ubuntu:24.04  paused   -     paused
+ID                    IMAGE         STATE    GPUS  EXPIRES    WORKDIR
+sbx_k3v7q2mzj5xw4n6a  python:3.12   running  -     in 28m41s  /
+sbx_a6r3n5wq2zk7m4xc  ubuntu:24.04  paused   -     paused     /
 ```
+
+On a daemon with `--isolation process`, `WORKDIR` is the folder of the sandbox.
+That folder and the writable volumes are the only places where a sandbox writes a file.
+The folder changes at a reset and at a wake from a suspension.
 
 The list does not show the waiting sandboxes of a pool.
 
@@ -260,6 +269,15 @@ A run adds nothing to the daemon. It is the other commands of this page in one o
 
 A run opens its session through the same code as [`boxfork shell`](#boxfork-shell), so each rule of a session is a rule of a run.
 The page [decisions.md](../decisions.md) gives the reason for each part.
+
+A run does not work against a daemon with `--isolation process`.
+In that mode a sandbox has no image, and it writes only in its own folder, not in `/work`.
+The command reads `GET /v1/info` first, and it stops with status 1 before it makes a sandbox.
+Do these steps instead:
+
+1. Make a sandbox with `boxfork create`.
+2. Copy the project into the folder that `boxfork ls` shows as its `WORKDIR`, with `boxfork cp`.
+3. Start the program with `boxfork exec` or `boxfork shell`.
 
 #### The recipes
 
@@ -579,6 +597,8 @@ Rules:
 - The command is a program with its arguments. No shell reads it.
 - `--tty` and `--no-tty` are two answers to one question. Give one of them, or neither.
 - `--cols` and `--rows` are the size of a terminal. A session without a terminal refuses them.
+- On a daemon with `--isolation process`, `--cwd` names the folder of the sandbox or nothing.
+  The daemon refuses another directory with the code `unsupported`. See [http-api.md](http-api.md#the-process-isolation-mode).
 
 #### The two kinds of session
 
@@ -771,6 +791,10 @@ The command gives status 1 and starts nothing when:
 A sandbox that a daemon of an earlier build created has a helper without the bridge.
 Each connection then prints the code `helper_too_old`: create the sandbox again, or make it again from a snapshot of it.
 
+On a daemon with `--isolation process`, each sandbox has a range of TCP ports of its own.
+The daemon refuses a port outside that range, and the message names the range.
+A program in the sandbox reads the range from the variables `BOXFORK_PORT_MIN` and `BOXFORK_PORT_MAX`, or it takes the one port that `BOXFORK_PORT` names.
+
 A control service, and a cluster on Kubernetes, refuse the bridge.
 Each connection then prints the reason.
 
@@ -846,6 +870,10 @@ $ boxfork cp --with-git sbx_k3v7q2mzj5xw4n6a:/work ./work-with-git
 
 A copy of one file prints nothing when it is successful.
 A copy of a directory writes its lines on the standard error output.
+
+On a daemon with `--isolation process`, a sandbox writes only in its folder and in the volumes that it mounts read-write.
+The daemon refuses a copy into another path with the code `permission_denied`, and the message names the folder.
+`boxfork ls` shows the folder as `WORKDIR`. A copy out of a sandbox reads each path that the user of the sandbox can read.
 
 ## Snapshots and forks
 
@@ -1122,8 +1150,11 @@ This command shows the properties of the daemon. With `--json`, it prints the ob
 | Line | Meaning |
 |---|---|
 | `daemon` | The address and the version of the daemon. |
-| `engine` | The type and the version of the engine. |
-| `isolation` | `gvisor` or `container`. |
+| `engine` | The type and the version of the engine. With the isolation `process` it is `process` and the release of the kernel. |
+| `isolation` | `gvisor`, `container` or `process`. |
+| `kernel` | The release of the kernel and its Landlock ABI. The line is there only with the isolation `process`. |
+| `sandboxes held to their own ports` | `yes` if the kernel holds each sandbox to its own range of TCP ports. The line is there only with the isolation `process`. |
+| `ports of sandboxes` | The window that the range of each sandbox comes from, below the ports that the kernel picks for itself. The line is there only with the isolation `process`. |
 | `sandboxes kept apart on the network` | `yes` if the engine blocks traffic between sandboxes. |
 | `sandboxes kept from the cloud metadata service` | `yes` if the firewall rule is in position. |
 | `name servers for sandboxes` | The name servers that a new sandbox gets, and where they come from. |
@@ -1143,6 +1174,30 @@ snapshot and fork                               yes
 GPUs                                            0
 sandboxes                                       2
 ```
+
+On a daemon with `--isolation process`, the output has two more lines:
+
+```sh
+$ boxfork info
+
+daemon                                          http://127.0.0.1:7070 (version 0.3.1)
+engine                                          process 7.1.8
+isolation                                       process
+kernel                                          7.1.8 (Landlock ABI 9)
+sandboxes held to their own ports               yes
+ports of sandboxes                              10000 to 32767
+sandboxes kept apart on the network             no
+sandboxes kept from the cloud metadata service  no
+name servers for sandboxes                      the container the daemon runs in
+snapshot and fork                               yes
+GPUs                                            0
+sandboxes                                       2
+```
+
+A `no` on the line about the ports is a limit of the kernel, and not a setting.
+On such a kernel a sandbox can listen on a port of another sandbox, and the daemon refuses a sandbox without a network.
+The pages [configuration.md](configuration.md#the-process-mode) and [../security.md](../security.md#whether-the-kernel-holds-a-sandbox-to-its-own-ports) give what it means.
+In this mode each sandbox reads the resolver file of the container that the daemon runs in, which is the line about the name servers.
 
 ## `boxfork mcp`
 
@@ -1178,6 +1233,10 @@ boxfork serve [flags]
 
 This command starts the daemon. It accepts flags only.
 [configuration.md](configuration.md) gives each flag, the data directory and the service files.
+
+`--isolation process` makes no container: each sandbox is a folder and a Linux user of its own.
+With that mode the daemon refuses `--docker-host`, `--dns`, `--default-image`, `--block-metadata require` and `--gpu-check require`, each with a message that says why.
+The mode is for your own code; [configuration.md](configuration.md#the-process-mode) gives it in full.
 
 ## Limits
 

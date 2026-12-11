@@ -260,6 +260,19 @@ jobs:
             COUNT=8 COUNT2=0 EPISODES=2 PY="$(which python3) -I" \
             sh -c 'KEY="$(cat /var/lib/boxfork/api-key)" exec sh scripts/proof/openenv.sh'
 
+      # The same environments in a rented container of the shape the
+      # process isolation mode is for: a daemon of that mode runs inside a
+      # container of the environment's image with the default rights of
+      # Docker, each environment is a sandbox of it, and the daemon is
+      # killed and started again in the middle of their work. The image of
+      # the environment is its own client: it carries python3 and openenv.
+      - name: "OpenEnv against a daemon of the process isolation mode (scripts/proof/openenv-process.sh)"
+        if: ${{ !cancelled() }}
+        run: |
+          make guest && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/boxfork-process" ./cmd/boxfork
+          sudo env BOXFORK="$RUNNER_TEMP/boxfork-process" SRC="$GITHUB_WORKSPACE" IMAGE="$IMAGE" \
+            PORT=7291 COUNT=8 EPISODES=2 sh scripts/proof/openenv-process.sh
+
       - name: nothing of boxfork is left
         if: ${{ !cancelled() }}
         run: |
@@ -269,6 +282,74 @@ jobs:
             exit 1
           fi
           echo "no container of boxfork is left"
+
+  # The process isolation mode, where a sandbox is not a container: it is a
+  # folder and a Linux user of its own, and its programs are processes of
+  # the container the daemon runs in. The mode is for a machine where the
+  # daemon cannot make namespaces, so the proof runs inside a container
+  # with the default rights of Docker, with no --privileged and no
+  # --cap-add. That container is the rented container of the mode, and the
+  # runner gives nothing but Docker.
+  process:
+    name: the process isolation mode
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      # The daemon for the chip of the runner, and the probe that makes the
+      # system calls the proof reads the kernel's answer to. Both are built
+      # here and run inside the container, so the container needs no Go and
+      # no checkout of its own.
+      - name: build the daemon and the probe for the container
+        run: |
+          mkdir -p proof
+          make guest
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
+            -ldflags "-s -w -X main.version=ci-${GITHUB_SHA::12}" -o proof/boxfork ./cmd/boxfork
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o proof/confined ./scripts/proof/confined
+
+      # The evidence in the log that such a container has the default
+      # rights and no more, before the proof uses it. The proof itself
+      # checks the one capability that would make it prove nothing,
+      # CAP_SYS_ADMIN, so that the check holds wherever it runs.
+      - name: the container of the proof has the default rights of Docker
+        run: docker run --rm python:3.12-slim grep -E '^Cap(Prm|Eff|Bnd):' /proc/self/status
+
+      # The Go tests of the mode that need a real kernel: root, Landlock and
+      # a seccomp filter, which make test-go on the runner skips because it
+      # is not root. Here they run as root in a container with the default
+      # rights of Docker, the shape the mode is for, and
+      # BOXFORK_REQUIRE_KERNEL turns each of those skips into a failure, so
+      # that a test that could not run turns the job red. The second run is
+      # the same with the race detector, which needs cgo; the Go image has
+      # a C compiler.
+      - name: the Linux-only tests of the mode, as root in such a container
+        run: |
+          docker run --rm --init -v "$GITHUB_WORKSPACE:/w" -w /w \
+            -e BOXFORK_REQUIRE_KERNEL=1 -e CGO_ENABLED=0 \
+            golang:1.26 go test -count=1 ./internal/engine/process/... ./internal/guest/...
+      - name: the same tests with the race detector
+        run: |
+          docker run --rm --init -v "$GITHUB_WORKSPACE:/w" -w /w \
+            -e BOXFORK_REQUIRE_KERNEL=1 -e CGO_ENABLED=1 \
+            golang:1.26 go test -race -count=1 ./internal/engine/process/... ./internal/guest/...
+
+      # --init gives the container an init that collects the processes of a
+      # sandbox: they are not tied to the life of the daemon, so a
+      # container without an init leaves them behind when they end. The
+      # image is python:3.12-slim because the proof serves a port from a
+      # sandbox with python3, and a sandbox of this mode uses the programs
+      # of the container.
+      - name: "a sandbox that is a folder and a user (scripts/proof/process.sh)"
+        run: |
+          docker run --rm --init \
+            -v "$GITHUB_WORKSPACE:/w" -w /w \
+            -e BOXFORK=/w/proof/boxfork -e CONFINED=/w/proof/confined \
+            python:3.12-slim sh scripts/proof/process.sh
 
   clusters:
     name: control service with two daemons

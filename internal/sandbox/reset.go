@@ -175,7 +175,7 @@ func (m *Manager) moveInto(ctx context.Context, rec *record, snap *snapRecord, l
 	}
 	was := rec.Sandbox
 	wasContainer, wasDisk, wasLayers := rec.ContainerID, rec.Disk, rec.Layers
-	rec.ContainerID, rec.GPUs, rec.GPUVerified = l.containerID, l.gpus, l.verified
+	rec.ContainerID, rec.GPUs, rec.GPUVerified, rec.WorkDir = l.containerID, l.gpus, l.verified, l.workDir
 	rec.Layers, rec.UnsavedPaths = l.layers, l.unsaved
 	rec.Image, rec.Snapshot, rec.Disk = snap.Image, snap.ID, ""
 	rec.State = StateRunning

@@ -213,6 +213,12 @@ class SandboxInfo:
     unsaved_paths: Tuple[str, ...] = ()
     #: The volumes it has mounted: its own and the host's defaults.
     volumes: Tuple[Mount, ...] = ()
+    #: Where a command starts when it names no directory: the working
+    #: directory of its image. In the process isolation mode it is the
+    #: sandbox's own folder, the one place besides its writable volumes where
+    #: a file can be written, and it changes when the sandbox is reset. ""
+    #: from a daemon that does not say.
+    workdir: str = ""
 
     @classmethod
     def _from(cls, d: Mapping[str, Any]) -> "SandboxInfo":
@@ -227,7 +233,8 @@ class SandboxInfo:
             suspend_after=int(d.get("suspend_after_seconds", 0)),
             unsaved_paths=tuple(d.get("unsaved_paths") or ()),
             volumes=tuple(Mount(name=v["name"], path=v["path"], read_only=bool(v.get("read_only", False)))
-                          for v in d.get("volumes") or ()))
+                          for v in d.get("volumes") or ()),
+            workdir=d.get("workdir", ""))
 
 
 def sandbox_list(d: Mapping[str, Any]) -> List[SandboxInfo]:

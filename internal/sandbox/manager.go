@@ -63,7 +63,19 @@ const (
 const (
 	IsolationGVisor    = "gvisor"
 	IsolationContainer = "container" // shared kernel: trusted code only
+	// IsolationProcess is the mode for a machine where the daemon cannot
+	// make a container at all: a sandbox is a folder and a Linux user of
+	// its own, and its programs are processes of the container the daemon
+	// runs in. It is never chosen by "auto" and is for your own code; see
+	// internal/engine/process and docs/security.md.
+	IsolationProcess = "process"
 )
+
+// ProcessImage is the image a sandbox of the process isolation mode has: a
+// name that says there is none. A sandbox of that mode runs the programs
+// of the container the daemon runs in, so there is nothing to start from,
+// and a create request naming another image is refused.
+const ProcessImage = "process:local"
 
 // What a new sandbox with GPUs is asked, from inside, before it is handed
 // over. Whatever the mode, a sandbox that can look and sees other GPUs than
@@ -106,6 +118,12 @@ type Sandbox struct {
 	Volumes []Mount `json:"volumes,omitempty"`
 	// Snapshot is the snapshot the sandbox was created from, if any.
 	Snapshot string `json:"snapshot,omitempty"`
+	// WorkDir is the directory a command starts in when it names none: the
+	// working directory of the sandbox's image. In the process isolation
+	// mode it is the sandbox's own folder, which is also the one place
+	// besides its writable volumes where it may write, and it changes when
+	// the sandbox is reset or comes back from being suspended.
+	WorkDir string `json:"workdir,omitempty"`
 	// ExpiresAt is when the sandbox is killed. It is absent for a sandbox with
 	// no timeout, and while a sandbox is paused: the clock stops with it.
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
@@ -275,7 +293,13 @@ type Config struct {
 	MaxTimeout      time.Duration
 	DefaultCPUs     float64
 	DefaultMemoryMB int
-	PidsLimit       int64
+	// NoLimits says why the engine holds no sandbox to a number of CPUs or
+	// to an amount of memory, where it holds none: then a request that asks
+	// for either is refused with this reason, and a sandbox reports neither,
+	// so that no number it shows is one that nothing holds. Empty where the
+	// engine enforces both.
+	NoLimits  string
+	PidsLimit int64
 	// MaxSandboxes caps how many exist at once; zero means no cap.
 	MaxSandboxes int
 	// MaxSnapshots caps how many kept snapshots exist at once; zero means no
@@ -389,8 +413,12 @@ func Detect(ctx context.Context, eng engine.Engine, want, image string, helper f
 	case "", "auto", IsolationGVisor:
 	case IsolationContainer:
 		return plain, nil
+	case IsolationProcess:
+		// It makes no container at all, so there is no runtime to pick and
+		// nothing to try. The daemon sets that mode up before it gets here.
+		return Detection{}, fmt.Errorf("the %q isolation is not a container runtime; it is a mode of its own that the daemon sets up itself", IsolationProcess)
 	default:
-		return Detection{}, fmt.Errorf("unknown isolation %q: use auto, gvisor or container", want)
+		return Detection{}, fmt.Errorf("unknown isolation %q: use auto, gvisor, container or process", want)
 	}
 	required := want == IsolationGVisor
 	info, err := eng.Info(ctx)
@@ -814,6 +842,16 @@ func (m *Manager) timeout(d *time.Duration) (time.Duration, error) {
 }
 
 // Create starts a sandbox. If any step fails, nothing is left behind.
+// limitsHeld refuses a number of CPUs or an amount of memory the engine
+// would not hold a sandbox to. A sandbox that asked for a limit and got
+// none would be told a number that nothing keeps.
+func (m *Manager) limitsHeld(cpus float64, memoryMB int) error {
+	if m.cfg.NoLimits == "" || (cpus == 0 && memoryMB == 0) {
+		return nil
+	}
+	return invalid("cpus and memory_mb cannot be given to this daemon: %s. Leave both out; the sandbox reports 0 for each, which means no limit", m.cfg.NoLimits)
+}
+
 func (m *Manager) Create(ctx context.Context, req CreateRequest) (Sandbox, error) {
 	var timeout time.Duration
 	// A sandbox that waits in a pool has no timeout, whatever the host's
@@ -826,6 +864,9 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (Sandbox, error
 	}
 	if req.CPUs < 0 || req.MemoryMB < 0 {
 		return Sandbox{}, invalid("cpus and memory_mb cannot be negative")
+	}
+	if err := m.limitsHeld(req.CPUs, req.MemoryMB); err != nil {
+		return Sandbox{}, err
 	}
 	if err := checkEnv(req.Env); err != nil {
 		return Sandbox{}, err
@@ -903,14 +944,16 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (Sandbox, error
 	if rec.Image == "" {
 		rec.Image = m.cfg.DefaultImage
 	}
-	if rec.CPUs == 0 {
-		rec.CPUs = m.cfg.DefaultCPUs
-	}
-	if rec.MemoryMB == 0 {
-		rec.MemoryMB = m.cfg.DefaultMemoryMB
-		if req.GPU != nil && rec.MemoryMB < 8192 {
-			// A model does not fit in a CPU sandbox's default memory.
-			rec.MemoryMB = 8192
+	if m.cfg.NoLimits == "" {
+		if rec.CPUs == 0 {
+			rec.CPUs = m.cfg.DefaultCPUs
+		}
+		if rec.MemoryMB == 0 {
+			rec.MemoryMB = m.cfg.DefaultMemoryMB
+			if req.GPU != nil && rec.MemoryMB < 8192 {
+				// A model does not fit in a CPU sandbox's default memory.
+				rec.MemoryMB = 8192
+			}
 		}
 	}
 
@@ -991,7 +1034,7 @@ func (m *Manager) Create(ctx context.Context, req CreateRequest) (Sandbox, error
 		unref()
 		return Sandbox{}, err
 	}
-	rec.ContainerID, rec.GPUs, rec.GPUVerified = l.containerID, l.gpus, l.verified
+	rec.ContainerID, rec.GPUs, rec.GPUVerified, rec.WorkDir = l.containerID, l.gpus, l.verified, l.workDir
 	rec.Layers, rec.UnsavedPaths = l.layers, l.unsaved
 	if len(l.unsaved) > 0 {
 		// The host's idle time is not for a sandbox whose files a suspension
@@ -1088,6 +1131,9 @@ type launch struct {
 	containerID string
 	gpus        []gpu.Device
 	verified    bool
+	// workDir is where a command of the container starts; see
+	// Sandbox.WorkDir.
+	workDir string
 	// unsaved are the paths the image keeps in volumes of its own that no
 	// volume of the sandbox's covers, and layers how many layers the image
 	// has.
@@ -1254,17 +1300,16 @@ func (m *Manager) boot(ctx context.Context, rec *record, b bootSpec) (launch, er
 	if err := eng.Start(ctx, l.containerID); err != nil {
 		return fail(fmt.Errorf("starting the sandbox: %w", err))
 	}
+	c, err := eng.Inspect(ctx, l.containerID)
+	if err != nil {
+		return fail(fmt.Errorf("looking at the sandbox's container: %w", err))
+	}
 	// A sandbox is only reported as isolated by a runtime the engine says it
 	// really used for this container.
-	if m.cfg.Runtime != "" {
-		c, err := eng.Inspect(ctx, l.containerID)
-		if err != nil {
-			return fail(fmt.Errorf("checking the sandbox's runtime: %w", err))
-		}
-		if c.Runtime != m.cfg.Runtime {
-			return fail(fmt.Errorf("the sandbox's container was to run with the %q runtime but the container engine used %q, so it was removed", m.cfg.Runtime, c.Runtime))
-		}
+	if m.cfg.Runtime != "" && c.Runtime != m.cfg.Runtime {
+		return fail(fmt.Errorf("the sandbox's container was to run with the %q runtime but the container engine used %q, so it was removed", m.cfg.Runtime, c.Runtime))
 	}
+	l.workDir = c.WorkDir
 	// Prove the helper answers before anyone is told the sandbox exists.
 	if err := m.probe(ctx, l.containerID); err != nil {
 		return fail(fmt.Errorf("the sandbox started but its helper does not answer: %w", err))

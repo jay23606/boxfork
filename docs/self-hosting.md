@@ -69,11 +69,13 @@ The CLI, the SDKs and the MCP server work in the same way with each way below.
 | A few machines with k3s | You have a few Linux machines and no Kubernetes | Three machines with 4 CPUs, 16 GB of memory and 50 GB of disk each | One cluster. A drain moves sandboxes with their files. CPU sandboxes only. | [k3s.md](k3s.md) | Three Google Cloud VMs |
 | A Kubernetes cluster with the Helm chart | You run Kubernetes already | gVisor on each node, a network plugin that enforces network policies, and Helm | Each sandbox is a pod. Snapshots go to a registry. No GPUs through the API, and no pause. | [install.md](install.md#on-kubernetes) | kind clusters only |
 | Many machines or clusters behind one address | You have more than one daemon or cluster | `boxfork-control` on one machine, with HTTPS | One address and one API key for all of them. A label selects where a sandbox runs. | [clusters.md](clusters.md) | One computer only |
+| A container that you rent, with `--isolation process` | A cloud rents you a container and not a machine, for example a GPU container, a pod without privileges or a runner of CI, and you run only your own code | Root in the container, Linux on x86_64 or arm64, a kernel with Landlock and seccomp | Each sandbox is a folder and a Linux user of its own, kept apart by Landlock and a seccomp filter. No image, no limit of memory or CPU, and one network for all sandboxes. | [install.md](install.md#in-a-container-that-you-rent), [security.md](security.md#the-process-isolation-mode) | A container with the default rights of Docker, on one arm64 machine. No container of a cloud. |
 
 ### What cannot host it
 
-- **A service that rents a container, and not a machine.** Docker and gVisor do not run in such a container, so you need a virtual machine or a physical machine.
-  A mode for such containers is in work ([#79](https://github.com/mvplab-ai/boxfork/issues/79)). It is only for code that you trust.
+- **A service that rents a container, and not a machine, for code that you do not trust.** Docker and gVisor do not run in such a container, so the default isolation needs a virtual machine or a physical machine.
+  In such a container, start the daemon with `--isolation process`. Run only your own code there: the kernel of the machine is open to each sandbox.
+  [In a container that you rent](install.md#in-a-container-that-you-rent) gives the steps.
 - **Docker from a snap package, or a different engine that answers to `docker`.** The installer tells you and changes nothing. Install Docker Engine from docker.com first.
 - **macOS, for sandboxes that run code that you do not trust.** gVisor does not run on macOS.
   A daemon that you build from the source runs there, but each sandbox is a plain container. Use it for development and for code that you trust.
@@ -351,7 +353,8 @@ The first four rows are options of the installer. Give each other flag in `--ext
 | Setting | Default | What it does |
 |---|---|---|
 | `--listen <host:port>` | `127.0.0.1:7070` | The address of the API. The default address is open only to the machine itself. |
-| `--isolation <mode>` | `auto` | With `gvisor`, the daemon does not start without gVisor. With `auto`, it uses plain containers and writes a warning where gVisor does not work. `container` is for code that you trust only. |
+| `--isolation <mode>` | `auto` | With `gvisor`, the daemon does not start without gVisor. With `auto`, it uses plain containers and writes a warning where gVisor does not work. `container` is for code that you trust only. `process` is for a container that you rent, for your own code only, and `auto` never selects it. |
+| `--pass-env <name>` | none | With `--isolation process`: a variable of the environment of the daemon that each sandbox gets as well, beside `PATH`, `LD_LIBRARY_PATH` and the `NVIDIA_*` and `CUDA_*` variables. You can give it more than one time. |
 | `--tls-cert <file>`, `--tls-key <file>` | none: plain HTTP | The certificate with its chain and its private key, in PEM format, to serve the API over HTTPS. |
 | `--extra-args "<flags>"` | empty | The other flags of `boxfork serve`, as on a command line. A new value replaces the old one. |
 | `--max-sandboxes <n>` | `0`: no limit | The maximum number of sandboxes at one time. Paused and suspended sandboxes count. |
@@ -549,6 +552,10 @@ These items come from that page and from [install.md](install.md). Each item giv
   `docker ps -a --filter label=boxfork.managed=true` shows each container that a daemon made.
 - **Keep the other services of the machine on `127.0.0.1`.** A sandbox with a network can reach a service that listens on a different address of the machine.
   See [What a sandbox can reach](guide.md#what-a-sandbox-can-reach).
+- **Know what `--isolation process` means.** A sandbox is then a folder and a Linux user, and not a container. The kernel of the machine is open to it.
+  Run only your own code in that mode. One sandbox can take the memory of all the others, and all sandboxes share one network.
+- **Name no variable with a secret in `--pass-env`.** Each sandbox of the process mode gets each variable that it names.
+  See [The process isolation mode](security.md#the-process-isolation-mode).
 
 [What is not protected](security.md#what-is-not-protected) lists each gap.
 
@@ -599,7 +606,7 @@ These items are not built. Each item with a number has an issue, and [ROADMAP.md
 - **No record of why a sandbox ended** ([#130](https://github.com/mvplab-ai/boxfork/issues/130)). The reason is only in the log of the daemon.
 - **No allowlist for the network of a sandbox** ([#106](https://github.com/mvplab-ai/boxfork/issues/106)). A sandbox with a network can reach each address on the internet.
 - **No audit log** ([#107](https://github.com/mvplab-ai/boxfork/issues/107)). The log has one line for a create and one for a removal.
-- **No host in a container that you rent.** A mode for such containers is in work ([#79](https://github.com/mvplab-ai/boxfork/issues/79)).
+- **A container that you rent hosts only code that you trust.** `--isolation process` runs there ([#79](https://github.com/mvplab-ai/boxfork/issues/79)), but a sandbox of that mode uses the kernel of the machine, and nothing limits its memory or its CPU.
 - **No refusal of a second daemon on the same Docker** ([#32](https://github.com/mvplab-ai/boxfork/issues/32)).
 - **Sandboxes can reach the services of the machine** ([#33](https://github.com/mvplab-ai/boxfork/issues/33)).
 - **No certificate that the daemon gets by itself** ([#63](https://github.com/mvplab-ai/boxfork/issues/63)). Use certbot as step 5 shows.
@@ -631,3 +638,4 @@ These items are not built. Each item with a number has an issue, and [ROADMAP.md
   The upgrade, HTTPS, the first-boot script and the container image ran on arm64 only. See [What we tested](install.md#what-we-tested).
 - Nobody ran the AWS guide on a real account.
 - Nobody tested a move of a machine, with its snapshots and volumes, to a different machine.
+- `--isolation process` ran in a container with the default rights of Docker, on one arm64 machine with kernel 7.1.8. Nobody ran it in a container of a cloud, in a pod of Kubernetes without privileges or on a runner of a build service.

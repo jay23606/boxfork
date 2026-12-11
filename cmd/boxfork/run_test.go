@@ -3,6 +3,8 @@ package main
 import (
 	"strings"
 	"testing"
+
+	"boxfork/internal/sandbox"
 )
 
 // The test engine's session is a scripted program: it echoes what is typed
@@ -137,5 +139,26 @@ func TestRunWithoutASetupKeepsNoSnapshot(t *testing.T) {
 	}
 	if list := c.d.Manager.List(); len(list) != 1 || list[0].Image != "python:3.12" {
 		t.Fatalf("sandboxes: %+v", list)
+	}
+}
+
+// A daemon of the process isolation mode has no image to make a run's
+// sandbox from, and its sandboxes write only in their own folders, so a run
+// is refused before it copies or makes anything, and the refusal says what
+// to do instead.
+func TestRunIsRefusedByADaemonOfTheProcessIsolationMode(t *testing.T) {
+	c := newCLI(t)
+	c.d.Server.Info.Isolation = sandbox.IsolationProcess
+	o := c.runWith("exit 0\n", "run", "--no-copy", "--image", "python:3.12", "--", "the-program")
+	if o.status == 0 {
+		t.Fatalf("a run against a daemon of the process isolation mode ended with status 0\nstdout: %q\nstderr: %q", o.stdout, o.stderr)
+	}
+	for _, want := range []string{"process isolation mode", "boxfork create", "WORKDIR"} {
+		if !strings.Contains(o.stderr, want) {
+			t.Errorf("the refusal does not say %q: %q", want, o.stderr)
+		}
+	}
+	if list := c.d.Manager.List(); len(list) != 0 {
+		t.Errorf("a refused run made sandboxes: %+v", list)
 	}
 }

@@ -5,6 +5,7 @@ At the end, the daemon runs as a service that starts at boot, a test sandbox pas
 It takes about 10 minutes. If you build the release yourself, it takes some minutes more.
 The page also tells you how to change the settings, serve the API to other machines, and remove boxfork.
 
+For a container that you rent, and not a machine, read [In a container that you rent](#in-a-container-that-you-rent).
 For a Kubernetes cluster, read [On Kubernetes](#on-kubernetes).
 For a few Linux machines without Kubernetes, read [k3s.md](k3s.md).
 For a cloud machine, the [AWS](aws.md) and [Google Cloud](gcp.md) guides add the steps of the cloud.
@@ -360,6 +361,94 @@ To use your own build, run `sudo docker build -t boxfork .` in the source tree, 
   The cause is that the daemon sees the address of the container, not the `-p 127.0.0.1:` in front of it.
 - **Caution:** Run only one daemon for each Docker.
   A second daemon removes the sandboxes of the first daemon when it starts.
+
+## In a container that you rent
+
+Some services rent a container and not a machine.
+Such a container is a container of a cloud, a pod of Kubernetes without privileges, or a runner of a build service.
+Docker and gVisor do not run there, because such a container cannot make new namespaces.
+For that case, start the daemon with `--isolation process`.
+That mode makes no container: each sandbox is a folder and a Linux user of its own.
+Its programs are plain processes of your container.
+
+**Caution:** Run only your own code in that mode.
+The kernel of the machine is open to each sandbox, and one sandbox can take the memory of all the others.
+Read [The process isolation mode](security.md#the-process-isolation-mode) before you use it.
+
+The container needs these items:
+
+- Linux with Landlock that the kernel enforces, and with seccomp. Landlock came in kernel 5.13.
+- The root user inside the container. The daemon gives each sandbox a Linux user, and that needs root.
+- `/proc` mounted. The daemon finds the processes of a sandbox there.
+- A directory that lives as long as the container, for the data of the daemon.
+
+The daemon refuses the mode at its start when one item is missing, and the message names it.
+
+A sandbox of that mode has no image: it runs the programs of your container.
+So put what a sandbox needs in the image of the container itself.
+A create request names the image `process:local`, or no image at all, and each sandbox reports the image `process:local`.
+
+These steps run in any such container, and they name no provider.
+Run them as the root user of the container.
+
+1. Install the binary for the chip type of the container.
+   `uname -m` gives `x86_64` for amd64 and `aarch64` for arm64, and these lines select the archive from that:
+
+   ```sh
+   case "$(uname -m)" in
+     x86_64) arch=amd64 ;;
+     aarch64) arch=arm64 ;;
+   esac
+   curl -fsSL "https://github.com/mvplab-ai/boxfork/releases/latest/download/boxfork-linux-$arch.tar.gz" \
+     | tar -xzf - -C /usr/local/bin boxfork
+   ```
+
+   Many containers that you rent are arm64.
+
+2. Start the daemon:
+
+   ```sh
+   boxfork serve --isolation process --data-dir /var/lib/boxfork --block-metadata off
+   ```
+
+3. In a second shell of the container, read the key and ask the daemon what it found:
+
+   ```sh
+   export BOXFORK_API_KEY="$(cat /var/lib/boxfork/api-key)"
+   boxfork info
+   ```
+
+4. Create a sandbox, run a command in it, and remove it:
+
+   ```sh
+   sbx="$(boxfork create --timeout 10m)"
+   boxfork exec "$sbx" 'echo "I am $(id -un) in $PWD"'
+   boxfork kill "$sbx"
+   ```
+
+`boxfork info` reports the isolation `process`, the release of the kernel, the Landlock ABI, and if the kernel holds each sandbox to its own ports.
+The command of step 4 prints the user of the sandbox and its folder, which is its home and its working directory.
+`boxfork ls` shows that folder in the column `WORKDIR`.
+
+More rules for such a container:
+
+- Run the daemon as the first process of the container, or under an init that collects orphaned processes.
+  A sandbox leaves processes behind, and something must collect them.
+- The sandboxes outlive a restart and a crash of the daemon.
+  Each process of a sandbox is a child of the daemon, but it starts in a session of its own.
+  Nothing ties it to the life of the daemon.
+  The sandboxes do not outlive the container.
+  Keep the data directory as long as the container.
+  The daemon writes the folder, the user and the first process of each sandbox there, and reads them again at its next start.
+- The API listens on `127.0.0.1:7070`, which is this container alone.
+  To reach it from outside, read [Serving the API to other machines](#serving-the-api-to-other-machines).
+- The daemon refuses `--dns`, `--docker-host`, `--default-image`, `--block-metadata require` and `--gpu-check require` with this mode.
+  [reference/configuration.md](reference/configuration.md#isolation) gives the reason for each one.
+- A sandbox writes files only in its folder and in its writable volumes.
+  `boxfork run` does not work with this mode. Use `boxfork create`, `boxfork cp` into the folder, and `boxfork exec` or `boxfork shell`.
+- The daemon sets no limit on memory or CPU in this mode, and it refuses a sandbox that asks for one.
+- Keep the container itself away from the metadata service of the cloud, and give it no role and no service account.
+  The sandboxes are on the network of the container, so a rule for their traffic is a rule for the traffic of the daemon.
 
 ## On Kubernetes
 
@@ -783,8 +872,12 @@ A machine that the first-boot script installed stays without boxfork at later bo
 
 ## What cannot host it
 
-A service that rents a container, and not a machine, cannot run boxfork, because Docker and gVisor do not run in such a container.
-For boxfork, you need a virtual machine or a physical machine.
+The steps of this page need a virtual machine or a physical machine.
+Docker and gVisor do not run in a container that you rent, because such a container cannot make new namespaces.
+
+A container that you rent runs the daemon in one mode: `--isolation process`, which makes no container for a sandbox.
+That mode is for your own code only.
+[In a container that you rent](#in-a-container-that-you-rent) gives the steps, and [security.md](security.md#the-process-isolation-mode) gives what the mode does not protect.
 
 The installer also needs Docker as the systemd service `docker.service`, which the packages from Docker set up.
 If Docker comes from a snap package, or a different engine answers to the `docker` command, the installer tells you and changes nothing.

@@ -12,7 +12,7 @@ export { BoxforkError, APIError, DaemonUnreachable, GPUUnavailable, NotFound, Sa
 export type { ConnectionOptions } from "./http.js";
 export { CommandError, Commands, Files, gpus, hostInfo, parseMount, Sandbox, Snapshot, Volume } from "./sandbox.js";
 export type {
-  CommandResult, CreateOptions, Entry, ForkOptions, GPU, HostInfo, Mount, RunOptions, SandboxInfo, WriteOptions,
+  CommandResult, CreateOptions, Entry, ForkOptions, GPU, HostInfo, KernelInfo, Mount, RunOptions, SandboxInfo, WriteOptions,
 } from "./sandbox.js";
 export { Toolkit, ToolResult } from "./toolkit.js";
 export type { ToolDefinition, ToolFormat, ToolkitOptions } from "./toolkit.js";

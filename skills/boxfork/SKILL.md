@@ -53,6 +53,7 @@ The line `isolation` of `boxfork info` tells you what stands between a sandbox a
 |---|---|---|
 | `gvisor` | Each sandbox runs under gVisor, which gives it a kernel of its own in user space. | Run code from an unknown source in a sandbox. |
 | `container` | Each sandbox is a plain container. It uses the kernel of the machine, and a defect in that kernel is a way out. | Do not run code from an unknown source. Tell the person. |
+| `process` | Each sandbox is a folder and a Linux user of its own, and not a container. It uses the kernel of the machine. | Do not run code from an unknown source. Tell the person. Write files under the `workdir` of the sandbox, which `boxfork ls` shows as `WORKDIR`, and not under `/work`. `boxfork run` does not work there. |
 
 A sandbox with a network can reach the internet.
 On Docker, it cannot reach a different sandbox.

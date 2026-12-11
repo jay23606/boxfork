@@ -373,9 +373,16 @@ Other scripts do checks only, through a client:
 | [scripts/proof/toolkit_e2e.py](../scripts/proof/toolkit_e2e.py) | `boxfork.Toolkit`, with a scripted model | The tool kit for any LLM. No model API and no API key. |
 | [scripts/proof/aio_e2e.py](../scripts/proof/aio_e2e.py) | `boxfork.aio`, the async Python client | Many sandboxes from one event loop, and the connections that the client keeps. |
 | [scripts/proof/reset-faults.sh](../scripts/proof/reset-faults.sh) | The HTTP API, with an engine that refuses some requests | A reset when the engine does not remove or kill the old container. |
+| [scripts/proof/process.sh](../scripts/proof/process.sh) | The CLI and the HTTP API, with the program [scripts/proof/confined](../scripts/proof/confined) for the answers of the kernel | The process isolation mode, in a container with the default rights of Docker. See [What `process.sh` proves](#what-processsh-proves). |
 
 The script [scripts/proof/control-phase3.sh](../scripts/proof/control-phase3.sh) is different: it needs no engine and runs on your computer.
 It starts a control service and two test servers, and does its checks through the Python SDK. See [internals/control.md](internals/control.md).
+
+The script [scripts/proof/process.sh](../scripts/proof/process.sh) is different in another way: it runs inside a container.
+The container has the default rights of Docker and no added capability: the capabilities `00000000a80425fb`, a seccomp filter, and no new namespaces.
+The script starts the daemon itself with `--isolation process`, so it needs no service and no container engine in that container.
+It takes the daemon and the probe `confined` as the variables `BOXFORK` and `CONFINED`, which are built outside the container.
+In that mode the daemon makes no container, and `docker` inside the container proves nothing about a sandbox.
 
 ### What the scripts need
 
@@ -394,6 +401,9 @@ It starts a control service and two test servers, and does its checks through th
   Check 5b needs a daemon without `--max-timeout`: a run with no timeout of its own asks for four hours.
   Its check 5b needs the default timeout of the daemon, `5m`.
 - For `recipes.sh`: access to the npm registry, and about 2 minutes for the two installs.
+- For `process.sh`: a container with the default rights of Docker, the root user in it, and a kernel with Landlock that it enforces.
+  It takes the daemon and the probe as the variables `BOXFORK` and `CONFINED`, built outside that container.
+  It needs no service, no container engine in that container, and no image for a sandbox.
 
 **Caution:** Use a machine that has no sandboxes that you want to keep. The scripts restart the daemon and kill containers.
 
@@ -491,6 +501,38 @@ Thus it needs no key of a model and no package registry.
 | 11. A program that destroys its own filesystem | A program that removes the whole filesystem of its sandbox ends. The daemon runs, the machine has its files, and the engine answers. A run from the cache works at once after it. |
 | 18. The end | No sandbox, no container and no cache of the script are left. |
 
+### What `process.sh` proves
+
+The script proves the process isolation mode, in which a sandbox is not a container.
+It runs in a container with the default rights of Docker, as the section above says.
+The program [scripts/proof/confined](../scripts/proof/confined) makes the system calls of the checks itself, so the script reads the answer of the kernel.
+A shell cannot make most of those calls.
+The rights of the container already refuse the few that a shell can make, and such a refusal says nothing about the seccomp filter.
+The program writes one line for each fact and always ends with status 0, so each check reads its lines.
+
+These are the facts that the script shows:
+
+- Two sandboxes each run commands. A sandbox reports no limit of CPUs or of memory, and a request for one is refused.
+- Each sandbox reports its folder as its `workdir`.
+- One sandbox cannot read, list or write the folder of the other.
+- One sandbox cannot send a signal to the other, and it cannot read the environment of the other.
+- A write outside the folder of a sandbox is refused. A copy to `/tmp` is refused with the folder in the message, and `boxfork run` is refused.
+- The seccomp filter refuses `ptrace` and `io_uring`. A fork, a thread, `subprocess` and `posix_spawn` work, and `clone3` gets `ENOSYS`.
+- The filter refuses the sockets of multipath TCP, SCTP, `AF_PACKET`, `AF_ALG` and `sock_diag`, each with the answer of the kernel.
+- The report of the daemon about the ports is honest in both directions.
+- A port bridge reaches a port of the range of the sandbox, and no other port.
+- A sandbox without a network is made where the kernel governs ports. It connects to no TCP port and makes no UDP socket.
+- The limit of processes of a sandbox holds.
+- A snapshot, a fork and a reset work.
+- A sandbox is still there after a kill of the daemon and a new start of it, and it runs a command again.
+- Two sandboxes that share a volume cannot delete, rename, replace or write over the files of each other.
+- No sandbox reads the environment of another from a command line.
+- A folder that its owner opened to all users, and a volume that a sandbox did not mount, stay closed to another sandbox.
+- The daemon is killed while a command runs, during a create, during a snapshot, and two times one after the other.
+  After each kill, each sandbox answers, and no folder, user or range of ports is left over or given two times.
+
+[security.md](security.md#the-process-isolation-mode) gives each of these facts in full, with the section of the script that measures it.
+
 ### When you write a proof script
 
 - Start with a comment that says what the script proves, and give an example command.
@@ -563,6 +605,19 @@ It is not one of the required checks, for the reason that the recipes job gives.
 It pulls the image of an environment and the `openenv` package from the internet.
 The job also does not run for a release.
 It runs eight environments at the same time, and not the 64 of the issue for large numbers, because a runner has two cores.
+
+The job `the process isolation mode` first runs the Go tests of the mode as root, and then [scripts/proof/process.sh](../scripts/proof/process.sh) inside a container.
+The Go tests are the tests of `internal/engine/process` and of `internal/guest` that run only on Linux.
+They run in a container with the default rights of Docker, as root, with `BOXFORK_REQUIRE_KERNEL=1`.
+With that variable, a test that has no root or no Landlock fails, and it does not skip.
+The job runs them two times: one time without the race detector, and one time with it.
+
+For the proof, the job builds the daemon and the probe `confined` on the runner.
+So the container of the proof needs no Go and no checkout of its own.
+The container comes from the image `python:3.12-slim`, with `--init` and with the default rights of Docker: no `--privileged` and no `--cap-add`.
+One step before the proof prints the capabilities of such a container, which is the evidence that it has the default rights and no more.
+The image has `python3`, because a sandbox of that mode uses the programs of its container, and the proof serves a port from a sandbox.
+`--init` gives the container an init that collects the processes that a sandbox leaves behind.
 
 The job `control service with two daemons` runs [scripts/proof/control-phase3.sh](../scripts/proof/control-phase3.sh). It needs no engine.
 
@@ -680,6 +735,7 @@ It also makes sure that five pages of the site answer with 200.
 | Kubernetes | `k8s-phase1.sh`: the chart, Sandbox objects under gVisor, the SDK through the API service, and the network policies. `k8s-phase2.sh`: snapshots, forks and pools across nodes, the registry, and suspensions. `make test-operator`: the operator against fake clients. |
 | Clusters | `control-phase3.sh`: two daemons join one control service, and the SDK places, runs, forks and kills through it. `make test-control`. |
 | Drains | `k8s-phase4.sh`: a cordon, the budget of each sandbox, and `kubectl drain` of a node with four sandboxes. Each sandbox moves to the other worker with its files, and a client that writes during the move loses no write that it saw end. |
+| The process isolation mode | `process.sh`, in a container with the default rights of Docker: two sandboxes that keep their files, their signals and their environment apart, a write outside the folder, the seccomp filter and the sockets it refuses, the ports, a sandbox without a network, the limit of processes, a snapshot, a fork, a reset, a port bridge, a shared volume, a volume that a client mounts in a folder of a sandbox, and a sandbox that outlives a kill of the daemon. The Linux tests of `internal/engine/process` and `internal/guest` run as root in the job `the process isolation mode`, with `BOXFORK_REQUIRE_KERNEL=1`, without and with the race detector. `make test-go` on the runner of `fast` is not root, so it runs most of those tests only as skips. |
 
 ## The rule for a change
 
@@ -703,4 +759,11 @@ In the pull request, say what you ran and on which machine. Say what you did not
   A nested virtual machine changes the times. Do not compare its numbers with numbers from a different machine.
 - Nobody ran the installer on a system without `apt`. Nobody ran the tools with a live model.
 - CI has no GPU. The proof scripts for GPUs run only by hand.
+- The process isolation mode ran in a container with the default rights of Docker, and on no machine of a cloud that rents containers.
+  On the kernel of that run, kernel 7.1.8 with Landlock ABI 9, the daemon measures that Landlock governs TCP ports.
+  [security.md](security.md#whether-the-kernel-holds-a-sandbox-to-its-own-ports) gives that measurement.
+- The proof script kills the daemon at a few moments only.
+  These are: while a command runs, during a create, while a snapshot holds a sandbox still, and two times in a row.
+  It does not kill the daemon at each moment of each operation.
+  A kill during a create lands where the timing of the run puts it.
 - CI runs the proof scripts for Kubernetes only on kind clusters on one x86_64 runner, with Docker. Nobody ran them on a cloud cluster.

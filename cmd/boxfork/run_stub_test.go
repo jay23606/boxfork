@@ -196,6 +196,10 @@ func (s *stub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 
 	switch {
+	case r.Method == "GET" && r.URL.Path == "/v1/info":
+		// A daemon of a mode a run works with: a run asks before it does
+		// anything.
+		stubJSON(w, api.Info{Version: "stub", Isolation: sandbox.IsolationContainer})
 	case r.Method == "POST" && r.URL.Path == "/v1/sandboxes":
 		var in struct {
 			Image, Snapshot string

@@ -664,9 +664,9 @@ Read the answer of the port to its end, or `close()` while nothing of it is unre
 | `id` | `str` | The identifier of the sandbox. |
 | `image` | `str` | The image. |
 | `state` | `str` | `"running"`, `"paused"` or `"suspended"`. |
-| `isolation` | `str` | `"gvisor"` or `"container"`. |
-| `cpus` | `float` | The CPU limit, in cores. |
-| `memory_mb` | `int` | The memory limit, in MiB. |
+| `isolation` | `str` | `"gvisor"`, `"container"` or `"process"`. |
+| `cpus` | `float` | The CPU limit, in cores. `0` means no limit, which is the value with the isolation `"process"`. |
+| `memory_mb` | `int` | The memory limit, in MiB. `0` means no limit, which is the value with the isolation `"process"`. |
 | `gpus` | `List[GPU]` | The GPUs of the sandbox. |
 | `network` | `bool` | `True` if the sandbox has networking. |
 | `metadata` | `Dict[str, str]` | The metadata. |
@@ -677,6 +677,7 @@ Read the answer of the port to its end, or `close()` while nothing of it is unre
 | `suspend_after` | `int` | The idle time in seconds before a suspension. `0` means never. |
 | `unsaved_paths` | `Tuple[str, ...]` | The directories that the image keeps in its own volumes. A snapshot does not contain them. |
 | `volumes` | `Tuple[Mount, ...]` | The mounted volumes: those of the request and the default volumes of the daemon. |
+| `workdir` | `str` | The directory where a command starts when it names none: the working directory of the image. With the isolation `"process"`, it is the folder of the sandbox, the one place besides its writable volumes where a file can be written. It changes at a reset and at a wake. `""` from a daemon of an earlier build. |
 
 ## `Snapshot`
 

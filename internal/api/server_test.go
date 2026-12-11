@@ -802,3 +802,17 @@ func TestASnapshotWhoseFilesAreGoneIsSaidToBeSo(t *testing.T) {
 		}
 	}
 }
+
+// An engine that has nothing left to give a new sandbox, no user and no
+// range of ports, is a limit the caller reached and not a failure of the
+// daemon.
+func TestAnEngineWithNoRoomLeftIsALimit(t *testing.T) {
+	s := &Server{}
+	w := httptest.NewRecorder()
+	s.writeErr(w, httptest.NewRequest("POST", "/v1/sandboxes", nil),
+		fmt.Errorf("creating the sandbox: %w", fmt.Errorf("%w: every range of 32 ports from 20000 to 60000 is held by a sandbox", engine.ErrNoRoom)))
+	var body errorBody
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || w.Code != http.StatusTooManyRequests || body.Error.Code != "limit_reached" || !strings.Contains(body.Error.Message, "every range of 32 ports") {
+		t.Fatalf("an engine with no room left is answered %d %s", w.Code, w.Body.Bytes())
+	}
+}

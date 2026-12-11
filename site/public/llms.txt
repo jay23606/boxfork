@@ -11,6 +11,8 @@
 - Never print, log or write the API key. Never put the API key or a different secret into a sandbox.
 - Kill each sandbox that you created. Do not touch a sandbox that you did not create: one API key opens all sandboxes of a daemon.
 - If the line `isolation` of `boxfork info` shows `container`, a sandbox uses the kernel of the machine. Do not run code from an unknown source there, and tell the person.
+- If it shows `process`, a sandbox is a folder and a Linux user of its own, and it uses the kernel of the machine. Do not run code from an unknown source there, and tell the person.
+  Write files under the `workdir` of the sandbox, which `boxfork ls` shows as `WORKDIR`, and not under `/work`. `boxfork run` does not work there.
 
 ## Find your setup
 

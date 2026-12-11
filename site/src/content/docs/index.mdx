@@ -122,6 +122,7 @@ The [security model](/security/) says what a sandbox protects and what it does n
 
 Start with one binary on one Linux machine. There is no Kubernetes, no database and no account.
 When one machine is not enough, run boxfork on Kubernetes, or put many machines behind one address.
+In a container that you rent, where gVisor does not run, `--isolation process` hosts sandboxes for your own code.
 The SDKs, the CLI and the MCP server do not change.
 
 </section>
@@ -144,7 +145,7 @@ The SDKs, the CLI and the MCP server do not change.
   <a href="/start/quickstart/"><strong>Quickstart</strong><span>Install the release, create a sandbox, and fork it in 5 minutes.</span></a>
   <a href="/use/llm/"><strong>Use with an LLM</strong><span>Give a sandbox to Claude Code over MCP, or to any model through tool calls.</span></a>
   <a href="/self-hosting/"><strong>Host it yourself</strong><span>Choose a way, install it on your own machine, and reach it safely from your computer.</span></a>
-  <a href="/deploy/"><strong>Run on a cluster</strong><span>One machine, AWS, Google Cloud, Kubernetes with k3s, or many clusters.</span></a>
+  <a href="/deploy/"><strong>Run on a cluster</strong><span>One machine, AWS, Google Cloud, Kubernetes with k3s, many clusters, or a container that you rent.</span></a>
 </nav>
 
 boxfork is new, and the licence is Apache-2.0.
