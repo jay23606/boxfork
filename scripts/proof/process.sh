@@ -185,6 +185,72 @@ else:
     print("not stopped: %d started" % n)
 EOF
 
+# The watcher of section 12. It runs in one sandbox as that sandbox's user
+# and reads every command line and every environment of the machine it can,
+# over and over, for a secret it reads from a file of its own folder: on its
+# own command line the secret would be found there by itself. A word that
+# is base64 is read packed as well, because that is how a spec on a command
+# line would carry it. It counts the launchers it saw, because a watch that
+# saw none proves nothing.
+cat >"$T/watch.py" <<'EOF'
+import base64, os, re
+
+secret = open("secret.txt", "rb").read().strip()
+seen = found = 0
+where = ""
+# A word that can be base64 of either alphabet, without its padding.
+PACKED = re.compile(rb"^[A-Za-z0-9_+/-]{16,}$")
+
+
+def holds(data):
+    if secret in data:
+        return True
+    for word in data.split(b"\0"):
+        word = word.rstrip(b"=")
+        # A length that leaves one character over is no base64 at all.
+        if not PACKED.match(word) or len(word) % 4 == 1:
+            continue
+        if secret in base64.urlsafe_b64decode(word + b"=" * (-len(word) % 4)):
+            return True
+    return False
+
+
+while not os.path.exists("stop"):
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        for name in ("cmdline", "environ"):
+            try:
+                with open("/proc/%s/%s" % (pid, name), "rb") as f:
+                    data = f.read()
+            except OSError:
+                continue
+            if name == "cmdline" and b"\0confine\0" in data:
+                seen += 1
+            if holds(data):
+                found += 1
+                where = "%s of %s: %s" % (name, pid, data[:200].replace(b"\0", b" ").decode("utf-8", "replace"))
+print("seen %d found %d" % (seen, found))
+if where:
+    print("where " + where)
+EOF
+# Makes a sandbox with a secret in its environment, read from a file. On
+# the command line of boxfork create the secret would be on the command
+# line of a process of this container, where the watcher finds it, and
+# that would be this script's doing and not the daemon's.
+cat >"$T/create.py" <<'EOF'
+import json, os, sys, urllib.request
+
+secret = open(sys.argv[1]).read().strip()
+req = urllib.request.Request(
+    os.environ["BOXFORK_URL"] + "/v1/sandboxes",
+    data=json.dumps({"env": {"THE_SECRET": secret}, "timeout_seconds": 1800}).encode(),
+    headers={"Authorization": "Bearer " + os.environ["BOXFORK_API_KEY"], "Content-Type": "application/json"},
+    method="POST",
+)
+print(json.load(urllib.request.urlopen(req, timeout=120))["id"])
+EOF
+
 echo "== start"
 check "python3 is there for the server of the bridge and for its client" $PY -c 'import socket'
 check "the confined probe is there and runs" "$CONFINED" write "$T/probe.txt"
@@ -496,6 +562,56 @@ same "renames it" "$(bx exec "$m" 'mv /mnt/s/mfile.txt /mnt/s/moved.txt && cat /
 same "and deletes it" "$(bx exec "$m" 'rm -f /mnt/s/moved.txt; test -e /mnt/s/moved.txt && echo there || echo gone')" "gone"
 for id in $m $p; do bx kill "$id" >/dev/null 2>&1; done
 check "the volume can be removed once no sandbox has it" until_true 600 bx rmvolume "$vol"
+
+echo "== 12. no sandbox reads the environment of another off a command line"
+# The command line of every process is there for every sandbox to read, so
+# the daemon puts nothing of a sandbox's spec on one: the launcher reads its
+# spec from a pipe. The watcher runs in the second sandbox while a third is
+# made with a secret and does everything that starts a process: commands,
+# a session without a terminal, a session on a terminal and a port bridge.
+secret="sk-proof-$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')"
+printf '%s\n' "$secret" >"$T/secret.txt"
+bx exec --stdin "$b" 'cat >secret.txt' <"$T/secret.txt" >/dev/null
+bx exec --stdin "$b" 'cat >watch.py' <"$T/watch.py" >/dev/null
+bx exec "$b" 'rm -f stop watch.out; nohup python3 -I watch.py >watch.out 2>&1 & echo started' >/dev/null
+sec="$($PY "$T/create.py" "$T/secret.txt" 2>"$T/create.err")"
+check "a sandbox with a secret in its environment was made ($sec)" [ -n "$sec" ]
+want="$(printf '%s' "$secret" | sha256sum | cut -d' ' -f1)"
+same "it has the secret" "$(bx exec "$sec" 'printf %s "$THE_SECRET" | sha256sum | cut -d" " -f1')" "$want"
+k=0
+while [ "$k" -lt 40 ]; do
+	bx exec "$sec" -- sh -c 'test -n "$THE_SECRET"' >/dev/null 2>&1
+	k=$((k + 1))
+done
+has "a session without a terminal runs in it" "$(printf 'test -n "$THE_SECRET" && echo PIPE-OK\nexit 0\n' | bx shell "$sec" 2>&1)" "PIPE-OK"
+has "and a session on a terminal" "$(printf 'test -n "$THE_SECRET" && echo TTY-OK\nexit 0\n' | bx shell --tty "$sec" 2>&1)" "TTY-OK"
+bx exec --stdin "$sec" 'cat >server.py' <"$T/server.py" >/dev/null
+bx exec "$sec" 'nohup python3 -u server.py >serve.log 2>&1 & echo started' >/dev/null
+if until_true 600 named_port "$sec"; then
+	sp="$(bx exec "$sec" 'sed -n "s/^port //p" serve.log | head -n 1')"
+	"$BOXFORK" port-forward "$sec" "$sp" >"$T/pf3" 2>"$T/pf3.err" &
+	pfpid=$!
+	if until_true 600 test -s "$T/pf3"; then
+		addr="$(head -n 1 "$T/pf3" | tr -d ' \r')"
+		same "and a port bridge carries its page" "$($PY "$T/client.py" "$addr" 2>&1)" "hello from the sandbox"
+		$PY "$T/client.py" "$addr" >/dev/null 2>&1
+	else
+		bad "port-forward printed no address: $(cat "$T/pf3.err")"
+	fi
+	kill "$pfpid" 2>/dev/null
+	wait "$pfpid" 2>/dev/null
+	pfpid=""
+else
+	bad "the server in the sandbox with the secret named no port"
+fi
+bx exec "$b" 'touch stop' >/dev/null
+check "the watcher ended" until_true 600 bx exec "$b" 'grep -q "^seen" watch.out'
+watched="$(bx exec "$b" 'cat watch.out')"
+seen="$(printf '%s' "$watched" | sed -n 's/^seen \([0-9]*\).*/\1/p')"
+check "the watcher saw the command lines of the launcher ($seen of them), so it could have seen the secret on one" [ "${seen:-0}" -gt 0 ]
+has "and the secret was on none of them, nor in any environment the other sandbox can read" "$watched" "found 0"
+lacks "and on no command line of any other process" "$watched" "where "
+bx kill "$sec" >/dev/null 2>&1
 
 echo "== end"
 for id in $a $b; do bx kill "$id" >/dev/null 2>&1; done

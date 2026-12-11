@@ -57,6 +57,9 @@ func TestMain(m *testing.M) {
 // confinedChild says what this process may do, one line a rule, for the
 // test that reads the lines back.
 func confinedChild(out io.Writer) int {
+	// Before anything else opens a descriptor of its own: the pipe the
+	// launcher read its spec from must be closed by the time it execs.
+	fmt.Fprintf(out, "pipes=%s\n", pipesBeyondTheThree())
 	fmt.Fprintf(out, "uid=%d\n", os.Geteuid())
 	// The sandbox's own folder, which the launcher made this process's
 	// working directory.
@@ -85,6 +88,30 @@ func confinedChild(out io.Writer) int {
 		fmt.Fprintln(out, "ptrace=allowed")
 	}
 	return 0
+}
+
+// pipesBeyondTheThree names each descriptor above the standard three that
+// is a pipe, or says "none". The confined program's own outputs are pipes
+// of the test, on descriptors 1 and 2, and nothing else of it is.
+func pipesBeyondTheThree() string {
+	entries, err := os.ReadDir("/proc/self/fd")
+	if err != nil {
+		return "unknown: " + err.Error()
+	}
+	var pipes []string
+	for _, e := range entries {
+		fd, err := strconv.Atoi(e.Name())
+		if err != nil || fd <= 2 {
+			continue
+		}
+		if to, err := os.Readlink("/proc/self/fd/" + e.Name()); err == nil && strings.HasPrefix(to, "pipe:") {
+			pipes = append(pipes, fmt.Sprintf("%d:%s", fd, to))
+		}
+	}
+	if len(pipes) == 0 {
+		return "none"
+	}
+	return strings.Join(pipes, ",")
 }
 
 // ptraceTraceMe is PTRACE_TRACEME, the one ptrace request a process makes
@@ -342,6 +369,9 @@ func TestAConfinedProgramRunsAsItsOwnUserAndIsHeldToItsFolder(t *testing.T) {
 	}
 	said := saidByTheChild(t, out)
 
+	if got := said["pipes"]; got != "none" {
+		t.Errorf("the confined program holds the pipe the launcher read its spec from (%s): the launcher must close it before it execs", got)
+	}
 	if got := said["uid"]; got != strconv.Itoa(theSpareUser) {
 		t.Errorf("the confined program runs as user %q, want %d: nothing of a sandbox runs as the daemon's own user", got, theSpareUser)
 	}
@@ -369,7 +399,7 @@ func saidByTheChild(t *testing.T, out string) map[string]string {
 			said[k] = v
 		}
 	}
-	for _, rule := range []string{"uid", "own-folder", "machine-tmp", "ptrace"} {
+	for _, rule := range []string{"pipes", "uid", "own-folder", "machine-tmp", "ptrace"} {
 		if _, ok := said[rule]; !ok {
 			t.Fatalf("the confined program said nothing about %s; all it said was %q", rule, out)
 		}
@@ -396,14 +426,26 @@ func ranLauncher(t *testing.T, helper string, spec ConfineSpec, argv ...string) 
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), launcherWait)
 	defer cancel()
-	full := ConfineArgv(helper, spec, argv)
+	full := ConfineArgv(helper, argv)
 	cmd := exec.CommandContext(ctx, full[0], full[1:]...)
 	// The target takes everything from the spec, as it does under the
 	// daemon: nothing of this process's own environment reaches it.
 	cmd.Env = []string{}
 	var o, e bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &o, &e
-	err := cmd.Run()
+	// The spec on its descriptor, as the daemon gives it.
+	specR, specW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.ExtraFiles = []*os.File{specR}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("starting the launcher: %v", err)
+	}
+	specR.Close()
+	specW.Write(EncodeConfineSpec(spec))
+	specW.Close()
+	err = cmd.Wait()
 	if ctx.Err() != nil {
 		t.Fatalf("the launcher did not end within %s; it said %q and %q", launcherWait, o.String(), e.String())
 	}

@@ -1,6 +1,7 @@
 package guest
 
 import (
+	"bytes"
 	"embed"
 	"regexp"
 	"slices"
@@ -26,7 +27,7 @@ func aSpec() ConfineSpec {
 
 func TestConfineSpecGoesThereAndBack(t *testing.T) {
 	want := aSpec()
-	got, err := DecodeConfineSpec(EncodeConfineSpec(want))
+	got, err := readConfineSpec(bytes.NewReader(EncodeConfineSpec(want)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,28 +36,31 @@ func TestConfineSpecGoesThereAndBack(t *testing.T) {
 	}
 }
 
-func TestDecodeConfineSpecRefusesRubbish(t *testing.T) {
-	for _, arg := range []string{"not base64 !!", EncodeConfineSpec(aSpec()) + "~", "bm90IGpzb24"} {
-		if _, err := DecodeConfineSpec(arg); err == nil {
-			t.Fatalf("%q was read as a confinement spec", arg)
+func TestReadConfineSpecRefusesRubbish(t *testing.T) {
+	for _, raw := range [][]byte{
+		[]byte("not json !!"),
+		append(EncodeConfineSpec(aSpec()), '~'),
+		nil,
+		bytes.Repeat([]byte(" "), maxConfineSpec+1),
+	} {
+		if _, err := readConfineSpec(bytes.NewReader(raw)); err == nil {
+			t.Fatalf("%.40q was read as a confinement spec", raw)
 		}
 	}
 }
 
-func TestConfineArgvPutsTheLauncherFirst(t *testing.T) {
-	argv := ConfineArgv(Path, aSpec(), []string{Path, "run"})
-	if argv[0] != Path || argv[1] != "confine" || argv[3] != "--" {
-		t.Fatalf("the command line is %v; it must start with the launcher", argv)
+// TestTheLaunchersCommandLineHoldsTheTargetAndNothingElse is what keeps one
+// sandbox's environment from every other: the command line of a process is
+// there for every user of the machine to read, and the launcher's runs as
+// long as the launcher does.
+func TestTheLaunchersCommandLineHoldsTheTargetAndNothingElse(t *testing.T) {
+	argv := ConfineArgv(Path, []string{Path, "run"})
+	if want := []string{Path, "confine", "--", Path, "run"}; !slices.Equal(argv, want) {
+		t.Fatalf("the command line is %v, want %v: the launcher, the separator and the target, and nothing of the spec", argv, want)
 	}
-	if !slices.Equal(argv[4:], []string{Path, "run"}) {
-		t.Fatalf("the command line runs %v, want the helper's run", argv[4:])
-	}
-	spec, target, err := splitConfine(argv[2:])
+	target, err := splitConfine(argv[2:])
 	if err != nil {
 		t.Fatal(err)
-	}
-	if spec.UID != 500001 {
-		t.Fatalf("the launcher reads user %d out of its own command line", spec.UID)
 	}
 	if !slices.Equal(target, []string{Path, "run"}) {
 		t.Fatalf("the launcher reads %v as the program to run", target)
@@ -64,17 +68,15 @@ func TestConfineArgvPutsTheLauncherFirst(t *testing.T) {
 }
 
 func TestSplitConfineNeedsTheSeparator(t *testing.T) {
-	// Without it a spec that failed to be written could be read as the
-	// program to run, and the program would run unconfined.
-	spec := EncodeConfineSpec(aSpec())
+	// Without it a word a later change put before the target could be read
+	// as the program to run.
 	for _, args := range [][]string{
 		{},
-		{spec},
-		{spec, "--"},
-		{spec, "/bin/sh"},
-		{spec, "x", "--", "/bin/sh"},
+		{"--"},
+		{"/bin/sh"},
+		{"x", "--", "/bin/sh"},
 	} {
-		if _, _, err := splitConfine(args); err == nil {
+		if _, err := splitConfine(args); err == nil {
 			t.Fatalf("%v was read as a confinement", args)
 		}
 	}

@@ -3,7 +3,9 @@
 package process
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -462,6 +465,87 @@ func TestASandboxWithItsNetworkOffNeedsAKernelThatGovernsPorts(t *testing.T) {
 	if !with.confine(nil, false).AnyPort {
 		t.Error("a sandbox with a network is held to a range of ports it may connect to")
 	}
+}
+
+// TestASandboxsEnvironmentIsOnNoCommandLine watches the command line of
+// every process of the machine while commands start in a sandbox whose
+// creator gave it a secret. The command line of a process is there for
+// every user to read, so a secret on one would be a secret every other
+// sandbox reads.
+//
+// The launcher's command line lives from the fork to the exec, so the
+// watcher counts the launchers it saw as well: a watch that never saw one
+// proves nothing, and fails.
+func TestASandboxsEnvironmentIsOnNoCommandLine(t *testing.T) {
+	e := newEngine(t)
+	secret := "boxfork-test-secret-" + newID()
+	id := createSandbox(t, e, "boxfork-sbx_secret", func(s *engine.CreateSpec) {
+		s.Env = map[string]string{"THE_SECRET": secret}
+	})
+	startSandbox(t, e, id)
+	if got := execLine(t, e, id, "/bin/sh", "-c", "echo $THE_SECRET"); got != secret {
+		t.Fatalf("the sandbox does not have the variable its creator gave it: %q", got)
+	}
+
+	var seen, found atomic.Int64
+	var where atomic.Value
+	stop := make(chan struct{})
+	watched := make(chan struct{})
+	go func() {
+		defer close(watched)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			entries, _ := os.ReadDir("/proc")
+			for _, entry := range entries {
+				if _, err := strconv.Atoi(entry.Name()); err != nil {
+					continue
+				}
+				cmdline, err := os.ReadFile("/proc/" + entry.Name() + "/cmdline")
+				if err != nil {
+					continue
+				}
+				if bytes.Contains(cmdline, []byte("\x00confine\x00")) {
+					seen.Add(1)
+				}
+				if holdsSecret(cmdline, secret) {
+					found.Add(1)
+					where.Store(strings.ReplaceAll(string(cmdline), "\x00", " "))
+				}
+			}
+		}
+	}()
+	for i := 0; i < 400 && seen.Load() < 20; i++ {
+		execLine(t, e, id, "/bin/sh", "-c", "true")
+	}
+	close(stop)
+	<-watched
+	if n := found.Load(); n > 0 {
+		t.Errorf("the secret of the sandbox was on a command line %d times, the last: %.200s", n, where.Load())
+	}
+	if seen.Load() == 0 {
+		t.Fatal("the watch saw no launcher's command line at all, so it proves nothing about one")
+	}
+	t.Logf("the watch saw %d command lines of the launcher", seen.Load())
+}
+
+// holdsSecret reports whether a command line holds a secret, as it is or in
+// a word that is the secret's spec packed as base64.
+func holdsSecret(cmdline []byte, secret string) bool {
+	if bytes.Contains(cmdline, []byte(secret)) {
+		return true
+	}
+	for _, word := range bytes.Split(cmdline, []byte{0}) {
+		for _, enc := range []*base64.Encoding{base64.RawURLEncoding, base64.URLEncoding, base64.StdEncoding, base64.RawStdEncoding} {
+			if raw, err := enc.DecodeString(string(word)); err == nil && bytes.Contains(raw, []byte(secret)) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // newEngine is an engine on a folder of its own, for a test that needs one

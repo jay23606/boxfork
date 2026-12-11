@@ -109,14 +109,36 @@ func (r *run) Close() error {
 	return nil
 }
 
-// spawn starts one process of a sandbox under the launcher.
-func (e *Engine) spawn(b *Box, argv []string, spec guest.ConfineSpec, stdin io.Reader, stdout, stderr *os.File, tty *os.File) (*run, error) {
-	full := guest.ConfineArgv(guest.Path, spec, argv)
-	cmd := exec.Command(full[0], full[1:]...)
+// launcher is the command that runs argv in a sandbox: the launcher, with
+// the target on its command line and nothing else. The spec goes to it on
+// a pipe (see guest.ConfineSpecFD): the command line of every process is
+// there for every sandbox to read, and the spec holds the environment the
+// sandbox's creator gave it.
+//
+// The caller starts the command, closes the read end it gets back once the
+// command has started, and writes the spec to the write end.
+func launcher(argv []string) (cmd *exec.Cmd, specR, specW *os.File, err error) {
+	full := guest.ConfineArgv(guest.Path, argv)
+	cmd = exec.Command(full[0], full[1:]...)
 	// The launcher takes everything from its spec, so that what a sandbox
 	// gets is what the daemon wrote and nothing of the daemon's own.
 	cmd.Env = []string{}
 	cmd.Dir = "/"
+	if specR, specW, err = os.Pipe(); err != nil {
+		return nil, nil, nil, fmt.Errorf("making the pipe the launcher reads its spec from: %w", err)
+	}
+	// The first of the extra descriptors is descriptor 3.
+	cmd.ExtraFiles = []*os.File{specR}
+	return cmd, specR, specW, nil
+}
+
+// spawn starts one process of a sandbox under the launcher.
+func (e *Engine) spawn(b *Box, argv []string, spec guest.ConfineSpec, stdin io.Reader, stdout, stderr *os.File, tty *os.File) (*run, error) {
+	cmd, specR, specW, err := launcher(argv)
+	if err != nil {
+		return nil, err
+	}
+	defer specW.Close()
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		// A session of its own, so that a signal to the daemon's own
 		// session does not reach the sandbox's processes. There is no tie
@@ -135,14 +157,20 @@ func (e *Engine) spawn(b *Box, argv []string, spec guest.ConfineSpec, stdin io.R
 	// collector, which would wait for it and take its exit status from the
 	// wait below; see started.
 	started.starting.Lock()
-	err := cmd.Start()
+	err = cmd.Start()
 	if err == nil {
 		started.add(cmd.Process.Pid)
 	}
 	started.starting.Unlock()
+	specR.Close()
 	if err != nil {
 		return nil, fmt.Errorf("starting a process of sandbox %s: %w", b.Name, err)
 	}
+	// The launcher reads the spec to its end before it does anything else.
+	// A write that fails is a launcher that ended first, and its own exit
+	// status, which the wait below reports, says why.
+	specW.Write(guest.EncodeConfineSpec(spec))
+	specW.Close()
 	r := &run{e: e, cmd: cmd, done: make(chan struct{})}
 	pid := cmd.Process.Pid
 	go func() {

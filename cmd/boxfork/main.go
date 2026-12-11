@@ -215,8 +215,16 @@ func serve(args []string) error {
 			*gpuCheck = sandbox.GPUCheckOff
 		}
 		root := filepath.Join(*dataDir, "process")
+		// The helper of this build is put on the machine before any process
+		// of a sandbox starts: an earlier build's launcher would not read
+		// the spec this build gives it.
+		helper, err := guestbin.For(goruntime.GOARCH)
+		if err != nil {
+			return err
+		}
 		peng, err := process.New(process.Config{
-			Root: root, Image: imageRef, MaxProcs: int(*pidsLimit), MaxFiles: processMaxFiles, Log: log,
+			Root: root, Image: imageRef, MaxProcs: int(*pidsLimit), MaxFiles: processMaxFiles,
+			Helper: helper, Log: log,
 		})
 		if err != nil {
 			return err

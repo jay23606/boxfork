@@ -25,14 +25,21 @@ import (
 // again: nothing of the image can do this work.
 //
 // 5 added the confine command, the launcher of the process isolation mode.
-// Only that mode runs it, and a sandbox of that mode is always made by the
-// daemon that runs it, so no sandbox of an earlier build meets it.
-const Version = "5"
+//
+// 6 has the launcher read its spec from a descriptor and not from its
+// command line, which every sandbox can read. That mode keeps one copy of
+// the helper for the whole machine, and a daemon puts its own copy there
+// when it starts (see the process engine's New), before it starts a
+// process in any sandbox. A sandbox that an earlier build made and this one
+// found again keeps its first process, which runs the earlier helper's
+// init; every process started after the restart goes through this
+// launcher.
+const Version = "6"
 
 // Main runs the helper. args excludes the program name.
 func Main(args []string, in io.Reader, out, errOut io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(errOut, "usage: guest init | run | serve | fs <spec> | dial <port> | listen <port> | bridge <port> | hangup <NAME>=<value> | procs | gpus | dns [server...] | own [path...] | confine <spec> -- <command> [argument...] | version")
+		fmt.Fprintln(errOut, "usage: guest init | run | serve | fs <spec> | dial <port> | listen <port> | bridge <port> | hangup <NAME>=<value> | procs | gpus | dns [server...] | own [path...] | confine -- <command> [argument...] | version")
 		return 2
 	}
 	switch args[0] {

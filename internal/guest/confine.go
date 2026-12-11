@@ -1,9 +1,9 @@
 package guest
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 )
 
 // The launcher of the process isolation mode.
@@ -65,18 +65,31 @@ type PortRange struct {
 	Hi int `json:"hi"`
 }
 
-// EncodeConfineSpec packs a spec into one word of a command line.
-func EncodeConfineSpec(spec ConfineSpec) string {
+// ConfineSpecFD is the descriptor the launcher reads its spec from: a pipe
+// the daemon writes the spec into and closes. The launcher reads it to its
+// end and closes it before it does anything else.
+//
+// The spec is never on the launcher's command line. Every process of the
+// machine may read the command line of every other one, and the spec
+// holds the whole environment the sandbox's creator gave it, so a spec on
+// the command line would be one sandbox's secrets in the hands of all the
+// others for as long as the launcher runs. The launcher's descriptors are
+// root's to read until it gives up the user, and it has closed this one by
+// then.
+const ConfineSpecFD = 3
+
+// maxConfineSpec is the most a spec may hold. The daemon writes a few
+// kilobytes; a spec that runs on past this is not one the daemon wrote.
+const maxConfineSpec = 1 << 20
+
+// EncodeConfineSpec packs a spec for the launcher's descriptor.
+func EncodeConfineSpec(spec ConfineSpec) []byte {
 	b, _ := json.Marshal(spec)
-	return base64.RawURLEncoding.EncodeToString(b)
+	return b
 }
 
 // DecodeConfineSpec unpacks what EncodeConfineSpec wrote.
-func DecodeConfineSpec(arg string) (ConfineSpec, error) {
-	raw, err := base64.RawURLEncoding.DecodeString(arg)
-	if err != nil {
-		return ConfineSpec{}, fmt.Errorf("the confinement spec is not encoded as it should be: %w", err)
-	}
+func DecodeConfineSpec(raw []byte) (ConfineSpec, error) {
 	var spec ConfineSpec
 	if err := json.Unmarshal(raw, &spec); err != nil {
 		return ConfineSpec{}, fmt.Errorf("the confinement spec cannot be read: %w", err)
@@ -84,26 +97,37 @@ func DecodeConfineSpec(arg string) (ConfineSpec, error) {
 	return spec, nil
 }
 
-// ConfineArgv is the command line that runs argv confined by spec. The
+// readConfineSpec reads the spec the daemon wrote to the launcher's
+// descriptor, to its end.
+func readConfineSpec(r io.Reader) (ConfineSpec, error) {
+	raw, err := io.ReadAll(io.LimitReader(r, maxConfineSpec+1))
+	if err != nil {
+		return ConfineSpec{}, fmt.Errorf("reading the confinement spec from descriptor %d: %w", ConfineSpecFD, err)
+	}
+	if len(raw) > maxConfineSpec {
+		return ConfineSpec{}, fmt.Errorf("the confinement spec on descriptor %d is longer than %d bytes, which no spec of the daemon is", ConfineSpecFD, maxConfineSpec)
+	}
+	return DecodeConfineSpec(raw)
+}
+
+// ConfineArgv is the command line that runs argv under the launcher. The
 // daemon builds every process of a sandbox this way, so there is no path
-// to a sandbox's work that leaves the confinement out.
-func ConfineArgv(helper string, spec ConfineSpec, argv []string) []string {
-	out := make([]string, 0, len(argv)+4)
-	out = append(out, helper, "confine", EncodeConfineSpec(spec), "--")
+// to a sandbox's work that leaves the confinement out. The spec does not
+// go on it: see ConfineSpecFD.
+func ConfineArgv(helper string, argv []string) []string {
+	out := make([]string, 0, len(argv)+3)
+	out = append(out, helper, "confine", "--")
 	return append(out, argv...)
 }
 
-// splitConfine takes the spec and the target apart. The "--" is required:
-// without it a spec that failed to be written could be taken for a target.
-func splitConfine(args []string) (ConfineSpec, []string, error) {
-	if len(args) < 3 || args[1] != "--" {
-		return ConfineSpec{}, nil, fmt.Errorf("usage: guest confine <spec> -- <command> [argument...]")
+// splitConfine takes the target out of the launcher's arguments. The "--"
+// is required, so that nothing a later change put before the target can be
+// taken for the target itself.
+func splitConfine(args []string) ([]string, error) {
+	if len(args) < 2 || args[0] != "--" {
+		return nil, fmt.Errorf("usage: guest confine -- <command> [argument...], with the spec on descriptor %d", ConfineSpecFD)
 	}
-	spec, err := DecodeConfineSpec(args[0])
-	if err != nil {
-		return ConfineSpec{}, nil, err
-	}
-	return spec, args[2:], nil
+	return args[1:], nil
 }
 
 // checkConfineSpec refuses a spec that would not confine. The launcher

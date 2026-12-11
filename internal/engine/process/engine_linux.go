@@ -36,7 +36,13 @@ type Config struct {
 	// and MaxFiles the most open files one of its processes may have.
 	MaxProcs int
 	MaxFiles int
-	Log      *slog.Logger
+	// Helper is the sandbox helper of this daemon. It is put on the machine
+	// when the engine starts, before any process of any sandbox, so that a
+	// daemon that was upgraded and found its sandboxes again starts their
+	// processes through its own launcher and not through the one an
+	// earlier build left there. Nil leaves the machine's copy as it is.
+	Helper []byte
+	Log    *slog.Logger
 	// Now is the clock; tests replace it.
 	Now func() time.Time
 }
@@ -97,6 +103,11 @@ func New(cfg Config) (Mode, error) {
 	}
 	if len(opened) > 0 {
 		cfg.Log.Info("these directories now let anyone walk through them, which a sandbox needs to reach its own folder; what is in them is still root's alone", "directories", strings.Join(opened, " "))
+	}
+	if cfg.Helper != nil {
+		if err := installHelper(cfg.Helper, 0o755); err != nil {
+			return nil, err
+		}
 	}
 	saved, err := e.root.load()
 	if err != nil {
@@ -453,28 +464,37 @@ func (e *Engine) CopyIn(_ context.Context, id string, files []engine.File) error
 	if _, err := e.box(id); err != nil {
 		return err
 	}
-	dir := path.Dir(guest.Path)
 	for _, f := range files {
 		if f.Path != guest.Path {
 			return fmt.Errorf("%w: the process isolation mode takes only the sandbox helper at %s, and not %s. A sandbox's own files are written through the helper", engine.ErrUnsupported, guest.Path, f.Path)
 		}
-		if err := os.MkdirAll(dir, 0o755); err != nil {
+		if err := installHelper(f.Data, os.FileMode(f.Mode)); err != nil {
 			return err
 		}
-		if old, err := os.ReadFile(f.Path); err == nil && bytes.Equal(old, f.Data) {
-			continue
-		}
-		tmp := filepath.Join(dir, "guest.new")
-		if err := os.WriteFile(tmp, f.Data, os.FileMode(f.Mode)); err != nil {
-			return fmt.Errorf("writing the sandbox helper: %w", err)
-		}
-		if err := os.Chmod(tmp, os.FileMode(f.Mode)); err != nil {
-			return err
-		}
-		if err := os.Rename(tmp, f.Path); err != nil {
-			os.Remove(tmp)
-			return fmt.Errorf("putting the sandbox helper in place: %w", err)
-		}
+	}
+	return nil
+}
+
+// installHelper puts the sandbox helper at guest.Path, unless the copy
+// there is already the same.
+func installHelper(data []byte, mode os.FileMode) error {
+	dir := path.Dir(guest.Path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if old, err := os.ReadFile(guest.Path); err == nil && bytes.Equal(old, data) {
+		return nil
+	}
+	tmp := filepath.Join(dir, "guest.new")
+	if err := os.WriteFile(tmp, data, mode); err != nil {
+		return fmt.Errorf("writing the sandbox helper: %w", err)
+	}
+	if err := os.Chmod(tmp, mode); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, guest.Path); err != nil {
+		os.Remove(tmp)
+		return fmt.Errorf("putting the sandbox helper in place: %w", err)
 	}
 	return nil
 }

@@ -244,13 +244,23 @@ func handledFS(abi int) uint64 {
 	return fs
 }
 
-// runConfine implements `guest confine <spec> -- <command> [argument...]`.
+// runConfine implements `guest confine -- <command> [argument...]`, with the
+// spec on descriptor ConfineSpecFD.
 //
 // It applies the confinement to its own thread and execs the command. It
 // returns only when something stopped it, and it then runs nothing: a
 // program that could not be confined does not run at all.
 func runConfine(args []string, errOut io.Writer) int {
-	spec, argv, err := splitConfine(args)
+	// The spec first, and the descriptor closed at once, so that nothing of
+	// it is open in this process past this line and nothing of it reaches
+	// the program this execs.
+	in := os.NewFile(ConfineSpecFD, "the confinement spec")
+	spec, err := readConfineSpec(in)
+	in.Close()
+	var argv []string
+	if err == nil {
+		argv, err = splitConfine(args)
+	}
 	if err == nil {
 		err = checkConfineSpec(spec)
 	}

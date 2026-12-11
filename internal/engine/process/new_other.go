@@ -15,6 +15,7 @@ type Config struct {
 	Image    string
 	MaxProcs int
 	MaxFiles int
+	Helper   []byte
 	Log      *slog.Logger
 	Now      func() time.Time
 }
