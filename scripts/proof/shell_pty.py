@@ -148,10 +148,26 @@ class Session:
                 sys.stderr.write("closing a terminal: %s\n" % err)
 
 
-def field(text, key):
-    """The last value the sandbox printed as "<key>:<value>"."""
-    found = re.findall(r"(?m)^[ \t]*" + re.escape(key) + r":(.*?)[ \t\r]*$", text)
-    return found[-1] if found else ""
+def marked(key, value):
+    """A command of the shell that prints the line "<key>:<value>".
+
+    printf joins the key and the colon in the sandbox, so the echo of the
+    command, which the terminal shows first, never holds the line.
+    """
+    return 'printf "%%s:%%s\\n" %s "%s"' % (key, value)
+
+
+def read_marked(session, key):
+    """Wait for the whole line "<key>:<value>" and return the last value.
+
+    The line is looked for wherever it starts. A shell draws its prompt and
+    the line it was given again when the size of its terminal changes, also
+    in the moment it takes that line, and what the command prints then
+    follows the line drawn again, with no line break between them.
+    """
+    rx = re.escape(key) + r":([^\n]*)\n"
+    session.read_until(rx)
+    return re.findall(rx, session.seen)[-1].rstrip(" \t")
 
 
 def ask(session, key, command):
@@ -161,9 +177,8 @@ def ask(session, key, command):
     is this one and not an answer of the same shape from an earlier ask.
     """
     session.seen = ""
-    session.line('printf "%s:%%s\\n" "$(%s)"' % (key, command))
-    session.read_until(r"(?m)^[ \t]*" + key + ":")
-    return field(session.seen, key)
+    session.line(marked(key, "$(%s)" % command))
+    return read_marked(session, key)
 
 
 def ask_until(session, key, command, want, tries=40, pause=0.5):
@@ -223,31 +238,12 @@ def check_winch(sandbox):
         session.read_until(PROMPT)
         # A shell that waits in a builtin runs its trap when the signal
         # arrives.
-        session.line('trap \'printf "W:%s\\n" "$(stty size)"\' WINCH; printf "R:ready\\n"; while :; do read -t 1 x; done')
-        session.read_until(r"(?m)^[ \t]*R:ready")
+        session.line("trap '%s' WINCH; %s; while :; do read -t 1 x; done" % (marked("W", "$(stty size)"), marked("R", "ready")))
+        read_marked(session, "R")
         set_size(session.master, 111, 41)
-        session.read_until(r"(?m)^[ \t]*W:")
-        out("winch", field(session.seen, "W"))
+        out("winch", read_marked(session, "W"))
     finally:
         session.close()
-
-
-def press_until_prompt(session, tries=8, wait=4):
-    """Press Ctrl-C until the shell shows a prompt again.
-
-    A person presses it again when nothing happened. The shell can take the
-    interrupt in the moment between two commands of a line, where it has
-    nothing to stop, and then the command after it runs on.
-    """
-    last = None
-    for _ in range(tries):
-        session.send("\x03")
-        try:
-            session.read_until(PROMPT, wait=wait)
-            return
-        except TimeoutError as err:
-            last = err
-    raise last
 
 
 def check_interrupt(sandbox):
@@ -256,14 +252,22 @@ def check_interrupt(sandbox):
     try:
         session.read_until(PROMPT)
         session.seen = ""
-        session.line("printf 'B:begin\\n'; sleep 600")
-        session.read_until(r"(?m)^[ \t]*B:begin")
+        # The program prints the mark itself. The shell gives the terminal to
+        # the program before it starts it, so from the mark on, Ctrl-C goes
+        # to the program. A mark that the shell prints before it starts the
+        # program leaves a moment in which the key goes to the shell. Bash
+        # then draws its prompt again without waiting for the program, the
+        # program takes the terminal from it, and bash ends at its next read
+        # of the terminal: the session ends with "exit".
+        session.line("sh -c '%s; exec sleep 600'" % marked("B", "begin"))
+        read_marked(session, "B")
         # A new prompt within seconds means the shell is back, so the sleep
         # of ten minutes is gone. Nothing is typed before that prompt: a
         # shell that handles the interrupt drops what was typed.
         session.seen = ""
         start = time.monotonic()
-        press_until_prompt(session)
+        session.send("\x03")
+        session.read_until(PROMPT)
         out("back_in_seconds", "%.1f" % (time.monotonic() - start))
         out("client_running", "yes" if session.proc.poll() is None else "no")
         # The session still carries what is typed.
