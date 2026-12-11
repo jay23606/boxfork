@@ -106,11 +106,12 @@ The [wiki](https://github.com/mvplab-ai/boxfork/wiki) has only a home page, a FA
 
 Each page says what is not proven for its topic. These are the general limits now:
 
-- Nothing ran on a machine with an NVIDIA GPU. The GPU code ran only against stand-ins.
-- On x86_64, only CI ran the daemon: a GitHub-hosted runner with Docker and gVisor.
-- Nobody ran the cloud guides on a real account.
-- The runs on a real engine were on Docker with gVisor on arm64 in a nested virtual machine, and on Podman on macOS.
-- CI has no GPU and no Kubernetes cluster. See [testing.md](testing.md#what-ci-runs).
+- A GPU sandbox ran on one NVIDIA L4 on Google Cloud on 6 December 2026 ([gcp.md](gcp.md#what-ran-on-a-real-project)). More than one GPU, other GPU types, and a snapshot, a fork or a reset of a GPU sandbox are not proven.
+- On x86_64, the daemon runs in CI on GitHub-hosted runners with Docker and gVisor. It also ran with the installer on that Google Cloud VM.
+- The Google Cloud guide ran on a real project, with Way 1 and a GPU VM. The k3s guide ran on three Google Cloud VMs. The AWS guide and Way 2 of the Google Cloud guide did not run on a real account.
+- By hand, the runs on a real engine were on Docker with gVisor on arm64 in a nested virtual machine, and on Podman on macOS.
+  On Google Cloud, they used Docker with gVisor on the VM with the L4, and k3s with gVisor on three VMs.
+- CI has no GPU. CI runs the proof scripts for Kubernetes on kind clusters with gVisor. See [testing.md](testing.md#what-ci-runs).
 
 [../ROADMAP.md](../ROADMAP.md) has one item for each of these limits.
 

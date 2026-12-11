@@ -212,7 +212,7 @@ For a different condition, it writes a line that starts with `WARNING:` and cont
 | `unknown option`, `needs a value` | Run `sh install.sh --help`, and correct the options. |
 | `must be yes or no` | Give `yes` or `no` in the environment variable that the message names. |
 | `--isolation must be auto, gvisor or container`, `--listen must be host:port` | Correct the value of the option. |
-| `say where to take boxfork from: --from <file or URL>` | Give `--from` with the path of the archive. No release address is set at this time. |
+| `say where to take boxfork from: --from <file or URL>` | Give `--from` with the path of the archive. The copy of `install.sh` in the repository has no release address. The `install.sh` of a release has the address of its release and needs no `--from`. |
 | `<file> is not a file` | Correct the path in `--from`. |
 | `a downloaded file is only installed with a checksum` | Give `--sha256` with the checksum from the `.sha256` file of the archive. |
 | `checksum mismatch for` | The file is not the file of the checksum. Get the file again, or correct `--sha256`. Nothing was installed. |
@@ -308,7 +308,7 @@ The same type of limit applies to snapshots (`--max-snapshots`), to volumes (`--
 
 ### A GPU is not seen
 
-**Note:** Nobody ran the GPU code on a machine with an NVIDIA GPU. This section comes from the code and from tests with stand-ins.
+**Note:** The GPU path ran on one NVIDIA L4 on Google Cloud ([gcp.md](gcp.md#what-ran-on-a-real-project)). The other parts of this section come from the code and from tests with stand-ins.
 
 `boxfork gpus` prints `This host has no GPUs.`, or a GPU sandbox fails at its create.
 The cause is that the daemon did not find the GPU, or the engine did not give it to the container.
@@ -614,7 +614,7 @@ The check of the key is `auth` in [internal/api/server.go](../internal/api/serve
 
 ## Not proven
 
-- Nobody ran the GPU procedures on a machine with an NVIDIA GPU. The GPU code ran only against stand-ins.
-- Nobody ran boxfork on x86_64 or on a real cloud account.
-- The installer ran on Ubuntu 24.04 on arm64. On a system without `apt`, its steps ran only against stand-ins.
+- The GPU path ran on one NVIDIA L4 on Google Cloud. The other GPU procedures on this page come from the code and from tests with stand-ins.
+- On x86_64, boxfork runs in CI and ran on Google Cloud VMs. Nobody ran it on a real AWS account.
+- The installer ran on Ubuntu 24.04 on arm64 and on x86_64. On a system without `apt`, its steps ran only against stand-ins.
 - A change to the code can change an error text. Change this page in the same pull request as the text.

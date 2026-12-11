@@ -72,7 +72,7 @@ The command calls the daemon through the HTTP API. It does not start a daemon.
 
 Rules:
 
-- Put only flags after `boxfork mcp`. The command stops at the first argument that is not a flag. It ignores that argument and all arguments after it.
+- Put only flags after `boxfork mcp`. A word that is not a flag stops the command with exit status 1, and the error names the word.
 - `-h` prints the flags and gives status 0. A flag error gives status 2.
 - An `--idle-timeout` of zero or less gives status 1.
 - If the command finds no API key, it stops with status 1 before it reads a message.
@@ -985,6 +985,7 @@ stdout:
 
 - Nobody ran the tools with a live model yet. The tests send tool calls that a person wrote. See [issue #7](https://github.com/mvplab-ai/boxfork/issues/7).
 - No test in the repository starts a real agent program. The tests of the MCP server use a stand-in agent, written in Go.
-- The tests of the MCP server and of the tool kit use the test engine. Their commands run as processes of the test machine. No proof script runs `boxfork mcp` or the tool kit against a real engine.
+- The unit tests of the MCP server and of the tool kit use the test engine. Their commands run as processes of the test machine.
+  In CI, [mcp_e2e.py](../../scripts/proof/mcp_e2e.py) and [toolkit_e2e.py](../../scripts/proof/toolkit_e2e.py) run `boxfork mcp` and the tool kit against Docker with gVisor on x86_64, with a scripted client and a scripted model.
 - The GPU fields of the tools ran only against stand-ins, not against a real GPU.
 - The examples on this page show the correct field names and texts. A person wrote the values in them by hand.

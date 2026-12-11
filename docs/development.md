@@ -504,7 +504,7 @@ The first command prints the version of the helper. `Version` in [internal/guest
 
 ## Not proven
 
-- Nobody ran the daemon on a machine with an NVIDIA GPU. On x86_64, only CI ran it.
-- The runs on a real engine were on Docker with gVisor on arm64, in a nested virtual machine, and on Podman.
-- CI runs `make test` and the proof scripts of one daemon, but it has no GPU and no Kubernetes cluster. See [testing.md](testing.md#what-ci-runs).
+- The daemon ran on one Google Cloud VM with one NVIDIA L4 ([gcp.md](gcp.md#what-ran-on-a-real-project)). On x86_64, it runs in CI and it ran on that VM.
+- By hand, the daemon ran on Docker with gVisor on arm64 in a nested virtual machine, on Podman, and on Google Cloud VMs.
+- CI runs `make test`, the proof scripts of one daemon and the proof scripts for Kubernetes on kind clusters, but it has no GPU. See [testing.md](testing.md#what-ci-runs).
 - This page does not record a Bun version, because the repository does not record one.

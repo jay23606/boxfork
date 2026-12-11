@@ -242,12 +242,12 @@ To take a deploy of the site back, revert the commit on `main`. The workflow the
 
 ## Not proven
 
-- No release is published yet. The jobs of the publication and the job `install and verify the release as a user does` did not run.
-  A dry run cannot run them: they need a tag, and the jobs of the publication need the environment `release`.
-  The jobs before the publication passed in a dry run on 6 December 2026 ([testing.md](testing.md#the-jobs-of-release)).
-- No upload to PyPI ran, for either package. The job `OpenEnv package` builds and checks the files of `boxfork-openenv`, and a dry run proves that much.
-  The upload itself, the trusted publisher of `boxfork-openenv`, and the install of that package from PyPI all need a tag.
-  Nobody ran `scripts/openenv_package.sh` on a GitHub runner yet: it ran on a Mac on Python 3.12, and in a `python:3.12-slim` container on Linux.
-- Nobody ran the commands of [Verify a release](install.md#verify-a-release) on a release of boxfork.
-- The deploy of the site from the workflow did not run yet, because it runs only on `main` in the environment `site`.
-  A local test ran the step that compares the commit with `main`, on seven states of `main`.
+The workflow published each tag from `v0.1.0` (6 December 2026) to `v0.3.1` (10 December 2026).
+In the run for `v0.3.1` ([run 48483729665](https://github.com/mvplab-ai/boxfork/actions/runs/48483729665)), each job passed. The two jobs of `e2e` that do not run for a release were skipped.
+These jobs include the two uploads to PyPI, the job `OpenEnv package` with `scripts/openenv_package.sh`, and `install and verify the release as a user does`.
+The workflow `deploy-site` deploys the site from `main`. These items are still not proven:
+
+- The job `install and verify the release as a user does` runs `gh attestation verify` on the archive for x86_64 and on the image `boxfork`.
+  It does not run `sha256sum -c SHA256SUMS` of [Verify a release](install.md#verify-a-release), and it does not verify the archive for arm64 or the other three images.
+- The same job imports `boxfork-openenv` from PyPI. No job runs an environment with the package from PyPI: the job `a provider of OpenEnv` of `e2e.yml` uses the source tree.
+- A deploy that stops because a newer commit of `main` changed the site ran only in a local test, on seven states of `main`.

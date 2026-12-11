@@ -56,8 +56,8 @@ It gives the gaps that we know.
 
 ## Supported versions
 
-There is no release of boxfork at this time.
-We support only the branch `main`.
+The releases of boxfork are on [GitHub Releases](https://github.com/mvplab-ai/boxfork/releases). The first release, 0.1.0, was on 6 December 2026.
+We support only the latest release.
 
 ## Threat model
 

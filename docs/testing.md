@@ -696,11 +696,10 @@ In the pull request, say what you ran and on which machine. Say what you did not
 
 ## Not proven
 
-- Nobody ran a test or a proof script on a machine with an NVIDIA GPU. All GPU tests use stand-ins.
-- No release is published yet. The jobs of `release` that push to GHCR, attest, make the release and verify it did not run. The deploy of the site from CI did not run, because it runs only on `main`.
-- On x86_64, only CI ran the tests and the proof scripts of one daemon: a GitHub-hosted runner with Docker and gVisor.
-- Nobody ran the guides for AWS and Google Cloud on a real account.
-- The runs on a real engine were on Docker with gVisor on arm64, in a nested virtual machine, on Podman, and in CI.
+- The checks of [scripts/proof/gpu-host.sh](../scripts/proof/gpu-host.sh) ran by hand on one Google Cloud VM with one NVIDIA L4, as two parts ([gcp.md](gcp.md#what-ran-on-a-real-project)). The tests in CI use stand-ins for GPUs.
+- On x86_64, CI runs the tests and the proof scripts on GitHub-hosted runners with Docker and gVisor. The installer and `gpu-host.sh` also ran on that Google Cloud VM.
+- The Google Cloud guide ran on a real project with Way 1 and a GPU VM, and `k3s-guide.sh` ran on three Google Cloud VMs. Nobody ran the AWS guide or Way 2 of the Google Cloud guide on a real account.
+- The real engines were Docker with gVisor on arm64 in a nested virtual machine, Podman, the Google Cloud VMs and CI.
   A nested virtual machine changes the times. Do not compare its numbers with numbers from a different machine.
 - Nobody ran the installer on a system without `apt`. Nobody ran the tools with a live model.
 - CI has no GPU. The proof scripts for GPUs run only by hand.

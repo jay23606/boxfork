@@ -89,7 +89,8 @@ git switch -c <name of your branch>
 The template for a pull request has a checklist with these items.
 
 GitHub Actions runs the tests for each push and each pull request. [docs/testing.md](docs/testing.md#what-ci-runs) tells what each job runs.
-CI has no GPU and no Kubernetes cluster. For a change to these parts, the results in your pull request are important: copy the last lines of the output of each command.
+CI has no GPU. The workflow `k8s-e2e` runs the proof scripts for Kubernetes on kind clusters, but it is not a required check.
+For a change to the GPU code or to Kubernetes, the results in your pull request are important. Copy the last lines of the output of each command.
 
 ## The test bar
 
@@ -264,8 +265,8 @@ Send a private report with the form "Report a vulnerability" in the Security tab
 
 These things are not proven at this time. A report of a run on one of them is a useful contribution.
 
-- Nobody did a run on a machine with an NVIDIA GPU. The GPU code ran only against stand-ins.
-- On x86_64, only CI did a run: a GitHub-hosted runner with Docker and gVisor.
-- Nobody did a run on a real AWS account or a real Google Cloud project.
-- The runs on a real engine were on Docker with gVisor on arm64, in a nested virtual machine, and on Podman.
-- CI has no GPU and no Kubernetes cluster. GPU and Kubernetes changes need a run on a real machine.
+- A GPU sandbox ran on one NVIDIA L4 on Google Cloud. Machines with more than one GPU, other GPU types and GPU nodes on Kubernetes are not proven.
+- On x86_64, the daemon runs in CI on GitHub-hosted runners with Docker and gVisor. It also ran on one Google Cloud VM.
+- Nobody did a run on a real AWS account. On Google Cloud, Way 1 of the guide and the k3s guide ran on a real project.
+- By hand, the daemon ran on Docker with gVisor on arm64 in a nested virtual machine, on Podman, and on Google Cloud VMs.
+- CI has no GPU. A GPU change needs a run on a machine with a GPU.

@@ -1836,6 +1836,6 @@ The API has no flag to change the first five limits.
 
 ## Not proven
 
-- The GPU fields and the `gpu_unavailable` error ran only against stand-ins, not against a real GPU.
+- The GPU fields and the error `gpu_unavailable` ran on one NVIDIA L4, through the CLI ([gcp.md](../gcp.md#what-ran-on-a-real-project)). A GPU request by model or by memory ran only against stand-ins.
 - The examples on this page show the correct field names. A person wrote the values in them by hand.
 - The control service ran only with daemons on the test engine on one machine. See [../internals/control.md](../internals/control.md).
