@@ -863,6 +863,40 @@ func holdsSecret(cmdline []byte, secret string) bool {
 	return false
 }
 
+// TestASessionThatIsClosedUnreadLeavesNoReaderBehind is a client that
+// stops reading a session's output and goes away. The readers of the
+// output must end when the session is closed, whatever they were waiting
+// on. It needs no root and no kernel of the mode.
+func TestASessionThatIsClosedUnreadLeavesNoReaderBehind(t *testing.T) {
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	closed := make(chan struct{})
+	m := newMixer(outR, errR, closed)
+	// More pieces than the mixer holds, and nobody reads them.
+	for i := 0; i < 32; i++ {
+		outW.Write([]byte("out"))
+		errW.Write([]byte("err"))
+		time.Sleep(time.Millisecond)
+	}
+	// What run.Close does.
+	close(closed)
+	outR.Close()
+	errR.Close()
+	select {
+	case <-m.gone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the readers of a session's output still wait 5s after the session was closed")
+	}
+	outW.Close()
+	errW.Close()
+}
+
 // newEngine is an engine on a folder of its own, for a test that needs one
 // engine.
 func newEngine(t *testing.T) *Engine {

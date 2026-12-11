@@ -87,6 +87,9 @@ type run struct {
 	e    *Engine
 	cmd  *exec.Cmd
 	done chan struct{}
+	// closed is closed by Close: whatever still reads the process's output
+	// for a client that went away stops then.
+	closed chan struct{}
 	// once guards the end of the process, which both a reader that is
 	// finished and a caller that closes the stream ask for.
 	once sync.Once
@@ -113,6 +116,7 @@ func (r *run) wait(ctx context.Context) (int, error) {
 // only this one process of it ends.
 func (r *run) Close() error {
 	r.once.Do(func() {
+		close(r.closed)
 		// The input first: the helper ends of its own accord when its input
 		// ends, and a helper that is in the middle of answering then
 		// finishes its answer.
@@ -212,7 +216,7 @@ func (e *Engine) spawn(b *Box, argv []string, spec guest.ConfineSpec, stdin io.R
 	// status, which the wait below reports, says why.
 	specW.Write(guest.EncodeConfineSpec(spec))
 	specW.Close()
-	r := &run{e: e, cmd: cmd, done: make(chan struct{})}
+	r := &run{e: e, cmd: cmd, done: make(chan struct{}), closed: make(chan struct{})}
 	pid := cmd.Process.Pid
 	go func() {
 		err := cmd.Wait()
@@ -515,7 +519,7 @@ func (e *Engine) ExecPipes(_ context.Context, id string, spec engine.ExecSpec) (
 		return nil, err
 	}
 	r.closers = []io.Closer{inW, outR, errR}
-	mix := newMixer(outR, errR)
+	mix := newMixer(outR, errR, r.closed)
 	return &engine.ExecStream{
 		Stdin: inW,
 		Next:  mix.next,
@@ -617,6 +621,8 @@ func ioctl(fd, request, arg uintptr) error {
 // carries both, so neither can hold the other up.
 type mixer struct {
 	pieces chan piece
+	// gone is closed once both readers have returned.
+	gone chan struct{}
 	// held is what is left of a piece a short read did not take.
 	held piece
 	err  error
@@ -628,8 +634,13 @@ type piece struct {
 	err    error
 }
 
-func newMixer(out, errOut io.Reader) *mixer {
-	m := &mixer{pieces: make(chan piece, 8)}
+// newMixer starts the two readers of a process's outputs. closed ends both
+// readers when the session is closed. A client that went
+// away without reading leaves a reader waiting to hand over a piece; the
+// pipes being closed would not reach it there, and it would wait, with its
+// buffer, for as long as the daemon runs.
+func newMixer(out, errOut io.Reader, closed <-chan struct{}) *mixer {
+	m := &mixer{pieces: make(chan piece, 8), gone: make(chan struct{})}
 	var wg sync.WaitGroup
 	wg.Add(2)
 	read := func(r io.Reader, stderr bool) {
@@ -638,7 +649,11 @@ func newMixer(out, errOut io.Reader) *mixer {
 		for {
 			n, err := r.Read(buf)
 			if n > 0 {
-				m.pieces <- piece{data: append([]byte(nil), buf[:n]...), stderr: stderr}
+				select {
+				case m.pieces <- piece{data: append([]byte(nil), buf[:n]...), stderr: stderr}:
+				case <-closed:
+					return
+				}
 			}
 			if err != nil {
 				return
@@ -650,6 +665,7 @@ func newMixer(out, errOut io.Reader) *mixer {
 	go func() {
 		wg.Wait()
 		close(m.pieces)
+		close(m.gone)
 	}()
 	return m
 }
