@@ -1572,3 +1572,86 @@ func TestAnAnswerThatComesWithTheEndOfTheWaitIsKept(t *testing.T) {
 		}
 	}
 }
+
+// Before the daemon gives up a helper that does not take a frame, it asks
+// whether the sandbox was frozen. The manager answers under its lock, and it
+// holds that lock while it writes its state file, which on a slow disk takes
+// longer than the wait itself. A helper that takes the frame while the daemon
+// waits for that answer has taken it: the command is answered, and the
+// connection stays.
+func TestAFrameTakenWhileTheDaemonAsksAboutAFreezeKeepsTheConnection(t *testing.T) {
+	e := setup(t, 0, nil)
+	e.m.stall = 150 * time.Millisecond
+	sb := mustCreate(t, e.m, CreateRequest{})
+	got, take, sent := make(chan uint32, 1), make(chan struct{}), make(chan struct{})
+	e.eng.ExecHook = func(spec engine.ExecSpec) *engine.ExecStream {
+		if !isServe(spec) {
+			return nil
+		}
+		s := newStandIn("")
+		go func() {
+			s.hello()
+			exit, _ := json.Marshal(guest.Exit{})
+			// The first command, which opens the connection, is answered at
+			// once.
+			id, ok := s.spec()
+			if !ok {
+				return
+			}
+			guest.WriteMux(s.toDaemon, guest.FrameExit, id, exit)
+			if id, ok = s.spec(); !ok {
+				return
+			}
+			got <- id
+			<-take
+			// Each frame of the second command, up to the end of its stdin.
+			for {
+				typ, _, _, err := guest.ReadMux(s.fromDaemon)
+				if err != nil {
+					return
+				}
+				if typ == guest.FrameStdinEOF {
+					break
+				}
+			}
+			close(sent)
+			guest.WriteMux(s.toDaemon, guest.FrameExit, id, exit)
+			io.Copy(io.Discard, s.fromDaemon)
+		}()
+		return s.stream
+	}
+	say(t, e.m, sb.ID, "true")
+	k := connOf(e, sb.ID)
+	// The manager is slow to answer whether the sandbox was frozen.
+	asked, answer := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	k.held = func() bool {
+		once.Do(func() { close(asked) })
+		<-answer
+		return false
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.m.Run(context.Background(), sb.ID, guest.RunSpec{Cmd: "cat"}, bytes.Repeat([]byte("x"), 100<<10), 1<<20)
+		done <- err
+	}()
+	<-got
+	// The helper took nothing of the stdin for the whole wait, and the daemon
+	// asks. The helper takes the stdin now.
+	<-asked
+	close(take)
+	// The rest of the command goes once the daemon knows that the frame was
+	// taken. A daemon that waits for the answer first sends nothing more,
+	// and the answer comes after 5 s here.
+	select {
+	case <-sent:
+	case <-time.After(5 * time.Second):
+	}
+	close(answer)
+	if err := <-done; err != nil {
+		t.Fatalf("a command whose stdin the helper took: %v", err)
+	}
+	if connOf(e, sb.ID) != k || k.over() || !k.usable() {
+		t.Fatal("the connection of a helper that took its frame was given up")
+	}
+}

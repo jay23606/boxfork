@@ -387,7 +387,9 @@ Each `cmdConn` gets a function `held` that calls `heldLocked` under `m.mu`.
 The two stall timers use `held`:
 
 - `cmdConn.watch` runs the timer of `send`. When the timer fires and `held` reports true, it starts the timer again.
-- The timer for the first answer in `cmdConn.run` does the same.
+  `watch` calls `held` before it takes its own lock. `held` waits for `m.mu`, and the daemon holds `m.mu` while it writes the state file.
+  A write that ends during this wait is a frame that the helper took. `stop` records it, and the timer does not end the connection.
+- The timer for the first answer in `cmdConn.run` does the same. After `held`, it examines again whether the helper answered.
 
 The thaw margin of `k.stall` gives a helper that was frozen the same time to answer as a helper that was not frozen.
 
@@ -504,6 +506,7 @@ The writer `guest.MuxWriter` has its own lock, which makes each frame one write.
 | `TestACommandUnderWayWhileTheSandboxIsFrozenIsNotGivenUp` | A snapshot and a pause longer than `stall` do not retire the connection, with and without input in progress. |
 | `TestAHelperThatSaysNothingAfterAFreezeIsStillGivenUp` | After the freeze and the thaw margin, the retire behavior applies again. |
 | `TestAnAnswerThatComesWithTheEndOfTheWaitIsKept` | An answer that arrives with the end of the timer wins. The test holds the daemon at that moment through `held`. |
+| `TestAFrameTakenWhileTheDaemonAsksAboutAFreezeKeepsTheConnection` | A frame that the helper takes while `held` waits for `m.mu` is taken. The command gets its answer and the connection stays. The test holds the daemon in `held`. |
 | `TestANewCommandWhileTheSandboxIsSnapshottedIsAnsweredAsBefore` | During a commit, the two paths give the same answer, and no command runs. |
 | `TestStdinThatTakesLongToGoIsNotTakenForAHelperThatDoesNotAnswer` | The timer for the first answer starts after the input is sent. The helper answers at once, after its input, or before it reads its input. |
 | `TestAConnectionGivenUpWithNothingOverItIsClosed` | A retired connection with no commands closes immediately. |

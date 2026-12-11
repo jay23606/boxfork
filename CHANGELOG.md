@@ -6,6 +6,14 @@ The notes of each release on [GitHub Releases](https://github.com/mvplab-ai/boxf
 
 To upgrade a machine, run the install command again. [docs/self-hosting.md](docs/self-hosting.md#upgrade) gives the steps.
 
+## Unreleased
+
+### Fixed
+
+- A command whose input the helper takes during a pause, a resume or a snapshot no longer fails with "the sandbox's helper stopped taking what it was sent".
+  This occurred when the daemon wrote its state file for longer than 10 seconds at that moment, for example on a slow disk.
+  The daemon waited for that write to know whether the sandbox was frozen, and then ended the connection although the helper had taken the input.
+
 ## 0.4.1 - 11 December 2026
 
 ### Fixed
