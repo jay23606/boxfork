@@ -69,6 +69,7 @@ A reference page lists each item of an interface. It does not explain the design
 | [STYLE.md](STYLE.md) | The writing rules and the names that all pages use |
 | [../ROADMAP.md](../ROADMAP.md) | What is built, what is not proven, what comes next |
 | [../SECURITY.md](../SECURITY.md) | The procedure to report a vulnerability |
+| [../CODE_OF_CONDUCT.md](../CODE_OF_CONDUCT.md) | The rules of behavior in each place of the project, and how to report a problem |
 | [../CHANGELOG.md](../CHANGELOG.md) | The changes of each release that a user sees |
 
 ## Internals

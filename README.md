@@ -487,7 +487,7 @@ The daemon makes the Docker network `boxfork` and the firewall chain `BOXFORK-ME
 boxfork is new, so each contribution has a large effect now.
 The first pull request from outside the project arrived one day after the repository became public.
 
-1. Read [CONTRIBUTING.md](CONTRIBUTING.md).
+1. Read [CONTRIBUTING.md](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md).
 2. Set up your computer with [docs/development.md](docs/development.md).
 3. Select an issue with the label [`good first issue`](https://github.com/mvplab-ai/boxfork/labels/good%20first%20issue), or an item from [ROADMAP.md](ROADMAP.md).
 4. Write a comment on the issue, so that two persons do not do the same work.

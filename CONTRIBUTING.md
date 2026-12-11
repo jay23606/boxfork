@@ -12,6 +12,7 @@ Read these pages before you start:
 - [docs/development.md](docs/development.md) gives the tools, the commands and the layout of the repository.
 - [docs/testing.md](docs/testing.md) gives the kinds of test and the method of the break-it check.
 - [docs/STYLE.md](docs/STYLE.md) gives the rules for all documentation.
+- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) gives the rules of behavior in each place of the project.
 
 The licence is Apache-2.0. See [LICENSE](LICENSE).
 Section 5 of the licence applies to each change that you send: the change gets the same licence.
