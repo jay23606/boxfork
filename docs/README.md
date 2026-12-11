@@ -40,6 +40,7 @@ All pages follow the writing rules in [STYLE.md](STYLE.md).
 | [k3s.md](k3s.md) | A guide for a cluster of three Linux machines with k3s |
 | [troubleshooting.md](troubleshooting.md) | Problems and their solutions |
 | [security.md](security.md) | What boxfork protects and what it does not protect |
+| [llms.txt](https://boxfork.dev/llms.txt) | The setups and the rules for an agent, in short. Its source is `site/public/llms.txt`. |
 | [../skills/boxfork/SKILL.md](../skills/boxfork/SKILL.md) | A skill for an agent: when to use a sandbox, the tools, the rules and the errors. The site serves it at `/skill.md`. |
 
 ## Reference

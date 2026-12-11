@@ -1,0 +1,63 @@
+# boxfork
+
+> boxfork is an open-source sandbox service for AI agents.
+> One program, the daemon, runs on a Linux machine that the person controls, and gives isolated Linux sandboxes under gVisor.
+> An agent creates a sandbox, runs code in it, reads its files, and kills it.
+
+## Rules for an agent
+
+- Ask the person before a command that needs `sudo`, and wait for a yes.
+- Ask the person before a command that installs software on a machine of the person, or that opens a port. Wait for a yes.
+- Never print, log or write the API key. Never put the API key or a different secret into a sandbox.
+- Kill each sandbox that you created. Do not touch a sandbox that you did not create: one API key opens all sandboxes of a daemon.
+- If the line `isolation` of `boxfork info` shows `container`, a sandbox uses the kernel of the machine. Do not run code from an unknown source there, and tell the person.
+
+## Find your setup
+
+Find the first setup that applies to you, and stop there:
+
+1. Your tools include `sandbox_exec` and `sandbox_create`. The MCP server `boxfork mcp` is connected. Use the tools, and stop here.
+2. You have a shell on the Linux host of the daemon, and `boxfork info` answers. Use the CLI or the Python SDK.
+3. You have a shell on a laptop, and the daemon runs on a different machine. The person gives the address in `BOXFORK_URL` and the key in `BOXFORK_API_KEY`. Often the person opens an SSH tunnel for the address. Ask the person for them.
+4. You have no shell and no boxfork tools, as in a hosted assistant. Stop. Tell the person that boxfork runs on a machine that they control, and give <https://boxfork.dev/self-hosting/>.
+
+If `boxfork info` says `could not be reached`, no daemon answers. Stop, and tell the person. Do not install or start a daemon without a yes.
+The installation needs `sudo` on a Linux machine. Give the person the command of <https://boxfork.dev/self-hosting/>, and let the person run it.
+
+On macOS, `pip install boxfork` gives the Python SDK. The CLI and `boxfork mcp` need a build from the source with Go, because no release has them for macOS.
+
+## The loop
+
+With the CLI:
+
+```sh
+id=$(boxfork create --image python:3.12 --timeout 30m)
+boxfork cp ./main.py $id:/work/main.py
+boxfork exec $id -- python3 /work/main.py
+boxfork cp $id:/work/out.txt ./out.txt
+boxfork kill $id
+```
+
+With the MCP tools: `sandbox_exec` with `command`, `sandbox_write_file` and `sandbox_read_file` with an absolute `path`, then `sandbox_kill` for each sandbox that you created with `sandbox_create`.
+
+## Limits
+
+- A sandbox without its own timeout lives 5 minutes on a daemon with the defaults. Give a timeout.
+- A command lives as long as its request. Put work of more than two minutes in the background, and read its log.
+- The files of a sandbox go with the sandbox. Copy the results out, or make a snapshot first.
+- A fork and a snapshot copy files, not processes or memory.
+- A sandbox cannot run Docker.
+- A sandbox with a network can reach the internet.
+
+## Docs
+
+- [Skill for agents](https://boxfork.dev/skill.md): the tools, the rules and the errors, as Markdown
+- [MCP server and tools](https://boxfork.dev/reference/mcp-and-tools/)
+- [CLI](https://boxfork.dev/reference/cli/)
+- [Python SDK](https://boxfork.dev/reference/python-sdk/)
+- [HTTP API](https://boxfork.dev/reference/http-api/)
+- [Security model](https://boxfork.dev/security/): what a sandbox can reach, and what boxfork does not protect
+- [Host boxfork yourself](https://boxfork.dev/self-hosting/): which machine needs what, the install, the safety rules
+- [Troubleshooting](https://boxfork.dev/troubleshooting/)
+
+The Markdown source of each page is at `https://raw.githubusercontent.com/mvplab-ai/boxfork/main/docs/<page>.md`, for example <https://raw.githubusercontent.com/mvplab-ai/boxfork/main/docs/reference/mcp-and-tools.md>.
