@@ -151,11 +151,11 @@ In this part, you do with the CLI what an agent does with its tools: create a sa
 
    ```console
    $ ./bin/boxfork ls
-   ID                    IMAGE        STATE    GPUS  EXPIRES
-   sbx_uulezsidjhktd4lb  python:3.12  running  -     in 4m59s
+   ID                    IMAGE        STATE    GPUS  EXPIRES   WORKDIR
+   sbx_uulezsidjhktd4lb  python:3.12  running  -     in 4m59s  /
    ```
 
-   The list shows your sandbox, its state and the time until it expires.
+   The list shows your sandbox, its state, the time until it expires, and the directory where a command starts.
 
 A sandbox has a timeout, and when the timeout ends, the daemon kills the sandbox.
 `--timeout 30m` gives a longer life, and `--timeout 0` gives a sandbox that does not expire.

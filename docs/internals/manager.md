@@ -129,7 +129,7 @@ The API returns only the `Sandbox` part.
 | `ID` | `id` | `sbx_` and 16 random characters. `newID` makes it from 10 random bytes. |
 | `Image` | `image` | The image of the sandbox. For a sandbox from a snapshot, it is the image of the sandbox that the snapshot came from. |
 | `State` | `state` | `running`, `paused` or `suspended`. |
-| `Isolation` | `isolation` | `gvisor` or `container`, from `Config.Isolation`. |
+| `Isolation` | `isolation` | `gvisor`, `container` or `process`, from `Config.Isolation`. |
 | `CPUs` | `cpus` | The CPU limit. |
 | `MemoryMB` | `memory_mb` | The memory limit in MiB. |
 | `GPUs` | `gpus` | The GPUs that the sandbox holds now. A suspended sandbox holds none. |
@@ -142,6 +142,7 @@ The API returns only the `Sandbox` part.
 | `Volumes` | `volumes` | The mounts of the sandbox, sorted by path. |
 | `Snapshot` | `snapshot` | The snapshot from which the daemon created the sandbox, if there is one. |
 | `ExpiresAt` | `expires_at` | The time at which the daemon kills the sandbox. It is absent for a sandbox with no timeout and for a paused sandbox. |
+| `WorkDir` | `workdir` | The directory where a command starts when it names none. `boot` reads it from `Engine.Inspect`: the working directory of the image, or the folder of the sandbox with `--isolation process`. A create, a reset and a wake set it again. |
 
 ### Private fields of `record`
 

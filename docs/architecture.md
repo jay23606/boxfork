@@ -76,15 +76,20 @@ The package comment in [internal/guest/proto.go](../internal/guest/proto.go) giv
 
 With `--isolation process` the table above has no engine and no container.
 The engine of that mode is a part of the daemon, and each process of a sandbox is a child of the daemon.
+Each such process starts in a session of its own, and nothing ties it to the life of the daemon.
+So it outlives a restart and a crash of the daemon.
+
 `Engine.Exec` then starts the helper as the Linux user of the sandbox, through the launcher `guest confine`, and the rule above holds as it is.
-The mode has one more mode of the helper, `confine <spec> -- <command>`, which the daemon puts in front of each program of a sandbox.
+The mode has one more mode of the helper, `confine -- <command>`, which the daemon puts in front of each program of a sandbox.
+The launcher reads its spec from a pipe on descriptor 3, and not from its command line.
+The reason is that each sandbox reads the command lines of the machine.
 
 The helper is one program, `/.boxfork/guest`, and its first argument selects its mode ([internal/guest/main.go](../internal/guest/main.go)):
 
 | Mode | Caller in the daemon | Purpose |
 |---|---|---|
 | `init` | Entrypoint of each container | First process of the sandbox. |
-| `confine <spec> -- <command>` | The engine of `--isolation process`, in front of each program of a sandbox | The launcher: it applies the user, the limits, no new privileges, Landlock and the seccomp filter to its own thread, and then execs the command. A step that fails execs nothing. |
+| `confine -- <command>` | The engine of `--isolation process`, in front of each program of a sandbox | The launcher: it reads its spec from descriptor 3 and closes it. Then it applies the user, the limits, no new privileges, Landlock and the seccomp filter to its own thread, and execs the command. A step that fails execs nothing. |
 | `run` | `Manager.Exec` | One command, with frames in the two directions. Used for a streamed command. |
 | `serve` | `openKept` | Many commands on the kept connection. |
 | `fs <spec>` | `Manager.fsOp`, `helperFS` | One file operation: `read`, `write`, `stat`, `list`, `mkdir`, `remove` or `rename`. |
@@ -205,7 +210,7 @@ The control service is a second module, `boxfork/control`, in [control/](../cont
 | [internal/engine/process](../internal/engine/process) | The engine of `--isolation process`: it makes no container. A sandbox is a folder and a Linux user of its own, and its programs are processes of the container that the daemon runs in. `box.go` has the record on disk and `Facts`, what the kernel of the machine enforces. `alloc.go` has the users and the ports, `confine.go` what each process gets, and `engine_linux.go` the `Engine` interface. | `engine`, `guest` |
 | [internal/engine/enginetest](../internal/engine/enginetest) | The test engine `Fake`: an engine in memory. An exec runs the real helper code in the test process. | `engine`, `guest` |
 | [internal/gpu](../internal/gpu) | `NvidiaSMI` reads the GPUs. `Allocator` is the GPU allocator. | Standard library only |
-| [internal/guest](../internal/guest) | The helper: all its modes and the frame protocol. The daemon imports this package for the frame types. `confine.go` and `confine_linux.go` are the launcher of the process isolation mode, and `Enforces` there measures what the Landlock of the kernel really holds a process to. | Standard library only |
+| [internal/guest](../internal/guest) | The helper: all its modes and the frame protocol. The daemon imports this package for the frame types. `confine.go` and `confine_linux.go` are the launcher of the process isolation mode, and `Enforces` there measures what the Landlock of the kernel really holds a process to. `confine_filter.go` builds the seccomp filter, and `confine_calls.go` has the numbers of the calls for amd64 and arm64. | Standard library only |
 | [internal/guestbin](../internal/guestbin) | Embeds the two helper binaries in the daemon binary. `For` returns the binary for an architecture. | Standard library only |
 | [internal/join](../internal/join) | The connections between a daemon and a control service. `Serve` is the half of the daemon. `Hub` is the half of the control service. See [internals/control.md](internals/control.md). | `gpu` |
 | [internal/hostfw](../internal/hostfw) | `Block` writes the firewall rules that keep sandboxes away from the metadata service of a cloud. `Unblock` removes them. | Standard library only |
@@ -843,7 +848,7 @@ The `Manager` keeps three maps of records in memory ([internal/sandbox/manager.g
 
 | Record | Map | Fields in the state file | Fields only in memory |
 |---|---|---|---|
-| sandbox (`record`) | `Manager.boxes` | The public `Sandbox` fields: `id`, `image`, `state`, `isolation`, `cpus`, `memory_mb`, `gpus`, `network`, `metadata`, `created_at`, `gpu_verified`, `suspend_after_seconds`, `unsaved_paths`, `volumes`, `snapshot`, `expires_at`. The internal fields: `container_id`, `fork`, `pool`, `setup`, `remaining_ns`, `disk`, `gpu_request`, `layers`. | `dying`, `draining`, `claimed`, `suspendAsked`, `tooDeep`, `leases`, `resetDone`, `lastUsed`, `conn`, `noConnIn`, `openFailed`, `frozen`, `thawedAt`, and the locks `opMu` and `connGate` |
+| sandbox (`record`) | `Manager.boxes` | The public `Sandbox` fields: `id`, `image`, `state`, `isolation`, `cpus`, `memory_mb`, `gpus`, `network`, `metadata`, `created_at`, `gpu_verified`, `suspend_after_seconds`, `unsaved_paths`, `volumes`, `snapshot`, `expires_at`, `workdir`. The internal fields: `container_id`, `fork`, `pool`, `setup`, `remaining_ns`, `disk`, `gpu_request`, `layers`. | `dying`, `draining`, `claimed`, `suspendAsked`, `tooDeep`, `leases`, `resetDone`, `lastUsed`, `conn`, `noConnIn`, `openFailed`, `frozen`, `thawedAt`, and the locks `opMu` and `connGate` |
 | snapshot (`snapRecord`) | `Manager.snaps` | `id`, `sandbox_id`, `image`, `metadata`, `created_at`, `temporary`, `excluded_paths` | `refs`, `dying` |
 | pool (`poolRecord`) | `Manager.pools` | `id`, `image`, `snapshot`, `size`, `cpus`, `memory_mb`, `network`, `created_at`, `ready`, `last_error` | `filling`, `retryAt`, `dying` |
 
@@ -941,6 +946,10 @@ The directory `process` of the data directory holds each of them.
 These are a record for each sandbox, the folder of each sandbox, the snapshots and the volumes.
 A snapshot there is a copy of a folder, and a volume is a folder of the machine.
 The daemon reads those records at its next start and keeps each sandbox whose first process still runs.
+
+At that start the daemon sends `SIGCONT` to each sandbox that it keeps and that the user did not pause.
+So a daemon killed in the middle of a snapshot leaves no sandbox stopped, and a paused sandbox stays paused.
+A snapshot whose copy is gone is not found, so step 8 below drops its record.
 
 ### What the daemon does at its start
 
@@ -1308,7 +1317,13 @@ Source: `Detect` and `tryRuntime` in [internal/sandbox/manager.go](../internal/s
 - **Cost.** Each sandbox calls the kernel of the machine directly, so the mode is for your own code.
   The page [security.md](security.md#the-process-isolation-mode) gives what keeps two sandboxes apart and what the mode does not protect.
 - **Cost.** The mode has no limit on memory and no limit on CPU, because the control groups of such a container are read-only.
+  The daemon refuses a request for `cpus` or `memory_mb`, and a sandbox reports 0 for both, so the API reports no limit that nothing holds.
 - **Cost.** A sandbox has no image. It runs the programs of the container that the daemon runs in, so an operator puts what a sandbox needs in that container.
+  Each sandbox reports the image `process:local`, and the daemon refuses `--default-image` with the mode.
+- **Cost.** A sandbox writes only in its folder and its writable volumes, and the folder is not `/work`.
+  So `boxfork run` does not work with the mode. Each sandbox reports its folder as `workdir`.
+- **Cost.** The mode keeps one copy of the helper for the whole machine, at `/.boxfork/guest`.
+  The daemon puts its own copy there at its start, before it starts a process in a sandbox. That copy has the version 6, in which the launcher reads its spec from a pipe.
 - **Cost.** The code of the engine is Linux and `amd64` or `arm64` only. A build for another system gets a stub that refuses the mode.
 
 Source: [internal/engine/process](../internal/engine/process), the launcher in [internal/guest/confine_linux.go](../internal/guest/confine_linux.go), `processFlags` in [cmd/boxfork/process.go](../cmd/boxfork/process.go).

@@ -385,17 +385,24 @@ The daemon refuses the mode at its start when one item is missing, and the messa
 
 A sandbox of that mode has no image: it runs the programs of your container.
 So put what a sandbox needs in the image of the container itself.
-A create request names the image `process:local`, or no image at all.
+A create request names the image `process:local`, or no image at all, and each sandbox reports the image `process:local`.
 
 These steps run in any such container, and they name no provider.
 Run them as the root user of the container.
 
-1. Install the binary for the chip type of the container:
+1. Install the binary for the chip type of the container.
+   `uname -m` gives `x86_64` for amd64 and `aarch64` for arm64, and these lines select the archive from that:
 
    ```sh
-   curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/boxfork-linux-amd64.tar.gz \
+   case "$(uname -m)" in
+     x86_64) arch=amd64 ;;
+     aarch64) arch=arm64 ;;
+   esac
+   curl -fsSL "https://github.com/mvplab-ai/boxfork/releases/latest/download/boxfork-linux-$arch.tar.gz" \
      | tar -xzf - -C /usr/local/bin boxfork
    ```
+
+   Many containers that you rent are arm64.
 
 2. Start the daemon:
 
@@ -420,19 +427,25 @@ Run them as the root user of the container.
 
 `boxfork info` reports the isolation `process`, the release of the kernel, the Landlock ABI, and if the kernel holds each sandbox to its own ports.
 The command of step 4 prints the user of the sandbox and its folder, which is its home and its working directory.
+`boxfork ls` shows that folder in the column `WORKDIR`.
 
 More rules for such a container:
 
 - Run the daemon as the first process of the container, or under an init that collects orphaned processes.
   A sandbox leaves processes behind, and something must collect them.
-- The sandboxes outlive a restart and a crash of the daemon, because they are not children of it.
-  They do not outlive the container.
+- The sandboxes outlive a restart and a crash of the daemon.
+  Each process of a sandbox is a child of the daemon, but it starts in a session of its own.
+  Nothing ties it to the life of the daemon.
+  The sandboxes do not outlive the container.
   Keep the data directory as long as the container.
   The daemon writes the folder, the user and the first process of each sandbox there, and reads them again at its next start.
 - The API listens on `127.0.0.1:7070`, which is this container alone.
   To reach it from outside, read [Serving the API to other machines](#serving-the-api-to-other-machines).
-- The daemon refuses `--dns`, `--docker-host`, `--block-metadata require` and `--gpu-check require` with this mode.
+- The daemon refuses `--dns`, `--docker-host`, `--default-image`, `--block-metadata require` and `--gpu-check require` with this mode.
   [reference/configuration.md](reference/configuration.md#isolation) gives the reason for each one.
+- A sandbox writes files only in its folder and in its writable volumes.
+  `boxfork run` does not work with this mode. Use `boxfork create`, `boxfork cp` into the folder, and `boxfork exec` or `boxfork shell`.
+- The daemon sets no limit on memory or CPU in this mode, and it refuses a sandbox that asks for one.
 - Keep the container itself away from the metadata service of the cloud, and give it no role and no service account.
   The sandboxes are on the network of the container, so a rule for their traffic is a rule for the traffic of the daemon.
 

@@ -89,7 +89,7 @@ See [../internals/kubernetes.md](../internals/kubernetes.md#join-a-control-servi
 - A `--dns` address must not be a loopback address or an unspecified address such as `0.0.0.0`.
 - A value of `--max-pooled` or `--connection-idle` below zero has the same effect as `0`.
 - `--pids-limit` must be more than zero. A sandbox with no process runs nothing.
-- With `--isolation process` the daemon refuses `--docker-host`, `--dns`, `--block-metadata require` and `--gpu-check require`. See [The process mode](#the-process-mode).
+- With `--isolation process` the daemon refuses `--docker-host`, `--dns`, `--default-image`, `--block-metadata require` and `--gpu-check require`. See [The process mode](#the-process-mode).
 - A wrong flag or a wrong value stops the daemon before it starts a sandbox. The exit status is 1.
 
 ### Values without a flag
@@ -102,6 +102,9 @@ These values are in the code. No flag changes them.
 | Default memory of a sandbox | 1024 MiB, or 8192 MiB for a sandbox with a GPU |
 | Shared memory (`/dev/shm`) of a sandbox | Half of its memory |
 | Maximum number of open files of one process of a sandbox, with `--isolation process` | 8192 |
+| TCP ports of one sandbox, with `--isolation process` | A range of 32, from a window of the ports 20000 to 60000 |
+| Maximum number of sandboxes at one time, with `--isolation process` | 1250, the number of ranges of 32 ports in that window. A create when no range or no user is left gets 429 `limit_reached`. |
+| Linux users of sandboxes, with `--isolation process` | 500000 to 1500000 where `/proc/self/uid_map` maps that whole range. Otherwise, the widest range of mapped users from user 1000 up. |
 | Output of a command without a stream | 4 MiB each for `stdout` and `stderr` |
 | File upload | 4 GiB |
 | JSON request body | 8 MiB |
@@ -182,7 +185,6 @@ These flags change their behavior in the mode:
 
 | Flag | In the process mode |
 |---|---|
-| `--default-image` | Without the flag, the default image is `process:local`. A sandbox has no image of its own: it runs the programs of the container that the daemon runs in. A create request with another image gets `unsupported`, and the message says why. |
 | `--pids-limit` | The limit of the Linux user of the sandbox, and not of a control group. |
 | `--gpu-check` | Without the flag, the value is `off`. Each sandbox sees each GPU of the machine, so the answer of a sandbox proves nothing. |
 | `--data-dir` | The directory `process` under it holds the folder, the record, the snapshots and the volumes of each sandbox. |
@@ -192,6 +194,7 @@ These flags are refused in the mode, each with a message that says why:
 | Flag | Reason |
 |---|---|
 | `--docker-host` | The mode makes no containers, so it talks to no container engine. |
+| `--default-image` | A sandbox has no image of its own: it runs the programs of the container that the daemon runs in. The default image is `process:local`, and each sandbox reports that image. A create request with another image gets `unsupported`, and the message says why. |
 | `--dns` | The sandboxes use the name servers of the container that the daemon runs in. That is one file for all of them. Set the name servers of the container itself. |
 | `--block-metadata require` | The sandboxes are on the network of that container, so a rule that keeps them from the metadata service keeps the daemon from it as well. Use `--block-metadata off`, and keep the container itself away from that service. |
 | `--gpu-check require` | A sandbox sees each GPU of the machine, so nothing can be checked. |
@@ -199,9 +202,16 @@ These flags are refused in the mode, each with a message that says why:
 A sandbox of the mode has these properties:
 
 - **Paths are real paths.** The home and the working directory of a sandbox are its folder, `<data-dir>/process/sandboxes/<id>`.
+  The sandbox reports the folder as `workdir`, and `boxfork ls` shows it as `WORKDIR`.
+- **It writes only in its folder and its writable volumes.** A file request that writes elsewhere gets 403 `permission_denied`, with the folder in the message.
+  `boxfork run` does not work with this mode, because it copies a project into `/work`.
+- **No limit of CPUs or of memory.** A create or a pool that asks for `cpus` or `memory_mb` gets 400 `invalid_request`, with the reason.
+  A sandbox and a pool report 0 for both, which means no limit.
 - **A directory for temporary files.** Nothing writes to the `/tmp` of the machine. Each sandbox gets a directory of its own, and `TMPDIR` names it.
 - **A range of TCP ports.** Each sandbox gets a range of its own, and three variables give it: `BOXFORK_PORT` is the first port, and `BOXFORK_PORT_MIN` and `BOXFORK_PORT_MAX` are the two ends.
   A port bridge reaches no port outside that range.
+  Where the kernel governs ports, a server listens only on a port of that range, and a `bind` to port 0 is refused.
+  A sandbox without a network then connects to no TCP port, and its programs talk over Unix sockets in its folder.
 - **A snapshot is a copy of the folder.** A fork and a reset copy it back. A reset gives the sandbox a new user, a new folder and a new range of ports.
   A sandbox writes only in its folder, so the copy holds each change that it made. What a sandbox wrote in a volume is not in the copy.
 - **A volume is a folder of the machine.** A sandbox reaches it at the path of the mount, through a link.
@@ -209,7 +219,14 @@ A sandbox of the mode has these properties:
   Each one writes there as its own user, and the folder has the mode 1777 with the sticky bit.
   So one sandbox reads the files of another in a volume, and it does not write over them and does not delete them.
   Two volumes cannot have the same path on the machine.
-- **The sandboxes outlive the daemon.** They are not children of it.
+- **The sandboxes outlive the daemon.** Each process of a sandbox is a child of the daemon, but it starts in a session of its own.
+  Nothing ties it to the life of the daemon.
+- **A restart lets each sandbox continue.** At its start the daemon sends `SIGCONT` to each sandbox that it finds whose record is not paused.
+  So a daemon that was killed while a snapshot held a sandbox still leaves no sandbox stopped. A paused sandbox stays paused.
+  Section 10b of [scripts/proof/process.sh](../../scripts/proof/process.sh) kills the daemon while a command runs, during a create, during a snapshot, and two times one after the other.
+- **A killed snapshot leaves nothing incomplete.** A snapshot copies the folder beside its place and moves it there when the copy is complete.
+  The daemon deletes a copy that a killed daemon left incomplete.
+  The daemon drops a snapshot whose files are gone, and writes a line about it in its log.
 
 At its start the daemon lets anyone walk through the directories above its own folder, so that a sandbox reaches its folder.
 A walk through a directory is not a read of it, and the files of the daemon in those directories stay unreadable.
@@ -508,11 +525,16 @@ It gives open requests a maximum of 5 seconds. It does not stop the sandboxes: t
 
 At the next start, the daemon reads the state file and compares it with the engine.
 
-With `--isolation process` the sandboxes are also not children of the daemon, so a crash of the daemon leaves them running as well.
+With `--isolation process` the processes of a sandbox start in a session of their own, so a crash of the daemon leaves them running as well.
 The daemon reads the folder, the user and the first process of each sandbox from the directory `process` of the data directory.
 It keeps each sandbox whose first process still runs, with the same identifier, and it drops one whose processes are gone.
 It also deletes a folder that no record names, with a warning.
 Such a folder is the work of a daemon that was killed while it made a sandbox, and nothing of that sandbox ran.
+
+At that start the daemon also sends `SIGCONT` to each sandbox that it keeps and that the user did not pause.
+A snapshot stops the processes of a sandbox while it copies the folder, so a daemon killed in that moment leaves no sandbox stopped.
+A sandbox that the user paused stays paused.
+The daemon drops a snapshot whose copy is gone, and a sandbox that was suspended to that snapshot cannot come back.
 
 The daemon keeps these things:
 

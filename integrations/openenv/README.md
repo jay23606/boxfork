@@ -121,11 +121,11 @@ The policy reads one name in the observation that `reset` returns and another in
 | `image` | none | The image of the environment, for a caller that gives none to `start_container`. |
 | `cmd` | from `openenv.yaml` | The command that starts the server in the sandbox. |
 | `env_vars` | none | Environment variables for the command that starts the server. |
-| `port` | `8000` | The port that the server listens on inside the sandbox. |
+| `port` | asked of the sandbox | The port that the server listens on inside the sandbox. Left out, the provider reads `BOXFORK_PORT` in the sandbox, and it uses `8000` where that variable is not set. |
 | `local_port` | a free port | The port of your machine that the forward listens on. |
 | `timeout` | 4 hours | The life of the sandbox in seconds. `0` is a sandbox that never expires. |
-| `cpus` | the default of the daemon | Cores for the sandbox. |
-| `memory_mb` | the default of the daemon | Memory for the sandbox, in MiB. |
+| `cpus` | the default of the daemon | Cores for the sandbox. A daemon in the process isolation mode refuses a value. |
+| `memory_mb` | the default of the daemon | Memory for the sandbox, in MiB. A daemon in the process isolation mode refuses a value. |
 | `network` | `True` | `False` cuts the sandbox off from the network. |
 | `pool` | none | Keep this many sandboxes of this kind started. Read the warning below. |
 | `metadata` | none | Labels for the sandbox, which `boxfork ls` shows. |
@@ -181,9 +181,10 @@ An environment whose image you do not trust is an environment whose output you d
 
 1. The provider creates a sandbox from the image of the environment.
 2. It reads the `app` field of `/app/env/openenv.yaml` in the sandbox.
-3. It starts `python -m uvicorn <app> --host 127.0.0.1 --port 8000` in the background, with the variables of the caller.
-4. It opens a forward to that port, and gives OpenEnv the local address.
-5. `wait_for_ready` polls `/health` through the forward until the answer is 200.
+3. It finds the port of the server: `port`, or else `BOXFORK_PORT` of the sandbox, or else 8000.
+4. It starts `python -m uvicorn <app> --host 127.0.0.1 --port <port>` in the background, with the variables of the caller.
+5. It opens a forward to that port, and gives OpenEnv the local address.
+6. `wait_for_ready` polls `/health` through the forward until the answer is 200.
 
 The first process of a sandbox is the helper of boxfork, and not the `CMD` of the image.
 Thus the provider starts the server itself. The providers of OpenEnv for Modal and for Daytona do the same.
@@ -200,12 +201,49 @@ BoxforkProvider(cmd="cd /app && exec python -m uvicorn app:app --host 127.0.0.1 
 - **The provider cannot read the `CMD` of an image.** The daemon clears that `CMD` when it creates the sandbox, and its API reports no part of the configuration of an image. An image without `openenv.yaml` needs `cmd`.
 - **One connection for each step costs one exec.** A client of OpenEnv keeps one WebSocket open, so it pays that cost one time. A client that opens a connection for each step pays about 10 ms for each step.
 - **A control service and a cluster on Kubernetes refuse a forward.** They answer the code `unsupported`. Point the provider at the daemon of one machine.
-- **The port of `openenv.yaml` is not read.** The provider uses port 8000, and `port` asks for another one. The provider of OpenEnv for Modal reads that field no more than this one does.
+- **The port of `openenv.yaml` is not read.** The provider uses `BOXFORK_PORT` of the sandbox or port 8000, and `port` asks for another one. The provider of OpenEnv for Modal reads that field no more than this one does.
+- **The question for the port is one command, in the process isolation mode only.** Each start in a sandbox of that mode runs one command that reads `BOXFORK_PORT` and `TMPDIR`. A sandbox that is a container is asked nothing.
 - **`port` means the port inside the sandbox.** For the provider for Docker of OpenEnv it means the port of the host that 8000 is mapped to. Here the local port is a different number, which `base_url` gives, and `local_port` asks for one.
 - **One worker of uvicorn.** An environment of OpenEnv keeps the state of its episode in the process of its server. A second worker is thus a second episode, and a step of one session reaches the wrong one. `from_env(repo, provider=BoxforkProvider(), workers=2)` is refused with that reason. The provider for Docker of OpenEnv takes the number and ignores it.
 - **A bridge does not go through an HTTP proxy.** A proxy that your machine names for the address of the daemon makes the forward fail. The poll of `/health` asks no proxy.
 - **Each environment uses about 115 processes of the machine at its peak, measured.** One environment and its client took the machine from 424 processes to 538, and from 408 to 525 in a second run: 114 and 117 for the one. Eight from a pool took it from 432 to 1348, 114 for each. The sandbox with gVisor uses about 30, and the server, the shim of the engine and the forward use the rest. A machine with a limit of processes holds that many environments and no more.
 - **A pool makes the create instant, and that concentrates the peak.** Without a pool the time of each create spreads the start of the servers out. With a pool every server starts at the same moment. Give the sandbox `memory_mb`, or start fewer environments at the same time, when a server stops with no output.
+
+## With a daemon in the process isolation mode
+
+A daemon with `--isolation process` makes no container. Each sandbox is a folder and a Linux user of its own, and all sandboxes share one loopback.
+So each sandbox gets a range of TCP ports of its own, and `BOXFORK_PORT` in the sandbox names the first port of that range.
+The provider reads that variable, and the server of the environment listens on that port.
+The daemon refuses a port bridge to a port outside the range.
+
+- The provider needs a daemon of a build that has this mode. An earlier daemon has no such mode, and its sandboxes have no `BOXFORK_PORT`.
+- A sandbox of the mode has no image: it runs the programs of the container that the daemon runs in.
+  So run the daemon in a container of the image of the environment, and give the provider the image `process:local`.
+- The provider sends no `cpus` and no `memory_mb` unless you give them, and such a daemon refuses both.
+- A sandbox of the mode writes only in its own folder, and not in the `/tmp` of the machine.
+  So the provider asks the sandbox in one command for its port and for the directory of `TMPDIR`.
+  The server writes its output in that directory.
+  A sandbox that is a container is asked nothing: it keeps port 8000 and `/tmp`.
+- A sandbox of the mode gets the environment variables of the daemon's own list, and not the `ENV` of the image.
+  So give the server what the image puts in `PATH` and `PYTHONPATH`, with `env_vars`.
+  For the echo environment that is `PATH=/app/.venv/bin:/usr/local/bin:/usr/bin:/bin` and `PYTHONPATH=/app/env:/app/src`.
+- [security.md](https://github.com/mvplab-ai/boxfork/blob/main/docs/security.md#the-process-isolation-mode) gives what the mode does not protect. Run only environments that you trust in it.
+
+[openenv-process.sh](https://github.com/mvplab-ai/boxfork/blob/main/scripts/proof/openenv-process.sh) measures this shape.
+It runs a daemon of the mode in a container of the image of the echo environment, with the default rights of Docker.
+It starts many environments at the same time through the provider, each on a port of the range of its own sandbox.
+It kills the daemon and starts it again in the middle of their work, and the environments step again.
+Three runs on one machine, kernel 7.1.8 on arm64:
+
+| What | 8 environments, 3 episodes | 16 environments, 5 episodes | 8 environments, 2 episodes, the image as its own client |
+|---|---|---|---|
+| The start of one environment, all at the same time | 5.18 s, at most 5.20 s | 8.71 s, at most 10.61 s | 5.18 s, at most 5.22 s |
+| Steps each second, all environments together | 174.1 | 333.8 | 175.3 |
+| Steps before the restart of the daemon, and after it | 72 and 72 | 240 and 240 | 48 and 48 |
+| The environments that stepped on with their client after the restart | 8 of 8 | 16 of 16 | 8 of 8 |
+
+The start of an environment is most of all the start of its server of Python in the sandbox.
+The job "a provider of OpenEnv" of CI runs this script as well.
 
 ## The numbers of one machine
 

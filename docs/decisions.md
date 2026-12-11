@@ -1122,18 +1122,30 @@ Issue [#78](https://github.com/mvplab-ai/boxfork/issues/78) asks for an engine t
   Its programs are plain processes of the container that the daemon runs in.
 - What keeps two sandboxes apart is the Linux user, Landlock, a seccomp filter, no new privileges, and the limits of processes and of open files.
   The launcher `guest confine` applies each one between the fork and the exec, and it execs nothing when one step fails.
+- The launcher reads its spec from a pipe, and not from its command line.
+- The seccomp filter permits only the sockets that Landlock governs: Unix sockets, `NETLINK_ROUTE`, and plain TCP.
+  A sandbox with a network also gets UDP and the sockets of `ping`.
+  The filter also refuses `clone` with a flag that makes a namespace, answers `clone3` with `ENOSYS`, and refuses each call of the x32 ABI.
 - The engine answers the `Engine` interface of [internal/engine](../internal/engine).
-  So the `Manager`, the API, the CLI, the SDKs and the protocol of the helper do not change.
+  So the `Manager`, the API, the CLI, the SDKs and the protocol of the helper do not change, with the exceptions below.
   It also answers the new interface `engine.SnapshotCheck`: an engine that makes the copy itself says if a snapshot holds the files of a sandbox.
-- A sandbox has no image. The only image is `process:local`, or the `--default-image` value, and the daemon refuses another one with `unsupported`.
+- A sandbox has no image. The only image is `process:local`, and the daemon refuses another one with `unsupported`.
+  It also refuses `--default-image` with the mode.
+- The daemon refuses `cpus` and `memory_mb` in a create and in a pool, and a sandbox reports 0 for both, which means no limit.
 - Paths are real paths. The home and the working directory of a sandbox are its folder, under the data directory.
   A snapshot is a copy of that folder, and a fork and a reset copy it back.
   A volume is a folder of the machine, which a sandbox reaches at the path of the mount through a link.
+- A sandbox writes only in its folder and its writable volumes. Each sandbox, in each mode, reports `workdir`, the directory where a command starts.
+  The daemon refuses a file request that writes outside those paths, and the message names the folder.
+  `boxfork run` copies a project into `/work`, so the CLI refuses it against a daemon of this mode.
 - Each sandbox gets a range of TCP ports of its own, and `BOXFORK_PORT`, `BOXFORK_PORT_MIN` and `BOXFORK_PORT_MAX` give it.
+  A sandbox without a network connects to no TCP port at all.
 - The daemon needs root in its container, Landlock that the kernel enforces, a seccomp filter and `/proc`.
   Without one of them it refuses the mode and says what is missing.
 - The daemon refuses `--docker-host`, `--dns`, `--block-metadata require` and `--gpu-check require` with the mode.
-- The sandboxes are not children of the daemon. The daemon writes the folder, the user and the first process of each sandbox to disk.
+- Each process of a sandbox is a child of the daemon, in a session of its own.
+  So the sandboxes outlive a restart and a crash of the daemon.
+  The daemon writes the folder, the user and the first process of each sandbox to disk.
   At its next start it finds each sandbox again, and it drops one whose processes are gone.
 - The daemon measures what the Landlock of the kernel really enforces, and reports it in `boxfork info` and `GET /v1/info`.
 
@@ -1141,6 +1153,11 @@ Issue [#78](https://github.com/mvplab-ai/boxfork/issues/78) asks for an engine t
 
 - boxfork then runs where it ran on no machine before, and the mode has no code for one cloud.
 - A Linux user is a boundary that such a container keeps. The kernel refuses a read of the files, a signal and a read of the environment of another user.
+- The command line of a process is not such a boundary: each user reads it. So the spec of the launcher, with the environment of the sandbox, is never on one.
+- Landlock governs plain TCP and nothing else. A sandbox that makes a socket of UDP, SCTP or multipath TCP is not held to its ports.
+  So the filter reads the arguments of `socket`, and a range of ports then means something.
+- A rule of Landlock names a port and no address.
+  So a rule that lets a sandbox without a network connect to its own ports is a rule for those ports on each host.
 - Landlock and a seccomp filter need no privilege and no new namespace, so they work in a container with the default rights of Docker.
 - The `Engine` interface is the smallest seam for a mode of this size. Nothing above it knows that a sandbox is not a container.
 - A snapshot of this engine is a copy that the daemon makes, so the daemon knows the answer about snapshots.
@@ -1155,6 +1172,8 @@ Issue [#78](https://github.com/mvplab-ai/boxfork/issues/78) asks for an engine t
 - A user namespace for each sandbox. Not selected: such a container cannot make one, which is the reason for the mode.
 - Landlock ABI 6, which scopes abstract Unix sockets. Not selected: with that scope the daemon cannot end what a terminal session left running.
 - Limits on memory and on CPU through control groups. Not selected: the control groups of such a container are read-only.
+- The spec of the launcher in its own environment. Not selected: a pipe that the launcher closes before the exec leaves nothing of the spec in `/proc`.
+- A sandbox without a network that connects to its own ports. Not selected: that rule reaches the same ports on each other host.
 - A mode that `auto` selects where gVisor and a container fail. Not selected: a weaker boundary must be a choice of the operator.
 
 **Cost.**
@@ -1166,5 +1185,11 @@ Issue [#78](https://github.com/mvplab-ai/boxfork/issues/78) asks for an engine t
 - All sandboxes share one network, the GPUs of the machine and the list of processes, so one sandbox sees that the others exist.
 - An operator puts what a sandbox needs in the container that the daemon runs in, because a sandbox has no image of its own.
 - The engine is Linux and `amd64` or `arm64` only. A build for another system gets a stub that refuses the mode.
-- On the kernel of this build, Landlock governs no TCP port, so two sandboxes are not held to their own ranges.
+- A sandbox reads the command line of each process of the machine, also the arguments of the programs of the other sandboxes.
+- The UDP ports of a sandbox with a network are not held to a range.
+- The programs of a sandbox without a network talk to each other over Unix sockets, and not over TCP on the loopback.
+- A program in a sandbox cannot listen on port 0, because Landlock needs a rule for port 0. It takes a port of its own range.
+- Where the kernel does not govern TCP ports, two sandboxes are not held to their own ranges.
+  The daemon then refuses a sandbox without a network.
+  On the kernel of this build the daemon measures that Landlock governs them.
   [security.md](security.md#whether-the-kernel-holds-a-sandbox-to-its-own-ports) gives that measurement.

@@ -134,12 +134,142 @@ The engine starts a process in a sandbox in no other way.
 
 | Layer | What it does |
 |---|---|
-| A Linux user for each sandbox | The kernel refuses a read of the files, a signal and a read of the environment of another user. No two sandboxes have the same user, and a user goes to a later sandbox only after each process of the earlier one ended. |
-| Landlock | A sandbox writes only in its own folder and in the volumes that it mounts read-write. It reads the rest of the machine and runs the programs of the machine. |
-| A seccomp filter | The filter refuses the system calls that a sandbox does not need. These are some of them: `ptrace`, the calls that mount a filesystem, the calls that load a kernel module, the three calls of `io_uring`, the keys of the kernel, the clock and the log of the machine, and `open_by_handle_at`, which opens a file by its number. |
+| A Linux user for each sandbox | The kernel refuses a read of the files, a signal and a read of the environment of another user. The environment of a process is in `/proc/<pid>/environ`, and only the user of the process reads that file. No two sandboxes have the same user, and a user goes to a later sandbox only after each process of the earlier one ended. |
+| Landlock | A sandbox writes only in its own folder and in the volumes that it mounts read-write. It reads the rest of the machine and runs the programs of the machine. Where the kernel governs ports, a sandbox listens only on the TCP ports of its own range, and a sandbox without a network connects to no TCP port. |
+| A seccomp filter | The filter refuses the system calls that a sandbox does not need. It also reads the arguments of `socket`, `socketpair` and `clone`, so a sandbox makes only the sockets that Landlock governs and no namespace. [The seccomp filter](#the-seccomp-filter) gives each rule. |
 | No new privileges | A program with the set-user-id bit gives no more rights. |
 | A limit of processes | `--pids-limit` is the number of processes that the user of one sandbox can have at one time. The default is 4096. |
 | A limit of open files | One process of a sandbox has a maximum of 8192 open files. |
+
+### What another sandbox reads of a process
+
+The daemon gives the launcher its confinement spec on a pipe, descriptor 3, and not on its command line.
+The launcher reads the spec and closes the pipe before it execs the program.
+So no part of the spec is on a command line: not the environment, the user, the folder, the ports or the volumes.
+The command line of a launcher is only `/.boxfork/guest confine -- <program> <arguments>`.
+
+The command line of a process is not hidden.
+Each sandbox reads the command line of each process of the machine, also the programs of the other sandboxes and their arguments.
+This is a limit of the mode.
+Do not put a secret in the arguments of a command. Give it in the environment of the sandbox or of the command.
+
+Section 12 of [scripts/proof/process.sh](../scripts/proof/process.sh) measures this.
+A watcher in one sandbox reads each command line and each environment that it can, again and again.
+The script then makes a second sandbox with a secret in its environment.
+In that sandbox it runs 40 commands, a session with a terminal, a session without one, and a port bridge.
+The watcher sees the command lines of the launchers, and the secret is on none of them.
+
+### The seccomp filter
+
+The filter is in [internal/guest/confine_filter.go](../internal/guest/confine_filter.go), and the numbers of the calls are in [internal/guest/confine_calls.go](../internal/guest/confine_calls.go).
+For most calls the filter is a list of refusals, and not a list of what is permitted.
+The reason is that a sandbox runs your own programs: a compiler, a package manager, the runtime of a language.
+Nobody can keep a list of the calls that those programs make.
+
+The filter refuses these calls with `EPERM`:
+
+- `ptrace`, `process_vm_readv` and `process_vm_writev`, which read or write another process.
+- `mount`, `umount2`, `pivot_root`, `chroot`, `unshare`, `setns`, and the newer calls that mount a filesystem.
+- The calls that load a kernel module or start another kernel, and `bpf` and `perf_event_open`.
+- The keys of the kernel: `add_key`, `keyctl` and `request_key`.
+- The calls for the swap, the clock, the accounting, the log and the restart of the machine.
+- `name_to_handle_at` and `open_by_handle_at`, which open a file by its number and not by its path.
+- `userfaultfd`, and the three calls of `io_uring`.
+- On amd64 only: `iopl`, `ioperm` and `modify_ldt`.
+
+The filter reads the arguments of these calls:
+
+| Call | Answer of the filter |
+|---|---|
+| `socket`, `socketpair` | It permits only the sockets of the table in [The sockets that a sandbox can make](#the-sockets-that-a-sandbox-can-make). |
+| `clone` | `EPERM` when the flags hold a `CLONE_NEW*` flag, which makes a namespace. A plain fork, a thread and `posix_spawn` go through. |
+| `clone3` | `ENOSYS`, the answer for a call that the kernel does not have. The flags of `clone3` are behind a pointer, and a filter cannot read them. |
+| `sendto`, `sendmsg`, `sendmmsg` | In a sandbox without a network: `EOPNOTSUPP` when the flags hold `MSG_FASTOPEN`. See [A sandbox without a network](#a-sandbox-without-a-network). |
+
+#### The sockets that a sandbox can make
+
+Landlock governs TCP and nothing else.
+Its port rules do not govern UDP, SCTP or multipath TCP.
+Multipath TCP is a protocol of its own in the family and the type of TCP.
+A sandbox that makes such a socket is not held to its range of ports, and a sandbox without a network then reaches the network.
+So the filter permits only these sockets:
+
+| Family | Type | Protocol | Every sandbox | A sandbox with a network |
+|---|---|---|---|---|
+| `AF_UNIX` | Each type | 0 | Permitted | Permitted |
+| `AF_NETLINK` | Each type | 0, which is `NETLINK_ROUTE` | Permitted | Permitted |
+| `AF_INET`, `AF_INET6` | `SOCK_STREAM` | 0 or `IPPROTO_TCP` | Permitted | Permitted |
+| `AF_INET`, `AF_INET6` | `SOCK_DGRAM` | 0, `IPPROTO_UDP`, and `IPPROTO_ICMP` or `IPPROTO_ICMPV6` for `ping` | Refused | Permitted |
+| Each other socket | | | Refused | Refused |
+
+`socketpair` makes only a pair of `AF_UNIX` sockets.
+Neither amd64 nor arm64 has the call `socketcall`, so a program has no second way to make a socket.
+
+The filter ignores the flags `SOCK_NONBLOCK` and `SOCK_CLOEXEC` in the type of a socket.
+Each other flag in the type makes a type that the filter does not permit.
+A refusal gives the answer that the kernel gives for a socket that it does not have:
+
+- A family that the filter does not permit: `EAFNOSUPPORT`.
+- A type that the filter does not permit: `ESOCKTNOSUPPORT`.
+- A protocol that the filter does not permit: `EPROTONOSUPPORT`.
+
+These answers matter for a program that tries a second kind of socket after a refusal.
+`net.Listen` of Go asks for multipath TCP first, and it uses plain TCP after the answer `EPROTONOSUPPORT`.
+
+So the filter refuses multipath TCP, SCTP, UDP-Lite, raw sockets, `AF_PACKET`, `AF_ALG`, `AF_VSOCK` and `AF_SMC`.
+It also refuses the netlink protocol `sock_diag`, which lists the sockets of all sandboxes.
+Section 6 of process.sh measures the refusal of multipath TCP, SCTP, `AF_PACKET`, `AF_ALG` and `sock_diag`.
+It also measures that a `NETLINK_ROUTE` socket and a pair of `AF_UNIX` sockets are made, and that a pair of `AF_INET` sockets is refused.
+
+#### `clone` and the namespaces
+
+A process in a namespace of its own has capabilities in that namespace.
+So the filter refuses `unshare` and `setns`, and it refuses `clone` when the flags make a namespace.
+It answers `clone3` with `ENOSYS`, and the C library then uses `clone`.
+
+A fork, a thread and `posix_spawn` work under the filter.
+Section 5 of process.sh measures this for glibc and for Go: a fork, a thread, a program through `subprocess` and a program through `posix_spawn`.
+A run by hand in the image `python:3.12-alpine` showed the same with musl.
+
+A container with the default rights of Docker has the seccomp profile of Docker.
+That profile refuses the namespace flags of `clone`, and `clone3`, before the filter does.
+There the filter is the second layer, and a run in such a container cannot show what the filter alone refuses.
+`TestTheFilterOfEachInstructionSetAnswersEveryCallAsItShould` in [internal/guest/confine_filter_test.go](../internal/guest/confine_filter_test.go) runs the program of the filter itself, for amd64 and for arm64.
+
+#### Programs of another instruction set
+
+A program of another instruction set makes its calls with other numbers.
+So the filter refuses each call of such a program, and such a program does not run in a sandbox:
+
+- On amd64, a 32-bit program for i386 does not run.
+- On amd64, the calls of a program of the x32 ABI are refused as well.
+  The kernel names an x32 call to the filter as an amd64 call, with the bit `0x40000000` in its number.
+  The filter refuses each call with that bit.
+- On arm64, a 32-bit program for AArch32 does not run.
+
+### Where a sandbox writes files
+
+A sandbox writes only in its own folder and in the volumes that it mounts read-write.
+This holds for its programs, and it holds for a file that a client puts in the sandbox.
+The sandbox reports the folder as `workdir`, and `boxfork ls` shows it in the column `WORKDIR`.
+A command that names no directory starts there.
+
+The folder changes at a reset and at a wake from a suspension, because the daemon then makes the sandbox again from a copy.
+Read `workdir` again after each of them.
+
+The daemon refuses a file request that writes outside those paths: a write, a new directory, a remove or a rename.
+The answer is 403 with the code `permission_denied`, and the message names the folder and the writable volumes.
+A read of a file outside the folder works where the user of the sandbox can read the file.
+
+`boxfork run` does not work against a daemon in this mode.
+It copies a project into `/work` of a sandbox that it makes from an image.
+In this mode a sandbox has no image, and it writes only in its folder.
+The command reads `GET /v1/info` first, and it refuses the run before it makes anything.
+Do these steps instead: `boxfork create`, `boxfork cp` into the folder that `WORKDIR` names, then `boxfork exec` or `boxfork shell`.
+
+Sections 1 and 2 of [scripts/proof/process.sh](../scripts/proof/process.sh) measure this.
+The `workdir` of a sandbox is the directory in which its commands start.
+A copy to `/tmp` is refused with the folder in the message, a copy into the folder works, and `boxfork run` is refused.
 
 ### A snapshot and a volume in this mode
 
@@ -147,6 +277,17 @@ A snapshot of this mode is a copy of the folder of the sandbox.
 A sandbox writes only in that folder, so the copy holds each change that the sandbox made, and nothing else.
 With a container, a sandbox writes in each place of its filesystem that it owns.
 The snapshot of such a container must catch all of it.
+
+The copy keeps the content of each file and each directory, but not each property of them.
+`copyTree` in [internal/engine/process/sys_linux.go](../internal/engine/process/sys_linux.go) makes it:
+
+- The permission bits go through the umask of the daemon, so the copy does not always have the same bits.
+- The set-user-id bit, the set-group-id bit and the sticky bit are not in the copy.
+- A sparse file gets its full size in the copy.
+- Two hard links to one file become two separate files.
+- A socket, a named pipe and a device file are not in the copy.
+- A symbolic link is copied as a link. The copy does not follow it.
+- Each file of the copy belongs to the user of the sandbox that gets the copy.
 
 A writable volume is not in a snapshot.
 A volume is a folder of the machine that outlives the sandbox, and other sandboxes mount the same folder.
@@ -183,42 +324,140 @@ Each item here is a gap of this mode. Read each one before you select the mode.
 
 - **The kernel of the machine.** Each sandbox calls that kernel directly. A defect in it is a way out of the sandbox, as it is with `--isolation container`.
 - **No limit on memory and no limit on CPU.** The control groups of a container that you rent are read-only, so the daemon sets no limit. One sandbox can take the memory of all the others.
-- **One network for all sandboxes.** The sandboxes are on the network of the container that the daemon runs in. A sandbox can reach a port of another sandbox.
+  The daemon refuses a request for `cpus` or `memory_mb` with 400 `invalid_request`, and a sandbox reports 0 for both, which means no limit.
+- **Resources that all sandboxes share.** One sandbox can use up each of these for all the others:
+  - The table of processes. `--pids-limit` holds each sandbox, but nothing holds all sandboxes together. Many sandboxes add up against `pid_max` of the machine, and then no process starts.
+  - The table of open files. One process of a sandbox has a maximum of 8192 open files, but nothing limits the open files of all processes together.
+  - The disk. Nothing limits the size of the folder of a sandbox or of a volume, so one sandbox can fill the disk of the data directory.
+  - The inodes. A sandbox can make small files until the filesystem has no inode left, while the disk still has space.
+- **One network for all sandboxes.** The sandboxes are on the network of the container that the daemon runs in.
+  A sandbox with a network connects to each TCP port that the container reaches, also to a port of another sandbox.
+- **UDP ports.** Landlock governs TCP and not UDP. A sandbox with a network takes each free UDP port, also a port in the range of another sandbox.
+  Section 6 of process.sh measures this.
+- **The interfaces and the routes of the machine.** The filter permits a netlink socket of `NETLINK_ROUTE`, because the C library reads the names and the addresses of the interfaces over it.
+  So a sandbox reads the interfaces, the addresses and the routes of the machine.
+  A change to them needs `CAP_NET_ADMIN`, which a sandbox does not have.
 - **The metadata service of the cloud.** The daemon cannot keep the sandboxes from it, because a rule for their traffic is a rule for its own traffic.
   Keep the container itself away from that service, and start the daemon with `--block-metadata off`.
 - **The GPUs.** Each sandbox sees each GPU of the machine. A variable tells a sandbox which GPUs to use, and nothing holds it to them.
 - **The list of processes.** A sandbox reads the processes of the other sandboxes in `/proc`, with their command lines.
+  [What another sandbox reads of a process](#what-another-sandbox-reads-of-a-process) gives what is not on a command line.
+- **Reads between sandboxes have two walls, and the second has a cost.** [Two walls for reads](#two-walls-for-reads) gives both.
 - **The list of users.** A sandbox reads the list of users of the machine, so it sees that the other sandboxes exist.
 - **Abstract Unix sockets.** The mode does not scope them, so such a socket is a channel from one sandbox to another.
   Landlock ABI 6 can scope them. The daemon does not ask for that scope, because the daemon then cannot end what a terminal session left running.
 - **Shared memory of the machine.** `/dev/shm` is one directory for the whole machine, and no sandbox writes there.
   A sandbox that shares memory between its own programs does it in its own folder.
 - **The `/tmp` of the machine.** Nothing writes there. Each sandbox gets a directory of its own for temporary files, and `TMPDIR` in the sandbox names it.
-- **A program of another instruction set.** The seccomp filter refuses each such program as a whole, so a 32-bit program does not run in a sandbox.
-- **A debugger.** The filter refuses `ptrace`, so a debugger does not run in a sandbox either.
+- **A program of another instruction set.** The seccomp filter refuses each call of such a program.
+  So a 32-bit program for i386 or for AArch32 does not run in a sandbox.
+  On amd64, each call of a program of the x32 ABI is refused as well.
+- **A debugger.** The filter refuses `ptrace`, `process_vm_readv` and `process_vm_writev`, so a debugger cannot attach to a process.
+  A program can still read and write the memory of a process of its own sandbox through `/proc/<pid>/mem`.
+  The kernel can permit it, because the two processes have the same user.
+  It cannot do that to a process of another sandbox.
 
 The gaps of [What is not protected](#what-is-not-protected) hold for this mode as well.
 
+### Two walls for reads
+
+The Linux user is the first wall: the folder of each sandbox has the mode 0700.
+Landlock is the second wall.
+A sandbox reads each entry of `/` but one: the entry that leads on to the folder of the engine.
+The same holds in each directory on the way to that folder.
+In the folder of the engine, a sandbox reads only its own folder and the volumes that it mounts.
+`readPaths` in [internal/engine/process/confine.go](../internal/engine/process/confine.go) makes this rule.
+
+So a folder that its owner opens to all users stays closed to another sandbox.
+A volume that a sandbox did not mount stays closed to it, also a file there that all users can read.
+Section 3 and section 11 of [scripts/proof/process.sh](../scripts/proof/process.sh) measure both.
+
+This wall has a cost:
+
+- A sandbox cannot list `/`, or a directory on the way to the folder of the engine. For the default data directory, `/var/lib` is such a directory.
+- A program does not read an entry that the machine makes in such a directory after the program started. The next program reads it.
+- The rule does not follow a link in such a directory. A link that leads to a place that no other entry gives is not readable.
+- A second path to the folder of the engine, such as a bind mount, goes around this wall. There the user still holds.
+
 ### Whether the kernel holds a sandbox to its own ports
 
-Each sandbox gets a range of TCP ports of its own, and Landlock is what holds a sandbox to that range.
+Each sandbox gets a range of 32 TCP ports of its own, and Landlock is what holds a sandbox to that range.
+The seccomp filter holds a sandbox to the sockets that Landlock governs, which are the sockets of plain TCP.
 A kernel can report a Landlock ABI, take the rules of a range without a word, and then hold nothing to them.
 So the daemon measures this at its start and reports the answer as it is: the fields `kernel.landlock_abi`, `kernel.ports` and `kernel.ports_why` of `boxfork info` and `GET /v1/info`.
-`Enforces` in [internal/guest/confine_linux.go](../internal/guest/confine_linux.go) does the measurement on a thread that it gives up again.
 
-On the machine of this build, kernel 7.1.8 with Landlock ABI 9, the kernel does not govern ports.
-A plain `bind` call on a socket of a restricted thread is refused there.
-A listener that the Go library makes on the same port is not refused.
-A program in a sandbox uses whichever of the two it likes, so the daemon reports that this kernel governs no port.
+`Enforces` in [internal/guest/confine_linux.go](../internal/guest/confine_linux.go) does the measurement on one thread of the daemon, and it gives up that thread after.
+It holds the thread to a Landlock ruleset that the code of a sandbox makes, with no path and no port permitted.
+It also holds the thread to the seccomp filter of a sandbox with a network.
+On that thread it tries four things on a port that no rule permits:
+
+1. A `bind` call.
+2. A listener of the Go library.
+3. A `connect` call.
+4. A connection of the Go library.
+
+`kernel.ports` is `true` only when the kernel refuses all four, because a program in a sandbox uses whichever of them it likes.
+
+The filter is a part of the measurement because of multipath TCP.
+Landlock does not govern a socket of multipath TCP, and `net.Listen` of Go asks for one first.
+Without the filter, a Go listener got through where a plain `bind` was refused, and the daemon reported that the kernel governs no port.
+The filter refuses multipath TCP with `EPROTONOSUPPORT`, so Go uses plain TCP, which Landlock governs.
+
+On the machine of this build, kernel 7.1.8 with Landlock ABI 9, the daemon measures that the kernel governs ports, and `kernel.ports` is `true`.
+Section 6 of [scripts/proof/process.sh](../scripts/proof/process.sh) holds that report to the kernel in both directions.
+With `true`, the kernel must refuse one sandbox a Go listener and a `bind` call on a port of the range of another sandbox.
+With `false`, the daemon must give the reason, and the kernel must let that listener through.
+A kernel with a Landlock ABI below 4 gets `false`, and `kernel.ports_why` says that Landlock governs TCP ports from ABI 4.
+
+Where the kernel governs ports, these things hold:
+
+- A sandbox listens only on the ports of its own range. A `bind` call and a Go listener on another port are refused. Section 6 of process.sh measures this.
+- A sandbox cannot listen on port 0, which asks the kernel for a free port.
+  Landlock refuses that `bind`, because no rule names port 0.
+  A program in a sandbox takes a port of its own range: `BOXFORK_PORT_MIN` and `BOXFORK_PORT_MAX` give the range.
+- A sandbox with a network connects to each TCP port, as [What this mode does not protect](#what-this-mode-does-not-protect) says.
+  Its UDP ports are not held to a range.
+- The daemon makes a sandbox with its network off. [A sandbox without a network](#a-sandbox-without-a-network) gives what holds for it.
 
 Where the kernel does not govern ports, these three things hold:
 
 - A sandbox can listen on a port of the range of another sandbox.
 - The daemon refuses a sandbox with its network off, and says why.
-  What keeps the network from such a sandbox is Landlock, which refuses every TCP port but the sandbox's own.
+  What keeps the network from such a sandbox is Landlock, which refuses each TCP connection and each port but the sandbox's own.
 - The port bridge stays inside the range. The daemon itself refuses a bridge to a port outside it.
 
 A kernel that governs ports needs Landlock ABI 4 and real enforcement of it.
+
+### A sandbox without a network
+
+The daemon makes a sandbox with its network off only on a kernel that governs ports.
+These things hold for such a sandbox:
+
+- It connects to no TCP port at all, also not to a port of its own range.
+  A rule of Landlock names a port and no address.
+  So a rule for the ports of the sandbox is a rule for those ports on each host.
+  A network that is off must be off.
+- It makes no UDP socket and no socket for `ping`. The filter answers `ESOCKTNOSUPPORT`.
+- A send with the flag `MSG_FASTOPEN` is refused with `EOPNOTSUPP`.
+  TCP Fast Open connects a socket and sends data in one call, without a `connect` call, and Landlock holds a connection at the `connect` call.
+  On kernel 7.1.8, Landlock refused a `connect` call to a port, and a send with that flag to the same port got through.
+  A kernel without TCP Fast Open gives the same answer, so a program then uses a `connect` call, which Landlock refuses.
+- It listens only on the ports of its own range, and the port bridge reaches it there.
+- Its programs talk to each other over Unix sockets in its own folder.
+
+Section 7b of [scripts/proof/process.sh](../scripts/proof/process.sh) measures each of these.
+A `connect` call to the port of the daemon, to the server of another sandbox and to its own server is refused.
+A connection of the Go library and a send with TCP Fast Open to the port of the daemon are refused as well.
+A program of the container that is in no sandbox connects to the port of the daemon at the same time.
+
+### The port bridge in this mode
+
+A port bridge runs under a rule of its own, and not under the rule of its sandbox.
+The bridge connects only to the ports of the range of its sandbox, it listens on no port, and it has no datagram socket.
+The daemon also refuses a bridge to a port outside the range before it starts one.
+The answer is 400 `invalid_request`, and the message names the range.
+The check of the daemon holds on each kernel, and the rule of the bridge holds where the kernel governs ports.
+`confineBridge` in [internal/engine/process/confine.go](../internal/engine/process/confine.go) makes the rule.
 
 ## Boundary 2: a client and the daemon
 
@@ -692,10 +931,15 @@ This list is as important as the lists above: each item is a gap that boxfork do
 
 ## Not proven
 
-- The process isolation mode ran on one machine: a container with the default rights of Docker, on kernel 7.1.8 with Landlock ABI 9.
-  On that kernel, Landlock governs no TCP port; [Whether the kernel holds a sandbox to its own ports](#whether-the-kernel-holds-a-sandbox-to-its-own-ports) gives the measurement.
+- The process isolation mode ran on one machine by hand: a container with the default rights of Docker, on kernel 7.1.8 with Landlock ABI 9.
+  On that kernel the daemon measures that Landlock governs TCP ports; [Whether the kernel holds a sandbox to its own ports](#whether-the-kernel-holds-a-sandbox-to-its-own-ports) gives the measurement.
   A container of a cloud, an unprivileged pod of Kubernetes and a runner of a build service are not proven.
-- Nobody attacked a sandbox of the process isolation mode from inside it.
+- In the process isolation mode, no program of the x32 ABI ran, and no program for i386 or AArch32 ran.
+  The refusal of their calls comes from the code and from a test that runs the program of the filter for amd64 and for arm64.
+- In a container with the default rights of Docker, the profile of Docker refuses the namespace flags of `clone` and `clone3` first.
+  So no run showed the refusal of the filter of this mode alone. The same test of the filter shows it.
+- musl ran under the filter only by hand, in the image `python:3.12-alpine`.
+- Only the project itself attacked a sandbox of the process isolation mode from inside it. Nobody from outside the project did.
 - Nobody did a security review from outside the project.
 - Nobody did the update of gVisor in [Keep gVisor current](#keep-gvisor-current) on a host with sandboxes that run. The steps come from how the installer and the engine work.
 - Nobody measured for this page what rights the processes of gVisor have on the host. Issue [#112](https://github.com/mvplab-ai/boxfork/issues/112) is the item for that measurement and for a second layer.

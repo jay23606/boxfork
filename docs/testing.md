@@ -512,14 +512,26 @@ The program writes one line for each fact and always ends with status 0, so each
 
 These are the facts that the script shows:
 
-- Two sandboxes each run commands.
+- Two sandboxes each run commands. A sandbox reports no limit of CPUs or of memory, and a request for one is refused.
+- Each sandbox reports its folder as its `workdir`.
 - One sandbox cannot read, list or write the folder of the other.
 - One sandbox cannot send a signal to the other, and it cannot read the environment of the other.
-- A write outside the folder of a sandbox is refused.
+- A write outside the folder of a sandbox is refused. A copy to `/tmp` is refused with the folder in the message, and `boxfork run` is refused.
+- The seccomp filter refuses `ptrace` and `io_uring`. A fork, a thread, `subprocess` and `posix_spawn` work, and `clone3` gets `ENOSYS`.
+- The filter refuses the sockets of multipath TCP, SCTP, `AF_PACKET`, `AF_ALG` and `sock_diag`, each with the answer of the kernel.
+- The report of the daemon about the ports is honest in both directions.
+- A port bridge reaches a port of the range of the sandbox, and no other port.
+- A sandbox without a network is made where the kernel governs ports. It connects to no TCP port and makes no UDP socket.
 - The limit of processes of a sandbox holds.
 - A snapshot, a fork and a reset work.
-- A port bridge to a port of a sandbox works.
 - A sandbox is still there after a kill of the daemon and a new start of it, and it runs a command again.
+- Two sandboxes that share a volume cannot delete, rename, replace or write over the files of each other.
+- No sandbox reads the environment of another from a command line.
+- A folder that its owner opened to all users, and a volume that a sandbox did not mount, stay closed to another sandbox.
+- The daemon is killed while a command runs, during a create, during a snapshot, and two times one after the other.
+  After each kill, each sandbox answers, and no folder, user or range of ports is left over or given two times.
+
+[security.md](security.md#the-process-isolation-mode) gives each of these facts in full, with the section of the script that measures it.
 
 ### When you write a proof script
 
@@ -594,8 +606,14 @@ It pulls the image of an environment and the `openenv` package from the internet
 The job also does not run for a release.
 It runs eight environments at the same time, and not the 64 of the issue for large numbers, because a runner has two cores.
 
-The job `the process isolation mode` runs [scripts/proof/process.sh](../scripts/proof/process.sh) inside a container.
-It builds the daemon and the probe `confined` on the runner, so that container needs no Go and no checkout of its own.
+The job `the process isolation mode` first runs the Go tests of the mode as root, and then [scripts/proof/process.sh](../scripts/proof/process.sh) inside a container.
+The Go tests are the tests of `internal/engine/process` and of `internal/guest` that run only on Linux.
+They run in a container with the default rights of Docker, as root, with `BOXFORK_REQUIRE_KERNEL=1`.
+With that variable, a test that has no root or no Landlock fails, and it does not skip.
+The job runs them two times: one time without the race detector, and one time with it.
+
+For the proof, the job builds the daemon and the probe `confined` on the runner.
+So the container of the proof needs no Go and no checkout of its own.
 The container comes from the image `python:3.12-slim`, with `--init` and with the default rights of Docker: no `--privileged` and no `--cap-add`.
 One step before the proof prints the capabilities of such a container, which is the evidence that it has the default rights and no more.
 The image has `python3`, because a sandbox of that mode uses the programs of its container, and the proof serves a port from a sandbox.
@@ -717,7 +735,7 @@ It also makes sure that five pages of the site answer with 200.
 | Kubernetes | `k8s-phase1.sh`: the chart, Sandbox objects under gVisor, the SDK through the API service, and the network policies. `k8s-phase2.sh`: snapshots, forks and pools across nodes, the registry, and suspensions. `make test-operator`: the operator against fake clients. |
 | Clusters | `control-phase3.sh`: two daemons join one control service, and the SDK places, runs, forks and kills through it. `make test-control`. |
 | Drains | `k8s-phase4.sh`: a cordon, the budget of each sandbox, and `kubectl drain` of a node with four sandboxes. Each sandbox moves to the other worker with its files, and a client that writes during the move loses no write that it saw end. |
-| The process isolation mode | `process.sh`, in a container with the default rights of Docker: two sandboxes that keep their files, their signals and their environment apart, a write outside the folder, the limit of processes, a snapshot, a fork, a reset, a port bridge, and a sandbox that outlives a kill of the daemon. `make test-go`: the tests of `internal/engine/process` and of the launcher in `internal/guest`. |
+| The process isolation mode | `process.sh`, in a container with the default rights of Docker: two sandboxes that keep their files, their signals and their environment apart, a write outside the folder, the seccomp filter and the sockets it refuses, the ports, a sandbox without a network, the limit of processes, a snapshot, a fork, a reset, a port bridge, a shared volume, and a sandbox that outlives a kill of the daemon. The Linux tests of `internal/engine/process` and `internal/guest` run as root in the job `the process isolation mode`, with `BOXFORK_REQUIRE_KERNEL=1`, without and with the race detector. `make test-go` on the runner of `fast` is not root, so it runs most of those tests only as skips. |
 
 ## The rule for a change
 
@@ -743,5 +761,8 @@ In the pull request, say what you ran and on which machine. Say what you did not
 - Nobody ran the installer on a system without `apt`. Nobody ran the tools with a live model.
 - CI has no GPU. The proof scripts for GPUs run only by hand.
 - The process isolation mode ran in a container with the default rights of Docker, and on no machine of a cloud that rents containers.
-  On the kernel of that run, Landlock governs no TCP port. [security.md](security.md#whether-the-kernel-holds-a-sandbox-to-its-own-ports) gives that measurement.
+  On the kernel of that run, kernel 7.1.8 with Landlock ABI 9, the daemon measures that Landlock governs TCP ports.
+  [security.md](security.md#whether-the-kernel-holds-a-sandbox-to-its-own-ports) gives that measurement.
+- The proof script does not kill the daemon while a command runs or while a snapshot copies files.
+  A Go test that needs root holds the second case: a sandbox that a snapshot stopped runs again after a restart. <!-- M11 -->
 - CI runs the proof scripts for Kubernetes only on kind clusters on one x86_64 runner, with Docker. Nobody ran them on a cloud cluster.

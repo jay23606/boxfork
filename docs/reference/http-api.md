@@ -193,7 +193,7 @@ This route describes the daemon. Status: 200.
 | `gpus` | integer | The number of GPUs on the host. |
 | `sandboxes` | integer | The number of sandboxes that the list shows. |
 | `name_servers` | array of strings | The name servers that a new sandbox gets where the engine names none that the sandbox can reach. The field is absent where each sandbox keeps the name servers of the engine. |
-| `name_servers_from` | string | Where those name servers come from: `--dns`, the path of a resolver file of the machine, `the container engine`, or `none`. A daemon of a build before this field does not give it. |
+| `name_servers_from` | string | Where those name servers come from: `--dns`, the path of a resolver file of the machine, `the container engine`, `the container the daemon runs in`, or `none`. The isolation `process` gives `the container the daemon runs in`. A daemon of a build before this field does not give it. |
 
 The object `kernel` has these fields:
 
@@ -201,8 +201,8 @@ The object `kernel` has these fields:
 |---|---|---|
 | `release` | string | The release of the kernel, for example `7.1.8`. |
 | `landlock_abi` | integer | How much Landlock the kernel has: files from 1, a move of a file between directories from 2, a shorter file from 3, TCP ports from 4, an ioctl on a device from 5. |
-| `ports` | boolean | `true` if the kernel holds each sandbox to its own range of TCP ports. The daemon measures this at its start and does not read it off the ABI. Where it is `false`, a sandbox can listen on a port of the range of another sandbox, and only the port bridge stays in the range. |
-| `ports_why` | string | What stood in the way of that measurement. The field is absent where nothing did. |
+| `ports` | boolean | `true` if the kernel holds each sandbox to its own range of TCP ports. The daemon measures this at its start, under the Landlock rules and the seccomp filter of a sandbox, and does not read it off the ABI. Where it is `false`, a sandbox can listen on a port of the range of another sandbox, only the port bridge stays in the range, and the daemon refuses a sandbox with `network: false`. |
+| `ports_why` | string | What stood in the way of that measurement, for example a Landlock ABI below 4. The field is absent where nothing did. |
 
 ```sh
 curl -H "Authorization: Bearer $BOXFORK_API_KEY" http://127.0.0.1:7070/v1/info
@@ -237,10 +237,12 @@ With the isolation `process`, the answer has the object `kernel`, and `engine_ve
   "engine_version": "7.1.8",
   "gpus": 0,
   "sandboxes": 2,
-  "kernel": {"release": "7.1.8", "landlock_abi": 9, "ports": false, "ports_why": "the bind call was refused for a port no rule allowed, and a listener of the Go library on the same port was not"},
-  "name_servers_from": "the container engine"
+  "kernel": {"release": "7.1.8", "landlock_abi": 9, "ports": true},
+  "name_servers_from": "the container the daemon runs in"
 }
 ```
+
+On a kernel with a Landlock ABI below 4, the object is `{"release": "...", "landlock_abi": 3, "ports": false, "ports_why": "this kernel's Landlock ABI is 3, and Landlock governs TCP ports from ABI 4"}`.
 
 ## Sandboxes
 
@@ -254,8 +256,8 @@ Many routes answer with a sandbox object.
 | `image` | string | The image of the sandbox. For a sandbox from a snapshot, this is the image of the original sandbox. |
 | `state` | string | `running`, `paused` or `suspended`. |
 | `isolation` | string | `gvisor`, `container` or `process`. |
-| `cpus` | number | The CPU limit, in cores. |
-| `memory_mb` | integer | The memory limit, in MiB. |
+| `cpus` | number | The CPU limit, in cores. 0 means no limit, which is the value of each sandbox of the isolation `process`. |
+| `memory_mb` | integer | The memory limit, in MiB. 0 means no limit, which is the value of each sandbox of the isolation `process`. |
 | `gpus` | array | The GPUs of the sandbox. Each item has `index`, `uuid`, `name` and `memory_mb`. Absent when the sandbox has no GPU. |
 | `network` | boolean | `true` if the sandbox has networking. |
 | `metadata` | object | The metadata that the client gave. Absent when empty. |
@@ -266,6 +268,7 @@ Many routes answer with a sandbox object.
 | `volumes` | array | The mounted volumes: those of the request and the default volumes of the daemon. Each item has `name`, `path` and, if read-only, `read_only`. Absent when empty. |
 | `snapshot` | string | The snapshot from which the daemon created the sandbox. Absent for a sandbox from an image. |
 | `expires_at` | time | The time when the daemon kills the sandbox. Absent for a sandbox without a timeout and for a paused sandbox. |
+| `workdir` | string | The directory where a command starts when it names none: the working directory of the image. With the isolation `process`, it is the folder of the sandbox, which changes at a reset and at a wake. Absent from a daemon of an earlier build. |
 
 ### `POST /v1/sandboxes`
 
@@ -1853,26 +1856,38 @@ Each sandbox is a folder and a Linux user of its own, and `GET /v1/info` reports
 The page [../security.md](../security.md#the-process-isolation-mode) gives what keeps two sandboxes apart there, and what the mode does not protect.
 The page [configuration.md](configuration.md#the-process-mode) gives the mode as an operator sees it.
 
-Each route works as it does in the other modes.
-This holds for commands, files, a terminal session, a port bridge, a snapshot, a fork, a reset, a pool and a volume.
+Most routes work as they do in the other modes.
+This holds for commands, a terminal session, a port bridge, a snapshot, a fork, a reset, a pool and a volume.
+A file route reads each path that the user of the sandbox can read.
+It writes only in the folder of the sandbox and in its writable volumes.
 These requests are the exceptions, and each message says why:
 
 | Request | Answer |
 |---|---|
-| `POST /v1/sandboxes` with an `image` that is not the default image of the daemon | 501 `unsupported`. A sandbox runs the programs of the container that the daemon runs in, so the only image is `process:local`, or the `--default-image` value. Put what a sandbox needs in that container. |
-| `POST /v1/sandboxes` with `network: false`, on a kernel that governs no port | 501 `unsupported`. What keeps the network from such a sandbox is Landlock, which refuses every TCP port but the sandbox's own. The field `kernel.ports` of `GET /v1/info` says if the kernel governs ports. |
+| `POST /v1/sandboxes` with an `image` that is not `process:local` | 501 `unsupported`. A sandbox runs the programs of the container that the daemon runs in, so the only image is `process:local`. Put what a sandbox needs in that container. |
+| `POST /v1/sandboxes` or `POST /v1/pools` with `cpus` or `memory_mb` | 400 `invalid_request`. The control groups of the container are read-only, so nothing holds a sandbox to a limit of either. Leave both out. A sandbox and a pool report 0 for both, which means no limit. |
+| `POST /v1/sandboxes` when the daemon has no user or no range of ports left | 429 `limit_reached`. The window of ports from 20000 to 60000, in ranges of 32, holds a maximum of 1250 sandboxes at one time. [configuration.md](configuration.md#values-without-a-flag) gives the window of users. |
+| `POST /v1/sandboxes` with `network: false`, on a kernel that governs no port | 501 `unsupported`. What keeps the network from such a sandbox is Landlock, which refuses each TCP connection and each port but the sandbox's own. The field `kernel.ports` of `GET /v1/info` says if the kernel governs ports. |
 | `POST /v1/sandboxes` with a volume at a path that another volume has on the machine | 501 `unsupported`. A volume is a folder of the machine, reached at the path of the mount through a link. |
+| A file route that writes, makes a directory, removes or renames outside the folder of the sandbox and its writable volumes | 403 `permission_denied`. The message names the folder and the writable volumes. The field `workdir` of the sandbox names the folder. |
 | `POST /v1/sandboxes/{id}/shell` with a `cwd` that is not the folder of the sandbox | 501 `unsupported`. The working directory of a sandbox is its folder. |
-| `POST /v1/sandboxes/{id}/ports/{port}` for a port outside the range of the sandbox | An error whose message names the range of the sandbox. Each sandbox has a range of its own, and the variables `BOXFORK_PORT`, `BOXFORK_PORT_MIN` and `BOXFORK_PORT_MAX` in the sandbox give it. |
+| `POST /v1/sandboxes/{id}/ports/{port}` for a port outside the range of the sandbox | 400 `invalid_request`. The message names the range of the sandbox. Each sandbox has a range of its own, and the variables `BOXFORK_PORT`, `BOXFORK_PORT_MIN` and `BOXFORK_PORT_MAX` in the sandbox give it. |
+
+`boxfork run` of the CLI reads `GET /v1/info` first, and it refuses a daemon of this mode before it makes a sandbox.
+A run copies a project into `/work`, and a sandbox of this mode writes only in its folder.
+[cli.md](cli.md#boxfork-run) gives the steps to use instead.
 
 While the daemon saves the files of a sandbox for a snapshot, a fork or a reset, that sandbox takes no command.
 The processes of the sandbox are stopped for that moment, and a command starts a process that the copy does not catch.
-The daemon refuses the command, and the message says that the sandbox is paused.
+The daemon refuses the command, and the message says that the sandbox `takes no command while its files are being saved`.
+A pause and a resume of the sandbox in that moment are refused as well.
+
+A reset ends each process of the sandbox. A command that the reset ended gets the exit status 137, which is 128 and the number of `SIGKILL`.
 
 Two fields of `GET /v1/info` read differently in this mode:
 
 - `engine` is `process` and `engine_version` is the release of the kernel. There is no container engine.
-- `name_servers_from` is `the container engine`, and `name_servers` is absent.
+- `name_servers_from` is `the container the daemon runs in`, and `name_servers` is absent.
   Each sandbox reads the resolver file of the container that the daemon runs in.
   `--dns` is refused in this mode, because that file is one file for all the sandboxes.
 
