@@ -1,6 +1,6 @@
 ---
 title: "Deploy: choose a setup"
-description: Run boxfork on one Linux machine, on AWS or Google Cloud, on Kubernetes with k3s, or as many clusters behind one address.
+description: Run boxfork on one Linux machine, on AWS or Google Cloud, on Kubernetes with k3s, as many clusters behind one address, or in a container that you rent.
 ---
 
 <p class="bf-lede">Start with one machine. Move to more machines only when you need them. The SDKs, the CLI and the MCP server work the same way with each setup.</p>
@@ -15,6 +15,7 @@ description: Run boxfork on one Linux machine, on AWS or Google Cloud, on Kubern
 | Kubernetes with k3s | You have a few Linux machines and no Kubernetes | [k3s](/k3s/) | Ran on 3 Google Cloud VMs, 46 checks passed |
 | A Kubernetes cluster that you have | You run Kubernetes already | [Install on Kubernetes](/install/#on-kubernetes) | Ran on kind clusters only |
 | Many machines or clusters | You want one address for all of them | [Many hosts behind one address](/clusters/) | Ran on one computer only |
+| A container that you rent | A cloud rents you a container and not a machine, and you run only your own code | [In a container that you rent](/install/#in-a-container-that-you-rent) | Ran in a container with the default rights of Docker on one arm64 machine. No container of a cloud yet. |
 
 ## One machine
 
@@ -48,8 +49,14 @@ GPUs on Kubernetes are not proven. For GPU sandboxes, use one machine.
 `boxfork-control` puts many daemons and Kubernetes clusters behind one address, and a label such as `region=eu` chooses where a sandbox runs.
 See [Many hosts behind one address](/clusters/).
 
+## A container that you rent
+
+Clouds that rent only containers, such as Runpod Pods, cannot run gVisor, because such a container cannot make namespaces ([#78](https://github.com/mvplab-ai/boxfork/issues/78)).
+There the daemon runs with `--isolation process`. A sandbox is then a folder and a Linux user of its own, and not a container.
+The kernel of the machine is open to each sandbox, so run only your own code in that mode.
+[In a container that you rent](/install/#in-a-container-that-you-rent) gives the steps, and [Security](/security/#the-process-isolation-mode) gives what the mode does not protect.
+
 ## What cannot host it
 
-boxfork needs a Linux machine where gVisor can make namespaces: a virtual machine or bare metal.
-Clouds that rent only containers, such as Runpod Pods, cannot run gVisor ([#78](https://github.com/mvplab-ai/boxfork/issues/78)).
+For code from an unknown source, boxfork needs a Linux machine where gVisor can make namespaces: a virtual machine or bare metal.
 The [install guide](/install/#what-cannot-host-it) gives the details.

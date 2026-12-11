@@ -18,6 +18,25 @@ These changes are on the branch `main`. No release has them yet.
 - [AGENTS.md](AGENTS.md) gives the bar and the commands to a coding agent that changes this repository.
 - The error tables of the HTTP API and of the tools say which errors are safe to send again, and what to do.
 - [SECURITY.md](SECURITY.md) takes reports by email too, and gives an answer within 7 days. [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) gives the rules of behavior.
+- `--isolation process`, a third isolation mode for a container that you rent, where Docker and gVisor do not run ([#79](https://github.com/mvplab-ai/boxfork/issues/79), pull request [#153](https://github.com/mvplab-ai/boxfork/pull/153)).
+  A sandbox is a folder and a Linux user of its own.
+  That user, Landlock, a seccomp filter, no new privileges and a limit of processes keep two sandboxes apart.
+  It is for your own code only, and `--isolation auto` never selects it. [docs/security.md](docs/security.md#the-process-isolation-mode) gives what it does not protect.
+- `--pids-limit` of `boxfork serve`, and `--pass-env`, which gives a variable of the environment of the daemon to each sandbox of the process mode.
+- Each sandbox reports `workdir`, the directory where a command starts when it names none. In the process mode it is the folder of the sandbox.
+- `GET /v1/info` and `boxfork info` report `kernel` in the process mode.
+  It gives the release, the Landlock ABI, whether the kernel holds a sandbox to its ports, and the window of ports.
+- The provider of OpenEnv runs an environment in a sandbox of the process mode.
+
+### Changed
+
+- `boxfork ls` has a column `WORKDIR` at the end, in each mode.
+- The sandbox helper is version 6. The daemon puts its own helper on the machine when it starts in the process mode.
+- The provider of OpenEnv asks a sandbox that is a container for nothing before it starts the server, and uses port 8000 and `/tmp` there.
+
+### Security
+
+- The process mode is new in this version. The other modes, and each released version, are not affected by what the reviews of that mode found.
 
 ### Fixed
 
