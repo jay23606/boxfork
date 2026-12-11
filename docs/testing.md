@@ -512,7 +512,7 @@ A pull request must pass `fast` and `e2e` before a merge. These two are the requ
 | [e2e](../.github/workflows/e2e.yml) | Each pull request, and each push to `main` | A GitHub-hosted `ubuntu-24.04` runner, x86_64, with Docker and gVisor |
 | [k8s-e2e](../.github/workflows/k8s-e2e.yml) | Each night, a run by hand, and each pull request that changes the operator, the control service, the chart, the Kubernetes proof scripts or the core module (`cmd/`, `internal/`, `go.mod`) | GitHub-hosted `ubuntu-24.04` runners, x86_64, with kind clusters on Docker and gVisor in the nodes |
 | [release](../.github/workflows/release.yml) | Each tag `vMAJOR.MINOR.PATCH`, a run by hand, and each pull request that changes the workflow. A run by hand and a pull request are dry runs. | GitHub-hosted `ubuntu-24.04` runners, and an `ubuntu-24.04-arm` runner for the install on arm64 |
-| [deploy-site](../.github/workflows/deploy-site.yml) | Each push to `main` that changes `docs/`, `site/` or `ROADMAP.md`, and a run by hand | A GitHub-hosted `ubuntu-24.04` runner |
+| [deploy-site](../.github/workflows/deploy-site.yml) | Each push to `main` that changes `docs/`, `site/`, `skills/` or `ROADMAP.md`, and a run by hand | A GitHub-hosted `ubuntu-24.04` runner |
 
 ### The jobs of `fast`
 

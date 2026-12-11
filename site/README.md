@@ -8,6 +8,7 @@ The site uses [Astro Starlight](https://starlight.astro.build).
 Most pages of the site are not in this directory.
 `scripts/sync-docs.mjs` copies them from [`../docs`](../docs) and [`../ROADMAP.md`](../ROADMAP.md) before each build.
 Thus `docs/` stays the one source for the reference and the internals.
+The script also copies [`../skills/boxfork/SKILL.md`](../skills/boxfork/SKILL.md) to `public/skill.md`, so the site serves the skill for agents at `/skill.md` from one source.
 Do not edit the copies in `src/content/docs/`.
 
 These pages are written for the site only. They give a simple path for a new reader:

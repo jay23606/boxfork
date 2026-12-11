@@ -214,7 +214,7 @@ On Kubernetes, give the earlier tag of the images to `helm upgrade`, as [install
 ## The site
 
 [.github/workflows/deploy-site.yml](../.github/workflows/deploy-site.yml) deploys boxfork.dev, the Worker `boxfork-site`.
-It runs for each push to `main` that changes `docs/`, `site/` or `ROADMAP.md`.
+It runs for each push to `main` that changes `docs/`, `site/`, `skills/` or `ROADMAP.md`.
 
 1. The job `build the site` writes the commit into `site/public/version.txt` and runs `npm run build`.
    The build fails on a broken link, a broken anchor or a diagram that shows as code.
@@ -231,7 +231,7 @@ A pull request and a fork never deploy. A pull request that changes the workflow
 The site of an older commit never replaces the site of a newer commit:
 
 - Only one run of the workflow for `main` runs at a time, in the order of the pushes. A run that waits is replaced by a newer run. A run under way is not stopped.
-- Just before the deploy, the job reads the last commit of `main`. If a newer commit changed `docs/`, `site/`, `ROADMAP.md` or the workflow, the job deploys nothing: the run of the newer commit deploys the site. If newer commits changed other files only, the job deploys, because the site of this commit is the site of `main`.
+- Just before the deploy, the job reads the last commit of `main`. If a newer commit changed `docs/`, `site/`, `skills/`, `ROADMAP.md` or the workflow, the job deploys nothing: the run of the newer commit deploys the site. If newer commits changed other files only, the job deploys, because the site of this commit is the site of `main`.
 
 To deploy by hand, for example after a change of the token:
 
