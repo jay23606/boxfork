@@ -17,6 +17,7 @@ These changes are on the branch `main`. No release has them yet.
 - For an agent: the site serves `llms.txt` and `/skill.md`. The source of the skill is [skills/boxfork/SKILL.md](skills/boxfork/SKILL.md).
 - [AGENTS.md](AGENTS.md) gives the bar and the commands to a coding agent that changes this repository.
 - The error tables of the HTTP API and of the tools say which errors are safe to send again, and what to do.
+- [SECURITY.md](SECURITY.md) takes reports by email too, and gives an answer within 7 days. [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) gives the rules of behavior.
 
 ### Fixed
 
