@@ -123,12 +123,16 @@ func (b *Box) confine(env []string, first bool) guest.ConfineSpec {
 		// the ports it may connect to are not held to a range. That a
 		// sandbox can reach a port of another sandbox is what one network
 		// for all of them means; see docs/security.md.
-		spec.AnyPort = true
-	} else {
-		// Without a network it connects to its own ports and no others, so
-		// its own programs still reach each other over the loopback.
-		spec.Connect = []guest.PortRange{{Lo: b.PortLo, Hi: b.PortHi}}
+		spec.Network, spec.AnyPort = true, true
 	}
+	// Without a network it connects to no TCP port at all, and the filter
+	// gives it no datagram socket. A rule of Landlock names a port and no
+	// address, so a rule for the sandbox's own ports would be a rule for
+	// those port numbers on every host there is, and "no network" has to
+	// mean none. The programs of such a sandbox reach each other over a
+	// socket of the machine itself, in the sandbox's own folder. The port
+	// bridge is the one thing that connects to its ports, and it carries a
+	// rule of its own; see confineBridge.
 	return spec
 }
 
@@ -139,7 +143,21 @@ func (b *Box) confine(env []string, first bool) guest.ConfineSpec {
 func (b *Box) confineBridge(env []string) guest.ConfineSpec {
 	spec := b.confine(env, false)
 	spec.Bind, spec.Connect, spec.AnyPort = nil, []guest.PortRange{{Lo: b.PortLo, Hi: b.PortHi}}, false
+	// A bridge carries a stream of TCP and nothing else, so it takes the
+	// filter of a sandbox without a network: no datagram socket at all.
+	spec.Network = false
 	return spec
+}
+
+// confineFor is the confinement of one process of the sandbox: a port
+// bridge's own where argv is the helper's bridge, and the sandbox's
+// otherwise. execCheck has already refused a bridge to a port that is not
+// the sandbox's.
+func (b *Box) confineFor(argv, env []string) guest.ConfineSpec {
+	if _, ok := bridgePort(argv); ok {
+		return b.confineBridge(env)
+	}
+	return b.confine(env, false)
 }
 
 // mergeEnv puts what one command adds on top of the sandbox's own

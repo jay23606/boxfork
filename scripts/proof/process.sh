@@ -7,12 +7,16 @@
 #
 # It checks what a user sees: two sandboxes run commands; one cannot read,
 # list or write the folder of the other, cannot signal its processes and
-# cannot read their environment; a write outside its folder is refused; a
-# system call the seccomp filter refuses is refused; the limit of processes
-# holds; a port bridge reaches the sandbox's own range of ports and no
-# other; a snapshot, a fork and a reset work; the daemon is killed and
-# started again and the sandbox is still there and answers; and nothing is
-# left at the end, neither a folder nor a user.
+# cannot read their environment, not even off a command line; a write
+# outside its folder is refused; a system call the seccomp filter refuses
+# is refused, and a program still starts programs and threads; a socket of
+# the internet that is not TCP is refused, so the kernel's port rules hold;
+# a sandbox with its network off reaches no port at all; the limit of
+# processes holds; a port bridge reaches the sandbox's own range of ports
+# and no other; a snapshot, a fork and a reset work; the daemon is killed
+# and started again and the sandbox is still there and answers; a shared
+# volume keeps each sandbox's files from the other; and nothing is left at
+# the end, neither a folder nor a user.
 #
 #   CONFINED=/tmp/confined BOXFORK=/tmp/boxfork sh process.sh
 #
@@ -251,6 +255,28 @@ req = urllib.request.Request(
 print(json.load(urllib.request.urlopen(req, timeout=120))["id"])
 EOF
 
+# What a program of the C library does to start another program or a
+# thread. glibc tries clone3 first for a thread and for posix_spawn, and
+# falls back to clone when the call does not exist.
+cat >"$T/spawn.py" <<'EOF'
+import os, subprocess, threading
+
+pid = os.fork()
+if pid == 0:
+    os._exit(7)
+_, status = os.waitpid(pid, 0)
+print("fork ok" if os.WEXITSTATUS(status) == 7 else "fork failed")
+box = []
+t = threading.Thread(target=lambda: box.append(1))
+t.start()
+t.join()
+print("thread ok" if box == [1] else "thread failed")
+print("subprocess ok" if subprocess.run(["/bin/sh", "-c", "exit 3"]).returncode == 3 else "subprocess failed")
+pid = os.posix_spawn("/bin/sh", ["sh", "-c", "exit 5"], dict(os.environ))
+_, status = os.waitpid(pid, 0)
+print("posix_spawn ok" if os.WEXITSTATUS(status) == 5 else "posix_spawn failed")
+EOF
+
 echo "== start"
 check "python3 is there for the server of the bridge and for its client" $PY -c 'import socket'
 check "the confined probe is there and runs" "$CONFINED" write "$T/probe.txt"
@@ -390,6 +416,24 @@ out="$(bx exec "$a" -- "$CONFINED" iouring)"
 has "io_uring is refused as well" "$out" "refused"
 has "and with EPERM" "$out" "operation not permitted"
 
+# A filter that refused what a program needs to start another program or
+# a thread would be a sandbox nothing runs in. The filter refuses clone
+# only for the flags that make a namespace, and answers clone3 "no such
+# call", which the C library takes as the sign to fall back to clone. The
+# programs of this container are linked against glibc, which tries clone3
+# first for a thread and for posix_spawn; Go's runtime uses clone.
+has "a Go program starts a program and threads" "$(bx exec "$a" -- "$CONFINED" spawn)" "spawn: allowed"
+has "a plain fork made with clone goes through" "$(bx exec "$a" -- "$CONFINED" clone none)" "clone none: allowed"
+has "clone3 is answered as a call that does not exist" "$(bx exec "$a" -- "$CONFINED" clone3)" "function not implemented"
+has "a clone that makes a user namespace is refused" "$(bx exec "$a" -- "$CONFINED" clone newuser)" "refused (operation not permitted)"
+has "and one that makes a namespace of the network" "$(bx exec "$a" -- "$CONFINED" clone newnet)" "refused (operation not permitted)"
+bx exec --stdin "$a" 'cat >spawn.py' <"$T/spawn.py" >/dev/null
+out="$(bx exec "$a" -- python3 -I spawn.py 2>&1)"
+has "a program of the C library forks" "$out" "fork ok"
+has "and starts a thread" "$out" "thread ok"
+has "and starts a program through subprocess" "$out" "subprocess ok"
+has "and through posix_spawn" "$out" "posix_spawn ok"
+
 echo "== 6. each sandbox has a range of TCP ports of its own"
 pmina="$(bx exec "$a" 'echo $BOXFORK_PORT_MIN')"
 pmaxa="$(bx exec "$a" 'echo $BOXFORK_PORT_MAX')"
@@ -407,21 +451,46 @@ has "and one of its own answers the second" "$(bx exec "$b" -- "$CONFINED" ports
 # kernel enforces nothing promises what it cannot keep, and one that says
 # no where the kernel does enforce refuses a sandbox with no network for no
 # reason.
-out="$(bx exec "$b" -- "$CONFINED" bind "$pmina")"
+# The daemon measures at its start whether the kernel really holds a
+# sandbox to its range: it holds a thread to a sandbox's own Landlock rules
+# and seccomp filter, and listens on a port no rule allows and connects to
+# one, each with the system call itself and with the Go library. The check
+# here is that the report is honest in both directions: a daemon that says
+# yes where the kernel enforces nothing promises what it cannot keep, and
+# one that says no where the kernel does enforce refuses a sandbox with no
+# network for no reason.
+own="$(bx exec "$a" -- "$CONFINED" ports | sed -n 's/^ports: \([0-9]*\) of.*/\1/p')"
+has "a raw bind of a port of its own range answers the first sandbox" "$(bx exec "$a" -- "$CONFINED" rawbind "${own:-0}")" "allowed"
 if [ "$ports" = true ]; then
-	has "the kernel refuses the second sandbox a port of the first one's range, as reported" "$out" "refused"
-	nonet="$(bx create --timeout 5m --no-network)"
-	check "and a sandbox with its network off can be made on such a kernel" [ -n "$nonet" ]
-	bx kill "$nonet" >/dev/null 2>&1
+	out="$(bx exec "$b" -- "$CONFINED" bind "$pmina")"
+	has "the kernel refuses the second sandbox a listener of the Go library on a port of the first one's range" "$out" "refused"
+	has "and the reason is a rule of the kernel" "$out" "permission denied"
+	out="$(bx exec "$b" -- "$CONFINED" rawbind "$pmina")"
+	has "and refuses it the bind call itself on that port" "$out" "refused (permission denied)"
 else
 	check "the daemon says why it holds no sandbox to its ports" [ -n "$(printf '%s' "$info" | field ports_why)" ]
 	echo "      it says: $(printf '%s' "$info" | field ports_why)"
-	has "and the kernel does let the second sandbox take a port of the first one's range, as reported" "$out" "allowed"
-	out="$(bx create --timeout 5m --no-network 2>&1)"
-	same "a sandbox with its network off is refused on such a kernel" "$?" "1"
-	has "and the refusal says that this kernel holds nothing to the rules" "$out" "holds nothing to them"
-	same "and no sandbox was made by it" "$(boxes)" "2"
+	has "and the kernel does let the second sandbox take a port of the first one's range, as reported" "$(bx exec "$b" -- "$CONFINED" bind "$pmina")" "allowed"
 fi
+# Landlock governs TCP and nothing else, so the filter refuses every socket
+# of the internet but TCP, and UDP and ping where the sandbox has a
+# network. Each with the answer the kernel gives for such a socket, which
+# is what makes Go's net.Listen fall back from multipath TCP to plain TCP.
+has "a socket of multipath TCP is refused, which Landlock's port rules do not govern" \
+	"$(bx exec "$a" -- "$CONFINED" socket inet stream 262)" "refused (protocol not supported)"
+has "and one of SCTP" "$(bx exec "$a" -- "$CONFINED" socket inet stream 132)" "refused (protocol not supported)"
+has "and a packet socket" "$(bx exec "$a" -- "$CONFINED" socket packet raw 768)" "refused (address family not supported by protocol)"
+has "and a socket of the kernel's crypto" "$(bx exec "$a" -- "$CONFINED" socket alg seqpacket 0)" "refused (address family not supported by protocol)"
+has "and a netlink socket of sock_diag, which lists the sockets of every sandbox" \
+	"$(bx exec "$a" -- "$CONFINED" socket netlink raw 4)" "refused (protocol not supported)"
+has "a netlink socket of NETLINK_ROUTE is made, which the C library asks the interfaces over" \
+	"$(bx exec "$a" -- "$CONFINED" socket netlink raw 0)" "allowed"
+has "a pair of sockets of the machine itself is made" "$(bx exec "$a" -- "$CONFINED" socketpair unix)" "allowed"
+has "a pair of sockets of the internet is not, and the filter says so" "$(bx exec "$a" -- "$CONFINED" socketpair inet)" "refused (address family not supported by protocol)"
+# A limit the docs name: nothing holds a UDP port to a range, so a sandbox
+# with a network takes any UDP port that is free.
+has "a sandbox with a network takes a UDP port outside its range, which the docs name as a limit" \
+	"$(bx exec "$b" -- "$CONFINED" udp "$pmina")" "allowed"
 
 echo "== 7. a port bridge reaches the sandbox's own range and no other"
 bx exec --stdin "$a" 'cat >server.py' <"$T/server.py" >/dev/null
@@ -468,6 +537,61 @@ fi
 kill "$pf2pid" 2>/dev/null
 wait "$pf2pid" 2>/dev/null
 pf2pid=""
+
+echo "== 7b. a sandbox with its network off reaches no port at all"
+# A rule of Landlock names a port and no address, so a sandbox without a
+# network connects to no TCP port at all: a rule for its own ports would be
+# a rule for those port numbers on every host there is. Its programs talk
+# over sockets of the machine itself. It listens on its own range only,
+# where the port bridge reaches it, and it makes no UDP socket.
+if [ "$ports" = true ]; then
+	nonet="$(bx create --timeout 10m --no-network)"
+	check "a sandbox with its network off is made on this kernel ($nonet)" [ -n "$nonet" ]
+	same "a command runs in it" "$(bx exec "$nonet" -- echo off)" "off"
+	has "it cannot make a UDP socket" "$(bx exec "$nonet" -- "$CONFINED" udp 53)" "refused (socket type not supported)"
+	has "nor a socket for ping" "$(bx exec "$nonet" -- "$CONFINED" socket inet dgram 1)" "refused (socket type not supported)"
+	out="$(bx exec "$nonet" -- "$CONFINED" rawconnect "$PORT")"
+	has "the connect call to the daemon's port is refused" "$out" "refused (permission denied)"
+	has "and a connection of the Go library to it" "$(bx exec "$nonet" -- "$CONFINED" connect "$PORT")" "permission denied"
+	has "and a connection with TCP Fast Open, which makes no connect call" "$(bx exec "$nonet" -- "$CONFINED" fastopen "$PORT")" "refused (operation not supported)"
+	out="$($PY -c 'import socket,sys; s=socket.create_connection(("127.0.0.1", int(sys.argv[1])), 5); print("connected")' "$PORT" 2>&1)"
+	has "while a program of this container that is in no sandbox connects to that port" "$out" "connected"
+	if [ -n "${sp:-}" ]; then
+		has "a connection to the server of the first sandbox is refused" "$(bx exec "$nonet" -- "$CONFINED" rawconnect "$sp")" "refused (permission denied)"
+	else
+		bad "the first sandbox has no server to connect to: section 7 named no port"
+	fi
+	bx exec --stdin "$nonet" 'cat >server.py' <"$T/server.py" >/dev/null
+	bx exec "$nonet" 'nohup python3 -u server.py >serve.log 2>&1 & echo started' >/dev/null
+	if until_true 600 named_port "$nonet"; then
+		np="$(bx exec "$nonet" 'sed -n "s/^port //p" serve.log | head -n 1')"
+		nmin="$(bx exec "$nonet" 'echo $BOXFORK_PORT_MIN')"
+		nmax="$(bx exec "$nonet" 'echo $BOXFORK_PORT_MAX')"
+		pass "its server listens on a port of its own range ($np of $nmin to $nmax)"
+		has "a connection to its own server is refused as well" "$(bx exec "$nonet" -- "$CONFINED" rawconnect "$np")" "refused (permission denied)"
+		has "a bind outside its range is refused" "$(bx exec "$nonet" -- "$CONFINED" rawbind "$pmina")" "refused (permission denied)"
+		"$BOXFORK" port-forward "$nonet" "$np" >"$T/pf4" 2>"$T/pf4.err" &
+		pfpid=$!
+		if until_true 600 test -s "$T/pf4"; then
+			addr="$(head -n 1 "$T/pf4" | tr -d ' \r')"
+			same "the port bridge reaches its server" "$($PY "$T/client.py" "$addr" 2>&1)" "hello from the sandbox"
+		else
+			bad "port-forward printed no address: $(cat "$T/pf4.err")"
+		fi
+		kill "$pfpid" 2>/dev/null
+		wait "$pfpid" 2>/dev/null
+		pfpid=""
+	else
+		bad "the server in the sandbox with its network off named no port: $(bx exec "$nonet" 'cat serve.log' 2>&1)"
+	fi
+	same "its programs talk over a socket of the machine itself" \
+		"$(bx exec "$nonet" -- python3 -I -c 'import socket; a, b = socket.socketpair(); a.sendall(b"unix"); print(b.recv(4).decode())')" "unix"
+	bx kill "$nonet" >/dev/null 2>&1
+else
+	out="$(bx create --timeout 5m --no-network 2>&1)"
+	same "a sandbox with its network off is refused on a kernel that does not hold a process to its port rules" "$?" "1"
+	has "and the refusal says why" "$out" "does not hold a process to those rules"
+fi
 
 echo "== 8. the limit of processes holds"
 # In a sandbox of its own, and killed after it: the processes this check

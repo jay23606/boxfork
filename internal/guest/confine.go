@@ -46,6 +46,13 @@ type ConfineSpec struct {
 	// connect to every port, which is what a sandbox with a network gets.
 	Connect []PortRange `json:"connect,omitempty"`
 	AnyPort bool        `json:"any_port,omitempty"`
+	// Network is whether the sandbox has a network at all. Without one the
+	// seccomp filter refuses every datagram socket of the internet
+	// families and every send that would connect a TCP socket by itself
+	// (TCP Fast Open): Landlock governs TCP ports at the bind and the
+	// connect calls and nothing else, and nothing holds a UDP port to a
+	// range. See filterFor.
+	Network bool `json:"network,omitempty"`
 	// MaxProcs is the most processes the sandbox's user may have at once,
 	// and MaxFiles the most open files one of its processes may have.
 	// Zero leaves the limit as it is.
@@ -142,6 +149,8 @@ func checkConfineSpec(spec ConfineSpec) error {
 		return fmt.Errorf("the confinement spec names %q as the sandbox's folder, which is not an absolute path", spec.Dir)
 	case len(spec.Read) == 0:
 		return fmt.Errorf("the confinement spec names no path the sandbox may read, so nothing in it could run")
+	case spec.AnyPort && !spec.Network:
+		return fmt.Errorf("the confinement spec lets the sandbox connect to every port and says it has no network, which cannot both be true")
 	}
 	for _, r := range append(append([]PortRange{}, spec.Bind...), spec.Connect...) {
 		if r.Lo < 1 || r.Hi > 65535 || r.Lo > r.Hi {
@@ -149,4 +158,15 @@ func checkConfineSpec(spec ConfineSpec) error {
 		}
 	}
 	return nil
+}
+
+// portsNeedABI says why a kernel of a Landlock ABI cannot hold a sandbox to
+// its ports, or nothing where it can: the rules for TCP ports came with
+// ABI 4. The daemon reports it, so that a report of no ports always says
+// why.
+func portsNeedABI(abi int) string {
+	if abi >= 4 {
+		return ""
+	}
+	return fmt.Sprintf("this kernel's Landlock ABI is %d, and Landlock governs TCP ports from ABI 4", abi)
 }

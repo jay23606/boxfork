@@ -2,18 +2,11 @@ package guest
 
 import (
 	"bytes"
-	"embed"
-	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
-
-// The two lists are held against each other by name, and a test binary is
-// run where its sources are not, so they are built into it.
-//
-//go:embed confine_linux_amd64.go confine_linux_arm64.go
-var callFiles embed.FS
 
 func aSpec() ConfineSpec {
 	return ConfineSpec{
@@ -106,69 +99,17 @@ func TestCheckConfineSpecRefusesWhatWouldNotConfine(t *testing.T) {
 	}
 }
 
-// TestRefusedCallsMatchAcrossInstructionSets holds the two lists of
-// refused calls against each other, by name. A call named on one
-// instruction set and forgotten on the other would be a filter that
-// refuses less than it says, and the numbers are different there, so the
-// compiler cannot catch it.
-func TestRefusedCallsMatchAcrossInstructionSets(t *testing.T) {
-	amd64, onlyAMD64 := readRefused(t, "confine_linux_amd64.go")
-	arm64, onlyARM64 := readRefused(t, "confine_linux_arm64.go")
-	if len(amd64) == 0 || len(arm64) == 0 {
-		t.Fatal("one of the lists of refused calls is empty")
-	}
-	missing := func(from, in []string, only []string) []string {
-		var out []string
-		for _, name := range from {
-			if !slices.Contains(in, name) && !slices.Contains(only, name) {
-				out = append(out, name)
-			}
-		}
-		return out
-	}
-	if gone := missing(amd64, arm64, onlyAMD64); len(gone) > 0 {
-		t.Errorf("the arm64 filter does not refuse %v, which the amd64 one does", gone)
-	}
-	if gone := missing(arm64, amd64, onlyARM64); len(gone) > 0 {
-		t.Errorf("the amd64 filter does not refuse %v, which the arm64 one does", gone)
-	}
-	for _, list := range [][]string{amd64, arm64} {
-		seen := map[string]bool{}
-		for _, name := range list {
-			if seen[name] {
-				t.Errorf("%s is refused twice", name)
-			}
-			seen[name] = true
+// TestAKernelWithoutPortRulesIsToldWhy is what keeps the daemon's report of
+// the ports from being a "no" with no reason.
+func TestAKernelWithoutPortRulesIsToldWhy(t *testing.T) {
+	for abi := 1; abi <= 3; abi++ {
+		if why := portsNeedABI(abi); !strings.Contains(why, "ABI 4") || !strings.Contains(why, strconv.Itoa(abi)) {
+			t.Errorf("a kernel of Landlock ABI %d is told %q about its ports", abi, why)
 		}
 	}
-}
-
-var (
-	callLine = regexp.MustCompile(`\{"([a-z0-9_]+)",`)
-	onlyLine = regexp.MustCompile(`onlyHere = \[\]string\{([^}]*)\}`)
-)
-
-// readRefused reads the names of the calls one of the lists refuses, and
-// the names it says the other instruction set does not have.
-func readRefused(t *testing.T, file string) (names, only []string) {
-	t.Helper()
-	data, err := callFiles.ReadFile(file)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The list of names the other instruction set does not have is taken
-	// out first: those names are written the same way and are not refusals
-	// of their own.
-	text := onlyLine.ReplaceAllString(string(data), "")
-	for _, m := range callLine.FindAllStringSubmatch(text, -1) {
-		names = append(names, m[1])
-	}
-	if m := onlyLine.FindStringSubmatch(string(data)); m != nil {
-		for _, name := range strings.Split(m[1], ",") {
-			if name = strings.Trim(strings.TrimSpace(name), `"`); name != "" {
-				only = append(only, name)
-			}
+	for _, abi := range []int{4, 5, 9} {
+		if why := portsNeedABI(abi); why != "" {
+			t.Errorf("a kernel of Landlock ABI %d, which has the rules for ports, is told %q", abi, why)
 		}
 	}
-	return names, only
 }

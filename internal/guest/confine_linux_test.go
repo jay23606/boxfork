@@ -87,6 +87,28 @@ func confinedChild(out io.Writer) int {
 	} else {
 		fmt.Fprintln(out, "ptrace=allowed")
 	}
+	// A listener of the Go library on a port outside the range the spec
+	// gives, which asks for multipath TCP first.
+	if ln, err := net.Listen("tcp", "127.0.0.1:"+strconv.Itoa(outsideTheRange)); err != nil {
+		fmt.Fprintf(out, "golisten=refused: %v\n", err)
+	} else {
+		ln.Close()
+		fmt.Fprintln(out, "golisten=allowed")
+	}
+	// A socket of multipath TCP, which Landlock's port rules do not govern,
+	// and a socket of UDP, which the sandbox of these tests has no network
+	// for. Nothing but the seccomp filter refuses either one.
+	for _, s := range []struct {
+		name       string
+		typ, proto int
+	}{{"mptcp", syscall.SOCK_STREAM, 262}, {"udp", syscall.SOCK_DGRAM, 0}, {"tcp", syscall.SOCK_STREAM, 0}} {
+		if fd, err := syscall.Socket(syscall.AF_INET, s.typ, s.proto); err != nil {
+			fmt.Fprintf(out, "%s=refused: %v\n", s.name, err)
+		} else {
+			syscall.Close(fd)
+			fmt.Fprintf(out, "%s=allowed\n", s.name)
+		}
+	}
 	return 0
 }
 
@@ -118,117 +140,60 @@ func pipesBeyondTheThree() string {
 // about itself.
 const ptraceTraceMe = 0
 
+// outsideTheRange is a port outside the range aConfinement gives.
+const outsideTheRange = 20040
+
 // writtenByTheSandbox is the file the confined program writes in the
 // sandbox's folder.
 const writtenByTheSandbox = "written-by-the-sandbox"
 
-// TestSeccompFilterRefusesEveryCallOfTheListAndLetsTheRestThrough reads the
-// program the filter is made of, instruction by instruction. A filter whose
-// jumps land one instruction out would let a refused call through, or
-// refuse every call there is, and the kernel takes it either way.
-func TestSeccompFilterRefusesEveryCallOfTheListAndLetsTheRestThrough(t *testing.T) {
-	filter, err := seccompFilter()
-	if err != nil {
-		t.Fatalf("the filter could not be built: %v", err)
+// TestTheTableOfThisInstructionSetNumbersCallsAsTheGoLibraryDoes holds the
+// numbers of the table of the instruction set this test runs on against
+// the Go library's own, for every call the library names. The tables are
+// written out so that both are built on every machine; this is what keeps
+// a number in them from being a number of the wrong call.
+func TestTheTableOfThisInstructionSetNumbersCallsAsTheGoLibraryDoes(t *testing.T) {
+	byName := map[string]int{
+		"socket": nativeCalls.socket, "socketpair": nativeCalls.socketpair, "clone": nativeCalls.clone,
+		"sendto": nativeCalls.sendto, "sendmsg": nativeCalls.sendmsg, "sendmmsg": nativeCalls.sendmmsg,
 	}
-	calls := refusedCalls()
-	if len(filter) != len(calls)+6 {
-		t.Fatalf("the filter is %d instructions for %d refused calls, want %d: four to read the instruction set and the call, one a call, and two answers", len(filter), len(calls), len(calls)+6)
+	for _, c := range nativeCalls.refusedCalls() {
+		byName[c.name] = c.nr
 	}
-	// The instruction set first: a program made for another one carries
-	// other numbers than the ones below, so it is refused as a whole before
-	// a single number is read.
-	opening := []sockFilter{
-		{code: bpfLoadWord, k: seccompArch},
-		{code: bpfJumpIfEqual, k: auditArch, jt: 1},
-		{code: bpfReturn, k: seccompRefuse},
-		{code: bpfLoadWord, k: seccompNumber},
+	if len(goNumbers) < 20 {
+		t.Fatalf("only %d calls are held against the Go library; the list of this instruction set is too short to say anything", len(goNumbers))
 	}
-	for i, want := range opening {
-		if filter[i] != want {
-			t.Fatalf("instruction %d is %+v, want %+v; the filter has to read the instruction set and refuse another one before it reads a call's number", i, filter[i], want)
+	for name, want := range goNumbers {
+		got, ok := byName[name]
+		if !ok {
+			t.Errorf("the table of %s has no %s", runtime.GOARCH, name)
+			continue
+		}
+		if got != want {
+			t.Errorf("the table of %s numbers %s %d, and the Go library numbers it %d", runtime.GOARCH, name, got, want)
 		}
 	}
-	allow, refuse := len(filter)-2, len(filter)-1
-	if want := (sockFilter{code: bpfReturn, k: seccompAllow}); filter[allow] != want {
-		t.Fatalf("instruction %d is %+v, want %+v, the answer that lets a call through", allow, filter[allow], want)
-	}
-	if want := (sockFilter{code: bpfReturn, k: seccompRefuse}); filter[refuse] != want {
-		t.Fatalf("instruction %d is %+v, want %+v, the refusal", refuse, filter[refuse], want)
-	}
-	// One comparison a refused call, in the order of the list, each one
-	// jumping over the rest of them and over the answer that lets a call
-	// through, onto the refusal.
-	seen := map[int]string{}
-	for i, c := range calls {
-		at := 4 + i
-		got := filter[at]
-		if got.code != bpfJumpIfEqual || got.k != uint32(c.nr) {
-			t.Fatalf("instruction %d is %+v, want a comparison with %s, which is call %d", at, got, c.name, c.nr)
-		}
-		if got.jf != 0 {
-			t.Fatalf("a call that is not %s jumps %d instructions on, want the next comparison", c.name, got.jf)
-		}
-		// A jump is counted from the instruction after the one that jumps.
-		if land := at + 1 + int(got.jt); land != refuse {
-			t.Fatalf("a call of %s lands on instruction %d, want %d, the refusal", c.name, land, refuse)
-		}
-		if other, ok := seen[c.nr]; ok {
-			t.Errorf("call %d is compared twice, as %s and as %s", c.nr, other, c.name)
-		}
-		seen[c.nr] = c.name
-	}
-	if len(seen) != len(calls) {
-		t.Errorf("the filter compares %d calls, want the %d of the list", len(seen), len(calls))
-	}
-	// Every jump of the filter is written in one byte, so the refusal at
-	// its end has to be within reach of the first comparison.
-	if far := refuse - 5; far > 255 {
-		t.Fatalf("the first comparison jumps %d instructions to reach the refusal, and a jump is written in one byte", far)
+	if nativeCalls.arch != runtime.GOARCH {
+		t.Errorf("the table built into the %s helper is the one of %s", runtime.GOARCH, nativeCalls.arch)
 	}
 }
 
-// TestRefusedCallsAreNamedOnceAndNumberedLikeASystemCall holds the list
-// against itself. A name that is in it twice is one refusal wasted, and two
-// names on one number mean one of the two calls is not refused at all,
-// which the filter cannot say and the compiler cannot catch.
-func TestRefusedCallsAreNamedOnceAndNumberedLikeASystemCall(t *testing.T) {
-	calls := refusedCalls()
-	if len(calls) == 0 {
-		t.Fatal("the filter refuses no call at all")
-	}
-	// Linux numbers the calls of amd64 and of arm64 from one table each,
-	// and both tables end far below this. A number above it was not read
-	// off either of them.
-	const highestCall = 1024
-	byName := map[string]bool{}
-	byNumber := map[int]string{}
-	for _, c := range calls {
-		if c.name == "" {
-			t.Errorf("call %d is refused under no name, so the two instruction sets' lists cannot be held against each other", c.nr)
-		}
-		if byName[c.name] {
-			t.Errorf("%s is in the list of refused calls twice", c.name)
-		}
-		byName[c.name] = true
-		if c.nr <= 0 {
-			t.Errorf("%s is refused under number %d, which is no system call of this kernel", c.name, c.nr)
-		}
-		if c.nr > highestCall {
-			t.Errorf("%s is refused under number %d, which is above every call a Linux table for %s holds", c.name, c.nr, runtime.GOARCH)
-		}
-		if other, ok := byNumber[c.nr]; ok {
-			t.Errorf("%s and %s are both refused under number %d, so one of the two is not refused at all", other, c.name, c.nr)
-		}
-		byNumber[c.nr] = c.name
-	}
-	// The ones the isolation of this mode rests on, by name: reading
-	// another process, mounting, loading a program into the kernel, the way
-	// into the kernel that io_uring is, and opening a file by its number in
-	// the filesystem, which would go around every path Landlock was given.
-	for _, name := range []string{"ptrace", "mount", "bpf", "io_uring_setup", "open_by_handle_at"} {
-		if !byName[name] {
-			t.Errorf("the filter does not refuse %s", name)
+// TestTheFilterAnswersWithLinuxsOwnErrorNumbers holds the error numbers the
+// filter answers with, which are written out, against this kernel's.
+func TestTheFilterAnswersWithLinuxsOwnErrorNumbers(t *testing.T) {
+	for _, n := range []struct {
+		name      string
+		ours, gos uint32
+	}{
+		{"EPERM", linuxEPERM, uint32(syscall.EPERM)},
+		{"ENOSYS", linuxENOSYS, uint32(syscall.ENOSYS)},
+		{"EPROTONOSUPPORT", linuxEPROTONOSUPPORT, uint32(syscall.EPROTONOSUPPORT)},
+		{"ESOCKTNOSUPPORT", linuxESOCKTNOSUPPORT, uint32(syscall.ESOCKTNOSUPPORT)},
+		{"EOPNOTSUPP", linuxEOPNOTSUPP, uint32(syscall.EOPNOTSUPP)},
+		{"EAFNOSUPPORT", linuxEAFNOSUPPORT, uint32(syscall.EAFNOSUPPORT)},
+	} {
+		if n.ours != n.gos {
+			t.Errorf("the filter answers %s with %d, and this kernel numbers it %d", n.name, n.ours, n.gos)
 		}
 	}
 }
@@ -387,6 +352,26 @@ func TestAConfinedProgramRunsAsItsOwnUserAndIsHeldToItsFolder(t *testing.T) {
 	if got := said["ptrace"]; !strings.HasPrefix(got, "refused") {
 		t.Errorf("the confined program may make a ptrace call, so it may read and write another process: %s", got)
 	}
+	if got, want := said["mptcp"], "refused: "+syscall.EPROTONOSUPPORT.Error(); got != want {
+		t.Errorf("the confined program's socket of multipath TCP: %s, want %s, so that a program falls back to plain TCP, which Landlock governs", got, want)
+	}
+	if got, want := said["udp"], "refused: "+syscall.ESOCKTNOSUPPORT.Error(); got != want {
+		t.Errorf("the confined program, which has no network, made a UDP socket: %s, want %s", got, want)
+	}
+	if got := said["tcp"]; got != "allowed" {
+		t.Errorf("the confined program cannot make a socket of plain TCP: %s", got)
+	}
+	// What the daemon reports about ports is what a confined program meets:
+	// a listener outside its range is refused exactly where the
+	// measurement says the kernel governs ports.
+	held, err := Enforces()
+	if err != nil {
+		t.Fatalf("measuring what the kernel enforces: %v", err)
+	}
+	refused := strings.HasPrefix(said["golisten"], "refused") && strings.Contains(said["golisten"], "permission denied")
+	if refused != held.Ports {
+		t.Errorf("a listener of the Go library outside the range was %s, and the measurement says ports=%v (%s)", said["golisten"], held.Ports, held.Why)
+	}
 }
 
 // saidByTheChild reads the lines the confined program wrote as the rules
@@ -399,7 +384,7 @@ func saidByTheChild(t *testing.T, out string) map[string]string {
 			said[k] = v
 		}
 	}
-	for _, rule := range []string{"pipes", "uid", "own-folder", "machine-tmp", "ptrace"} {
+	for _, rule := range []string{"pipes", "uid", "own-folder", "machine-tmp", "ptrace", "golisten", "mptcp", "udp", "tcp"} {
 		if _, ok := said[rule]; !ok {
 			t.Fatalf("the confined program said nothing about %s; all it said was %q", rule, out)
 		}

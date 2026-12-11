@@ -4,6 +4,7 @@ package guest
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -11,6 +12,7 @@ import (
 	"runtime"
 	"strconv"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -97,29 +99,37 @@ func SeccompOK() error {
 }
 
 // Enforcement is what a kernel's Landlock really holds a process to. It
-// is measured and not read off the ABI: a kernel can report an ABI, take
-// a ruleset and every rule of it without a word, and then hold nothing to
-// it. Kernel 7.1 on the machine this was written on does that for ports.
+// is measured and not read off the ABI: a kernel can report an ABI and take
+// a ruleset and every rule of it without a word, and a rule can hold for
+// one way of doing a thing and not for another. Landlock's port rules
+// govern TCP and not multipath TCP, which is a protocol of its own and the
+// one Go's net.Listen asks for first; so the measurement is made under the
+// seccomp filter of a sandbox as well, which refuses multipath TCP.
 type Enforcement struct {
 	// Files is whether a read of a path no rule allows is refused. The
 	// process isolation mode rests on this: without it a sandbox could
 	// read and write the whole machine.
 	Files bool
-	// Ports is whether a listen on a TCP port no rule allows is refused.
-	// Without it a sandbox can take a port of another sandbox's range.
+	// Ports is whether a listen on a TCP port no rule allows is refused,
+	// and a connect to one as well, each one made with the bind or the
+	// connect call itself and with the Go library. Without it a sandbox can
+	// take a port of another sandbox's range, and a sandbox with its
+	// network off cannot be kept off it.
 	Ports bool
-	// Why says what could not be measured, where something could not be.
+	// Why says what could not be measured, or what was not refused, where
+	// something was not.
 	Why string
 }
 
 // Enforces measures what this kernel's Landlock really enforces.
 //
-// It makes a ruleset that governs reading a file and listening on a TCP
-// port, allows neither anywhere, and holds one thread of this process to
-// it. On that thread it then reads a file and listens on a port: each one
-// that is refused is one the kernel enforces. The thread is given up
-// afterwards and is never used for anything else, so nothing else of this
-// process is held to that ruleset.
+// It holds one thread of this process to what a sandbox is held to: a
+// Landlock ruleset made by the code that makes a sandbox's, which here
+// allows no path and no port at all, and the seccomp filter of a sandbox
+// with a network. On that thread it then reads a file, listens on a port
+// and connects to one: each one that is refused is one the kernel
+// enforces. The thread is given up afterwards and is never used for
+// anything else, so nothing else of this process is held to any of it.
 func Enforces() (Enforcement, error) {
 	out := make(chan Enforcement, 1)
 	// A goroutine that locks its thread and ends takes the thread with it,
@@ -139,85 +149,104 @@ func measure() Enforcement {
 		e.Why = err.Error()
 		return e
 	}
-	attr := make([]byte, 16)
-	binary.NativeEndian.PutUint64(attr[0:], fsReadFile)
-	size := uintptr(8)
-	if abi >= 4 {
-		binary.NativeEndian.PutUint64(attr[8:], netBindTCP)
-		size = 16
-	}
-	fd, _, errno := syscall.RawSyscall(sysLandlockCreateRuleset, uintptr(unsafe.Pointer(&attr[0])), size, 0)
-	if errno != 0 {
-		e.Why = "making a ruleset to measure: " + errno.Error()
+	// No path and no port: the rules of a sandbox that may do nothing.
+	ruleset, err := buildRuleset(ConfineSpec{})
+	if err != nil {
+		e.Why = "making a ruleset to measure: " + err.Error()
 		return e
 	}
-	defer syscall.Close(int(fd))
+	defer syscall.Close(ruleset)
+	filter, err := seccompFilter(true)
+	if err != nil {
+		e.Why = "making the seccomp filter to measure: " + err.Error()
+		return e
+	}
 	if err := prctl(prSetNoNewPrivs, 1); err != nil {
 		e.Why = "asking for no new privileges: " + err.Error()
 		return e
 	}
-	if _, _, errno := syscall.RawSyscall(sysLandlockRestrictSelf, fd, 0, 0); errno != 0 {
+	if _, _, errno := syscall.RawSyscall(sysLandlockRestrictSelf, uintptr(ruleset), 0, 0); errno != 0 {
 		e.Why = "applying a ruleset to measure: " + errno.Error()
 		return e
 	}
-	// No rule allows either of these, so a kernel that enforces refuses
-	// both.
+	if err := setSeccomp(filter); err != nil {
+		e.Why = "applying the seccomp filter to measure: " + err.Error()
+		return e
+	}
+	// No rule allows a read of this, so a kernel that enforces refuses it.
 	if f, err := syscall.Open("/proc/self/stat", syscall.O_RDONLY, 0); err != nil {
-		e.Files = err == syscall.EACCES || err == syscall.EPERM
+		e.Files = refusedByRule(err)
 	} else {
 		syscall.Close(f)
 	}
-	if abi >= 4 {
-		e.Ports, e.Why = measurePorts(e.Why)
+	if why := portsNeedABI(abi); why != "" {
+		e.Why = why
+		return e
 	}
+	e.Ports, e.Why = measurePorts()
 	return e
 }
 
-// measurePorts listens on a port no rule allows, in the two ways a
-// program listens on a port: the bind call on a socket of its own, and the
-// Go library's own listener. Both have to be refused for the kernel to be
-// said to govern ports, because a sandbox runs whichever of them it likes.
-//
-// Kernel 7.1.8 refuses the first and allows the second, for a reason this
-// could not find; see the note in docs/security.md. A kernel that answers
-// like that governs nothing a sandbox cannot get around, so it is reported
-// as governing nothing.
-//
-// A port that something else holds says nothing, so a few are tried: no
-// measurement of this may depend on a port being free.
-func measurePorts(why string) (bool, string) {
-	last := error(nil)
-	for _, port := range []int{45001, 45002, 45003, 45004} {
-		s, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
-		if err != nil {
-			return false, join(why, "making a socket to measure: "+err.Error())
-		}
-		err = syscall.Bind(s, &syscall.SockaddrInet4{Port: port, Addr: [4]byte{127, 0, 0, 1}})
-		syscall.Close(s)
-		switch {
-		case err == nil:
-			return false, join(why, "a listen on a port no rule allowed was not refused")
-		case err == syscall.EACCES || err == syscall.EPERM:
-			// The same port, through the library a program is more likely
-			// to use.
-			ln, lerr := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
-			if lerr == nil {
-				ln.Close()
-				return false, join(why, "the bind call was refused for a port no rule allowed, and a listener of the Go library on the same port was not")
-			}
-			return true, why
-		default:
-			last = err
-		}
-	}
-	return false, join(why, "every port tried was taken, the last by: "+last.Error())
+// refusedByRule reports whether an error is the kernel refusing a call by
+// a rule, and not anything else that can go wrong with it.
+func refusedByRule(err error) bool {
+	return errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM)
 }
 
-func join(why, add string) string {
-	if why == "" {
-		return add
+// measurePorts listens on a port no rule allows and connects to one, each
+// in the two ways a program does it: the bind or the connect call on a
+// socket of its own, and the Go library. All four have to be refused for
+// the kernel to be said to govern ports, because a sandbox does whichever
+// of them it likes.
+//
+// A port that something else holds says nothing about a listen, so a few
+// are tried: no measurement of this may depend on a port being free.
+func measurePorts() (bool, string) {
+	var last error
+	for _, port := range []int{45001, 45002, 45003, 45004} {
+		addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+		err := socketCall(port, syscall.Bind)
+		switch {
+		case err == nil:
+			return false, "a bind of a port no rule allowed was not refused"
+		case !refusedByRule(err):
+			last = err
+			continue
+		}
+		ln, err := net.Listen("tcp", addr)
+		switch {
+		case err == nil:
+			ln.Close()
+			return false, "the bind call was refused for a port no rule allowed, and a listener of the Go library on the same port was not"
+		case !refusedByRule(err):
+			last = err
+			continue
+		}
+		if err := socketCall(port, syscall.Connect); !refusedByRule(err) {
+			return false, fmt.Sprintf("a connect to a port no rule allowed was not refused (it answered %v)", err)
+		}
+		conn, err := net.DialTimeout("tcp", addr, 5*time.Second)
+		if err == nil {
+			conn.Close()
+			return false, "the connect call was refused for a port no rule allowed, and a connection of the Go library to the same port was not"
+		}
+		if !refusedByRule(err) {
+			return false, fmt.Sprintf("a connection of the Go library to a port no rule allowed was not refused (it answered %v)", err)
+		}
+		return true, ""
 	}
-	return why + "; " + add
+	return false, "every port tried was taken, the last by: " + last.Error()
+}
+
+// socketCall makes a socket of plain TCP and binds it to a port of the
+// loopback or connects it to one.
+func socketCall(port int, call func(int, syscall.Sockaddr) error) error {
+	s, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return fmt.Errorf("making a socket to measure: %w", err)
+	}
+	defer syscall.Close(s)
+	return call(s, &syscall.SockaddrInet4{Port: port, Addr: [4]byte{127, 0, 0, 1}})
 }
 
 // handledFS is what a ruleset of this ABI can govern about files. A right
@@ -329,7 +358,7 @@ func confine(spec ConfineSpec, argv []string) error {
 	if err := syscall.Chdir(spec.Dir); err != nil {
 		return fmt.Errorf("entering the sandbox's folder: %w", err)
 	}
-	filter, err := seccompFilter()
+	filter, err := seccompFilter(spec.Network)
 	if err != nil {
 		return err
 	}
@@ -513,69 +542,11 @@ func allowPorts(ruleset int, access uint64, ranges []PortRange) error {
 	return nil
 }
 
-// sockFilter is one instruction of a seccomp filter.
-type sockFilter struct {
-	code   uint16
-	jt, jf uint8
-	k      uint32
-}
-
-// The instructions the filter is made of.
-const (
-	bpfLoadWord    = 0x20 // BPF_LD | BPF_W | BPF_ABS
-	bpfJumpIfEqual = 0x15 // BPF_JMP | BPF_JEQ | BPF_K
-	bpfReturn      = 0x06 // BPF_RET | BPF_K
-)
-
-// What the filter answers with.
-const (
-	// seccompAllow lets the call through.
-	seccompAllow = 0x7fff0000
-	// seccompRefuse answers the call with "operation not permitted", so a
-	// program sees a refusal it can report instead of being killed.
-	seccompRefuse = 0x00050000 | uint32(syscall.EPERM)
-)
-
-// Where the kernel puts what the filter reads.
-const (
-	seccompNumber = 0 // the system call's number
-	seccompArch   = 4 // which instruction set it was made from
-)
-
-// seccompFilter builds the filter every process of a sandbox runs under. It
-// refuses the calls a sandbox does not need and that widen what the kernel
-// gives it: tracing another process, the mount calls, loading a module,
-// reading the kernel's log, and the rest of refusedCalls.
-//
-// It is a list of refusals and not a list of what is allowed, because a
-// sandbox runs the user's own programs: a compiler, a package manager, a
-// language's runtime. Which calls those make is not a list anyone can keep.
-func seccompFilter() ([]sockFilter, error) {
-	calls := refusedCalls()
-	if len(calls) == 0 || len(calls) > 250 {
-		// The jumps below are one byte each, so the list has to fit in them.
-		return nil, fmt.Errorf("the seccomp filter refuses %d calls, which it cannot hold", len(calls))
-	}
-	out := make([]sockFilter, 0, len(calls)+5)
-	// A program made for another instruction set would be read with the
-	// wrong numbers, so it is refused as a whole: the sandbox runs the
-	// programs of this machine.
-	out = append(out,
-		sockFilter{code: bpfLoadWord, k: seccompArch},
-		sockFilter{code: bpfJumpIfEqual, k: auditArch, jt: 1},
-		sockFilter{code: bpfReturn, k: seccompRefuse},
-		sockFilter{code: bpfLoadWord, k: seccompNumber},
-	)
-	// Each refusal jumps over the rest of them and over the answer that
-	// lets a call through.
-	for i, c := range calls {
-		out = append(out, sockFilter{code: bpfJumpIfEqual, k: uint32(c.nr), jt: uint8(len(calls) - i)})
-	}
-	out = append(out,
-		sockFilter{code: bpfReturn, k: seccompAllow},
-		sockFilter{code: bpfReturn, k: seccompRefuse},
-	)
-	return out, nil
+// seccompFilter builds the filter every process of a sandbox runs under,
+// for a sandbox that has a network or for one that has none; see
+// filterFor.
+func seccompFilter(network bool) ([]sockFilter, error) {
+	return filterProgram(filterFor(nativeCalls, network))
 }
 
 // setSeccomp puts the filter on this thread. prctl is used and not the

@@ -104,17 +104,30 @@ func TestConfineHoldsASandboxToItsOwnPorts(t *testing.T) {
 	if !spec.AnyPort || len(spec.Connect) != 0 {
 		t.Fatalf("a sandbox with a network is held to ports %v (any: %v)", spec.Connect, spec.AnyPort)
 	}
+	if !spec.Network {
+		t.Fatal("a sandbox with a network gets the filter of one without, which refuses it UDP")
+	}
 }
 
-func TestConfineWithoutANetworkKeepsOnlyItsOwnLoopback(t *testing.T) {
+// TestConfineWithoutANetworkConnectsToNothing is what "no network" means in
+// this mode. A rule of Landlock names a port and no address, so a rule for
+// the sandbox's own ports would let it reach those port numbers on any host
+// at all.
+func TestConfineWithoutANetworkConnectsToNothing(t *testing.T) {
 	b := box()
 	b.Network = false
 	spec := b.confine(nil, false)
 	if spec.AnyPort {
 		t.Fatal("a sandbox with no network may connect to every port")
 	}
-	if !slices.Equal(spec.Connect, []guest.PortRange{{Lo: 20032, Hi: 20063}}) {
-		t.Fatalf("a sandbox with no network may connect to %v, want its own range", spec.Connect)
+	if len(spec.Connect) != 0 {
+		t.Fatalf("a sandbox with no network may connect to %v, and a port rule holds for that port on every host", spec.Connect)
+	}
+	if spec.Network {
+		t.Fatal("a sandbox with no network gets the filter of one with a network, which lets it make UDP sockets")
+	}
+	if !slices.Equal(spec.Bind, []guest.PortRange{{Lo: 20032, Hi: 20063}}) {
+		t.Fatalf("a sandbox with no network may listen on %v, want its own range, where its port bridge reaches it", spec.Bind)
 	}
 }
 
@@ -129,6 +142,28 @@ func TestConfineBridgeReachesOnlyTheSandboxsOwnPorts(t *testing.T) {
 	}
 	if !slices.Equal(spec.Connect, []guest.PortRange{{Lo: 20032, Hi: 20063}}) {
 		t.Fatalf("a port bridge may connect to %v, want the sandbox's own range", spec.Connect)
+	}
+	if spec.Network {
+		t.Fatal("a port bridge carries a stream of TCP and may make a UDP socket")
+	}
+}
+
+// TestABridgeIsConfinedAsABridge is what puts the bridge's own rule on the
+// process that carries a bridge. A bridge confined as the sandbox would
+// reach every port where the sandbox has a network, and none of its own
+// where it has not.
+func TestABridgeIsConfinedAsABridge(t *testing.T) {
+	for _, network := range []bool{true, false} {
+		b := box()
+		b.Network = network
+		spec := b.confineFor([]string{guest.Path, "bridge", "20040"}, nil)
+		if spec.AnyPort || len(spec.Bind) != 0 || !slices.Equal(spec.Connect, []guest.PortRange{{Lo: 20032, Hi: 20063}}) {
+			t.Errorf("with network=%v the bridge is confined to listen on %v and connect to %v (any port: %v), want to connect to its sandbox's range alone", network, spec.Bind, spec.Connect, spec.AnyPort)
+		}
+		other := b.confineFor([]string{"/bin/sh", "-c", "true"}, nil)
+		if other.Network != network || len(other.Bind) == 0 {
+			t.Errorf("with network=%v a command of the sandbox is confined as %+v, want the sandbox's own confinement", network, other)
+		}
 	}
 }
 

@@ -423,8 +423,8 @@ func TestTheEngineRefusesWhatItCannotConfine(t *testing.T) {
 
 // TestASandboxWithItsNetworkOffNeedsAKernelThatGovernsPorts is where the
 // mode depends on the kernel it runs on. What keeps a sandbox off the
-// network is Landlock refusing every port but its own, and a kernel that
-// holds nothing to those rules cannot do it at all.
+// network is Landlock refusing every TCP connect and every port but its
+// own, and a kernel that holds nothing to those rules cannot do it at all.
 func TestASandboxWithItsNetworkOffNeedsAKernelThatGovernsPorts(t *testing.T) {
 	e := newEngine(t)
 	ctx := context.Background()
@@ -439,11 +439,27 @@ func TestASandboxWithItsNetworkOffNeedsAKernelThatGovernsPorts(t *testing.T) {
 			t.Error("a sandbox that asked for no network has one")
 		}
 		spec := b.confine(nil, false)
-		if spec.AnyPort {
-			t.Error("a sandbox with no network may connect to every port of the machine")
+		if spec.AnyPort || len(spec.Connect) != 0 || spec.Network {
+			t.Errorf("a sandbox with no network may connect to %v (any port: %v, network: %v), want no port at all", spec.Connect, spec.AnyPort, spec.Network)
 		}
-		if len(spec.Connect) != 1 || spec.Connect[0].Lo != b.PortLo || spec.Connect[0].Hi != b.PortHi {
-			t.Errorf("a sandbox with no network may connect to %v, want its own range %d to %d", spec.Connect, b.PortLo, b.PortHi)
+		// A server of the sandbox on a port of its own range: the port
+		// bridge reaches it, and the sandbox's own programs do not, because
+		// a rule for that port would be a rule for it on every host.
+		startSandbox(t, e, id)
+		port := strconv.Itoa(b.PortLo)
+		server, err := e.Exec(ctx, id, engine.ExecSpec{Argv: []string{guest.Path, "listen", port}})
+		if err != nil {
+			t.Fatalf("starting a server in the sandbox: %v", err)
+		}
+		defer server.Close()
+		if got := firstLine(t, server); got != "OK" {
+			t.Fatalf("the server of the sandbox could not listen on port %s of its own range: %s", port, got)
+		}
+		if got := execLine(t, e, id, guest.Path, "bridge", port); got != guest.BridgeOK {
+			t.Errorf("the port bridge of a sandbox with no network does not reach port %s of its own range: %s", port, got)
+		}
+		if got := execLine(t, e, id, guest.Path, "dial", port); !strings.Contains(got, "permission denied") {
+			t.Errorf("a program of a sandbox with no network connected to port %s, which a rule would let it reach on every host: %s", port, got)
 		}
 	} else {
 		if err == nil {
@@ -688,6 +704,34 @@ func execLine(t *testing.T, e *Engine, id string, argv ...string) string {
 		return strings.TrimSpace(string(got.out))
 	case <-time.After(answerWait):
 		t.Fatalf("%v answered nothing within %s; it said %q on its error output", argv, answerWait, stream.Stderr())
+	}
+	return ""
+}
+
+// firstLine reads the first line a process wrote, within a bound.
+func firstLine(t *testing.T, stream *engine.ExecStream) string {
+	t.Helper()
+	line := make(chan string, 1)
+	go func() {
+		var b []byte
+		one := make([]byte, 1)
+		for {
+			n, err := stream.Stdout.Read(one)
+			if n == 1 && one[0] != '\n' {
+				b = append(b, one[0])
+				continue
+			}
+			if n == 1 || err != nil {
+				line <- string(b)
+				return
+			}
+		}
+	}()
+	select {
+	case got := <-line:
+		return got
+	case <-time.After(answerWait):
+		t.Fatalf("the process wrote no line within %s", answerWait)
 	}
 	return ""
 }

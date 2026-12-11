@@ -272,11 +272,17 @@ func (e *Engine) Create(_ context.Context, spec engine.CreateSpec) (string, erro
 	}
 	if spec.Network == "none" && !e.facts.Ports {
 		// A sandbox of this mode has the container's own network. What
-		// keeps the network from it is Landlock, which refuses the TCP
-		// ports it was not given; a kernel that does not hold a process to
-		// its ports cannot do it at all, and a sandbox must not be handed
-		// over with a network it asked not to have.
-		return "", fmt.Errorf("%w: a sandbox with its network off cannot be made on this kernel. In the process isolation mode a sandbox is on this container's own network, and what keeps it off the network is Landlock refusing every TCP port but the sandbox's own; this kernel takes those rules and holds nothing to them (Landlock ABI %d). Create the sandbox with its network on, or run the daemon on a kernel whose Landlock governs ports", engine.ErrUnsupported, e.facts.LandlockABI)
+		// keeps the network from it is Landlock, which refuses every TCP
+		// connect and every listen outside the sandbox's own ports, and the
+		// seccomp filter, which refuses every other kind of socket of the
+		// internet; a kernel that does not hold a process to its port rules
+		// cannot do the first at all, and a sandbox must not be handed over
+		// with a network it asked not to have.
+		why := e.facts.PortsWhy
+		if why == "" {
+			why = "the measurement said nothing more"
+		}
+		return "", fmt.Errorf("%w: a sandbox with its network off cannot be made on this kernel. In the process isolation mode a sandbox is on this container's own network, and what keeps it off the network is Landlock refusing every TCP connection and every port but the sandbox's own; this kernel does not hold a process to those rules (Landlock ABI %d: %s). Create the sandbox with its network on, or run the daemon on a kernel whose Landlock governs ports", engine.ErrUnsupported, e.facts.LandlockABI, why)
 	}
 	e.mu.Lock()
 	for _, b := range e.boxes {

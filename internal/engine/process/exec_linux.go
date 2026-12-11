@@ -412,7 +412,7 @@ func (e *Engine) Exec(_ context.Context, id string, spec engine.ExecSpec) (*engi
 		io.Copy(errBuf, errR)
 		errR.Close()
 	}()
-	r, err := e.spawn(b, spec.Argv, b.confine(spec.Env, false), inR, outW, errW, nil)
+	r, err := e.spawn(b, spec.Argv, b.confineFor(spec.Argv, spec.Env), inR, outW, errW, nil)
 	// The ends the process holds are the process's own from here on.
 	inR.Close()
 	outW.Close()
@@ -455,7 +455,7 @@ func (e *Engine) ExecPipes(_ context.Context, id string, spec engine.ExecSpec) (
 		outW.Close()
 		return nil, err
 	}
-	r, err := e.spawn(b, spec.Argv, b.confine(spec.Env, false), inR, outW, errW, nil)
+	r, err := e.spawn(b, spec.Argv, b.confineFor(spec.Argv, spec.Env), inR, outW, errW, nil)
 	inR.Close()
 	outW.Close()
 	errW.Close()
@@ -503,7 +503,7 @@ func (e *Engine) ExecTTY(_ context.Context, id string, spec engine.ExecSpec, col
 		slave.Close()
 		return nil, fmt.Errorf("setting the size of the sandbox's terminal: %w", err)
 	}
-	r, err := e.spawn(b, spec.Argv, b.confine(spec.Env, false), nil, nil, nil, slave)
+	r, err := e.spawn(b, spec.Argv, b.confineFor(spec.Argv, spec.Env), nil, nil, nil, slave)
 	// The terminal belongs to the program from here on. This daemon holds
 	// only the other end of it.
 	slave.Close()
