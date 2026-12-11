@@ -221,10 +221,15 @@ func signalUser(uid int, sig syscall.Signal) (int, error) {
 //
 // A process that has ended and only waits to be collected may remain, and
 // this does not wait for it: its parent collects it, and where that parent
-// is this daemon the collecting is a moment away (reapStrays). Such a
-// process cannot write anything, so the folder is safe to delete. It does
-// still hold its user, which userBusy says and nextUID respects, so the
-// user goes to a later sandbox only once it is really gone.
+// is this daemon the collecting is a moment away. Such a process cannot
+// write anything, so the folder is safe to delete. It does still hold its
+// user, which userBusy says and nextUID respects, so the user goes to a
+// later sandbox only once it is really gone.
+//
+// One that this daemon did not start itself is collected here at once. One
+// that it did start is left to the wait where it was started, which reads
+// its exit status: a reset kills a sandbox's processes while its commands
+// are still waited for, and each of them has to be told it was killed.
 func killUser(uid int, wait time.Duration, tick func() <-chan time.Time) error {
 	deadline := time.Now().Add(wait)
 	for {
@@ -239,11 +244,9 @@ func killUser(uid int, wait time.Duration, tick func() <-chan time.Time) error {
 		for _, p := range ps {
 			if !p.zombie {
 				live++
+				continue
 			}
-			// A process that only waits to be collected is collected here
-			// where it is this daemon's own, and ignored where it is not:
-			// its parent will collect it.
-			syscall.Wait4(p.pid, nil, syscall.WNOHANG, nil)
+			collect(p.pid)
 		}
 		if live == 0 {
 			return nil
@@ -398,9 +401,13 @@ func chownTree(dir string, uid, gid int) error {
 // reapStrays collects the processes that lost their parent and were given
 // to this daemon, which happens where the daemon is the first process of
 // its container. Only a process this daemon did not start itself is
-// collected here: one it started is waited for where it was started, and
-// collecting it here would take that answer away.
-func reapStrays(own func(pid int) bool) {
+// collected here (see collect): one it started is waited for where it was
+// started, and collecting it here would take that answer away.
+//
+// The pass over /proc holds no lock: a start of a process waits for the
+// look-up and the wait of one process that has ended, and not for a read of
+// the whole table of processes.
+func reapStrays() {
 	self := os.Getpid()
 	entries, err := os.ReadDir("/proc")
 	if err != nil {
@@ -408,7 +415,7 @@ func reapStrays(own func(pid int) bool) {
 	}
 	for _, e := range entries {
 		pid, err := strconv.Atoi(e.Name())
-		if err != nil || pid == self || own(pid) {
+		if err != nil || pid == self || started.has(pid) {
 			continue
 		}
 		stat, err := os.ReadFile("/proc/" + e.Name() + "/stat")
@@ -421,7 +428,7 @@ func reapStrays(own func(pid int) bool) {
 		if ppidOf(stat) != self {
 			continue
 		}
-		syscall.Wait4(pid, nil, syscall.WNOHANG, nil)
+		collect(pid)
 	}
 }
 

@@ -40,11 +40,28 @@ type pids struct {
 	mu   sync.Mutex
 	live map[int]bool
 	// starting is held while a process is started and put in the list, and
-	// for the whole of a pass of the collector. A process that had started
-	// and was not yet in the list would be a stray to the collector, and a
-	// process that dies in that moment is exactly what a reset makes: it
-	// ends the sandbox's processes while new ones are being started.
+	// while collect looks a process up in the list and waits for it. A
+	// process that had started and was not yet in the list would be a
+	// stray to whatever collects, and a process that dies in that moment is
+	// exactly what a reset makes: it ends the sandbox's processes while new
+	// ones are being started.
 	starting sync.Mutex
+}
+
+// collect waits for a process that has ended and only waits to be
+// collected, unless this program started it itself: that one is waited for
+// where it was started, and a wait here would take its exit status away
+// from there. The look-up and the wait are one step under started.starting,
+// so that no process can be started and become this program's own between
+// them. Every wait for a process this program did not start goes through
+// here: the collector of strays and the killing of a sandbox's user.
+func collect(pid int) {
+	started.starting.Lock()
+	defer started.starting.Unlock()
+	if started.has(pid) {
+		return
+	}
+	syscall.Wait4(pid, nil, syscall.WNOHANG, nil)
 }
 
 func (p *pids) add(pid int) {

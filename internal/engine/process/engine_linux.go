@@ -221,9 +221,7 @@ func (e *Engine) reap(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			started.starting.Lock()
-			reapStrays(started.has)
-			started.starting.Unlock()
+			reapStrays()
 		}
 	}
 }

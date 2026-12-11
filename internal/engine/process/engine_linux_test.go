@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -480,6 +481,96 @@ func TestASandboxWithItsNetworkOffNeedsAKernelThatGovernsPorts(t *testing.T) {
 	}
 	if !with.confine(nil, false).AnyPort {
 		t.Error("a sandbox with a network is held to a range of ports it may connect to")
+	}
+}
+
+// TestAKillWhileCommandsStartTakesNoExitStatusAway is a reset's moment: it
+// ends every process of the sandbox while new commands are being started
+// and waited for, and the collector of strays runs as well. Each command
+// must be told how it really ended, its own status or the signal that
+// killed it, and never that its status was lost: a wait for a process this
+// program started, made anywhere but where it was started, takes that
+// answer away.
+func TestAKillWhileCommandsStartTakesNoExitStatusAway(t *testing.T) {
+	e := newEngine(t)
+	ctx := context.Background()
+	id := createSandbox(t, e, "boxfork-sbx_killrace")
+	startSandbox(t, e, id)
+
+	var (
+		mu                      sync.Mutex
+		finished, killed, other int
+		lost                    []string
+	)
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				stream, err := e.ExecPipes(ctx, id, engine.ExecSpec{Argv: []string{"/bin/sh", "-c", "exit 42"}})
+				if err != nil {
+					// Between a kill and the next start the sandbox takes no
+					// command, which is not what this is about.
+					continue
+				}
+				code, err := stream.Wait(ctx)
+				stream.Close()
+				mu.Lock()
+				switch {
+				case err != nil:
+					lost = append(lost, err.Error())
+				case code == 42:
+					finished++
+				case code == 128+int(syscall.SIGKILL):
+					killed++
+				default:
+					other++
+				}
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				reapStrays()
+			}
+		}
+	}()
+	deadline := time.Now().Add(15 * time.Second)
+	rounds := 0
+	for ; time.Now().Before(deadline); rounds++ {
+		if err := e.Kill(ctx, id); err != nil {
+			t.Fatalf("round %d: ending the processes of the sandbox: %v", rounds, err)
+		}
+		if err := e.Start(ctx, id); err != nil {
+			t.Fatalf("round %d: starting the sandbox again: %v", rounds, err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	close(stop)
+	wg.Wait()
+	t.Logf("%d kills; %d commands finished, %d were killed, %d ended otherwise, %d lost their status", rounds, finished, killed, other, len(lost))
+	if len(lost) > 0 {
+		t.Errorf("%d commands were told their exit status was lost, the first: %s", len(lost), lost[0])
+	}
+	if other > 0 {
+		t.Errorf("%d commands ended with a status that is neither their own nor the kill's", other)
+	}
+	if finished == 0 || killed == 0 {
+		t.Fatalf("the commands finished %d times and were killed %d times; both have to happen for this to prove anything", finished, killed)
 	}
 }
 
