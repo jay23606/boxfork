@@ -109,6 +109,22 @@ The documentation gives no table of sizes for one machine. These items use the m
 
 How many sandboxes one machine holds is not measured yet ([#58](https://github.com/mvplab-ai/boxfork/issues/58)).
 
+## Which machine needs what
+
+The daemon needs a Linux machine. Your own computer needs only a client.
+A release has the program `boxfork` for Linux only, on x86_64 and arm64. No release has it for macOS.
+
+| Part | On the Linux host | On your own computer |
+|---|---|---|
+| The daemon, `boxfork serve` | Necessary. The installer puts it in `/usr/local/bin/boxfork`, with Docker and gVisor. | Not necessary. On macOS, a daemon from the source runs each sandbox as a plain container, for development only. |
+| The CLI, `boxfork` | The same program as the daemon. The installer puts it on the `PATH`. | On Linux, the program in the archive of a release. On macOS, build it from the source with `make build`, which needs Go 1.26 or later. |
+| The MCP server, `boxfork mcp` | A command of the same program. | The same as the CLI. |
+| The Python SDK | `pip install boxfork`, with Python 3.9 or later. | The same. |
+| The TypeScript SDK | The source in [sdk/typescript](../sdk/typescript), for Node 20 or later or Bun. A release does not publish it to a package registry. | The same. |
+| The way to the API | Nothing more. The clients use `http://127.0.0.1:7070`. | An SSH tunnel, a private network or HTTPS. |
+
+Each client takes the API key from `BOXFORK_API_KEY`. The documentation does not cover Windows.
+
 ## What runs on your machine
 
 This section tells you what the installer and the daemon put on the machine, so that you know it before you install.
@@ -228,14 +244,9 @@ export BOXFORK_API_KEY=<the key>
 
 The machine needs no open port other than SSH.
 
-Then install a client on your own computer. Each client reads `BOXFORK_URL` and `BOXFORK_API_KEY`. Select the clients that you need:
-
-- **The Python SDK.** Install it with `pip install boxfork`. It needs Python 3.9 or later.
-- **The CLI.** The `boxfork` command on your own computer is the same program, built for your computer.
-  `make build` in the source tree puts it in `bin/boxfork`, and needs Go 1.26 or later.
-  On a Linux computer, the archive of a release also contains the program.
-- **The MCP server.** `boxfork mcp` is a command of the CLI. In Claude Code, add it with `claude mcp add boxfork -- boxfork mcp`.
-- **The TypeScript SDK.** Its source is in [sdk/typescript](../sdk/typescript). A release does not publish it to a package registry ([releasing.md](releasing.md)).
+Then install a client on your own computer. Each client reads `BOXFORK_URL` and `BOXFORK_API_KEY`.
+[Which machine needs what](#which-machine-needs-what) tells you how to get each client. On macOS, the CLI and `boxfork mcp` need a build from the source with Go.
+In Claude Code, add the MCP server with `claude mcp add boxfork -- boxfork mcp`.
 
 Then run a first command from your own computer:
 

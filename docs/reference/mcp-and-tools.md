@@ -60,6 +60,10 @@ The command reads MCP messages on its standard input and writes the answers on i
 It writes its log on the standard error output. The standard output has only protocol messages.
 The command calls the daemon through the HTTP API. It does not start a daemon.
 
+`boxfork mcp` is a command of the program `boxfork`. A release has that program for Linux only.
+On macOS, build it from the source with `make build`, which needs Go 1.26 or later.
+[Which machine needs what](../self-hosting.md#which-machine-needs-what) gives each part for a host and for your own computer.
+
 | Flag | Default | Meaning |
 |---|---|---|
 | `--url <address>` | `BOXFORK_URL`, then `http://127.0.0.1:7070` | The address of the daemon. |

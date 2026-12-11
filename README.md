@@ -43,6 +43,10 @@ curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install
 pip install boxfork                                                                             # the Python SDK
 ```
 
+Your laptop needs only a client. A release has the program `boxfork` for Linux only.
+On macOS, `pip install boxfork` gives the Python SDK, but the CLI and `boxfork mcp` need a build from the source with Go.
+[Which machine needs what](docs/self-hosting.md#which-machine-needs-what) gives each part.
+
 ```python
 from boxfork import Sandbox
 
@@ -171,6 +175,8 @@ boxfork info
 The section [Self-hosting](#self-hosting-for-the-person-who-runs-the-machine) below tells you how to reach the API from your own computer, and how to upgrade and remove boxfork.
 
 ### Use it from a terminal
+
+On the Linux machine, the installer put `boxfork` on the `PATH`. On macOS, build it with `make build`, because no release has it for macOS.
 
 ```sh
 boxfork create --image python:3.12       # prints a sandbox id
