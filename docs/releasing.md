@@ -243,7 +243,7 @@ To take a deploy of the site back, revert the commit on `main`. The workflow the
 
 ## Not proven
 
-The workflow published each tag from `v0.1.0` (6 December 2026) to `v0.4.0` (11 December 2026).
+The workflow published each tag from `v0.1.0` (6 December 2026) to `v0.4.1` (11 December 2026).
 In the run for `v0.3.1` ([run 48483729665](https://github.com/mvplab-ai/boxfork/actions/runs/48483729665)), each job passed. The two jobs of `e2e` that do not run for a release were skipped.
 These jobs include the two uploads to PyPI, the job `OpenEnv package` with `scripts/openenv_package.sh`, and `install and verify the release as a user does`.
 The workflow `deploy-site` deploys the site from `main`. These items are still not proven:

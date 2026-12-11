@@ -122,6 +122,11 @@ Docker and gVisor need new namespaces, and such a container cannot make them.
 The kernel of the machine is open to each sandbox, and nothing stands in front of that kernel.
 The daemon writes a warning at its start, and `boxfork info` reports the isolation `process`.
 
+**Use release 0.4.1 or later for this mode.** Release 0.4.0 had two defects of the mode, and 0.4.1 corrects both ([#156](https://github.com/mvplab-ai/boxfork/issues/156)):
+
+- A sandbox with a GPU did not get the use of its GPU. See [The GPUs of a sandbox](#the-gpus-of-a-sandbox).
+- A sandbox got the user of an account of the image in one run, and then it owned the files of that account. See [The users of sandboxes](#the-users-of-sandboxes).
+
 The engine of the mode is [internal/engine/process](../internal/engine/process).
 The confinement of each process is in [internal/guest/confine_linux.go](../internal/guest/confine_linux.go).
 
@@ -169,6 +174,7 @@ Do not give such files a number in the range of the sandboxes.
 
 Release 0.4.0 gave users from 1000 up in a container of 65,536 users, and did not read the lists of accounts.
 In the first container of a cloud that ran it, the first sandbox got the user of the account `ubuntu` of the image.
+Release 0.4.1 corrects this.
 
 ### What another sandbox reads of a process
 
@@ -485,6 +491,7 @@ So NVML and CUDA work when Landlock refuses the file of a different GPU and a sa
 
 Release 0.4.0 permitted each sandbox to read the whole of `/dev`, and to write none of these files.
 So a sandbox with a GPU did not get the use of it, and each sandbox opened the file of each GPU to read.
+Release 0.4.1 corrects this.
 
 ### Whether the kernel holds a sandbox to its own ports
 
