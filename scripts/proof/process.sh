@@ -396,6 +396,22 @@ lacks "and it reads nothing of that file" "$out" "confined"
 out="$(bx exec "$b" -- "$CONFINED" write "$dira/theirs.txt")"
 has "it cannot write into the folder of the other" "$out" "refused"
 check "and no file of it was made there" [ ! -e "$dira/theirs.txt" ]
+# Two walls and not one: Landlock gives a sandbox no path into the engine's
+# folder but its own folder and its volumes. So a folder that its owner
+# opened to every user is still not readable by another sandbox.
+bx exec "$a" 'chmod 755 . && echo opened-to-all >open.txt && chmod 644 open.txt' >/dev/null
+has "the first sandbox opened its folder and a file in it to every user" "$(ls -ld "$dira")" "drwxr-xr-x"
+out="$(bx exec "$b" -- cat "$dira/open.txt" 2>&1)"
+st=$?
+check "the other still cannot read that file" [ "$st" != 0 ]
+has "and what refuses it is Landlock, since its user would be let in" "$out" "Permission denied"
+lacks "and it reads nothing of it" "$out" "opened-to-all"
+bx exec "$a" 'chmod 700 .' >/dev/null
+# The cost of that wall, which the docs name: / is on the way to the
+# engine's folder, so a sandbox cannot list it.
+bx exec "$a" -- ls / >/dev/null 2>&1
+st=$?
+check "a sandbox cannot list /, which is on the way to the engine's folder" [ "$st" != 0 ]
 
 echo "== 4. one sandbox cannot signal the processes of another, nor read their environment"
 pida="$(bx exec "$a" 'nohup sleep 300 >/dev/null 2>&1 & echo $!')"
@@ -774,6 +790,11 @@ check "and a second one that mounts the same volume" [ -n "$p" ]
 has "the folder of the volume carries the sticky bit" "$(ls -ld "$DATA/process/volumes/boxfork-vol-$vol")" "rwxrwxrwt"
 same "the first sandbox writes a file of its own there" "$(bx exec "$m" 'echo mine >/mnt/s/mfile.txt && cat /mnt/s/mfile.txt')" "mine"
 same "the second reads it, which a shared volume is for" "$(bx exec "$p" -- cat /mnt/s/mfile.txt)" "mine"
+outsider="$(bx create --timeout 10m)"
+out="$(bx exec "$outsider" -- cat "$DATA/process/volumes/boxfork-vol-$vol/mfile.txt" 2>&1)"
+has "a sandbox that did not mount the volume cannot read that file by its path, though it is open to every user" "$out" "Permission denied"
+lacks "and it reads nothing of it" "$out" "mine"
+bx kill "$outsider" >/dev/null 2>&1
 out="$(bx exec "$p" 'rm -f /mnt/s/mfile.txt' 2>&1)"
 st=$?
 check "the second cannot delete it" [ "$st" != 0 ]
@@ -782,11 +803,14 @@ out="$(bx exec "$p" 'mv /mnt/s/mfile.txt /mnt/s/theirs.txt' 2>&1)"
 has "nor rename it" "$out" "Operation not permitted"
 out="$(bx exec "$p" 'echo theirs >/mnt/s/mfile.txt' 2>&1)"
 has "nor write over it" "$out" "Permission denied"
+out="$(bx exec "$p" 'echo theirs >/mnt/s/p2.txt && mv /mnt/s/p2.txt /mnt/s/mfile.txt' 2>&1)"
+has "nor replace it with a file of its own" "$out" "Operation not permitted"
 same "so the file is still the one the first sandbox wrote" "$(bx exec "$m" -- cat /mnt/s/mfile.txt)" "mine"
 same "the second writes a file of its own there" "$(bx exec "$p" 'echo theirs >/mnt/s/pfile.txt && cat /mnt/s/pfile.txt')" "theirs"
 same "and the first reads that one" "$(bx exec "$m" -- cat /mnt/s/pfile.txt)" "theirs"
 # The sticky bit holds nobody from the files of their own: a sandbox works
 # in a volume as it works in its own folder.
+same "the first sandbox replaces its own file with a new one" "$(bx exec "$m" 'echo new >/mnt/s/m2.txt && mv /mnt/s/m2.txt /mnt/s/mfile.txt && cat /mnt/s/mfile.txt')" "new"
 same "the first sandbox writes over its own file" "$(bx exec "$m" 'echo again >/mnt/s/mfile.txt && cat /mnt/s/mfile.txt')" "again"
 same "renames it" "$(bx exec "$m" 'mv /mnt/s/mfile.txt /mnt/s/moved.txt && cat /mnt/s/moved.txt')" "again"
 same "and deletes it" "$(bx exec "$m" 'rm -f /mnt/s/moved.txt; test -e /mnt/s/moved.txt && echo there || echo gone')" "gone"

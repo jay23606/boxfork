@@ -2,6 +2,7 @@ package process
 
 import (
 	"encoding/json"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -82,9 +83,17 @@ func TestConfineWritesOnlyItsOwnFolderAndItsWritableVolumes(t *testing.T) {
 	if !slices.Equal(spec.Write, want) {
 		t.Fatalf("the sandbox may write %v, want %v", spec.Write, want)
 	}
-	// Read-only everywhere else, so that a write outside is refused.
-	if !slices.Equal(spec.Read, []string{"/"}) {
-		t.Fatalf("the sandbox may read %v, want the whole machine", spec.Read)
+	// It reads its own folder and every volume it mounts, and nothing of the
+	// engine's folder besides; see TestASandboxReadsTheMachineButTheWayToTheEnginesFolder.
+	for _, p := range []string{b.Dir, "/models", "/work"} {
+		if !slices.Contains(spec.Read, p) {
+			t.Errorf("the sandbox may not read %s; it may read %v", p, spec.Read)
+		}
+	}
+	for _, p := range spec.Read {
+		if p == "/" || (strings.HasPrefix(p, "/var/lib/boxfork/process") && p != b.Dir) {
+			t.Errorf("the sandbox may read %s, which holds the folders of other sandboxes", p)
+		}
 	}
 	if slices.Contains(spec.Write, "/models") {
 		t.Fatal("a read-only volume is among the paths the sandbox may write")
@@ -210,6 +219,50 @@ func TestAFileWrittenOutsideTheFolderIsRefusedWithTheFolderNamed(t *testing.T) {
 		}
 	}
 }
+
+// TestASandboxReadsTheMachineButTheWayToTheEnginesFolder holds readPaths to
+// what it gives at each level of a machine: every entry of /, and of each
+// directory on the way, but the one that leads to the engine's folder; no
+// link, since a link could lead there; and nothing inside that folder.
+func TestASandboxReadsTheMachineButTheWayToTheEnginesFolder(t *testing.T) {
+	tree := map[string][]os.DirEntry{
+		"/":     {dirEntry("bin", 0), dirEntry("data", os.ModeDir), dirEntry("etc", os.ModeDir), dirEntry("app", os.ModeDir), dirEntry("lib", os.ModeSymlink), dirEntry("into-data", os.ModeSymlink)},
+		"/data": {dirEntry("api-key", 0), dirEntry("process", os.ModeDir), dirEntry("cache", os.ModeDir)},
+	}
+	list := func(dir string) ([]os.DirEntry, error) {
+		entries, ok := tree[dir]
+		if !ok {
+			t.Fatalf("readPaths listed %s, which is not on the way to the engine's folder", dir)
+		}
+		return entries, nil
+	}
+	got, err := readPaths("/data/process", list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"/bin", "/etc", "/app", "/data/api-key", "/data/cache"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("a sandbox may read %v, want %v", got, want)
+	}
+	for _, root := range []string{"/", "", "relative/path"} {
+		if _, err := readPaths(root, list); err == nil {
+			t.Errorf("an engine folder of %q was taken, and no way to it can be left out", root)
+		}
+	}
+}
+
+// dirEntry is a stand-in for an entry of a directory, of a type.
+func dirEntry(name string, typ os.FileMode) os.DirEntry { return fakeEntry{name, typ} }
+
+type fakeEntry struct {
+	name string
+	typ  os.FileMode
+}
+
+func (f fakeEntry) Name() string               { return f.name }
+func (f fakeEntry) IsDir() bool                { return f.typ.IsDir() }
+func (f fakeEntry) Type() os.FileMode          { return f.typ }
+func (f fakeEntry) Info() (os.FileInfo, error) { return nil, os.ErrNotExist }
 
 func TestConfineOnlyTheFirstProcessCollectsOrphans(t *testing.T) {
 	b := box()

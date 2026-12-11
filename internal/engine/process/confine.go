@@ -3,6 +3,7 @@ package process
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -29,11 +30,47 @@ const (
 // programs are the machine's own, so it is the machine's usual list.
 const defaultPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
-// readPaths is what every sandbox may read and run: the whole machine. The
-// programs of a sandbox are the programs of the container the daemon runs
-// in, so there is nothing to copy and nothing to mount. Not one path of it
-// may be written, except what writePaths names.
-var readPaths = []string{"/"}
+// readPaths is what a sandbox may read and run: the whole machine but the
+// way to the engine's own folder, root. The programs of a sandbox are the
+// programs of the container the daemon runs in, so there is nothing to copy
+// and nothing to mount. Not one path of it may be written, except what
+// writePaths names.
+//
+// At each directory on the way from / to root, every entry is given but
+// the one that leads on to root, and inside root nothing is: a sandbox
+// reaches its own folder and its volumes through rules of their own (see
+// confine). So Landlock is a second wall between sandboxes, beside the
+// user each one runs as: a folder that its owner opened to everyone is
+// still not readable by another sandbox, and neither is a volume that a
+// sandbox did not mount.
+//
+// A link among those entries is left out, so that a link that leads into
+// root opens no way there; the place a link leads to is readable where an
+// entry of its own gives it. What is made in one of those directories after
+// a process of the sandbox started is not readable by that process, and is
+// by the next one. A directory on the way, / among them, cannot be listed.
+func readPaths(root string, list func(dir string) ([]os.DirEntry, error)) ([]string, error) {
+	rel, err := filepath.Rel("/", filepath.Clean(root))
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		return nil, fmt.Errorf("the folder of the engine, %q, is no path below /", root)
+	}
+	var out []string
+	dir := "/"
+	for _, step := range strings.Split(rel, "/") {
+		entries, err := list(dir)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range entries {
+			if e.Name() == step || e.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			out = append(out, filepath.Join(dir, e.Name()))
+		}
+		dir = filepath.Join(dir, step)
+	}
+	return out, nil
+}
 
 // devicePaths are the files a sandbox may read, write and send an ioctl to
 // without being able to make or delete anything there: the device files
@@ -91,6 +128,24 @@ func (b *Box) baseEnv() []string {
 // is pointed at a directory of its own inside its folder.
 func (b *Box) tmpDir() string { return filepath.Join(b.Dir, ".tmp") }
 
+// readable is what this sandbox may read: readPaths of the engine's folder,
+// which is two levels above the sandbox's own (root/sandboxes/<id>), and its
+// folder and every volume it mounts, read-only ones included. The path of a
+// volume is a link to the volume's folder, and its rule is for the folder
+// it leads to. Where the machine cannot be listed, the sandbox reads its
+// own folder and nothing else: no program of it would run, which says so.
+func (b *Box) readable() []string {
+	out, err := readPaths(filepath.Dir(filepath.Dir(b.Dir)), os.ReadDir)
+	if err != nil {
+		out = nil
+	}
+	out = append(out, b.Dir)
+	for _, m := range b.Mounts {
+		out = append(out, m.Path)
+	}
+	return out
+}
+
 // writePaths are the paths a sandbox may write under: its own folder and
 // the volumes it has that are not read-only. A read-only volume needs
 // nothing here: nothing outside these paths can be written at all.
@@ -109,7 +164,7 @@ func (b *Box) writePaths() []string {
 func (b *Box) confine(env []string, first bool) guest.ConfineSpec {
 	spec := guest.ConfineSpec{
 		UID: b.UID, GID: b.GID, Dir: b.Dir,
-		Read: readPaths, Write: b.writePaths(), Devices: devicePaths,
+		Read: b.readable(), Write: b.writePaths(), Devices: devicePaths,
 		// Its own ports and no others: a server of this sandbox cannot take
 		// a port of the next one, and the port a bridge reaches is this
 		// sandbox's own.
