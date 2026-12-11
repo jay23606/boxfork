@@ -235,7 +235,7 @@ With the isolation `process`, the answer has the object `kernel`, and `engine_ve
 
 ```json
 {
-  "version": "0.3.1",
+  "version": "0.4.0",
   "isolation": "process",
   "network_isolated": false,
   "metadata_blocked": false,
