@@ -10,6 +10,7 @@ All pages follow the writing rules in [STYLE.md](STYLE.md).
 | Your aim | Read these pages, in this order |
 |---|---|
 | Learn boxfork step by step | [tutorial.md](tutorial.md) |
+| Host boxfork on your own machines | [self-hosting.md](self-hosting.md), then the page of the way that you choose |
 | Install boxfork and use it | [../README.md](../README.md), [install.md](install.md), [guide.md](guide.md), [reference/cli.md](reference/cli.md) |
 | Install it on a cloud machine | [aws.md](aws.md) or [gcp.md](gcp.md), then [install.md](install.md) |
 | Run it on a few Linux machines with Kubernetes | [k3s.md](k3s.md) |
@@ -31,6 +32,7 @@ All pages follow the writing rules in [STYLE.md](STYLE.md).
 | [../README.md](../README.md) | Why boxfork is important, what it gives, its status and a quick start |
 | [tutorial.md](tutorial.md) | A tutorial, step by step, from the first sandbox to a sandbox for an LLM |
 | [guide.md](guide.md) | How to use pools, the kept connection, volumes, GPUs, agents and the network of a sandbox |
+| [self-hosting.md](self-hosting.md) | How to host boxfork yourself: the ways, what the machine needs, the path on one machine, operation, safety, removal |
 | [install.md](install.md) | The installer: install, upgrade, HTTPS, the container image, removal |
 | [clusters.md](clusters.md) | The control service: many daemons behind one address, placement, what stops when it stops |
 | [aws.md](aws.md) | A guide for a machine on AWS |
