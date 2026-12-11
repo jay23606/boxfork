@@ -109,17 +109,17 @@ Then it starts a test sandbox, runs a command in it and removes it.
 
 ### 2. Read the result of the installer
 
-At the end, the installer prints the part `Done`. Read these items in it:
+The last two parts of the output are `Test sandbox` and `Done`. Read these items in them:
 
-- The lines of `boxfork info`. The line `isolation` must show `gvisor`.
+- In `Test sandbox`, the line `A sandbox was created, ran a command and was removed.` This line tells you that the test sandbox passed.
+- In `Done`, the lines of `boxfork info`. The line `isolation` must show `gvisor`.
   On a cloud machine, the line `sandboxes kept from the cloud metadata service` must show `yes`.
-- The address of the API, the path of the API key, the settings file and the command for the log.
-- The line `A sandbox was created, ran a command and was removed.` This line tells you that the test sandbox passed.
-- The list `Warnings from this run:`, when the run had warnings. Each warning tells you what is missing or not safe.
+- In `Done`, the address of the API, the path of the API key, the settings file and the command for the log.
+- At the end, the list `Warnings from this run:`, when the run had warnings. Each warning tells you what is missing or not safe.
 
 If the service does not answer, the installer gives a warning and still ends with success.
 Then read the log with `journalctl -u boxfork`, and see [troubleshooting.md](troubleshooting.md#the-daemon-does-not-start).
-The function `summary` in [scripts/install.sh](../scripts/install.sh) prints the part `Done`.
+The functions `self_test` and `summary` in [scripts/install.sh](../scripts/install.sh) print the two parts.
 
 ### 3. Get the API key
 
@@ -250,9 +250,10 @@ The service reads them from `/etc/boxfork/boxfork.env`:
 To change a setting, use one of these two ways:
 
 - Edit the file, and then run `sudo systemctl restart boxfork`.
-- Run the installer again with the new option. It keeps each setting that you do not give again. `--extra-args` replaces all the extra flags that you gave before.
+- Run the install command again, with the new option after `sh -s --`. The command also upgrades boxfork to the latest release.
+  The installer keeps each setting that you do not give again. `--extra-args` replaces all the extra flags that you gave before.
 
-Put all other flags of `boxfork serve` in `BOXFORK_EXTRA_ARGS`, as on a command line, for example:
+Put all other flags of `boxfork serve` in `BOXFORK_EXTRA_ARGS`, as on a command line. This line of the file is an example:
 
 ```sh
 BOXFORK_EXTRA_ARGS=--max-sandboxes 50 --gpu-idle-suspend 15m
@@ -410,7 +411,7 @@ Read [security.md](security.md) before you run code from an unknown source. Thes
 - **Know what a plain container means.** Without gVisor, a sandbox uses the kernel of the machine, and a defect in that kernel is a way out.
   With `--isolation auto`, the daemon only writes a warning. Use `--isolation gvisor` for code that you do not trust.
   See [The isolation](security.md#the-isolation).
-- **Make a machine image only after you delete the key.** A machine image of the machine contains the API key.
+- **Make a machine image only after you delete the key.** An image of the machine contains the API key.
   Stop the service and delete `/var/lib/boxfork/api-key` first. Each new machine then writes its own key.
   See [What it assumes about the machine](install.md#what-it-assumes-about-the-machine).
 - **Run one daemon for each Docker.** A second daemon removes the sandboxes of the first one at its start.
