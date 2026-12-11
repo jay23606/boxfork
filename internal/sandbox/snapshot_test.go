@@ -275,7 +275,7 @@ func TestForkIsAllOrNothing(t *testing.T) {
 		sb := mustCreate(t, e.m, oneGPU)
 		// Each copy of a GPU sandbox needs a GPU; one is free, two are asked for.
 		_, err := e.m.Fork(ctx, sb.ID, ForkRequest{Count: 2})
-		if !errors.As(err, &unavailable) || !strings.Contains(unavailable.Reason, "gpu set to 0") {
+		if !errors.As(err, &unavailable) || !strings.Contains(unavailable.Reason, "set gpu to 0 for copies without a GPU") {
 			t.Fatalf("fork: %v", err)
 		}
 		if n := len(e.m.List()); n != 1 {

@@ -737,7 +737,7 @@ func TestForkingAGPUSandbox(t *testing.T) {
 
 	// The only GPU is the original's, and each copy would need its own.
 	body := c.want(http.StatusConflict, "POST", base+"/fork", map[string]any{"count": 2})
-	if code := errCode(t, body); code != "gpu_unavailable" || !strings.Contains(string(body), "gpu set to 0") {
+	if code := errCode(t, body); code != "gpu_unavailable" || !strings.Contains(string(body), "set gpu to 0 for copies without a GPU") {
 		t.Fatalf("fork of a GPU sandbox with no GPU free: %s", body)
 	}
 	var list struct{ Sandboxes []sandbox.Sandbox }
