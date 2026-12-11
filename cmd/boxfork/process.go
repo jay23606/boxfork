@@ -25,6 +25,9 @@ func processFlags(set map[string]bool, blockMetadata, gpuCheck string, pidsLimit
 	if set["docker-host"] {
 		return fmt.Errorf("--docker-host cannot be used with --isolation %s: that mode makes no containers, so it talks to no container engine", sandbox.IsolationProcess)
 	}
+	if set["default-image"] {
+		return fmt.Errorf("--default-image cannot be used with --isolation %s: a sandbox of that mode has no image of its own. It runs the programs of this container, and every sandbox reports the image %s, so that no sandbox claims an image it is not", sandbox.IsolationProcess, sandbox.ProcessImage)
+	}
 	if set["dns"] {
 		return fmt.Errorf("--dns cannot be used with --isolation %s: the sandboxes of that mode use the name servers of this container, which is one file for all of them and not a sandbox's to write. Set the name servers of the container itself", sandbox.IsolationProcess)
 	}

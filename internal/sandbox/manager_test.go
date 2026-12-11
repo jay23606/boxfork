@@ -996,6 +996,29 @@ func TestDetect(t *testing.T) {
 		}
 	})
 
+	// The process isolation mode is never picked by itself: it holds less
+	// than a container, so only an operator who asks for it gets it, on a
+	// machine whatever it can run. Every engine an auto run meets answers
+	// with one of the two container isolations, and asking for the mode by
+	// name here is refused, because the daemon sets it up itself.
+	t.Run("auto never picks the process isolation mode", func(t *testing.T) {
+		for _, runtimes := range [][]string{{"runc"}, {"runc", "runsc"}, {"crun"}, nil} {
+			for _, want := range []string{"", "auto"} {
+				eng := engineWith(runtimes...)
+				d, err := Detect(ctx, eng, want, image, helper)
+				if err != nil {
+					t.Fatalf("%q with runtimes %v: %v", want, runtimes, err)
+				}
+				if d.Isolation != IsolationContainer && d.Isolation != IsolationGVisor {
+					t.Errorf("%q with runtimes %v picked the %q isolation", want, runtimes, d.Isolation)
+				}
+			}
+		}
+		if _, err := Detect(ctx, engineWith("runc"), IsolationProcess, image, helper); err == nil || !strings.Contains(err.Error(), "sets up itself") {
+			t.Errorf("asking Detect for the process isolation mode answered %v", err)
+		}
+	})
+
 	t.Run("container on request", func(t *testing.T) {
 		eng := engineWith("runc", "runsc")
 		d, err := Detect(ctx, eng, "container", image, helper)

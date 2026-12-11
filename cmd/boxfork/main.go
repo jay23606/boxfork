@@ -203,12 +203,10 @@ func serve(args []string) error {
 		if err := processFlags(set, *blockMetadata, *gpuCheck, *pidsLimit); err != nil {
 			return err
 		}
-		if !set["default-image"] {
-			// A sandbox of this mode has no image: it runs the programs of
-			// this container. The name says so, and it is the only one a
-			// create request may give.
-			imageRef = sandbox.ProcessImage
-		}
+		// A sandbox of this mode has no image: it runs the programs of this
+		// container. The name says so, and it is the only one a create
+		// request may give.
+		imageRef = sandbox.ProcessImage
 		if !set["gpu-check"] {
 			// Nothing can be checked: the GPUs of the machine are shared
 			// and a sandbox sees all of them whatever it was given.
