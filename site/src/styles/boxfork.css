@@ -389,6 +389,13 @@ starlight-toc a[aria-current='true'] {
   color: var(--sl-color-gray-2);
   max-width: 36rem;
 }
+[data-has-hero] .hero .tagline a {
+  color: var(--sl-color-white);
+  font-weight: 600;
+  text-decoration-color: var(--bf-orange);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.2em;
+}
 [data-has-hero] .hero .actions {
   justify-content: flex-start;
 }

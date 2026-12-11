@@ -7,7 +7,10 @@
 
 # boxfork
 
-**The open-source sandbox for AI agents.**<br>
+**A sandbox for each agent. Fork it like a file.**<br>
+[A self-hosted alternative to E2B, Modal and Daytona.](#boxfork-and-the-other-choices)
+
+The open-source sandbox for AI agents.<br>
 CPU and GPU sandboxes that you can snapshot and fork, on your own machine.
 
 [![release](https://img.shields.io/github/v/release/mvplab-ai/boxfork)](https://github.com/mvplab-ai/boxfork/releases/latest)
