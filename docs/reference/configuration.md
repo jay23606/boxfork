@@ -188,6 +188,7 @@ These flags change their behavior in the mode:
 | `--pids-limit` | The limit of the Linux user of the sandbox, and not of a control group. |
 | `--gpu-check` | Without the flag, the value is `off`. Each sandbox sees each GPU of the machine, so the answer of a sandbox proves nothing. |
 | `--data-dir` | The directory `process` under it holds the folder, the record, the snapshots and the volumes of each sandbox. |
+| `--volume` | The path of a volume is a link that the daemon makes. The folder of that link must belong to root, and only root can write it, or it has the sticky bit. The same rule applies to the volumes of a create request. Else the request gets the code `unsupported`. |
 | `--pass-env <name>` | Only in this mode. The name of a variable of the environment of the daemon that each sandbox gets as well. You can give this flag more than one time. See [The environment of a sandbox](#the-environment-of-a-sandbox). |
 
 ### The environment of a sandbox

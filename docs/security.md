@@ -375,17 +375,22 @@ So a folder that its owner opens to all users stays closed to another sandbox.
 A volume that a sandbox did not mount stays closed to it, also a file there that all users can read.
 Section 3 and section 11 of [scripts/proof/process.sh](../scripts/proof/process.sh) measure both.
 
+The daemon makes the link of a volume as root, at the path that the client gives.
+A folder on that path can belong to a sandbox, such as a folder in a shared volume.
+That sandbox can put a link in the place of its folder, and root then makes the link in a folder that the sandbox selects.
+It can also put a link of its own in the place of the link of the volume.
+
+So the daemon makes the link only in a folder that belongs to root and that only root can write.
+A folder that all users can write is permitted if it has the sticky bit, such as the folder of a volume or `/tmp`.
+The daemon opens the folder, examines it, and makes the link in that open folder.
+Thus a change of the path between the two steps has no effect.
+`mountFolder` in [internal/engine/process/engine_linux.go](../internal/engine/process/engine_linux.go) does this.
+
 The rule of a volume is for the folder of the volume, and not for the path that the client mounts it at.
 The launcher opens each path of its rules as root, before it changes to the user of the sandbox.
-The kernel follows each link on that path.
-The path of a mount can go through a folder that a sandbox owns, such as a folder in a shared volume.
-That sandbox can put a link of its own in the place of the link of the volume.
-Then a rule for the path is a rule for the destination of that link, also for `/`.
-
-The folder of the volume is a path of the daemon, and only root can change a folder on that path.
+The kernel follows each link on that path, and the folder of the volume is a path that only root can change.
 `volumeFolder` in [internal/engine/process/confine.go](../internal/engine/process/confine.go) makes this rule.
-Section 11b of the proof puts a link to `/` in the place of the link of a volume.
-The sandbox of that volume still reads and writes only its own volume.
+Section 11b of the proof mounts a volume in a folder of a sandbox, and the daemon refuses it.
 
 This wall has a cost:
 

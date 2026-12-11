@@ -504,6 +504,9 @@ func tick() <-chan time.Time { return time.After(20 * time.Millisecond) }
 // to the volume's folder, and every sandbox that mounts that volume at
 // that path reaches the same folder. Landlock decides which of them may
 // write there, not the folder's own permissions.
+//
+// The link goes only in a folder of root's that no other user may change,
+// and in the folder that was looked at; see mountFolder.
 func (e *Engine) mount(m engine.Mount) error {
 	vol := e.root.volumePath(m.Volume)
 	if st, err := os.Stat(vol); err != nil || !st.IsDir() {
@@ -515,22 +518,63 @@ func (e *Engine) mount(m engine.Mount) error {
 	if err := sticky(vol); err != nil {
 		return fmt.Errorf("mounting %s: %w", m.Path, err)
 	}
-	switch dest, err := os.Readlink(m.Path); {
+	dir, err := mountFolder(m)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	// The link by the folder that was opened and looked at, and not by the
+	// path again: a link put on the path since would not move it.
+	at := fmt.Sprintf("/proc/self/fd/%d/%s", dir.Fd(), path.Base(m.Path))
+	switch dest, err := os.Readlink(at); {
 	case err == nil && dest == vol:
 		return nil
 	case err == nil:
 		return fmt.Errorf("%w: %s already leads to %s on this machine, so volume %q cannot be mounted there. In the process isolation mode a volume is a folder of the machine, and two volumes cannot share a path", engine.ErrUnsupported, m.Path, dest, m.Volume)
 	}
-	if _, err := os.Lstat(m.Path); err == nil {
+	if _, err := os.Lstat(at); err == nil {
 		return fmt.Errorf("%w: %s is already there on this machine, so volume %q cannot be mounted over it. In the process isolation mode the sandboxes and the daemon have one filesystem, and a volume is a folder in it", engine.ErrUnsupported, m.Path, m.Volume)
 	}
-	if _, err := os.Stat(path.Dir(m.Path)); err != nil {
-		return fmt.Errorf("%w: %s cannot be mounted at %s, because %s is not a directory of this machine. In the process isolation mode a volume's path is a real path of the container the daemon runs in", engine.ErrUnsupported, m.Volume, m.Path, path.Dir(m.Path))
-	}
-	if err := os.Symlink(vol, m.Path); err != nil {
+	if err := os.Symlink(vol, at); err != nil {
 		return fmt.Errorf("mounting volume %q at %s: %w", m.Volume, m.Path, err)
 	}
 	return nil
+}
+
+// mountFolder opens the folder the link of a mount goes in, and refuses one
+// that a user other than root may change. The daemon makes the link as
+// root, and the path is the client's: a folder on it can be a sandbox's
+// own, such as one that a sandbox made in a volume it shares. That sandbox
+// could put a link to any folder of the machine in the place of its folder,
+// and root would make the link there, under a name that the client chose;
+// or it could put a link of its own in the place of the volume's link. So
+// the folder must be root's, and only root may write it, unless it has the
+// sticky bit, which keeps every user from the links of root's in it: the
+// folder of a volume and /tmp are such folders.
+func mountFolder(m engine.Mount) (*os.File, error) {
+	parent := path.Dir(m.Path)
+	dir, err := os.Open(parent)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s cannot be mounted at %s, because %s is not a directory of this machine. In the process isolation mode a volume's path is a real path of the container the daemon runs in", engine.ErrUnsupported, m.Volume, m.Path, parent)
+	}
+	st, err := dir.Stat()
+	if err != nil {
+		dir.Close()
+		return nil, fmt.Errorf("mounting volume %q at %s: looking at %s: %w", m.Volume, m.Path, parent, err)
+	}
+	sys, ok := st.Sys().(*syscall.Stat_t)
+	switch {
+	case !st.IsDir():
+		dir.Close()
+		return nil, fmt.Errorf("%w: %s cannot be mounted at %s, because %s is not a directory of this machine. In the process isolation mode a volume's path is a real path of the container the daemon runs in", engine.ErrUnsupported, m.Volume, m.Path, parent)
+	case !ok || sys.Uid != 0:
+		dir.Close()
+		return nil, fmt.Errorf("%w: %s cannot be mounted at %s, because the folder %s is not root's: a program of the user it belongs to could put a link of its own where the daemon puts the volume's. In the process isolation mode a volume is mounted in a folder that only root changes", engine.ErrUnsupported, m.Volume, m.Path, parent)
+	case st.Mode().Perm()&0o022 != 0 && st.Mode()&os.ModeSticky == 0:
+		dir.Close()
+		return nil, fmt.Errorf("%w: %s cannot be mounted at %s, because users other than root may write the folder %s, which has no sticky bit: a program of a sandbox could put a link of its own where the daemon puts the volume's. In the process isolation mode a volume is mounted in a folder that only root changes", engine.ErrUnsupported, m.Volume, m.Path, parent)
+	}
+	return dir, nil
 }
 
 // unmount takes away the links that mount made, where no other sandbox has

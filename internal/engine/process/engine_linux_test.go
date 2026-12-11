@@ -1231,3 +1231,71 @@ func ids(cs []engine.Container) []string {
 	}
 	return out
 }
+
+// TestAVolumeIsMountedOnlyInAFolderThatOnlyRootChanges is where the daemon,
+// as root, makes the link of a volume. The path is the client's, and a
+// folder on it can be a sandbox's own, such as one that a sandbox made in a
+// volume it shares. That sandbox could put a link to any folder of the
+// machine in the place of its folder, and root would make the link there,
+// under a name the client chose; it could also put a link of its own in
+// the place of the volume's link later. So the link goes only in a folder
+// of root's that no other user may change: one that only root may write,
+// or one that all may write but that has the sticky bit, as the folder of
+// a volume and /tmp have. The folder is opened once and the link is made
+// in the folder that was looked at, so a change of the path between the
+// two does not move it.
+func TestAVolumeIsMountedOnlyInAFolderThatOnlyRootChanges(t *testing.T) {
+	e := newEngine(t)
+	ctx := context.Background()
+	if _, err := e.CreateVolume(ctx, "v", nil); err != nil {
+		t.Fatal(err)
+	}
+	vol := e.root.volumePath("v")
+	base := t.TempDir()
+	folder := func(name string, mode os.FileMode, uid int) string {
+		t.Helper()
+		p := filepath.Join(base, name)
+		if err := os.Mkdir(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(p, mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chown(p, uid, uid); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	// base is the test's own folder, 0700 and root's; the folders below
+	// are what a folder on the way to a mount can be.
+	if err := os.Chmod(base, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sandboxes := folder("a-sandboxs", 0o755, 512345)
+	open := folder("open", 0o777, 0)
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(sandboxes, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{filepath.Join(sandboxes, "in"), filepath.Join(open, "in"), filepath.Join(link, "in")} {
+		err := e.mount(engine.Mount{Volume: "v", Path: p})
+		if !errors.Is(err, engine.ErrUnsupported) || !strings.Contains(err.Error(), p) || !strings.Contains(err.Error(), "root") {
+			t.Errorf("a mount at %s, in a folder that another user may change, gave %v; want it refused with the path and why", p, err)
+		}
+		if _, lerr := os.Lstat(p); lerr == nil {
+			t.Errorf("the refused mount left a link at %s", p)
+		}
+	}
+	for _, p := range []string{filepath.Join(folder("roots", 0o755, 0), "in"), filepath.Join(folder("sticky", 0o777|os.ModeSticky, 0), "in")} {
+		if err := e.mount(engine.Mount{Volume: "v", Path: p}); err != nil {
+			t.Errorf("a mount at %s, in a folder only root changes, was refused: %v", p, err)
+			continue
+		}
+		if dest, err := os.Readlink(p); err != nil || dest != vol {
+			t.Errorf("the mount at %s leads to %q (%v), want %s", p, dest, err, vol)
+		}
+		if err := e.mount(engine.Mount{Volume: "v", Path: p}); err != nil {
+			t.Errorf("a second sandbox that mounts the same volume at %s was refused: %v", p, err)
+		}
+	}
+}
