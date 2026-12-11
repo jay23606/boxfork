@@ -23,6 +23,10 @@
 #
 #   CONFINED=/tmp/confined BOXFORK=/tmp/boxfork sh process.sh
 #
+# A sandbox runs the probe as a user of its own, so put the probe where
+# every user may read and run it, such as /tmp or /usr/local/bin, and not
+# in /root: the proof stops at its start where the probe is not there.
+#
 # Run it in a container with the default rights of Docker, with no
 # --privileged and no --cap-add: that is the shape of the rented container
 # this mode is for. Give the container an init as well, with --init. The
@@ -296,9 +300,48 @@ _, status = os.waitpid(pid, 0)
 print("posix_spawn ok" if os.WEXITSTATUS(status) == 5 else "posix_spawn failed")
 EOF
 
+# runnable <path>: true where a user that is not root may read and run the
+# file at path. A sandbox runs as such a user, and a program it cannot run
+# answers nothing: each check that runs it would fail with an empty answer
+# and say nothing of why. The user is nobody (65534); a container that
+# maps no such user is asked about the mode of the file and of each
+# directory on the way to it instead.
+runnable() {
+	$PY -c '
+import os, sys
+path = sys.argv[1]
+try:
+    os.setgroups([])
+    os.setgid(65534)
+    os.setuid(65534)
+except OSError:
+    p = os.path.realpath(path)
+    ok = os.stat(p).st_mode & 0o005 == 0o005
+    while ok and p != "/":
+        p = os.path.dirname(p)
+        ok = os.stat(p).st_mode & 0o001 != 0
+    sys.exit(0 if ok else 1)
+sys.exit(0 if os.access(path, os.R_OK | os.X_OK) else 1)
+' "$1" 2>/dev/null
+}
+# stop_unless_runnable <what> <path>: stops the proof where a sandbox could
+# not run the file, and says where to put it
+stop_unless_runnable() {
+	if runnable "$2"; then
+		pass "a user that is not root can read and run $1 ($2), as a sandbox has to"
+		return
+	fi
+	bad "a user that is not root cannot read and run $1, $2, so a sandbox cannot run it"
+	echo "      Put it where every user may read and run it, with mode 0755 and each directory on the way open to every user, such as /tmp or /usr/local/bin and not /root. $3"
+	echo "== done, every other check needs it"
+	rm -rf "$T"
+	exit 1
+}
+
 echo "== start"
 check "python3 is there for the server of the bridge and for its client" $PY -c 'import socket'
 check "the confined probe is there and runs" "$CONFINED" write "$T/probe.txt"
+stop_unless_runnable "the confined probe" "$CONFINED" "Then give its path as CONFINED."
 same "this container is root, which the mode needs for the users" "$(id -u)" "0"
 # The premise of the mode. A container that can make namespaces makes a
 # container for each sandbox, and then nothing below is the kernel's own
@@ -331,6 +374,9 @@ else
 	rm -rf "$T"
 	exit 1
 fi
+# The daemon puts its helper there, and a sandbox runs every program of
+# its own through it.
+stop_unless_runnable "the helper of the daemon" /.boxfork/guest "The daemon puts it there itself, so a directory on the way that only root may enter is the machine's doing."
 info="$(bx info --json)"
 same "it reports the process isolation" "$(printf '%s' "$info" | field isolation)" "process"
 same "and that it makes no container" "$(printf '%s' "$info" | field engine)" "process"
