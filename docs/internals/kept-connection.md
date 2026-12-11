@@ -522,7 +522,8 @@ It covers these cases: a killed helper, a stopped helper, pause, suspend, a rest
 
 ## Limits
 
-- The numbers on this page come from one test machine: Docker with gVisor on arm64, in a nested virtual machine. Nothing ran on x86_64 or on a machine with an NVIDIA GPU.
+- The numbers on this page come from one test machine: Docker with gVisor on arm64, in a nested virtual machine. CI runs `conn.sh` on x86_64, and it compares no time with a limit.
+- No command on a kept connection ran in a sandbox with an NVIDIA GPU. The GPU run used the CLI, whose `exec` streams each command on a connection of its own.
 - The helper holds memory of the sandbox while the connection is open. The memory limit of the sandbox includes it.
 - All commands of one sandbox share one stream and one reader. A large frame of one command delays the frames of the other commands.
 - After the first frame about a command, the daemon has no timer for that command. If the code in the sandbox stops the helper then, the client waits until it stops the request or the sandbox goes away.

@@ -1,10 +1,13 @@
 ---
 title: boxfork
+head:
+  - tag: title
+    content: 'boxfork: the open-source sandbox for AI agents'
 description: The open-source AI sandbox for agents. CPU and GPU sandboxes that you can snapshot and fork, on your own machine.
 template: splash
 hero:
   title: A sandbox for each agent. Fork it like a file.
-  tagline: boxfork is an open-source sandbox service for AI agents. One binary changes a Linux machine into isolated CPU and GPU sandboxes that you can snapshot and fork.
+  tagline: '<a href="https://github.com/mvplab-ai/boxfork#boxfork-and-the-other-choices">A self-hosted alternative to E2B, Modal and Daytona.</a><br>boxfork is an open-source sandbox service for AI agents. One binary changes a Linux machine into isolated CPU and GPU sandboxes that you can snapshot and fork.'
   actions:
     - text: Quickstart in 5 minutes
       link: /start/quickstart/
@@ -19,6 +22,18 @@ import HowItWorks from '../../components/HowItWorks.astro';
 
 <div class="bf-home">
 
+<div class="bf-install">
+
+```sh frame="none" wrap
+curl -fsSL https://github.com/mvplab-ai/boxfork/releases/latest/download/install.sh | sudo sh
+```
+
+The command installs boxfork on a Linux machine. Your laptop needs only a client: see [which machine needs what](/self-hosting/#which-machine-needs-what).
+
+**Give this to your agent:** [boxfork.dev/llms.txt](/llms.txt). It tells an agent how to find boxfork, when to ask you first, and how to use a sandbox.
+
+</div>
+
 <section class="bf-screen">
 
 ## An agent must run the code that it writes
@@ -30,6 +45,24 @@ Thus the code must run on a machine that it can damage without risk to your data
 That machine is a sandbox. boxfork gives one to each agent, on your own hardware.
 Hosted services such as E2B, Modal and Daytona give the same kind of sandbox, but on their computers.
 With boxfork, your code and your data stay on your machine.
+
+</section>
+
+<section class="bf-screen">
+
+## What people do with it
+
+| Job | Command | Measured time |
+|---|---|---|
+| Put a coding agent in a fresh sandbox, with a copy of your project | `boxfork run --env ANTHROPIC_API_KEY claude` | Not measured |
+| Give a sandbox to Claude Code or a different MCP client | `claude mcp add boxfork -- boxfork mcp` | Not measured |
+| Prepare one environment, then copy it for tries in parallel | `boxfork fork <sandbox> --count 4` | About 490 ms for a fork into one copy |
+| Put a sandbox back to a snapshot between two episodes of reinforcement learning | `boxfork reset <sandbox> <snapshot>` | 64 ms from a pool of the snapshot, 168 ms without a pool |
+| Run a job on a whole NVIDIA GPU | `boxfork create --gpu 1` | 452 ms to start, in one run on an NVIDIA L4 |
+
+The times of the reset are medians from one slow test machine, a virtual machine in a second virtual machine.
+They show the relation between two paths, not the speed of a server.
+The time of the fork is one early run on that machine. The GPU time is one run on Google Cloud. [Performance](/performance/) gives the method.
 
 </section>
 
@@ -108,8 +141,9 @@ The SDKs, the CLI and the MCP server do not change.
 ## Start here
 
 <nav class="bf-paths not-content" aria-label="Where to start">
-  <a href="/start/quickstart/"><strong>Quickstart</strong><span>Build it, start the daemon, and fork your first sandbox in 5 minutes.</span></a>
+  <a href="/start/quickstart/"><strong>Quickstart</strong><span>Install the release, create a sandbox, and fork it in 5 minutes.</span></a>
   <a href="/use/llm/"><strong>Use with an LLM</strong><span>Give a sandbox to Claude Code over MCP, or to any model through tool calls.</span></a>
+  <a href="/self-hosting/"><strong>Host it yourself</strong><span>Choose a way, install it on your own machine, and reach it safely from your computer.</span></a>
   <a href="/deploy/"><strong>Run on a cluster</strong><span>One machine, AWS, Google Cloud, Kubernetes with k3s, or many clusters.</span></a>
 </nav>
 

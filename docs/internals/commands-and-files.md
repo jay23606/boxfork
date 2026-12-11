@@ -421,8 +421,8 @@ The proof script [scripts/proof/conn.sh](../../scripts/proof/conn.sh) does check
 
 ## Not proven
 
-- The proof scripts ran on Docker with gVisor on arm64, in a nested virtual machine, and on Podman. Nothing ran on x86_64.
-- No test and no proof script ran a command or a file operation in a sandbox with an NVIDIA GPU.
+- The proof scripts ran by hand on Docker with gVisor on arm64, in a nested virtual machine, and on Podman. CI runs them on x86_64 with Docker and gVisor.
+- No test and no proof script ran a file operation in a sandbox with an NVIDIA GPU. Streamed commands ran in one: `nvidia-smi` and a CUDA program on an NVIDIA L4 ([gcp.md](../gcp.md#what-ran-on-a-real-project)).
 - No test measures an upload near the 4 GiB limit or an answer line near the 32 MiB limit on a real engine.
 - The helper applies `timeout_ms` inside the sandbox. Code in the sandbox that stops the helper also stops that timer. The daemon does not have a second timer.
 - The API accepts a mode up to 7777, and `fsWrite` keeps only the permission bits 0777. No test covers the higher bits.

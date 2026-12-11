@@ -471,15 +471,17 @@ No unit test runs `iptables`, creates a network, or sends a packet.
 |---|---|
 | Docker with gVisor on Ubuntu 24.04, arm64, in a nested virtual machine | boxfork ran here. The proof script [conn.sh](../../scripts/proof/conn.sh) checks one network item: a sandbox with networking off runs commands. |
 | Podman | boxfork ran here. The README says that Podman does not support the sandbox-to-sandbox block and that the daemon cannot set the metadata rule there. |
+| Docker with gVisor on GitHub-hosted x86_64 runners, in CI | Section 1a of [journey.sh](../../scripts/proof/journey.sh) checks that a sandbox resolves a public name, and that a sandbox without a network resolves none. |
+| Docker with gVisor on one Google Cloud VM | `boxfork info` showed that sandboxes are kept from the metadata service ([gcp.md](../gcp.md#what-ran-on-a-real-project)). No sandbox asked the service. |
 
-The tree has no proof script for the sandbox-to-sandbox block, the metadata-service block or the name servers.
+The tree has no proof script for the sandbox-to-sandbox block or the metadata-service block. Section 1a of `journey.sh` checks the name servers.
 The roadmap lists the metadata-service block as not proven for Docker with nftables.
 If you check one of these rules on a real engine, add a script to `scripts/proof` and a row to this table.
 
 ## Not proven
 
-- Nothing ran on a real AWS account or a real Google Cloud project. No sandbox asked a real metadata service.
-- Nothing ran on x86_64.
+- Nothing ran on a real AWS account. On one Google Cloud VM, `boxfork info` showed the rules in position, but no sandbox asked a real metadata service.
+- CI runs the proof scripts on x86_64, but no script there checks the firewall rules.
 - The metadata-service block is not proven for Docker with nftables.
 - The `ip6tables` path ran only against the stand-in.
 - The fallback from `REJECT` to `DROP` ran only against the stand-in.

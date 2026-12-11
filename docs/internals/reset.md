@@ -227,6 +227,6 @@ These are examples of killed changes:
 
 ## Not proven
 
-- Nothing ran on a machine with a GPU. The tests of the GPUs use the test engine and a GPU allocator with stand-in devices.
+- No reset ran on a machine with a GPU. The tests of the GPUs use the test engine and a GPU allocator with stand-in devices.
 - A reset of a sandbox with a large snapshot, and many resets at the same time, were not measured.
 - A file operation in progress at a reset is proven only with the test engine.

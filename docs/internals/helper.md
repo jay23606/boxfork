@@ -663,9 +663,9 @@ They do not run the two embedded programs.
 
 ## Not proven
 
-- The helper for `linux/amd64` did not run. Nothing ran on x86_64.
-- The embedded helper ran only on Docker with gVisor on arm64, in a nested virtual machine, and on Podman.
-- The `gpus` mode ran only against stand-ins. Nothing ran on NVIDIA GPU hardware.
+- The helper for `linux/amd64` runs in CI on GitHub-hosted x86_64 runners, and it ran on one Google Cloud VM.
+- The embedded helper ran by hand on Docker with gVisor on arm64, in a nested virtual machine, on Podman, and on that Google Cloud VM.
+- The check at creation, which runs the `gpus` mode, passed for the GPU sandboxes on one NVIDIA L4 ([gcp.md](../gcp.md#what-ran-on-a-real-project)). The record does not show the answer of the mode.
 - No code of the daemon calls the `dial` mode. Only its unit test runs it.
 - The times on this page come from the test machine. See [performance.md](../performance.md).
 

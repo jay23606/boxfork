@@ -441,8 +441,8 @@ It covers a pool of an image, a pool of a snapshot and a burst larger than the p
 
 ## Limits
 
-- The numbers on this page come from one test machine: Docker with gVisor on arm64, in a nested virtual machine. Nothing ran on x86_64.
-- A pool has no GPU setting. A create with a GPU always starts a new container. Nothing ran on a machine with an NVIDIA GPU.
+- The numbers on this page come from one test machine: Docker with gVisor on arm64, in a nested virtual machine. CI runs `pool.sh` on x86_64, and it compares no time with a limit.
+- A pool has no GPU setting. A create with a GPU always starts a new container. No pool ran on a machine with an NVIDIA GPU.
 - A waiting sandbox started from its image as the image was at that moment. If you pull a newer image with the same name, delete the pool and create it again. The setup mark does not include the image.
 - The image name is compared as text. A create for `ubuntu` does not get a sandbox from a pool for `ubuntu:24.04`.
 - A waiting sandbox is a started container. It uses memory while it waits.

@@ -410,7 +410,7 @@ The daemon reads the list of devices one time. A restart is necessary after a ch
 
 A sandbox without a GPU gets the value `void` in `NVIDIA_VISIBLE_DEVICES`. A client cannot set this variable.
 
-Nobody did a test of the GPU functions on a machine with a real GPU.
+The GPU functions ran on one machine with one NVIDIA L4, with the default values of the flags above ([gcp.md](../gcp.md#what-ran-on-a-real-project)).
 
 ## Periodic work
 
@@ -572,5 +572,5 @@ The daemon does not keep these things:
 
 ## Not proven
 
-- The GPU flags (`--gpu-driver`, `--gpu-busy-mb`, `--gpu-idle-suspend`, `--gpu-check`) ran only against stand-ins, not against a real GPU.
+- The defaults `--gpu-driver nvidia` and `--gpu-check auto` ran on one NVIDIA L4. The value `cdi`, `--gpu-check require`, `--gpu-idle-suspend` and `--gpu-busy-mb` with a GPU that a different program uses ran only against stand-ins.
 - [ROADMAP.md](../../ROADMAP.md) lists the other things that are not proven, for example the metadata block with nftables.

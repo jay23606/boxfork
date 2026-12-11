@@ -511,8 +511,8 @@ Thus they do not prove a new backend.
 
 ## Not proven
 
-- The Docker driver ran on Docker with gVisor on arm64, in a nested virtual machine, and on Podman. It did not run on x86_64.
-- `DeviceRequests` did not run on a machine with an NVIDIA GPU. The tests only examine the request body.
+- The Docker driver ran by hand on Docker with gVisor on arm64, in a nested virtual machine, on Podman, and on one Google Cloud VM. CI runs it on x86_64.
+- `DeviceRequests` of the `nvidia` driver ran on one machine with an NVIDIA L4 ([gcp.md](../gcp.md#what-ran-on-a-real-project)). The `cdi` form ran only in tests that examine the request body.
 - No test in the tree connects to an engine at a `tcp` address on a different machine.
 - The answer status 200 for the exec upgrade comes from the code. No test uses an engine that sends it.
 - No backend other than the Docker driver exists. The procedure "How to add a new backend" comes from the code and nobody did it.
