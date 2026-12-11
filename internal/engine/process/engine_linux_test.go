@@ -864,6 +864,51 @@ func holdsSecret(cmdline []byte, secret string) bool {
 	return false
 }
 
+// TestACreateHoldsNoOtherCallWhileItAsksWhetherAUserIsBusy is the read of
+// the whole process table that a create makes for the user it picks. Every
+// other call of the engine waits for the engine's lock, so that read is
+// made without it. It needs no root: the create is stopped at that read.
+func TestACreateHoldsNoOtherCallWhileItAsksWhetherAUserIsBusy(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	e := &Engine{
+		cfg: Config{Image: theImage}, root: root(t.TempDir()), boxes: map[string]*Box{},
+		uidLo: 500000, uidHi: 500010, claimed: map[int]bool{},
+		busy: func(int) (bool, error) {
+			once.Do(func() { close(entered) })
+			<-release
+			return false, errors.New("the test ends the create here")
+		},
+	}
+	ctx := context.Background()
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.Create(ctx, engine.CreateSpec{Name: "boxfork-sbx_busy", Image: theImage})
+		done <- err
+	}()
+	<-entered
+	listed := make(chan error, 1)
+	go func() {
+		_, err := e.List(ctx, "boxfork=1")
+		listed <- err
+	}()
+	select {
+	case err := <-listed:
+		if err != nil {
+			t.Errorf("listing the sandboxes while a create asks about a user: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("a list waited 5s for a create that was asking whether a user is busy")
+	}
+	close(release)
+	if err := <-done; err == nil {
+		t.Fatal("the create went on after the question about its user failed")
+	}
+	if len(e.claimed) != 0 {
+		t.Errorf("the create left users claimed: %v", e.claimed)
+	}
+}
+
 // TestASessionThatIsClosedUnreadLeavesNoReaderBehind is a client that
 // stops reading a session's output and goes away. The readers of the
 // output must end when the session is closed, whatever they were waiting

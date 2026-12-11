@@ -61,6 +61,12 @@ type Engine struct {
 	boxes map[string]*Box
 	// uidLo and uidHi are the users this machine lets the engine give out.
 	uidLo, uidHi int
+	// claimed are the users that creates have picked and not yet given to
+	// a box.
+	claimed map[int]bool
+	// busy reports whether a process of the machine runs as a user; see
+	// userBusy, which tests replace.
+	busy func(uid int) (bool, error)
 	// stopReaper ends the collecting of stray processes.
 	stopReaper func()
 }
@@ -93,7 +99,7 @@ func New(cfg Config) (Mode, error) {
 	if err != nil {
 		return nil, err
 	}
-	e := &Engine{cfg: cfg, root: root(cfg.Root), facts: facts, boxes: map[string]*Box{}, uidLo: lo, uidHi: hi}
+	e := &Engine{cfg: cfg, root: root(cfg.Root), facts: facts, boxes: map[string]*Box{}, uidLo: lo, uidHi: hi, claimed: map[int]bool{}, busy: userBusy}
 	if err := e.root.dirs(); err != nil {
 		return nil, fmt.Errorf("making the folder of the process isolation mode: %w", err)
 	}
@@ -298,6 +304,22 @@ func (e *Engine) Create(_ context.Context, spec engine.CreateSpec) (string, erro
 		}
 		return "", fmt.Errorf("%w: a sandbox with its network off cannot be made on this kernel. In the process isolation mode a sandbox is on this container's own network, and what keeps it off the network is Landlock refusing every TCP connection and every port but the sandbox's own; this kernel does not hold a process to those rules (Landlock ABI %d: %s). Create the sandbox with its network on, or run the daemon on a kernel whose Landlock governs ports", engine.ErrUnsupported, e.facts.LandlockABI, why)
 	}
+	if e.named(spec.Name) {
+		return "", fmt.Errorf("a sandbox named %q is already here", spec.Name)
+	}
+	uid, err := e.claimUser()
+	if err != nil {
+		return "", err
+	}
+	// The claim is let go when this create returns: by then the box holds
+	// the user, or there is no box.
+	defer func() {
+		e.mu.Lock()
+		delete(e.claimed, uid)
+		e.mu.Unlock()
+	}()
+	// The name again, the ports and the entry in the list, under one lock:
+	// another create may have taken the name meanwhile.
 	e.mu.Lock()
 	for _, b := range e.boxes {
 		if b.Name == spec.Name {
@@ -305,13 +327,7 @@ func (e *Engine) Create(_ context.Context, spec engine.CreateSpec) (string, erro
 			return "", fmt.Errorf("a sandbox named %q is already here", spec.Name)
 		}
 	}
-	boxes := e.list()
-	uid, err := nextUID(e.uidLo, e.uidHi, boxes, userBusy)
-	if err != nil {
-		e.mu.Unlock()
-		return "", err
-	}
-	lo, hi, err := nextPorts(boxes)
+	lo, hi, err := nextPorts(e.list())
 	if err != nil {
 		e.mu.Unlock()
 		return "", err
@@ -349,6 +365,50 @@ func (e *Engine) Create(_ context.Context, spec engine.CreateSpec) (string, erro
 		return "", fmt.Errorf("recording the sandbox: %w", err)
 	}
 	return b.ID, nil
+}
+
+// named reports whether a sandbox has this name already.
+func (e *Engine) named(name string) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, b := range e.boxes {
+		if b.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// claimUser picks the user of a sandbox that is being made and claims it,
+// so that no other create picks it too; the caller lets the claim go once
+// the box holds the user. Whether a process of the machine still runs as a
+// user is a read of the whole process table, so it is asked without the
+// engine's lock: a create would otherwise hold every other call of the
+// engine for that long.
+func (e *Engine) claimUser() (int, error) {
+	tried := map[int]bool{}
+	for {
+		e.mu.Lock()
+		uid, err := nextUID(e.uidLo, e.uidHi, e.list(), func(uid int) (bool, error) { return e.claimed[uid] || tried[uid], nil })
+		if err == nil {
+			e.claimed[uid] = true
+		}
+		e.mu.Unlock()
+		if err != nil {
+			return 0, err
+		}
+		busy, err := e.busy(uid)
+		if err == nil && !busy {
+			return uid, nil
+		}
+		e.mu.Lock()
+		delete(e.claimed, uid)
+		e.mu.Unlock()
+		if err != nil {
+			return 0, err
+		}
+		tried[uid] = true
+	}
 }
 
 // userName is what a sandbox's user is called in the machine's own lists.
