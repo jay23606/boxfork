@@ -133,10 +133,31 @@ func TestSuspendedSandboxesOverTheAPI(t *testing.T) {
 }
 
 func TestGPUCheckFailedOnWakeKeepsSandboxSuspended(t *testing.T) {
-	c := newServer(t, nil)
-	sb := c.create(`{"gpu": 1, "suspend_after_seconds": 1, "timeout_seconds": 0}`)
-	time.Sleep(1100 * time.Millisecond)
-	if got := c.srv.Manager.Reclaim(context.Background()); len(got) != 1 || got[0] != sb.ID {
+	ctx := context.Background()
+	alloc, err := gpu.NewAllocator(ctx, prober{{Index: 0, UUID: "GPU-a", Name: "NVIDIA A100", MemoryMB: 40960}}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ahead atomic.Int64
+	start := time.Now()
+	eng := enginetest.New("ubuntu:24.04")
+	mgr, err := sandbox.New(ctx, sandbox.Config{
+		Engine:    eng,
+		GPUs:      alloc,
+		Helper:    func(string) ([]byte, error) { return []byte("helper"), nil },
+		StatePath: filepath.Join(t.TempDir(), "state.json"),
+		Now:       func() time.Time { return start.Add(time.Duration(ahead.Load())) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &Server{Manager: mgr, GPUs: alloc, Key: testKey}
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	c := &client{t: t, base: ts.URL, key: testKey, eng: eng, srv: srv}
+	sb := c.create(`{"gpu": 1, "suspend_after_seconds": 10, "timeout_seconds": 0}`)
+	ahead.Add(int64(10 * time.Second))
+	if got := mgr.Reclaim(ctx); len(got) != 1 || got[0] != sb.ID {
 		t.Fatalf("suspend the sandbox before wake: %v", got)
 	}
 	if got := sandboxFrom(t, c.want(http.StatusOK, "GET", "/v1/sandboxes/"+sb.ID, nil)); got.State != sandbox.StateSuspended {
