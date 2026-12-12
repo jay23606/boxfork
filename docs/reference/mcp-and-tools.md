@@ -469,6 +469,7 @@ An empty cell means that the code does not make the answer certain. Then call `s
 | `sandbox_reset` | A reset of the sandbox stopped the command or the file operation. The sandbox now has the files of the snapshot. | | Send the call again only if the command can run two times. |
 | `limit_reached` | The daemon is at a limit, or the session is at `--max-sandboxes`. | Yes. The daemon or the session checks the limit before it does the work. | Kill the sandboxes that you created and do not need. |
 | `gpu_unavailable` | The host cannot give the GPUs that the call asks for. | Yes. The daemon gives the GPUs before it starts the container. | Call `gpu_list`. Wait for a free GPU, or ask for fewer GPUs. |
+| `gpu_check_failed` | The container does not see the GPUs it was given, or its GPU driver fails. | Yes. A create or fork leaves no sandbox; a failed reset keeps the sandbox as it was; a failed wake leaves it suspended with its files. | Check the engine's GPU setup, then try again. |
 | `in_use` | The daemon cannot do the operation while a different object uses the object. | Yes. The daemon deleted nothing. | Read the text. It names the object that uses it. |
 | `unsupported` | This host cannot do the operation. | | Do not send the call again to this host. |
 | `not_found`, `permission_denied`, `is_directory`, `not_directory`, `invalid_argument`, `io_error` | A file operation failed in the sandbox. | | Correct the path, or read the text. |

@@ -140,6 +140,7 @@ Exceptions:
 | Exception | Cause |
 |---|---|
 | `GPUUnavailable` | The host cannot give the GPUs. |
+| `GPUCheckFailed` | A container does not see the GPUs it was given, or its GPU driver fails. A create or fork makes no sandbox, a reset keeps the sandbox as it was, and a failed wake leaves it suspended with its files. |
 | `NotFound` | The snapshot or a volume does not exist. |
 | `APIError` | The daemon refused the request. `code` is, for example, `invalid_request`, `limit_reached` or `unsupported`. |
 | `ValueError` | A string in `volumes` does not have the correct form. |
@@ -872,6 +873,8 @@ What the helper does:
 2. It runs the steps in order. After each step but the last one, it saves the files of the sandbox as a snapshot.
    A step is done when its files are saved.
 3. When a step loses its sandbox, it kills that sandbox and creates a new one from the last snapshot. Then it runs the same step again. Before the first snapshot it uses the image again.
+   `gpu_check_failed` is not an end. A failed wake leaves the sandbox suspended
+   with its files. The error reaches the caller.
 4. An end during the save is an end too. The files of that step are gone, so the helper runs that step again in the new sandbox.
 5. At the end it kills the sandbox and deletes each snapshot that it made. It does this also when the task fails, and after Ctrl-C.
 6. When it cannot remove something that it made, it tells the caller with `LeftBehind`.

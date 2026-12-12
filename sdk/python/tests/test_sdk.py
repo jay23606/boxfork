@@ -1414,18 +1414,20 @@ class TestRunSteps(RunStepsBase):
                           {"image": "python:3.12", "volumes": mounted}])
 
     def test_an_error_that_is_not_about_the_sandbox_reaches_the_caller(self):
-        """The command of the step and the probe both get an answer that is
-        about something else than this sandbox. The helper raises it and
-        starts no new sandbox: a new one would get the same answer.
+        """A command error that does not mean the sandbox ended reaches the
+        caller; the helper starts no replacement sandbox. A new one would get
+        the same answer.
 
         401 is about the key. A control service answers 502 or 503
         `cluster_unavailable` when it cannot reach the cluster of the sandbox,
         and asks for the call again when the cluster is back. That says as
-        little about the sandbox as no answer at all.
+        little about the sandbox as no answer at all. `gpu_check_failed` is a
+        known exception: it leaves the sandbox as it was, so no probe is needed.
         """
         for status, code, kind in ((401, "unauthorized", Unauthorized),
                                    (503, "cluster_unavailable", APIError),
-                                   (502, "cluster_unavailable", APIError)):
+                                   (502, "cluster_unavailable", APIError),
+                                   (502, "gpu_check_failed", GPUCheckFailed)):
             with self.subTest(status=status, code=code):
                 def step(_which, n, status=status, code=code):
                     if n == 1:

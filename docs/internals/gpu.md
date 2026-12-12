@@ -486,7 +486,7 @@ The machine has a GPU that answers now, and it had none at the first install.
 | `*sandbox.InvalidError` | "NVIDIA_VISIBLE_DEVICES is set by boxfork; ask for GPUs with the gpu option" | `Create` | 400 `invalid_request` |
 | `*sandbox.InvalidError` | "invalid JSON body: gpu must be a count, true, or an object like ..." | `gpuField.UnmarshalJSON`, `decode` | 400 `invalid_request` |
 | error | "reading GPU usage: ..." | `Allocate` | 500 `internal` |
-| error | "GPU check failed: the sandbox's container was given ... but ..., so it was removed", in six forms | `boot`, which wraps the error of `checkGPUs` with `ErrGPUCheck` | 502 `gpu_check_failed` |
+| error | "GPU check failed: the sandbox's container was given ... but ..., so it was removed", in six forms | `boot`, which wraps the error of `checkGPUs` with `ErrGPUCheck`; it removes only the new container | 502 `gpu_check_failed` |
 | error | "gpu count must be at least 1" | `Allocate`. `Create` never sends such a count. | A client cannot cause it. |
 | error | "reading this host's GPUs: nvidia-smi: ..." | `serve` | The daemon does not start. |
 | error | "unknown --gpu-driver", "unknown --gpu-check", "--gpu-idle-suspend must be 0 or at least 10s" | `serve` | The daemon does not start. |

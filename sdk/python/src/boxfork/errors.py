@@ -34,9 +34,12 @@ class GPUUnavailable(APIError):
 
 
 class GPUCheckFailed(APIError):
-    """The sandbox was removed because its GPUs failed the check: it does not see the GPUs it was given, or its GPU driver fails.
+    """A container does not see the GPUs it was given, or its GPU driver fails.
 
-    The fault is in the engine or the driver, not in the request. ``code`` is ``gpu_check_failed``.
+    The fault is in the engine or the driver, not in the request. On a create
+    or fork, no sandbox is made. On a reset, the sandbox stays as it was. On a
+    wake, the sandbox stays suspended with its files. ``code`` is
+    ``gpu_check_failed``.
     """
 
 

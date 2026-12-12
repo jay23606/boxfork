@@ -29,6 +29,9 @@ export class Unauthorized extends APIError {}
 /** The host has no free GPU of the kind asked for. */
 export class GPUUnavailable extends APIError {}
 
+/** A container does not see the GPUs it was given, or its GPU driver fails. */
+export class GPUCheckFailed extends APIError {}
+
 /**
  * The sandbox was reset to a snapshot while the command or file operation
  * ran, and it was stopped. The sandbox now has the snapshot's files. Run the
@@ -40,6 +43,7 @@ export function fromResponse(status: number, code: string, message: string): API
   if (status === 401) return new Unauthorized(status, code, message);
   if (status === 404) return new NotFound(status, code, message);
   if (code === "gpu_unavailable") return new GPUUnavailable(status, code, message);
+  if (code === "gpu_check_failed") return new GPUCheckFailed(status, code, message);
   if (code === "sandbox_reset") return new SandboxReset(status, code, message);
   return new APIError(status, code, message);
 }

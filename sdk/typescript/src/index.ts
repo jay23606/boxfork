@@ -8,7 +8,7 @@
  *     console.log((await sbx.run("python3 /work/hello.py")).stdout);
  *     await sbx.kill();
  */
-export { BoxforkError, APIError, DaemonUnreachable, GPUUnavailable, NotFound, SandboxReset, Unauthorized } from "./errors.js";
+export { BoxforkError, APIError, DaemonUnreachable, GPUCheckFailed, GPUUnavailable, NotFound, SandboxReset, Unauthorized } from "./errors.js";
 export type { ConnectionOptions } from "./http.js";
 export { CommandError, Commands, Files, gpus, hostInfo, parseMount, Sandbox, Snapshot, Volume } from "./sandbox.js";
 export type {

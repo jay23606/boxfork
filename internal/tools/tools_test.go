@@ -242,6 +242,15 @@ func TestMistakesAreExplainedToTheModel(t *testing.T) {
 	}
 }
 
+func TestGPUCheckFailureHasItsOwnCode(t *testing.T) {
+	k := newKit(t, 1)
+	k.d.Engine.GPUsSeen = func(string) string { return "ERR Failed to initialize NVML" }
+	res := k.call("sandbox_create", obj{"gpu": 1})
+	if !res.IsError || res.Code != "gpu_check_failed" || !strings.Contains(res.Text, "GPU check failed") {
+		t.Fatalf("a failed GPU check: %+v", res)
+	}
+}
+
 func TestLongOutputIsCutInTheMiddleAndKeptWhole(t *testing.T) {
 	k := newKit(t, 0)
 	id := k.create()

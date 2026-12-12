@@ -244,9 +244,10 @@ var ErrNotFound = errors.New("sandbox not found")
 // ErrPaused means the sandbox must be resumed first.
 var ErrPaused = errors.New("sandbox is paused")
 
-// ErrGPUCheck means a new sandbox was removed because the GPUs it sees are not
-// the ones it was given, or its GPU driver fails. The engine or the driver is
-// at fault, not the request and not the daemon.
+// ErrGPUCheck means a container's GPU check failed because it does not see the
+// GPUs it was given, or its GPU driver fails. The engine or the driver is at
+// fault, not the request and not the daemon. The caller keeps its earlier
+// sandbox when this happens during a reset or a wake.
 var ErrGPUCheck = errors.New("GPU check failed")
 
 // ErrStopping means the daemon is stopping. It ends the terminal sessions

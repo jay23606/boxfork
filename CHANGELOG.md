@@ -6,6 +6,15 @@ The notes of each release on [GitHub Releases](https://github.com/mvplab-ai/boxf
 
 To upgrade a machine, run the install command again. [docs/self-hosting.md](docs/self-hosting.md#upgrade) gives the steps.
 
+## Unreleased
+
+### Changed
+
+- A failed GPU check answers with 502 `gpu_check_failed`. No sandbox remains after
+  a create or fork. A failed reset keeps the sandbox as it was; a failed wake
+  leaves it suspended with its files. `run_steps` gives the error to its caller
+  instead of treating the sandbox as ended (pull request [#165](https://github.com/mvplab-ai/boxfork/pull/165)).
+
 ## 0.4.1 - 11 December 2026
 
 ### Fixed

@@ -26,7 +26,7 @@ import urllib.request
 from typing import (Any, BinaryIO, Callable, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Sequence,
                     Tuple, Union)
 
-from .errors import (APIError, BoxforkError, BridgeCut, CommandError, DaemonUnreachable, NotFound, StepFailed,
+from .errors import (APIError, BoxforkError, BridgeCut, CommandError, DaemonUnreachable, GPUCheckFailed, NotFound, StepFailed,
                      TooManyRestarts, from_response)
 
 _FRACTION = re.compile(r"\.(\d+)")
@@ -665,13 +665,16 @@ def sandbox_ended(e: BoxforkError) -> Optional[bool]:
     False it is not, and None the sandbox itself must answer.
 
     A 404 is the one answer that says the sandbox is gone. A daemon that
-    cannot be reached says nothing about the sandbox. Each other error can
-    come from the command or from an end of the sandbox, and only the sandbox
-    tells the two apart.
+    cannot be reached says nothing about the sandbox. `gpu_check_failed` says
+    the sandbox is still there, so it is not an end. Each other error can come
+    from the command or from an end of the sandbox, and only the sandbox tells
+    the two apart.
     """
     if isinstance(e, NotFound):
         return True
     if isinstance(e, DaemonUnreachable):
+        return False
+    if isinstance(e, GPUCheckFailed):
         return False
     return None
 
@@ -681,10 +684,12 @@ def probe_ended(e: Optional[BoxforkError]) -> bool:
     the error of the probe, or None when the sandbox ran it.
 
     A sandbox that is gone gives one of two answers: a 404, or 500 `internal`
-    while the daemon still has a record of a container that stopped. Each
-    other answer is about something else, such as the key, a sandbox that
-    somebody paused, or the request. A new sandbox does not help with those,
-    so the error of the step goes to the caller.
+    while the daemon still has a record of a container that stopped. A 502
+    `gpu_check_failed` leaves the sandbox in place (suspended on a failed
+    wake), so it is not an end either. Each other answer is about something
+    else, such as the key, a sandbox that somebody paused, or the request. A
+    new sandbox does not help with those, so the error of the step goes to the
+    caller.
 
     A control service in front of several clusters answers 502 or 503
     `cluster_unavailable` when it cannot reach the cluster of the sandbox.
@@ -692,6 +697,8 @@ def probe_ended(e: Optional[BoxforkError]) -> bool:
     not the status tells the two apart.
     """
     if e is None or isinstance(e, DaemonUnreachable):
+        return False
+    if isinstance(e, GPUCheckFailed):
         return False
     return isinstance(e, NotFound) or (isinstance(e, APIError) and e.code == "internal")
 

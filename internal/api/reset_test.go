@@ -58,6 +58,24 @@ func TestResetOverTheAPI(t *testing.T) {
 	}
 }
 
+func TestGPUCheckFailedOnResetKeepsSandbox(t *testing.T) {
+	c := newServer(t, nil)
+	sb := c.create(`{"gpu": 1, "timeout_seconds": 0}`)
+	ep := "/v1/sandboxes/" + sb.ID
+	var snap sandbox.Snapshot
+	json.Unmarshal(c.want(http.StatusCreated, "POST", ep+"/snapshot", `{}`), &snap)
+
+	c.eng.GPUsSeen = func(string) string { return "ERR Failed to initialize NVML" }
+	status, out := c.do("POST", ep+"/reset", map[string]any{"snapshot": snap.ID})
+	if status != http.StatusBadGateway || errCode(t, out) != "gpu_check_failed" {
+		t.Fatalf("a failed GPU check while resetting: %d %s", status, out)
+	}
+	got := sandboxFrom(t, c.want(http.StatusOK, "GET", ep, nil))
+	if got.ID != sb.ID || got.State != sandbox.StateRunning {
+		t.Fatalf("after the failed reset, sandbox should stay as it was: %+v", got)
+	}
+}
+
 // A command that a reset stops is answered with its own code, also when its
 // output is streamed and the status line is already sent.
 func TestACommandAResetStopsIsAnsweredSandboxReset(t *testing.T) {

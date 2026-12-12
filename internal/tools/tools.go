@@ -55,8 +55,9 @@ type Result struct {
 	// says why, in terms the model can act on.
 	IsError bool `json:"is_error"`
 	// Code names the kind of failure for a program, in the API's own error
-	// codes: "sandbox_not_found", "invalid_request", "gpu_unavailable" and
-	// so on. It is empty when the call worked.
+	// codes: "sandbox_not_found", "invalid_request", "gpu_unavailable",
+	// "gpu_check_failed" and so on.
+	// It is empty when the call worked.
 	Code string `json:"code,omitempty"`
 	// Created and Removed are the sandboxes this call started and ended, so
 	// that whoever runs a session can clean up after it.
@@ -297,6 +298,8 @@ func explain(err error) Result {
 		return fail("limit_reached", "%s", limit.Msg)
 	case errors.As(err, &noGPU):
 		return fail("gpu_unavailable", "No GPU is available: %s. Use gpu_list to see what is in use.", noGPU.Reason)
+	case errors.Is(err, sandbox.ErrGPUCheck):
+		return fail("gpu_check_failed", "%s", err)
 	case errors.As(err, &fsErr):
 		return fail(fsErr.Code, "%s", fsErr.Message)
 	case errors.As(err, &inUse):

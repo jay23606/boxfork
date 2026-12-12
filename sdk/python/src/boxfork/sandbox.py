@@ -812,6 +812,10 @@ def run_steps(steps: Sequence[Union[str, Sequence[str]]], *, max_restarts: int =
     not a limit for the task or for one step. A step is a command only: it
     takes no option of :meth:`Sandbox.run`.
 
+    A failed GPU check during a wake reaches the caller as
+    :class:`GPUCheckFailed`. It does not start a replacement sandbox because
+    the original sandbox stays suspended with its files.
+
     Three rules make a task safe. A step can run two times, because a new
     sandbox has the files of the step before it. A snapshot holds files and
     not processes, so a step must write to a file what the next step needs. A
