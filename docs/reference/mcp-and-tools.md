@@ -707,7 +707,7 @@ Make copies of a sandbox, each a new sandbox with the same files, to try several
 |---|---|---|---|---|
 | `sandbox_id` | string | Yes without a session. No in a session. | The session sandbox | The sandbox to copy. |
 | `count` | integer | no | `1` | The number of copies, from 1 to `64`. `0` gives 1. |
-| `gpu` | integer | no | The number of GPUs of the original | The GPUs of each copy. `0` gives copies without a GPU. A negative value is an error. |
+| `gpu` | integer | no | The GPU request of the original: the same count, model and minimum memory | The GPUs of each copy. A count with no model or memory asks for any free GPU. `0` gives copies without a GPU. A negative value is an error. |
 | `timeout_seconds` | number | no | In a session: the idle time. Without a session: the default timeout of the daemon. | The life of each copy. |
 
 The result:
